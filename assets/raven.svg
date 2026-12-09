@@ -23,33 +23,34 @@
     <circle cx="600" cy="430" r="225" fill="#ece6d3"/>
 
     <!-- branch -->
-    <path d="M 60 768 C 300 752, 560 742, 980 718" fill="none" stroke="#07080c" stroke-width="20" stroke-linecap="round"/>
-    <path d="M 760 731 C 800 700, 830 690, 870 676" fill="none" stroke="#07080c" stroke-width="10" stroke-linecap="round"/>
+    <path d="M 60 768 C 300 760, 560 752, 980 730" fill="none" stroke="#07080c" stroke-width="18" stroke-linecap="round"/>
 
     <!-- legs -->
-    <path d="M 508 702 L 498 750 M 558 692 L 556 746" stroke="#07080c" stroke-width="13" stroke-linecap="round"/>
+    <path d="M 500 690 L 492 760 M 552 684 L 548 756" stroke="#07080c" stroke-width="12" stroke-linecap="round"/>
 
-    <!-- raven, facing right: heavy beak, shaggy throat, wedge tail -->
+    <!-- raven, facing right: long heavy beak, flat crown, shaggy throat hackles, wedge tail.
+         The TUI banner (crates/rookery-tui/src/banner.rs) is generated from this shape. -->
     <path fill="#07080c" d="
-      M 780 410
-      C 746 384, 718 362, 690 350
-      C 660 330, 618 322, 588 340
-      C 562 356, 548 384, 540 412
-      C 520 485, 455 548, 392 612
-      L 292 742
-      L 254 802
-      L 322 778
-      L 398 706
-      C 452 710, 532 706, 588 672
-      C 652 634, 682 575, 678 520
-      C 676 500, 670 488, 682 474
-      C 690 464, 700 454, 714 446
-      C 737 433, 760 421, 780 410 Z"/>
+      M 812 414
+      C 800 396, 760 374, 662 346
+      C 622 326, 562 314, 515 331
+      C 470 348, 450 392, 440 440
+      C 420 520, 360 590, 300 660
+      L 210 776
+      L 186 812
+      L 226 806
+      L 250 818
+      L 330 738
+      C 390 702, 450 692, 512 690
+      C 582 686, 628 642, 642 582
+      C 652 542, 642 506, 630 484
+      L 648 474 L 626 462 L 650 450 L 634 436 L 660 428
+      C 706 418, 770 412, 812 414 Z"/>
 
     <!-- wing line (faint sheen) -->
-    <path d="M 572 424 C 548 505, 490 572, 410 646" fill="none" stroke="#2a3150" stroke-width="7" stroke-linecap="round" opacity="0.9"/>
+    <path d="M 560 420 C 540 520, 450 600, 340 700" fill="none" stroke="#2a3150" stroke-width="7" stroke-linecap="round" opacity="0.9"/>
 
     <!-- eye -->
-    <circle cx="648" cy="370" r="9" fill="#ece6d3"/>
+    <circle cx="604" cy="364" r="10" fill="#ece6d3"/>
   </g>
 </svg>

@@ -365,7 +365,7 @@ mod tests {
         let (mut app, mut term, _rx, _f) = setup().await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "r o o k e r y"), "{}", s.join("\n"));
-        assert!(find(&s, "(o)"));
+        assert!(find(&s, "████▄████"), "raven's eye row: {}", s.join("\n"));
         assert!(find(&s, " 1. status"));
         assert!(find(&s, "corvidae"));
         assert!(find(&s, "  #general"));
