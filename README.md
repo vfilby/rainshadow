@@ -23,7 +23,7 @@ Status: prototype. See `SPEC.md` for the protocol, `GUI.md` for the desktop app,
 | `crates/rainshadow-tui` | `rainshadow` terminal client |
 | `apps/rainshadow-desktop` | `rainshadow.app` desktop client (Tauri 2 + Svelte 5), see its README |
 | `crates/rainshadow-e2e` | end-to-end tests: real server over HTTP + clients + server-DB plaintext scan |
-| `scripts/demo.sh` | local demo: starts a server, prints client commands |
+| `scripts/demo.sh` | demo: starts a LAN-reachable server, prints client commands |
 
 ## Build
 
@@ -49,7 +49,14 @@ target/release/rainshadow-server --listen 127.0.0.1:7878 --db rainshadow.db
 ```
 
 `scripts/demo.sh` does this for you (token kept in `.demo/token`) and prints the client
-commands below.
+commands below. It listens on `0.0.0.0` so clients on other machines can connect, and prints
+the URL to use (this machine's hostname; override with `HOST=…`, or `BIND=127.0.0.1` for
+local only). Every client must add the server by that reachable URL, not `127.0.0.1`:
+invite links carry the inviter's server URL.
+
+On a fresh machine: clone, `cargo build --release` for the TUI; for the desktop app also
+`cd apps/rainshadow-desktop && pnpm install` (and `pnpm exec playwright install chromium
+webkit` only if you want to run the GUI e2e tests).
 
 ### Terminal client
 
