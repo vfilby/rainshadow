@@ -86,13 +86,26 @@ builds without the git history (Docker, Homebrew) get them from `RAINSHADOW_VERS
 
 ## Build
 
+Recipes live in the [`justfile`](justfile) (`brew install just`); `just` lists them all.
+
+```sh
+just doctor     # check this machine: rustup, Node, pnpm, node_modules, Playwright browsers
+just setup      # install the pinned Rust toolchain, node_modules and the test browsers
+just build      # cargo build --workspace
+just test       # cargo test --workspace + frontend unit tests
+just e2e        # Playwright UI tests against the mock backend
+just check      # clippy + svelte-check
+just app        # debug app   → target/debug/bundle/macos/rainshadow.app
+just release    # release app → target/release/bundle/ (.app + .dmg)
+```
+
+You need rustup, Node (20.19+ or 22.12+) and pnpm yourself; `just doctor` says what is
+missing and how to get it. Without just, the recipes are plain `cargo` and `pnpm` commands:
+
 ```sh
 cargo build --workspace     # the pinned toolchain (rust-toolchain.toml) is installed by rustup
 cargo test --workspace
-
-# desktop app (needs Node + pnpm)
 cd apps/rainshadow-desktop && pnpm install && pnpm tauri build --bundles app
-# → target/release/bundle/macos/rainshadow.app
 ```
 
 ## Quick start

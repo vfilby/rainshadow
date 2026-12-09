@@ -1,0 +1,100 @@
+# rainshadow build recipes. `just` lists them; `just doctor` checks this machine.
+# Install just: brew install just (or: mise use just).
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+desktop := justfile_directory() / "apps/rainshadow-desktop"
+
+# list the recipes
+default:
+    @just --list --unsorted
+
+# --- setup ---------------------------------------------------------------------------
+
+# check that this machine has everything needed to build and test (installs nothing)
+[group('setup')]
+doctor:
+    @scripts/doctor.sh
+
+# install project dependencies: pinned Rust toolchain, node_modules, Playwright browsers
+[group('setup')]
+setup:
+    rustup toolchain install
+    cd "{{ desktop }}" && pnpm install --frozen-lockfile
+    cd "{{ desktop }}" && pnpm exec playwright install chromium webkit
+    @scripts/doctor.sh
+
+# --- build ---------------------------------------------------------------------------
+
+# build every crate (server, TUI, desktop shell) in debug
+[group('build')]
+build:
+    cargo build --workspace
+
+# debug rainshadow.app -> target/debug/bundle/macos/
+[group('build')]
+app:
+    cd "{{ desktop }}" && pnpm tauri build --debug --bundles app
+
+# release rainshadow.app + .dmg -> target/release/bundle/
+[group('build')]
+release:
+    cd "{{ desktop }}" && pnpm tauri build --bundles app,dmg
+
+# regenerate the app icons from assets/raven.svg (needs rsvg-convert)
+[group('build')]
+icons:
+    cd "{{ desktop }}" && pnpm icons
+
+# --- run -----------------------------------------------------------------------------
+
+# the real desktop app, hot-reloading the UI
+[group('run')]
+dev:
+    cd "{{ desktop }}" && pnpm tauri dev
+
+# the UI in a browser against the mock backend (no Rust, no crypto)
+[group('run')]
+ui:
+    cd "{{ desktop }}" && pnpm dev
+
+# the terminal client; arguments are passed through, e.g. `just tui --fake`
+[group('run')]
+tui *args:
+    cargo run -p rainshadow-tui -- {{ args }}
+
+# local demo server plus the commands for two clients
+[group('run')]
+demo:
+    scripts/demo.sh
+
+# --- test ----------------------------------------------------------------------------
+
+# Rust tests and frontend unit tests
+[group('test')]
+test: test-rust test-ui
+
+# cargo test for the whole workspace
+[group('test')]
+test-rust:
+    cargo test --workspace
+
+# vitest unit tests for the frontend
+[group('test')]
+test-ui:
+    cd "{{ desktop }}" && pnpm test
+
+# Playwright against the mock backend (chromium + webkit smoke)
+[group('test')]
+e2e:
+    cd "{{ desktop }}" && pnpm e2e
+
+# clippy (warnings are errors) and svelte-check
+[group('test')]
+check:
+    cargo clippy --workspace --all-targets -- -D warnings
+    cd "{{ desktop }}" && pnpm check
+
+# everything a change should pass before it merges
+[group('test')]
+all: doctor check test e2e
