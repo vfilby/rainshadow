@@ -270,7 +270,7 @@ pub type Result<T> = std::result::Result<T, ClientError>;
 // ---------------------------------------------------------------------------------------
 
 pub(crate) struct Inner {
-    engine: tokio::sync::Mutex<crate::engine::Engine>,
+    pub(crate) engine: tokio::sync::Mutex<crate::engine::Engine>,
     tx: tokio::sync::broadcast::Sender<Event>,
     poll_interval: Duration,
     started: std::sync::atomic::AtomicBool,
@@ -379,7 +379,7 @@ impl Client {
 
     // ----- servers (/server) -----
 
-    /// `/server add <url> <token>`: verify via `GET /v0/info` and remember.
+    /// `/server add <url> <token>`: verify via `GET /v1/info` and remember.
     pub async fn add_server(&self, url: &str, write_token: &str) -> Result<ServerEntry> {
         with_engine!(self, |e| e.add_server(url, write_token).await)
     }

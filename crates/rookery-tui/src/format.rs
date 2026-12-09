@@ -37,6 +37,15 @@ const PALETTE: [Color; 12] = [
 ];
 
 /// Stable per-nick colour (FNV-1a over the lowercase nick).
+/// Remote strings (nicks, text, topics, reactions, network names) as safe to draw:
+/// no control characters and no bidi/zero-width tricks (security review L2). Ratatui
+/// already drops control characters; this also drops the invisible reordering ones.
+pub fn clean(s: &str) -> String {
+    s.chars()
+        .filter(|c| (*c == '\n' || !c.is_control()) && !rookery_core::is_format_char(*c))
+        .collect()
+}
+
 pub fn nick_color(nick: &str) -> Color {
     let mut h: u32 = 0x811c9dc5;
     for b in nick.to_lowercase().bytes() {
@@ -143,7 +152,9 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
 
     // ↳ quote of the parent, above the reply.
     if let (Some(_), Some((pnick, ptext)), false) = (l.reply_to, ctx.parent, ctx.no_quote) {
-        let q = truncate(&first_line(ptext), text_w.saturating_sub(pnick.width() + 4));
+        let pnick = clean(pnick);
+        let pnick = pnick.as_str();
+        let q = truncate(&clean(&first_line(ptext)), text_w.saturating_sub(pnick.width() + 4));
         out.push(Line::from(vec![
             Span::raw(" ".repeat(6 + NICK_W)),
             sep.clone(),
@@ -163,10 +174,12 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
         && l.kind != LineKind::Notice
         && ctx.my_nick.is_some_and(|n| is_highlight(&l.text, n));
 
+    let nick = clean(&l.nick);
+    let text = clean(&l.text);
     // Nick column and the body spans.
     let (nick_span, mut body): (Span<'static>, Vec<Span<'static>>) = match l.kind {
         LineKind::Privmsg => {
-            let mut st = Style::default().fg(nick_color(&l.nick));
+            let mut st = Style::default().fg(nick_color(&nick));
             if l.mine {
                 st = st.add_modifier(Modifier::BOLD);
             }
@@ -180,14 +193,14 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
             } else {
                 Style::default()
             };
-            (Span::styled(nick_cell(&l.nick), st), vec![Span::styled(l.text.clone(), body_st)])
+            (Span::styled(nick_cell(&nick), st), vec![Span::styled(text.clone(), body_st)])
         }
         LineKind::Action => (
             Span::styled(nick_cell("*"), Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
             vec![
-                Span::styled(format!("{} ", l.nick), Style::default().fg(nick_color(&l.nick))),
+                Span::styled(format!("{nick} "), Style::default().fg(nick_color(&nick))),
                 Span::styled(
-                    l.text.clone(),
+                    text.clone(),
                     if highlight {
                         Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
                     } else {
@@ -197,7 +210,7 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
             ],
         ),
         LineKind::Notice => {
-            let marker = if l.nick.is_empty() { "--" } else { l.nick.as_str() };
+            let marker = if nick.is_empty() { "--" } else { nick.as_str() };
             let (mst, bst) = if ctx.error {
                 (Style::default().fg(Color::Red).add_modifier(Modifier::BOLD), Style::default().fg(Color::Red))
             } else {
@@ -208,7 +221,7 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
                 };
                 (Style::default().fg(c), Style::default().fg(Color::Gray))
             };
-            (Span::styled(nick_cell(marker), mst), vec![Span::styled(l.text.clone(), bst)])
+            (Span::styled(nick_cell(marker), mst), vec![Span::styled(text.clone(), bst)])
         }
     };
 
@@ -217,7 +230,7 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
     }
     for r in &l.reactions {
         body.push(Span::styled(
-            format!(" [{} {}]", r.emoji, r.nicks.len()),
+            format!(" [{} {}]", clean(&r.emoji), r.nicks.len()),
             Style::default().fg(Color::LightMagenta),
         ));
     }
@@ -396,6 +409,22 @@ mod tests {
         // long word is split
         let w = wrap_spans(vec![Span::raw("abcdefghijkl")], 5);
         assert_eq!(w.len(), 3);
+    }
+
+    /// Review L2: bidi overrides and zero-width characters from remote strings never
+    /// reach the screen; emoji ZWJ sequences survive.
+    #[test]
+    fn strips_bidi_and_invisible_characters() {
+        let mut l = line("e\u{202E}vil", "pay \u{202E}dlrow\u{200B} now\u{2066}", LineKind::Privmsg);
+        l.reactions = vec![Reaction { emoji: "\u{202E}🐦\u{200D}⬛".into(), nicks: vec!["a".into()] }];
+        let ctx = LineCtx::default();
+        let out: String = format_line(&l, &ctx, 100).iter().map(plain).collect();
+        for bad in ['\u{202E}', '\u{200B}', '\u{2066}'] {
+            assert!(!out.contains(bad), "{out:?}");
+        }
+        assert!(out.contains("evil"), "{out:?}");
+        assert!(out.contains("pay dlrow now"), "{out:?}");
+        assert!(out.contains("🐦\u{200D}⬛"), "{out:?}");
     }
 
     #[test]

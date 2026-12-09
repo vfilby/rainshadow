@@ -7,7 +7,8 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use rookery_proto::api::{
-    self, AppendResponse, CommitConflict, FetchResponse, KpCountResponse, MAX_FETCH_LIMIT,
+    self, AppendResponse, CommitConflict, FetchResponse, KpCountResponse,
+    MAX_COMMITS_PER_MAILBOX, MAX_ENTRIES_PER_MAILBOX, MAX_FETCH_BYTES, MAX_FETCH_LIMIT,
     MAX_KP_PER_DEPOSIT, MAX_PAYLOAD, ServerInfo, SlotBody,
 };
 use rookery_proto::b64;
@@ -142,7 +143,7 @@ async fn info() {
     assert_eq!(r.status, StatusCode::OK);
     let i: ServerInfo = r.json();
     assert_eq!(i.software, "rookery");
-    assert_eq!(i.protocol, "v0");
+    assert_eq!(i.protocol, "v1");
     assert_eq!(i.ttl_secs, TTL);
     assert_eq!(i.max_payload, MAX_PAYLOAD as u64);
 }
@@ -207,41 +208,92 @@ async fn unknown_ids_behave_as_empty() {
     assert_eq!(kp_count(&s.app, &id).await, 0);
 }
 
+/// v1 (security review H2): later commits are stored too, so a junk "commit" can't
+/// squat the slot; each commit append reports the first commit's seq.
 #[tokio::test]
-async fn second_commit_conflicts() {
+async fn later_commits_are_kept_and_report_the_first() {
     let s = server();
     let id = mid(4);
     assert_eq!(append(&s.app, &id, b"app", false).await.status, StatusCode::OK);
     let c1 = append(&s.app, &id, b"commit-a", true).await;
     assert_eq!(c1.status, StatusCode::OK);
-    let won = c1.json::<AppendResponse>().seq;
-    assert_eq!(won, 2);
+    let r1 = c1.json::<AppendResponse>();
+    assert_eq!((r1.seq, r1.first_commit_seq), (2, Some(2)));
 
     let c2 = append(&s.app, &id, b"commit-b", true).await;
-    assert_eq!(c2.status, StatusCode::CONFLICT);
-    let cc: CommitConflict = c2.json();
-    assert_eq!(cc.error, "commit_conflict");
-    assert_eq!(cc.commit_seq, won);
+    assert_eq!(c2.status, StatusCode::OK);
+    let r2 = c2.json::<AppendResponse>();
+    assert_eq!((r2.seq, r2.first_commit_seq), (3, Some(2)));
 
-    // Non-commit appends are always accepted, and the loser didn't consume a seq.
+    // Plain appends don't carry the field.
     let a = append(&s.app, &id, b"app2", false).await;
-    assert_eq!(a.json::<AppendResponse>().seq, 3);
+    let ra = a.json::<AppendResponse>();
+    assert_eq!((ra.seq, ra.first_commit_seq), (4, None));
+    assert!(!String::from_utf8_lossy(&a.body).contains("first_commit_seq"));
 
-    let f = fetch(&s.app, &id, cc.commit_seq - 1, None).await;
-    assert_eq!(f.entries[0].seq, won);
-    assert!(f.entries[0].commit);
-    assert_eq!(f.entries[0].payload.0, b"commit-a");
-    let commits = fetch(&s.app, &id, 0, None)
-        .await
+    let f = fetch(&s.app, &id, 0, None).await;
+    let commits: Vec<(u64, Vec<u8>)> = f
         .entries
         .iter()
         .filter(|e| e.commit)
-        .count();
-    assert_eq!(commits, 1);
+        .map(|e| (e.seq, e.payload.0.clone()))
+        .collect();
+    assert_eq!(commits, vec![(2, b"commit-a".to_vec()), (3, b"commit-b".to_vec())]);
+}
+
+#[tokio::test]
+async fn commits_per_mailbox_are_capped() {
+    let s = server();
+    let id = mid(41);
+    for i in 0..MAX_COMMITS_PER_MAILBOX {
+        let r = append(&s.app, &id, format!("c{i}").as_bytes(), true).await;
+        assert_eq!(r.status, StatusCode::OK);
+    }
+    let r = append(&s.app, &id, b"one too many", true).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    let cc: CommitConflict = r.json();
+    assert_eq!(cc.error, "commit_conflict");
+    assert_eq!(cc.commit_seq, 1);
+    // App messages still go through.
+    assert_eq!(append(&s.app, &id, b"app", false).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn entries_per_mailbox_are_capped() {
+    let s = server();
+    let id = mid(42);
+    for _ in 0..MAX_ENTRIES_PER_MAILBOX {
+        s.state.db().append(id.as_bytes(), b"x", false, T0, TTL).unwrap();
+    }
+    let r = append(&s.app, &id, b"overflow", false).await;
+    assert_eq!(r.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(r.error(), "mailbox_full");
+    // Expiry frees room again.
+    s.clock.advance(TTL);
+    assert_eq!(append(&s.app, &id, b"fits", false).await.status, StatusCode::OK);
+}
+
+/// Security review M4: one GET can't make the server build a ~700 MB response.
+#[tokio::test]
+async fn fetch_is_capped_by_bytes() {
+    let s = server();
+    let id = mid(43);
+    let big = vec![7u8; MAX_PAYLOAD];
+    for _ in 0..10 {
+        assert_eq!(append(&s.app, &id, &big, false).await.status, StatusCode::OK);
+    }
+    let f = fetch(&s.app, &id, 0, Some(MAX_FETCH_LIMIT)).await;
+    let bytes: usize = f.entries.iter().map(|e| e.payload.0.len()).sum();
+    assert!(bytes <= MAX_FETCH_BYTES, "{bytes}");
+    assert_eq!(f.entries.len(), MAX_FETCH_BYTES / MAX_PAYLOAD);
+    assert!(f.more);
+    // A single entry bigger than the cap would still be returned alone (progress).
+    let rest = fetch(&s.app, &id, f.entries.last().unwrap().seq, Some(MAX_FETCH_LIMIT)).await;
+    assert!(!rest.entries.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn concurrent_commits_have_exactly_one_winner() {
+async fn concurrent_commits_get_a_total_order() {
     let s = server();
     let id = mid(5);
     let n = 48;
@@ -255,30 +307,34 @@ async fn concurrent_commits_have_exactly_one_winner() {
             (commit, r.status, r.body)
         }));
     }
-    let mut winners = Vec::new();
-    let mut losers = Vec::new();
+    let mut stored = Vec::new();
+    let mut capped = Vec::new();
     let mut plain = 0;
     for t in tasks {
         let (commit, status, body) = t.await.unwrap();
         let r = Resp { status, body };
         match (commit, status) {
-            (true, StatusCode::OK) => winners.push(r.json::<AppendResponse>().seq),
-            (true, StatusCode::CONFLICT) => losers.push(r.json::<CommitConflict>().commit_seq),
+            (true, StatusCode::OK) => stored.push(r.json::<AppendResponse>()),
+            (true, StatusCode::CONFLICT) => capped.push(r.json::<CommitConflict>().commit_seq),
             (false, StatusCode::OK) => plain += 1,
             other => panic!("unexpected {other:?}"),
         }
     }
-    assert_eq!(winners.len(), 1, "exactly one commit wins");
-    assert_eq!(losers.len(), 35);
+    // 36 commits race; exactly MAX_COMMITS_PER_MAILBOX are stored, the rest are refused.
+    assert_eq!(stored.len() as u64, MAX_COMMITS_PER_MAILBOX);
+    assert_eq!(capped.len() as u64, 36 - MAX_COMMITS_PER_MAILBOX);
     assert_eq!(plain, 12);
-    // Losers that arrived after the winner all point at it.
-    assert!(losers.iter().all(|&s| s == winners[0]));
+    // Everyone agrees on which commit came first.
+    let first = stored.iter().map(|r| r.seq).min().unwrap();
+    assert!(stored.iter().all(|r| r.first_commit_seq == Some(first)));
+    assert!(capped.iter().all(|&s| s == first));
 
     let f = fetch(&s.app, &id, 0, None).await;
-    assert_eq!(f.entries.len(), 13);
-    assert_eq!(f.entries.iter().filter(|e| e.commit).count(), 1);
+    let total = 12 + MAX_COMMITS_PER_MAILBOX;
+    assert_eq!(f.entries.len() as u64, total);
+    assert_eq!(f.entries.iter().filter(|e| e.commit).count() as u64, MAX_COMMITS_PER_MAILBOX);
     let seqs: Vec<u64> = f.entries.iter().map(|e| e.seq).collect();
-    assert_eq!(seqs, (1..=13).collect::<Vec<_>>(), "seqs are dense and ascending");
+    assert_eq!(seqs, (1..=total).collect::<Vec<_>>(), "seqs are dense and ascending");
 }
 
 #[tokio::test]
@@ -333,21 +389,21 @@ async fn bad_requests() {
     let id = mid(7);
 
     for bad in ["short", "!!!!", &b64::encode(&[0u8; 31]), &b64::encode(&[0u8; 33])] {
-        let r = call(&s.app, Method::GET, &format!("/v0/mailbox/{bad}"), None, None).await;
+        let r = call(&s.app, Method::GET, &format!("/v1/mailbox/{bad}"), None, None).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
         assert_eq!(r.error(), "bad_id");
         let r = call(
             &s.app,
             Method::POST,
-            &format!("/v0/mailbox/{bad}"),
+            &format!("/v1/mailbox/{bad}"),
             Some(TOKEN),
             Some(append_body(b"x", false)),
         )
         .await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
-        let r = call(&s.app, Method::GET, &format!("/v0/slot/{bad}"), None, None).await;
+        let r = call(&s.app, Method::GET, &format!("/v1/slot/{bad}"), None, None).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
-        let r = call(&s.app, Method::GET, &format!("/v0/kp/{bad}/count"), None, None).await;
+        let r = call(&s.app, Method::GET, &format!("/v1/kp/{bad}/count"), None, None).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
     }
 
@@ -375,7 +431,7 @@ async fn bad_requests() {
     let max: Vec<&[u8]> = vec![b"k"; MAX_KP_PER_DEPOSIT];
     assert_eq!(kp_deposit(&s.app, &id, &max).await.status, StatusCode::OK);
 
-    let r = call(&s.app, Method::GET, "/v0/nope", None, None).await;
+    let r = call(&s.app, Method::GET, "/v1/nope", None, None).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     assert_eq!(r.error(), "not_found");
 }
@@ -556,17 +612,16 @@ async fn seq_counter_survives_entry_expiry() {
 }
 
 #[tokio::test]
-async fn expired_commit_is_still_unique_until_swept() {
+async fn expired_commits_do_not_count() {
     let s = server();
     let id = mid(31);
     append(&s.app, &id, b"c", true).await;
     s.clock.advance(TTL);
-    // Not swept yet: the stale commit still blocks a second one (fail-safe).
-    assert_eq!(append(&s.app, &id, b"c2", true).await.status, StatusCode::CONFLICT);
-    s.state.sweep().unwrap();
-    let r = append(&s.app, &id, b"c3", true).await;
+    // The expired commit is invisible: the next one is reported as the first.
+    let r = append(&s.app, &id, b"c2", true).await;
     assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.json::<AppendResponse>().seq, 2);
+    let r = r.json::<AppendResponse>();
+    assert_eq!((r.seq, r.first_commit_seq), (2, Some(2)));
 }
 
 #[tokio::test]
@@ -594,8 +649,9 @@ async fn state_persists_across_restart() {
         );
         let s = server_with_db(db);
         assert_eq!(fetch(&s.app, &id, 0, None).await.entries.len(), 2);
-        assert_eq!(append(&s.app, &id, b"c", true).await.status, StatusCode::CONFLICT);
-        assert_eq!(append(&s.app, &id, b"d", false).await.json::<AppendResponse>().seq, 3);
+        let c = append(&s.app, &id, b"c", true).await.json::<AppendResponse>();
+        assert_eq!((c.seq, c.first_commit_seq), (3, Some(1)));
+        assert_eq!(append(&s.app, &id, b"d", false).await.json::<AppendResponse>().seq, 4);
         assert_eq!(slot_get(&s.app, &id).await.json::<SlotBody>().payload.0, b"slot");
         assert_eq!(kp_count(&s.app, &id).await, 1);
     }

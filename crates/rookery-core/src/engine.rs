@@ -9,8 +9,9 @@ use openmls::prelude::tls_codec::Deserialize as _;
 use openmls::prelude::{
     BasicCredential, Ciphersuite, Credential, CredentialWithKey, GroupId, KeyPackage,
     KeyPackageIn, LeafNodeIndex, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig,
-    MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessageContent, ProtocolVersion,
-    PURE_CIPHERTEXT_WIRE_FORMAT_POLICY, StagedWelcome,
+    MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessageContent, Proposal,
+    ProtocolVersion, PURE_CIPHERTEXT_WIRE_FORMAT_POLICY, Sender, StagedCommit,
+    StagedWelcome,
 };
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_traits::OpenMlsProvider as _;
@@ -28,6 +29,7 @@ use crate::api::{
     BufferId, BufferInfo, ChannelInfo, ChatLine, ClientConfig, ClientError, Event, LineKind,
     Member, NetworkId, NetworkInfo, Reaction, Result, ServerEntry,
 };
+use crate::policy::{self, Binding, Bound, CommitSummary, Committer, LeafId, Prop};
 use crate::provider::RProvider;
 use crate::store::{
     ChannelRec, GroupRec, Hist, InviteRec, Kind, MailboxCursor, NetworkRec, Paths, PendingJoin,
@@ -42,6 +44,13 @@ const PREV_WINDOW_MS: u64 = 60_000;
 const COMMIT_ATTEMPTS: usize = 5;
 const FETCH_LIMIT: u32 = 100;
 const KP_CHECK_MS: u64 = 30_000;
+/// Max pages fetched from one mailbox per sync (a malicious server can't spin us).
+const MAX_PAGES: usize = 50;
+/// A channel/query sync first refreshes its network (identity binding) unless the network
+/// was synced this recently.
+const NET_FRESH_MS: u64 = 500;
+/// Key packages tried per claim before giving up (skips planted/forged ones).
+const KP_CLAIM_TRIES: usize = 4;
 
 fn create_config() -> MlsGroupCreateConfig {
     MlsGroupCreateConfig::builder()
@@ -74,6 +83,95 @@ fn member_ids(g: &MlsGroup) -> Vec<MemberId> {
     g.members().filter_map(|m| member_id_of(&m.credential)).collect()
 }
 
+fn leaf_id(c: &Credential, sig: &[u8]) -> Option<LeafId> {
+    Some(LeafId {
+        member: member_id_of(c)?,
+        sig: sig.to_vec(),
+    })
+}
+
+/// All leaves; a leaf without a parseable member ID gets an all-zero placeholder so it still
+/// counts (and never matches a real member).
+fn leaves(g: &MlsGroup) -> Vec<LeafId> {
+    g.members()
+        .map(|m| {
+            leaf_id(&m.credential, &m.signature_key).unwrap_or(LeafId {
+                member: MemberId([0; 16]),
+                sig: m.signature_key.clone(),
+            })
+        })
+        .collect()
+}
+
+fn leaf_at(g: &MlsGroup, idx: LeafNodeIndex) -> Option<LeafId> {
+    let m = g.member_at(idx)?;
+    leaf_id(&m.credential, &m.signature_key)
+}
+
+fn prop_of(before: &MlsGroup, p: &Proposal, proposer: Option<LeafId>) -> Result<Prop> {
+    Ok(match p {
+        Proposal::Add(a) => {
+            let ln = a.key_package().leaf_node();
+            Prop::Add(
+                leaf_id(ln.credential(), ln.signature_key().as_slice())
+                    .ok_or_else(|| ClientError::Mls("added leaf has no member id".into()))?,
+            )
+        }
+        Proposal::Remove(r) => Prop::Remove {
+            removed: leaf_at(before, r.removed())
+                .ok_or_else(|| ClientError::Mls("remove of an unknown leaf".into()))?,
+            proposer,
+        },
+        Proposal::SelfRemove => Prop::SelfRemove,
+        Proposal::ExternalInit(_) => Prop::ExternalInit,
+        Proposal::Update(_) => Prop::Forbidden("Update"),
+        Proposal::PreSharedKey(_) => Prop::Forbidden("PSK"),
+        Proposal::ReInit(_) => Prop::Forbidden("ReInit"),
+        Proposal::GroupContextExtensions(_) => Prop::Forbidden("GroupContextExtensions"),
+        _ => Prop::Forbidden("a custom proposal"),
+    })
+}
+
+/// Summarize a staged commit for [`policy::check_commit`].
+fn summarize(before: &MlsGroup, sc: &StagedCommit, sender: &Sender) -> Result<CommitSummary> {
+    let path_leaf = sc
+        .update_path_leaf_node()
+        .map(|l| {
+            leaf_id(l.credential(), l.signature_key().as_slice())
+                .ok_or_else(|| ClientError::Mls("path leaf has no member id".into()))
+        })
+        .transpose()?;
+    let committer = match sender {
+        Sender::Member(i) => Committer::Member(
+            leaf_at(before, *i).ok_or_else(|| ClientError::Mls("unknown committer".into()))?,
+        ),
+        Sender::NewMemberCommit => Committer::External(
+            path_leaf
+                .clone()
+                .ok_or_else(|| ClientError::Mls("external commit without a path".into()))?,
+        ),
+        _ => return Err(ClientError::Mls("commit from an external sender".into())),
+    };
+    let mut props = Vec::new();
+    for qp in sc.queued_proposals() {
+        let proposer = match qp.sender() {
+            Sender::Member(i) => Some(
+                leaf_at(before, *i).ok_or_else(|| ClientError::Mls("unknown proposer".into()))?,
+            ),
+            Sender::NewMemberCommit => None,
+            _ => return Err(ClientError::Mls("proposal from an external sender".into())),
+        };
+        props.push(prop_of(before, qp.proposal(), proposer)?);
+    }
+    Ok(CommitSummary {
+        committer,
+        props,
+        path_leaf,
+        members_before: leaves(before),
+    })
+}
+
+#[cfg(test)]
 fn leaf_of(g: &MlsGroup, m: &MemberId) -> Option<LeafNodeIndex> {
     g.members()
         .find(|x| member_id_of(&x.credential).as_ref() == Some(m))
@@ -144,7 +242,9 @@ enum Outcome {
     Normal,
     Advanced(MailboxKeys),
     Removed,
-    Failed(String),
+    /// Undecryptable, malformed or unauthorized: ignored (SPEC §8.4a). Never an error
+    /// event, since anyone holding a mailbox's seal key can append junk.
+    Invalid(String),
 }
 
 pub(crate) struct Engine {
@@ -158,7 +258,12 @@ pub(crate) struct Engine {
     dirty: bool,
     prev_errors: HashSet<String>,
     cur_errors: HashSet<String>,
-    pending_removals: Vec<(GroupRef, MemberId)>,
+    /// When each network group was last synced (ms), so channel syncs refresh the
+    /// identity binding first without refetching it for every channel.
+    net_synced: HashMap<NetworkId, u64>,
+    /// Test hook (adversarial tests): skip the StateSnapshot after the next network add.
+    #[cfg(test)]
+    pub(crate) t_skip_snapshot: bool,
 }
 
 impl Engine {
@@ -167,7 +272,7 @@ impl Engine {
     // ===================================================================================
 
     pub fn open(cfg: ClientConfig) -> Result<Self> {
-        std::fs::create_dir_all(&cfg.data_dir).map_err(|e| ClientError::Storage(e.to_string()))?;
+        crate::store::ensure_private_dir(&cfg.data_dir)?;
         let paths = Paths {
             dir: cfg.data_dir.clone(),
         };
@@ -184,7 +289,9 @@ impl Engine {
             dirty: false,
             prev_errors: HashSet::new(),
             cur_errors: HashSet::new(),
-            pending_removals: Vec::new(),
+            net_synced: HashMap::new(),
+            #[cfg(test)]
+            t_skip_snapshot: false,
         })
     }
 
@@ -642,7 +749,7 @@ impl Engine {
             .map_err(mls)?;
         let sealed = seal::seal(&rec.cur.seal, &rec.cur.mailbox, &Payload::Mls(to_bytes(&out)?))?;
         match t.append(&rec.cur.mailbox, sealed, false).await? {
-            AppendOutcome::Appended { seq } => {
+            AppendOutcome::Appended { seq, .. } => {
                 self.grec_mut(g)?.cur.my_seqs.insert(seq);
                 self.dirty = true;
                 Ok((id, msg))
@@ -653,9 +760,10 @@ impl Engine {
         }
     }
 
-    /// SPEC §8.4: build a commit, CAS-append it to the epoch mailbox, merge on success,
-    /// retry after processing the winner on conflict. Returns `None` if `build` decided
-    /// there was nothing to do, else the Welcome (if any).
+    /// SPEC §8.4: build a commit, check it against our own policy (a commit honest peers
+    /// reject would fork us off), append it to the epoch mailbox, and merge it unless an
+    /// earlier *valid* commit is already there. Returns `None` if `build` decided there was
+    /// nothing to do, else the Welcome (if any).
     async fn commit_with<F>(
         &mut self,
         g: &GroupRef,
@@ -680,10 +788,32 @@ impl Engine {
             let Some((commit, welcome)) = build(&mut group, &self.provider, &signer)? else {
                 return Ok(None);
             };
+            if let Some(sc) = group.pending_commit() {
+                let own = Sender::Member(group.own_leaf_index());
+                if let Err(e) = self.check_staged(g, &group, sc, &own) {
+                    group
+                        .clear_pending_commit(self.provider.storage())
+                        .map_err(mls)?;
+                    return Err(e);
+                }
+            }
             let sealed =
                 seal::seal(&rec.cur.seal, &rec.cur.mailbox, &Payload::Mls(to_bytes(&commit)?))?;
             match t.append(&rec.cur.mailbox, sealed, true).await? {
-                AppendOutcome::Appended { seq } => {
+                AppendOutcome::Appended {
+                    seq,
+                    first_commit_seq,
+                } => {
+                    if first_commit_seq.is_some_and(|f| f < seq) {
+                        // Earlier commits exist: the first valid one wins (SPEC §8.4).
+                        // Our pending commit stays in storage while we look.
+                        drop(group);
+                        if self.process_before(g, seq).await? {
+                            tokio::time::sleep(Duration::from_millis(20 * (1 << attempt))).await;
+                            continue;
+                        }
+                        group = self.load_group(&rec.group_id.0)?;
+                    }
                     group.merge_pending_commit(&self.provider).map_err(mls)?;
                     let after = member_ids(&group);
                     let keys = epoch_keys(&group, &self.provider)?;
@@ -698,12 +828,14 @@ impl Engine {
                     self.dirty = true;
                     self.membership_notices(g, &before, &after);
                     if let GroupRef::Channel(..) = g
-                        && let Err(e) = self.publish_join_info(g).await {
-                            self.report(Some(g.buffer()), &e);
-                        }
+                        && let Err(e) = self.publish_join_info(g).await
+                    {
+                        self.report(Some(g.buffer()), &e);
+                    }
                     return Ok(Some(welcome));
                 }
                 AppendOutcome::CommitConflict { .. } => {
+                    // The mailbox is at its commit cap. Process what's there and retry.
                     group
                         .clear_pending_commit(self.provider.storage())
                         .map_err(mls)?;
@@ -717,15 +849,84 @@ impl Engine {
         )))
     }
 
-    /// Fetch and process everything new in a group's current (and previous) mailbox.
-    async fn sync_group(&mut self, g: &GroupRef) -> Result<()> {
+    /// Process the current mailbox's entries with seq < `stop` (the seq our own commit got).
+    /// Returns true if one of them was a valid commit: it won and the group advanced.
+    async fn process_before(&mut self, g: &GroupRef, stop: u64) -> Result<bool> {
         let t = self.transport_for_net(g.net())?;
+        let mut cur = self.grec(g)?.cur.clone();
+        'pages: for _ in 0..MAX_PAGES {
+            let page = t.fetch(&cur.mailbox, cur.cursor, FETCH_LIMIT).await?;
+            let more = page.more && !page.entries.is_empty();
+            for e in page.entries {
+                if e.seq >= stop {
+                    break 'pages;
+                }
+                let mine = cur.my_seqs.contains(&e.seq);
+                cur.advance(e.seq);
+                self.dirty = true;
+                if mine {
+                    continue;
+                }
+                match self.process_entry(g, &cur, &e)? {
+                    Outcome::Normal => {}
+                    Outcome::Invalid(why) => self.ignored(g, &why),
+                    Outcome::Removed => return Ok(true),
+                    Outcome::Advanced(keys) => {
+                        let gr = self.grec_mut(g)?;
+                        gr.prev = Some(cur);
+                        gr.prev_until_ms = now_ms() + PREV_WINDOW_MS;
+                        gr.cur = MailboxCursor::new(keys);
+                        return Ok(true);
+                    }
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        self.grec_mut(g)?.cur = cur;
+        Ok(false)
+    }
+
+    fn ignored(&self, g: &GroupRef, why: &str) {
+        tracing::warn!(target: "rookery", "ignored an entry in {}: {why}", self.where_name(g));
+    }
+
+    /// Fetch and process everything new in a group's mailboxes. Channels and queries first
+    /// refresh their network, whose leaves are the identity binding every check uses.
+    async fn sync_group(&mut self, g: &GroupRef) -> Result<()> {
+        let net = g.net();
+        if !matches!(g, GroupRef::Network(_)) {
+            let fresh = self
+                .net_synced
+                .get(&net)
+                .is_some_and(|t| now_ms().saturating_sub(*t) < NET_FRESH_MS);
+            if !fresh {
+                self.sync_mailboxes(&GroupRef::Network(net)).await?;
+            }
+        }
+        self.sync_mailboxes(g).await
+    }
+
+    async fn sync_mailboxes(&mut self, g: &GroupRef) -> Result<()> {
+        let net = g.net();
+        if let GroupRef::Network(_) = g {
+            self.net_synced.insert(net, now_ms());
+            if self.net(net)?.network_secret.is_none() {
+                self.prescan_snapshot(net).await?;
+                if self.net(net)?.network_secret.is_none() {
+                    // Can't judge commits without the inviter's snapshot (ops); wait.
+                    return Ok(());
+                }
+            }
+        }
+        let t = self.transport_for_net(net)?;
         loop {
             let mut cur = self.grec(g)?.cur.clone();
             let mut outcome = Outcome::Normal;
-            'pages: loop {
+            'pages: for _ in 0..MAX_PAGES {
                 let page = t.fetch(&cur.mailbox, cur.cursor, FETCH_LIMIT).await?;
-                let more = page.more;
+                let more = page.more && !page.entries.is_empty();
                 for e in page.entries {
                     let mine = cur.my_seqs.contains(&e.seq);
                     cur.advance(e.seq);
@@ -735,10 +936,7 @@ impl Engine {
                     }
                     match self.process_entry(g, &cur, &e)? {
                         Outcome::Normal => {}
-                        Outcome::Failed(why) => {
-                            let err = ClientError::Mls(format!("undecryptable entry: {why}"));
-                            self.report(Some(g.buffer()), &err);
-                        }
+                        Outcome::Invalid(why) => self.ignored(g, &why),
                         o => {
                             outcome = o;
                             break 'pages;
@@ -772,9 +970,9 @@ impl Engine {
                 self.dirty = true;
                 return Ok(());
             }
-            loop {
+            for _ in 0..MAX_PAGES {
                 let page = t.fetch(&prev.mailbox, prev.cursor, FETCH_LIMIT).await?;
-                let more = page.more;
+                let more = page.more && !page.entries.is_empty();
                 for e in page.entries {
                     let mine = prev.my_seqs.contains(&e.seq);
                     prev.advance(e.seq);
@@ -782,8 +980,10 @@ impl Engine {
                     if mine || e.commit {
                         continue;
                     }
-                    if let Outcome::Removed = self.process_entry(g, &prev, &e)? {
-                        return Ok(());
+                    match self.process_entry(g, &prev, &e)? {
+                        Outcome::Removed => return Ok(()),
+                        Outcome::Invalid(why) => self.ignored(g, &why),
+                        _ => {}
                     }
                 }
                 if !more {
@@ -797,6 +997,98 @@ impl Engine {
         Ok(())
     }
 
+    /// A joiner can't judge network commits before it has the inviter's `StateSnapshot`
+    /// (ops, directory). Process the current epoch's non-commit entries first, in log
+    /// order, and remember their seqs so the main pass skips them (SPEC §7.2). Everything in
+    /// one epoch mailbox is encrypted under that epoch, so taking app messages ahead of a
+    /// commit (to the next epoch) doesn't affect decryption.
+    async fn prescan_snapshot(&mut self, net: NetworkId) -> Result<()> {
+        let g = GroupRef::Network(net);
+        let t = self.transport_for_net(net)?;
+        let mut cur = self.grec(&g)?.cur.clone();
+        let mut after = cur.cursor;
+        for _ in 0..MAX_PAGES {
+            let page = t.fetch(&cur.mailbox, after, FETCH_LIMIT).await?;
+            let more = page.more && !page.entries.is_empty();
+            for e in page.entries {
+                after = e.seq;
+                if e.commit || cur.my_seqs.contains(&e.seq) {
+                    continue;
+                }
+                cur.my_seqs.insert(e.seq);
+                if let Outcome::Invalid(why) = self.process_entry(&g, &cur, &e)? {
+                    self.ignored(&g, &why);
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        self.grec_mut(&g)?.cur.my_seqs = cur.my_seqs;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Identity binding of a network: member ID → signature key of its current leaves.
+    fn binding(&self, net: NetworkId) -> Result<Binding> {
+        Ok(policy::binding_from(&leaves(
+            &self.load_gref(&GroupRef::Network(net))?,
+        )))
+    }
+
+    fn leaf_bound(&self, net: NetworkId, l: &LeafId) -> Bound {
+        match self.binding(net) {
+            Ok(b) => policy::bound(&b, l),
+            Err(_) => Bound::Unknown,
+        }
+    }
+
+    fn require_bound(&self, net: NetworkId, l: &LeafId, what: &str) -> Result<()> {
+        match self.leaf_bound(net, l) {
+            Bound::Yes => Ok(()),
+            Bound::WrongKey => Err(ClientError::NotPermitted(format!(
+                "{what} uses a key that doesn't belong to that network member"
+            ))),
+            Bound::Unknown => Err(ClientError::NotPermitted(format!(
+                "{what} is not a network member"
+            ))),
+        }
+    }
+
+    /// Check a staged commit (received, or our own before sending) against SPEC §8.4a.
+    fn check_staged(
+        &self,
+        g: &GroupRef,
+        before: &MlsGroup,
+        sc: &StagedCommit,
+        sender: &Sender,
+    ) -> Result<()> {
+        let s = summarize(before, sc, sender)?;
+        let n = self.net(g.net())?;
+        let (kind, binding) = match g {
+            GroupRef::Network(_) => (policy::Kind::Network, None),
+            GroupRef::Channel(..) => (policy::Kind::Channel, Some(self.binding(g.net())?)),
+            GroupRef::Query(..) => (policy::Kind::Query, Some(self.binding(g.net())?)),
+        };
+        let channel_creator = match g {
+            GroupRef::Channel(_, name) => {
+                let gid = before.group_id().as_slice();
+                n.directory
+                    .iter()
+                    .find(|d| &d.name == name && d.group_id == gid)
+                    .map(|d| d.created_by)
+            }
+            _ => None,
+        };
+        let ctx = policy::Ctx {
+            kind,
+            ops: &n.ops,
+            channel_creator,
+            binding: binding.as_ref(),
+        };
+        policy::check_commit(&ctx, &s).map_err(|r| ClientError::NotPermitted(r.0))
+    }
+
     fn process_entry(
         &mut self,
         g: &GroupRef,
@@ -805,32 +1097,54 @@ impl Engine {
     ) -> Result<Outcome> {
         let payload = match seal::open(&mb.seal, &mb.mailbox, &e.sealed) {
             Ok(p) => p,
-            Err(err) => return Ok(Outcome::Failed(format!("seal: {err}"))),
+            Err(err) => return Ok(Outcome::Invalid(format!("seal: {err}"))),
         };
         let Payload::Mls(bytes) = payload else {
-            return Ok(Outcome::Normal);
+            return Ok(Outcome::Invalid("not an MLS message".into()));
         };
         let pm = match parse_msg(&bytes).and_then(|m| m.try_into_protocol_message().map_err(mls)) {
             Ok(pm) => pm,
-            Err(err) => return Ok(Outcome::Failed(err.to_string())),
+            Err(err) => return Ok(Outcome::Invalid(err.to_string())),
         };
         let gid = self.grec(g)?.group_id.0.clone();
         let mut group = self.load_group(&gid)?;
         let before = member_ids(&group);
         let processed = match group.process_message(&self.provider, pm) {
             Ok(p) => p,
-            Err(err) => return Ok(Outcome::Failed(format!("{err:?}"))),
+            Err(err) => return Ok(Outcome::Invalid(format!("{err:?}"))),
         };
-        let sender = member_id_of(processed.credential());
+        let sender = processed.sender().clone();
+        let sender_leaf = match &sender {
+            Sender::Member(i) => leaf_at(&group, *i),
+            _ => None,
+        };
         match processed.into_content() {
             ProcessedMessageContent::ApplicationMessage(am) => {
-                if let Some(s) = sender {
-                    let bytes = am.into_bytes();
-                    self.apply_app(g, s, &gid, &bytes);
+                let Some(s) = sender_leaf else {
+                    return Ok(Outcome::Invalid("application message from a non-member".into()));
+                };
+                if !matches!(g, GroupRef::Network(_)) && self.leaf_bound(g.net(), &s) != Bound::Yes
+                {
+                    return Ok(Outcome::Invalid(
+                        "sender is not the network member it claims to be".into(),
+                    ));
                 }
+                let bytes = am.into_bytes();
+                self.apply_app(g, s.member, &gid, &bytes);
                 Ok(Outcome::Normal)
             }
             ProcessedMessageContent::ProposalMessage(qp) => {
+                let ok = match &sender_leaf {
+                    Some(s) => prop_of(&group, qp.proposal(), Some(s.clone()))
+                        .map(|p| policy::proposal_ok(&p, s))
+                        .unwrap_or(false),
+                    None => false,
+                };
+                if !ok {
+                    return Ok(Outcome::Invalid(
+                        "ignored a proposal other than a self-remove".into(),
+                    ));
+                }
                 group
                     .store_pending_proposal(self.provider.storage(), *qp)
                     .map_err(mls)?;
@@ -838,6 +1152,9 @@ impl Engine {
                 Ok(Outcome::Normal)
             }
             ProcessedMessageContent::StagedCommitMessage(sc) => {
+                if let Err(why) = self.check_staged(g, &group, &sc, &sender) {
+                    return Ok(Outcome::Invalid(format!("rejected commit: {why}")));
+                }
                 let removed = sc.self_removed();
                 group.merge_staged_commit(&self.provider, *sc).map_err(mls)?;
                 self.dirty = true;
@@ -867,23 +1184,26 @@ impl Engine {
             if Some(*m) == me {
                 continue;
             }
+            // A new network member has no nick yet; its `Nick` message announces the join.
+            if let GroupRef::Network(_) = g
+                && !self.has_nick(net, m)
+            {
+                continue;
+            }
             let nick = self.display_nick(net, m);
             self.notice(&b, "-->", format!("{nick} has joined {where_}"));
         }
-        // Open-channel external joins must come from network members (SPEC §8.1).
-        if let GroupRef::Channel(..) = g
-            && let Ok(netm) = self.network_members(net) {
-                for m in &joined {
-                    if !netm.contains(m) {
-                        self.pending_removals.push((g.clone(), *m));
-                    }
-                }
-            }
         if let GroupRef::Network(_) = g {
             self.members_changed_all(net);
         } else {
             self.emit(Event::MembersChanged(b));
         }
+    }
+
+    fn has_nick(&self, net: NetworkId, m: &MemberId) -> bool {
+        self.net(net)
+            .map(|n| n.nicks.iter().any(|(x, _)| x == m))
+            .unwrap_or(false)
     }
 
     /// Forget a channel/query locally (removed, parted, or superseded).
@@ -995,15 +1315,36 @@ impl Engine {
             .ok_or(ClientError::Invalid("network not ready".into()))?;
         let k = kdf::kp_keys(&secret, &target);
         let t = self.transport_for_net(net)?;
-        let sealed = t.kp_claim(&k.mailbox).await?.ok_or(ClientError::NoKeyPackages)?;
-        let Payload::KeyPackage(bytes) = seal::open(&k.seal, &k.mailbox, &sealed)? else {
-            return Err(ClientError::Mls("unexpected payload in key package store".into()));
-        };
-        let kp = self.parse_kp(&bytes)?;
-        if member_id_of(kp.leaf_node().credential()) != Some(target) {
-            return Err(ClientError::Mls("key package identity mismatch".into()));
+        // Anyone holding the network secret can write to this store, so skip key packages
+        // that aren't signed by the target's network key (forged or junk), a few at most.
+        let mut last = ClientError::NoKeyPackages;
+        for _ in 0..KP_CLAIM_TRIES {
+            let Some(sealed) = t.kp_claim(&k.mailbox).await? else {
+                break;
+            };
+            let kp = match seal::open(&k.seal, &k.mailbox, &sealed) {
+                Ok(Payload::KeyPackage(bytes)) => self.parse_kp(&bytes),
+                Ok(_) => Err(ClientError::Mls("unexpected payload in key package store".into())),
+                Err(e) => Err(e.into()),
+            };
+            let kp = match kp {
+                Ok(kp) => kp,
+                Err(e) => {
+                    last = e;
+                    continue;
+                }
+            };
+            let ln = kp.leaf_node();
+            let ok = leaf_id(ln.credential(), ln.signature_key().as_slice())
+                .filter(|l| l.member == target)
+                .map(|l| self.require_bound(net, &l, "key package"));
+            match ok {
+                Some(Ok(())) => return Ok(kp),
+                Some(Err(e)) => last = e,
+                None => last = ClientError::Mls("key package identity mismatch".into()),
+            }
         }
-        Ok(kp)
+        Err(last)
     }
 
     async fn deliver_welcome(
@@ -1073,6 +1414,9 @@ impl Engine {
                     AppBody::Privmsg { text, reply_to } => (Kind::Privmsg, text, reply_to),
                     _ => unreachable!(),
                 };
+                if text.len() > names::MAX_TEXT_LEN {
+                    return;
+                }
                 self.push_line(
                     &b,
                     StoredLine {
@@ -1090,6 +1434,9 @@ impl Engine {
                 );
             }
             AppBody::Edit { target, text } => {
+                if text.len() > names::MAX_TEXT_LEN {
+                    return;
+                }
                 self.ensure_hist(&b);
                 let h = self.hist.get_mut(&b).unwrap();
                 if let Some(l) = h
@@ -1110,9 +1457,13 @@ impl Engine {
                 emoji,
                 remove,
             } => {
+                if emoji.is_empty() || emoji.len() > names::MAX_REACTION_LEN {
+                    return;
+                }
                 self.ensure_hist(&b);
                 let h = self.hist.get_mut(&b).unwrap();
                 if let Some(l) = h.lines.iter_mut().find(|l| l.id == Some(target)) {
+                    let full = l.reactions.len() >= names::MAX_REACTIONS_PER_LINE;
                     match l.reactions.iter_mut().find(|(e, _)| *e == emoji) {
                         Some((_, who)) => {
                             who.retain(|m| *m != sender);
@@ -1120,7 +1471,7 @@ impl Engine {
                                 who.push(sender);
                             }
                         }
-                        None if !remove => l.reactions.push((emoji, vec![sender])),
+                        None if !remove && !full => l.reactions.push((emoji, vec![sender])),
                         None => {}
                     }
                     l.reactions.retain(|(_, w)| !w.is_empty());
@@ -1157,6 +1508,7 @@ impl Engine {
                 });
             }
             AppBody::Part { reason } => {
+                let reason = reason.filter(|r| r.len() <= names::MAX_REASON_LEN);
                 let nick = self.display_nick(net, &sender);
                 let where_ = self.where_name(g);
                 let r = reason.map(|r| format!(" ({r})")).unwrap_or_default();
@@ -1190,25 +1542,29 @@ impl Engine {
                     }
                 }
                 let new = self.display_nick(net, &sender);
-                if old != new {
-                    let text = if had {
-                        format!("{old} is now known as {new}")
-                    } else {
-                        format!("{old} is {new}")
-                    };
-                    self.notice(&b, "--", text);
+                if !had && sender != me {
+                    let where_ = self.net(net).map(|n| n.name.clone()).unwrap_or_default();
+                    self.notice(&b, "-->", format!("{new} has joined {where_}"));
+                } else if had && old != new {
+                    self.notice(&b, "--", format!("{old} is now known as {new}"));
                 }
                 self.members_changed_all(net);
             }
             AppBody::ChannelAnnounce(a) => {
                 let name = names::normalize_channel(&a.name);
-                if names::validate_channel(&name).is_err() || name != a.name {
+                if names::validate_channel(&name).is_err()
+                    || name != a.name
+                    || a.created_by != sender
+                    || a.group_id.len() != 16
+                    || a.topic.len() > names::MAX_TOPIC_LEN
+                {
                     return;
                 }
                 let n = self.net_mut(net).unwrap();
                 match n.directory.iter_mut().find(|c| c.name == a.name) {
                     Some(existing) => {
-                        if existing.created_by == sender {
+                        // Only the creator may update an entry, and only its topic.
+                        if existing.created_by == sender && existing.group_id == a.group_id {
                             existing.topic = a.topic;
                         } else {
                             return;
@@ -1247,11 +1603,23 @@ impl Engine {
                 self.members_changed_all(net);
             }
             AppBody::StateSnapshot(s) => {
-                if n.network_secret.is_some() {
+                // Only a joiner that hasn't bootstrapped yet, and only from the member whose
+                // Welcome matched the link's fingerprint (review H3).
+                if n.network_secret.is_some() || n.snapshot_from != Some(sender) {
                     return;
                 }
+                let mut name = names::strip_unsafe(&s.network_name);
+                name.truncate(
+                    (0..=names::MAX_NETWORK_NAME_LEN.min(name.len()))
+                        .rev()
+                        .find(|i| name.is_char_boundary(*i))
+                        .unwrap_or(0),
+                );
+                if name.trim().is_empty() {
+                    name = "(unnamed network)".into();
+                }
                 let n = self.net_mut(net).unwrap();
-                n.name = s.network_name;
+                n.name = name;
                 n.network_secret = Some(s.network_secret);
                 let mine: Vec<(MemberId, String)> = std::mem::take(&mut n.nicks);
                 n.nicks = s.nicks;
@@ -1326,7 +1694,7 @@ impl Engine {
         }
     }
 
-    /// Commit pending proposals (e.g. self-removes from /part) and evict non-members.
+    /// Commit pending proposals: only self-removes from /part are ever stored (SPEC §8.4a).
     async fn after_pass_commits(&mut self) {
         for g in self.all_grefs() {
             let has = match self.load_gref(&g) {
@@ -1347,33 +1715,6 @@ impl Engine {
                 .await;
             if let Err(e) = r {
                 self.report(Some(g.buffer()), &e);
-            }
-        }
-        let removals = std::mem::take(&mut self.pending_removals);
-        for (g, m) in removals {
-            if self.grec(&g).is_err() {
-                continue;
-            }
-            let r = self
-                .commit_with(&g, |grp, p, s| {
-                    let Some(idx) = leaf_of(grp, &m) else {
-                        return Ok(None);
-                    };
-                    let (c, w, _) = grp.remove_members(p, s, &[idx]).map_err(mls)?;
-                    Ok(Some((c, w)))
-                })
-                .await;
-            match r {
-                Ok(Some(_)) => {
-                    let b = g.buffer();
-                    self.notice(
-                        &b,
-                        "<--",
-                        format!("removed {} (not a network member)", short_hex(&m)),
-                    );
-                }
-                Ok(None) => {}
-                Err(e) => self.report(Some(g.buffer()), &e),
             }
         }
     }
@@ -1497,16 +1838,22 @@ impl Engine {
             .await?;
         let welcome = w.flatten().ok_or(ClientError::Mls("no welcome produced".into()))?;
         // First app message of the new epoch: the snapshot (SPEC §7.2).
-        let snap = self.snapshot(net)?;
-        self.send_app(&GroupRef::Network(net), AppBody::StateSnapshot(snap))
-            .await?;
+        #[cfg(test)]
+        let skip = std::mem::take(&mut self.t_skip_snapshot);
+        #[cfg(not(test))]
+        let skip = false;
+        if !skip {
+            let snap = self.snapshot(net)?;
+            self.send_app(&GroupRef::Network(net), AppBody::StateSnapshot(snap))
+                .await?;
+        }
         let k = kdf::invite_keys(secret);
         let t = self.transport_for_net(net)?;
         let p = Payload::JoinAccept {
             welcome: to_bytes(&welcome)?,
         };
         let seq = match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await? {
-            AppendOutcome::Appended { seq } => seq,
+            AppendOutcome::Appended { seq, .. } => seq,
             AppendOutcome::CommitConflict { .. } => 0,
         };
         if let Some(i) = self.net_mut(net)?.invites.iter_mut().find(|i| &i.secret == secret) {
@@ -1534,9 +1881,9 @@ impl Engine {
         };
         let t = self.transport_for(&pj.server_url)?;
         let mut cur = pj.cursor.clone();
-        loop {
+        for _ in 0..MAX_PAGES {
             let page = t.fetch(&cur.mailbox, cur.cursor, FETCH_LIMIT).await?;
-            let more = page.more;
+            let more = page.more && !page.entries.is_empty();
             for e in page.entries {
                 let mine = cur.my_seqs.contains(&e.seq);
                 cur.advance(e.seq);
@@ -1575,20 +1922,28 @@ impl Engine {
             Ok(s) => s,
             Err(_) => return Ok(false), // not for us (someone else used the link)
         };
-        let fp = kdf::fingerprint(staged.welcome_sender().map_err(mls)?.signature_key().as_slice());
+        let sender = staged.welcome_sender().map_err(mls)?;
+        let fp = kdf::fingerprint(sender.signature_key().as_slice());
+        let inviter = member_id_of(sender.credential());
+        // Anyone holding the link can post a JoinAccept. Ignore ones that aren't from the
+        // inviter in the link and keep waiting (our KP is last-resort, so staging a bogus
+        // Welcome didn't consume it). SPEC §7.2, security review L1.
+        if fp != pj.inviter_fp || inviter.is_none() {
+            self.emit(Event::Status {
+                buffer: BufferId::Status,
+                text: "ignored a JoinAccept that was not from the inviter in the link \
+                       (fingerprint mismatch); still waiting"
+                    .into(),
+            });
+            return Ok(false);
+        }
+        if staged.group_context().ciphersuite() != CS {
+            return Ok(false);
+        }
         self.state
             .pending_joins
             .retain(|p| p.invite_secret != pj.invite_secret);
         self.dirty = true;
-        if fp != pj.inviter_fp {
-            self.emit(Event::Error {
-                buffer: Some(BufferId::Status),
-                text: "join aborted: the Welcome was not from the inviter in the link \
-                       (fingerprint mismatch)"
-                    .into(),
-            });
-            return Ok(true);
-        }
         let group = staged.into_group(&self.provider).map_err(mls)?;
         let gid = group.group_id().as_slice().to_vec();
         let id = NetworkId(
@@ -1624,6 +1979,7 @@ impl Engine {
             bootstrapped: false,
             joined_via_invite: true,
             last_kp_check_ms: 0,
+            snapshot_from: inviter,
         });
         self.dirty = true;
         self.sync_group(&GroupRef::Network(id)).await?;
@@ -1639,9 +1995,9 @@ impl Engine {
         let k = kdf::welcome_keys(&secret, &n.my_member);
         let mut cursor = n.welcome_cursor;
         let t = self.transport_for_net(net)?;
-        loop {
+        for _ in 0..MAX_PAGES {
             let page = t.fetch(&k.mailbox, cursor, FETCH_LIMIT).await?;
-            let more = page.more;
+            let more = page.more && !page.entries.is_empty();
             for e in page.entries {
                 cursor = e.seq;
                 self.net_mut(net)?.welcome_cursor = cursor;
@@ -1669,12 +2025,33 @@ impl Engine {
         };
         let staged =
             StagedWelcome::new_from_welcome(&self.provider, &join_config(), w, None).map_err(mls)?;
-        let sender = member_id_of(staged.welcome_sender().map_err(mls)?.credential())
-            .ok_or(ClientError::Mls("welcome sender has no member id".into()))?;
-        if !self.network_members(net)?.contains(&sender) {
+        if staged.group_context().ciphersuite() != CS {
             return Err(ClientError::NotPermitted(
-                "ignored a welcome from a non-member".into(),
+                "ignored a Welcome for a group without the X-Wing ciphersuite".into(),
             ));
+        }
+        // The sender, and every leaf of the group, must be the network member it claims to
+        // be (member ID bound to that member's network signature key). SPEC §3, review C1.
+        let sl = staged.welcome_sender().map_err(mls)?;
+        let sender_leaf = leaf_id(sl.credential(), sl.signature_key().as_slice())
+            .ok_or(ClientError::Mls("welcome sender has no member id".into()))?;
+        self.require_bound(net, &sender_leaf, "the Welcome's sender")?;
+        let sender = sender_leaf.member;
+        let me = self.my_member(net)?;
+        let mut seen: Vec<MemberId> = Vec::new();
+        for m in staged.members() {
+            let l = leaf_id(&m.credential, &m.signature_key)
+                .ok_or(ClientError::Mls("group member has no member id".into()))?;
+            self.require_bound(net, &l, "a member of the offered group")?;
+            if seen.contains(&l.member) {
+                return Err(ClientError::NotPermitted(
+                    "ignored a Welcome to a group with a duplicated member".into(),
+                ));
+            }
+            seen.push(l.member);
+        }
+        if !seen.contains(&me) {
+            return Err(ClientError::Mls("welcome does not contain me".into()));
         }
         let gid = staged.group_context().group_id().as_slice().to_vec();
         if self
@@ -1695,19 +2072,29 @@ impl Engine {
                         "{by} invited you to {name}, but you are already in a channel with that name"
                     )));
                 }
-                let group = staged.into_group(&self.provider).map_err(mls)?;
-                let keys = epoch_keys(&group, &self.provider)?;
+                // A name in the directory belongs to one MLS group; anything else claiming
+                // that name is fake. Open channels must be in the directory (review H4).
                 let dir = self
                     .net(net)?
                     .directory
                     .iter()
                     .find(|c| c.name == name)
                     .cloned();
-                let join_secret = if invite_only {
-                    None
-                } else {
-                    dir.as_ref().map(|d| d.join_secret)
-                };
+                match &dir {
+                    Some(d) if invite_only || d.group_id != gid => {
+                        return Err(ClientError::NotPermitted(format!(
+                            "{by} invited you to a group posing as {name}; ignored"
+                        )));
+                    }
+                    None if !invite_only => {
+                        return Err(ClientError::NotPermitted(format!(
+                            "{by} invited you to {name}, which isn't in the directory; ignored"
+                        )));
+                    }
+                    _ => {}
+                }
+                let group = staged.into_group(&self.provider).map_err(mls)?;
+                let keys = epoch_keys(&group, &self.provider)?;
                 self.net_mut(net)?.channels.push(ChannelRec {
                     name: name.clone(),
                     group: GroupRec {
@@ -1717,8 +2104,8 @@ impl Engine {
                         prev_until_ms: 0,
                     },
                     invite_only,
-                    topic: dir.map(|d| d.topic).unwrap_or_default(),
-                    join_secret,
+                    topic: dir.as_ref().map(|d| d.topic.clone()).unwrap_or_default(),
+                    join_secret: dir.map(|d| d.join_secret),
                 });
                 self.dirty = true;
                 let b = BufferId::Channel {
@@ -1733,6 +2120,11 @@ impl Engine {
                 Ok(())
             }
             GroupKind::Query => {
+                if seen.len() != 2 || !seen.contains(&sender) || sender == me {
+                    return Err(ClientError::NotPermitted(
+                        "ignored a query Welcome that isn't exactly you and the sender".into(),
+                    ));
+                }
                 let existing = self
                     .net(net)?
                     .queries
@@ -1740,8 +2132,10 @@ impl Engine {
                     .find(|q| q.peer == sender)
                     .cloned();
                 if let Some(ex) = &existing {
-                    // Both sides opened a query at once: keep the lower group id.
-                    if gid >= ex.group.group_id.0 {
+                    // Never replace a query the peer created, and never because a Welcome
+                    // says so. Only a simultaneous open (both created one) is resolved:
+                    // the group created by the lower member ID wins, on both sides.
+                    if !ex.created_by_me || sender > me {
                         return Ok(());
                     }
                     if let Ok(mut old) = self.load_group(&ex.group.group_id.0) {
@@ -1760,6 +2154,7 @@ impl Engine {
                         prev_until_ms: 0,
                     },
                     topic: String::new(),
+                    created_by_me: false,
                 });
                 self.dirty = true;
                 let b = BufferId::Query {
@@ -1767,9 +2162,10 @@ impl Engine {
                     peer: sender,
                 };
                 if existing.is_none()
-                    && let Some(bi) = self.buffer_info(&b) {
-                        self.emit(Event::BufferOpened(bi));
-                    }
+                    && let Some(bi) = self.buffer_info(&b)
+                {
+                    self.emit(Event::BufferOpened(bi));
+                }
                 self.sync_group(&GroupRef::Query(net, sender)).await?;
                 Ok(())
             }
@@ -1878,6 +2274,7 @@ impl Engine {
             bootstrapped: false,
             joined_via_invite: false,
             last_kp_check_ms: 0,
+            snapshot_from: None,
         });
         self.dirty = true;
         let g = GroupRef::Network(id);
@@ -1944,7 +2341,15 @@ impl Engine {
             credential: BasicCredential::new(me.0.to_vec()).into(),
             signature_key: signer.public().into(),
         };
+        // Last-resort, so staging a bogus Welcome (anyone with the link can post one)
+        // doesn't consume it (review L1). The leaf must advertise the extension.
         let kp = KeyPackage::builder()
+            .mark_as_last_resort()
+            .leaf_node_capabilities(
+                openmls::prelude::Capabilities::builder()
+                    .extensions(vec![openmls::prelude::ExtensionType::LastResort])
+                    .build(),
+            )
             .build(CS, &self.provider, &signer, cred)
             .map_err(mls)?;
         let kp_bytes = to_bytes(&MlsMessageOut::from(kp.key_package().clone()))?;
@@ -1956,7 +2361,7 @@ impl Engine {
         let t = self.transport_for(&url)?;
         let mut cursor = MailboxCursor::new(k);
         match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await? {
-            AppendOutcome::Appended { seq } => {
+            AppendOutcome::Appended { seq, .. } => {
                 cursor.my_seqs.insert(seq);
             }
             AppendOutcome::CommitConflict { .. } => {}
@@ -2107,11 +2512,13 @@ impl Engine {
         if let Some(js) = js {
             self.publish_join_info(&g).await?;
             let me = self.my_member(net)?;
+            let gid = self.grec(&g)?.group_id.0.clone();
             let ann = ChannelAnnouncement {
                 name: name.clone(),
                 topic: String::new(),
                 join_secret: js,
                 created_by: me,
+                group_id: gid,
             };
             let ng = GroupRef::Network(net);
             let body = AppBody::ChannelAnnounce(ann);
@@ -2166,6 +2573,19 @@ impl Engine {
             let MlsMessageBodyIn::GroupInfo(vgi) = parse_msg(&group_info)?.extract() else {
                 return Err(ClientError::Mls("join slot has no group info".into()));
             };
+            // Every network member can write the join slot: only trust GroupInfo for the
+            // group the directory names, with our ciphersuite (review H4, M3).
+            if vgi.group_id().as_slice() != ann.group_id.as_slice() {
+                return Err(ClientError::NotPermitted(format!(
+                    "{name}'s join info is for a different group than the directory's; refusing"
+                )));
+            }
+            if vgi.ciphersuite() != CS {
+                return Err(ClientError::NotPermitted(format!(
+                    "{name}'s join info uses a ciphersuite other than X-Wing; refusing"
+                )));
+            }
+            let epoch = vgi.epoch().as_u64();
             let (mut group, bundle) = MlsGroup::external_commit_builder()
                 .with_config(join_config())
                 .build_group(&self.provider, vgi, cred.clone())
@@ -2181,60 +2601,140 @@ impl Engine {
                 .map_err(mls)?
                 .finalize(&self.provider)
                 .map_err(mls)?;
+            // Everyone in the group must be the network member it claims to be (review C1).
+            let mut seen: Vec<MemberId> = Vec::new();
+            for l in leaves(&group) {
+                let bad = match self.require_bound(net, &l, "a member of the channel") {
+                    Err(e) => Some(e),
+                    Ok(()) if seen.contains(&l.member) => Some(ClientError::NotPermitted(
+                        "the channel has a duplicated member".into(),
+                    )),
+                    Ok(()) => None,
+                };
+                if let Some(e) = bad {
+                    let _ = group.delete(self.provider.storage());
+                    return Err(e);
+                }
+                seen.push(l.member);
+            }
             let (commit, _, _) = bundle.into_contents();
             let p = Payload::Mls(to_bytes(&commit)?);
-            match t
+            let lost = match t
                 .append(&epoch_mailbox, seal::seal(&epoch_seal, &epoch_mailbox, &p)?, true)
                 .await?
             {
-                AppendOutcome::Appended { seq } => {
-                    let keys = epoch_keys(&group, &self.provider)?;
-                    let mut prev = MailboxCursor::new(MailboxKeys {
-                        mailbox: epoch_mailbox,
-                        seal: epoch_seal,
-                    });
-                    prev.cursor = seq;
-                    self.net_mut(net)?.channels.push(ChannelRec {
-                        name: name.clone(),
-                        group: GroupRec {
-                            group_id: B64(group.group_id().as_slice().to_vec()),
-                            cur: MailboxCursor::new(keys),
-                            prev: Some(prev),
-                            prev_until_ms: now_ms() + PREV_WINDOW_MS,
-                        },
-                        invite_only: false,
-                        topic: ann.topic.clone(),
-                        join_secret: Some(ann.join_secret),
-                    });
-                    self.dirty = true;
-                    let g = GroupRef::Channel(net, name.clone());
-                    if let Err(e) = self.publish_join_info(&g).await {
-                        self.report(Some(b.clone()), &e);
+                AppendOutcome::Appended {
+                    seq,
+                    first_commit_seq,
+                } => {
+                    if first_commit_seq.is_some_and(|f| f < seq)
+                        && self
+                            .earlier_commit_plausible(
+                                &t,
+                                &epoch_mailbox,
+                                &epoch_seal,
+                                seq,
+                                &ann.group_id,
+                                epoch,
+                            )
+                            .await?
+                    {
+                        None
+                    } else {
+                        Some(seq)
                     }
-                    if let Some(bi) = self.buffer_info(&b) {
-                        self.emit(Event::BufferOpened(bi));
-                    }
-                    let nick = self.display_nick(net, &self.my_member(net)?);
-                    self.notice(&b, "-->", format!("{nick} has joined {name}"));
-                    if !ann.topic.is_empty() {
-                        self.emit(Event::Topic {
-                            buffer: b.clone(),
-                            topic: ann.topic.clone(),
-                            by: None,
-                        });
-                    }
-                    self.emit(Event::MembersChanged(b.clone()));
-                    return Ok(b);
                 }
-                AppendOutcome::CommitConflict { .. } => {
-                    let _ = group.delete(self.provider.storage());
-                    tokio::time::sleep(Duration::from_millis(50 * (1 << attempt))).await;
-                }
+                AppendOutcome::CommitConflict { .. } => None,
+            };
+            let Some(seq) = lost else {
+                let _ = group.delete(self.provider.storage());
+                tokio::time::sleep(Duration::from_millis(50 * (1 << attempt))).await;
+                continue;
+            };
+            let keys = epoch_keys(&group, &self.provider)?;
+            let mut prev = MailboxCursor::new(MailboxKeys {
+                mailbox: epoch_mailbox,
+                seal: epoch_seal,
+            });
+            prev.cursor = seq;
+            self.net_mut(net)?.channels.push(ChannelRec {
+                name: name.clone(),
+                group: GroupRec {
+                    group_id: B64(group.group_id().as_slice().to_vec()),
+                    cur: MailboxCursor::new(keys),
+                    prev: Some(prev),
+                    prev_until_ms: now_ms() + PREV_WINDOW_MS,
+                },
+                invite_only: false,
+                topic: ann.topic.clone(),
+                join_secret: Some(ann.join_secret),
+            });
+            self.dirty = true;
+            let g = GroupRef::Channel(net, name.clone());
+            if let Err(e) = self.publish_join_info(&g).await {
+                self.report(Some(b.clone()), &e);
             }
+            if let Some(bi) = self.buffer_info(&b) {
+                self.emit(Event::BufferOpened(bi));
+            }
+            let nick = self.display_nick(net, &self.my_member(net)?);
+            self.notice(&b, "-->", format!("{nick} has joined {name}"));
+            if !ann.topic.is_empty() {
+                self.emit(Event::Topic {
+                    buffer: b.clone(),
+                    topic: ann.topic.clone(),
+                    by: None,
+                });
+            }
+            self.emit(Event::MembersChanged(b.clone()));
+            return Ok(b);
         }
         Err(ClientError::Mls(format!(
             "could not join {name}: join info stayed stale (try again)"
         )))
+    }
+
+    /// An external joiner can't decrypt the epoch's other commits, so it can't tell whether
+    /// an earlier one is valid. It rules out obvious junk (bad seal, not MLS, wrong group or
+    /// epoch) and treats anything else as a lost race (SPEC §8.1).
+    async fn earlier_commit_plausible(
+        &self,
+        t: &Arc<dyn Transport>,
+        mb: &rookery_proto::ids::MailboxId,
+        seal_key: &rookery_proto::ids::SealKey,
+        stop: u64,
+        gid: &[u8],
+        epoch: u64,
+    ) -> Result<bool> {
+        let mut after = 0;
+        for _ in 0..MAX_PAGES {
+            let page = t.fetch(mb, after, FETCH_LIMIT).await?;
+            let more = page.more && !page.entries.is_empty();
+            for e in page.entries {
+                if e.seq >= stop {
+                    return Ok(false);
+                }
+                after = e.seq;
+                if !e.commit {
+                    continue;
+                }
+                let Ok(Payload::Mls(bytes)) = seal::open(seal_key, mb, &e.sealed) else {
+                    continue;
+                };
+                let Ok(pm) = parse_msg(&bytes)
+                    .and_then(|m| m.try_into_protocol_message().map_err(mls))
+                else {
+                    continue;
+                };
+                if pm.group_id().as_slice() == gid && pm.epoch().as_u64() == epoch {
+                    return Ok(true);
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        Ok(false)
     }
 
     pub async fn invite(&mut self, buffer: &BufferId, nick: &str) -> Result<()> {
@@ -2301,6 +2801,7 @@ impl Engine {
             peer: target,
             group: grec,
             topic: String::new(),
+            created_by_me: true,
         });
         self.dirty = true;
         let g = GroupRef::Query(net, target);
@@ -2360,7 +2861,9 @@ impl Engine {
                     .send_app(
                         &g,
                         AppBody::Part {
-                            reason: reason.map(str::to_string),
+                            reason: reason
+                                .filter(|r| r.len() <= names::MAX_REASON_LEN)
+                                .map(str::to_string),
                         },
                     )
                     .await;
@@ -2431,6 +2934,12 @@ impl Engine {
         if text.is_empty() {
             return Err(ClientError::Invalid("empty message".into()));
         }
+        if text.len() > names::MAX_TEXT_LEN {
+            return Err(ClientError::Invalid(format!(
+                "message too long (max {} bytes)",
+                names::MAX_TEXT_LEN
+            )));
+        }
         let body = if action {
             AppBody::Action {
                 text: text.to_string(),
@@ -2458,6 +2967,9 @@ impl Engine {
         if !ok {
             return Err(ClientError::NotPermitted("you can only edit your own messages".into()));
         }
+        if text.is_empty() || text.len() > names::MAX_TEXT_LEN {
+            return Err(ClientError::Invalid("edit text is empty or too long".into()));
+        }
         let body = AppBody::Edit {
             target,
             text: text.to_string(),
@@ -2479,6 +2991,9 @@ impl Engine {
         self.ensure_hist(buffer);
         if !self.hist[buffer].lines.iter().any(|l| l.id == Some(target)) {
             return Err(ClientError::NoSuchMsgId(target.to_hex()[..6].to_string()));
+        }
+        if emoji.is_empty() || emoji.len() > names::MAX_REACTION_LEN {
+            return Err(ClientError::Invalid("reaction is empty or too long".into()));
         }
         let body = AppBody::Reaction {
             target,
@@ -2665,3 +3180,7 @@ impl Engine {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "adversarial_tests.rs"]
+mod adversarial_tests;

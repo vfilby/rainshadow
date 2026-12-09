@@ -1,6 +1,6 @@
 //! `rookery://` network invite links (SPEC.md §7).
 //!
-//! `rookery://<host>[:<port>]/join?v=0&tls=<0|1>&tok=<write-token>&s=<invite-secret>&fp=<inviter-fp>`
+//! `rookery://<host>[:<port>]/join?v=1&tls=<0|1>&tok=<write-token>&s=<invite-secret>&fp=<inviter-fp>`
 //!
 //! * `tls=1` → server base URL `https://host[:port]`, `tls=0` → `http://…`
 //! * `tok` – the server's write token (POC auth stub; `[A-Za-z0-9_-]+`)
@@ -80,7 +80,7 @@ impl InviteLink {
 
     pub fn to_url(&self) -> String {
         format!(
-            "{SCHEME}{}/join?v=0&tls={}&tok={}&s={}&fp={}",
+            "{SCHEME}{}/join?v=1&tls={}&tok={}&s={}&fp={}",
             self.authority,
             if self.tls { 1 } else { 0 },
             self.write_token,
@@ -110,7 +110,7 @@ impl InviteLink {
                 _ => {} // forward compatible
             }
         }
-        if v != Some("0") {
+        if v != Some("1") {
             return Err(bad("unsupported version"));
         }
         let tls = match tls {
@@ -148,7 +148,7 @@ mod tests {
         )
         .unwrap();
         let u = l.to_url();
-        assert!(u.starts_with("rookery://127.0.0.1:7878/join?v=0&tls=0&tok=tok_EN-1&s="));
+        assert!(u.starts_with("rookery://127.0.0.1:7878/join?v=1&tls=0&tok=tok_EN-1&s="));
         let p = InviteLink::parse(&u).unwrap();
         assert_eq!(p, l);
         assert_eq!(p.server_url(), "http://127.0.0.1:7878");
@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn rejects_garbage() {
         assert!(InviteLink::parse("https://x/join?v=0").is_err());
-        assert!(InviteLink::parse("rookery://x/join?v=1&tls=0&tok=a&s=a&fp=a").is_err());
+        assert!(InviteLink::parse("rookery://x/join?v=0&tls=0&tok=a&s=a&fp=a").is_err());
         assert!(InviteLink::new("ftp://x", "t", Secret32::random(), Fingerprint::random()).is_err());
     }
 }

@@ -32,9 +32,11 @@ pub enum TransportError {
 /// Result of [`Transport::append`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppendOutcome {
-    Appended { seq: u64 },
-    /// `commit = true` and the mailbox already holds a commit (seq `commit_seq`).
-    /// The caller lost the race: discard its pending commit, fetch + apply the winner, retry.
+    /// Stored at `seq`. For commit appends `first_commit_seq` is the mailbox's lowest
+    /// commit seq (possibly `seq`): if it is lower, earlier commits exist and the first
+    /// *valid* one wins (SPEC §8.4).
+    Appended { seq: u64, first_commit_seq: Option<u64> },
+    /// `commit = true` and the mailbox is at its commit cap; `commit_seq` is the first.
     CommitConflict { commit_seq: u64 },
 }
 
@@ -179,7 +181,10 @@ impl Transport for HttpTransport {
         match resp.status().as_u16() {
             200 | 201 => {
                 let r: AppendResponse = resp.json().await.map_err(proto_err)?;
-                Ok(AppendOutcome::Appended { seq: r.seq })
+                Ok(AppendOutcome::Appended {
+                    seq: r.seq,
+                    first_commit_seq: r.first_commit_seq,
+                })
             }
             409 => {
                 let c: CommitConflict = resp.json().await.map_err(proto_err)?;
@@ -328,8 +333,9 @@ struct MemState {
     kps: HashMap<MailboxId, Vec<Vec<u8>>>,
 }
 
-/// In-memory transport with the same semantics as the server (seq numbering, one commit
-/// per mailbox, slot overwrite, KP claim-deletes). No TTL. For core unit/integration tests:
+/// In-memory transport with the same semantics as the server (seq numbering, commit and
+/// entry caps per mailbox, byte-capped fetches, slot overwrite, KP claim-deletes). No TTL.
+/// For core unit/integration tests:
 /// share one `Arc<MemTransport>` between several `Client`s to simulate a server.
 #[derive(Default)]
 pub struct MemTransport {
@@ -398,10 +404,18 @@ impl Transport for MemTransport {
         check_len(&sealed)?;
         let mut s = self.state.lock().unwrap();
         let log = s.logs.entry(*mailbox).or_default();
-        if commit
-            && let Some(c) = log.entries.iter().find(|e| e.commit) {
-                return Ok(AppendOutcome::CommitConflict { commit_seq: c.seq });
-            }
+        if log.entries.len() as u64 >= api::MAX_ENTRIES_PER_MAILBOX {
+            return Err(TransportError::Server {
+                status: 507,
+                message: "mailbox_full".into(),
+            });
+        }
+        let first = log.entries.iter().find(|e| e.commit).map(|e| e.seq);
+        if commit && log.entries.iter().filter(|e| e.commit).count() as u64 >= api::MAX_COMMITS_PER_MAILBOX {
+            return Ok(AppendOutcome::CommitConflict {
+                commit_seq: first.unwrap_or(0),
+            });
+        }
         log.next_seq += 1;
         let seq = log.next_seq;
         log.entries.push(FetchedEntry {
@@ -409,7 +423,10 @@ impl Transport for MemTransport {
             sealed,
             commit,
         });
-        Ok(AppendOutcome::Appended { seq })
+        Ok(AppendOutcome::Appended {
+            seq,
+            first_commit_seq: commit.then(|| first.unwrap_or(seq)),
+        })
     }
 
     async fn fetch(
@@ -425,9 +442,18 @@ impl Transport for MemTransport {
             return Ok(FetchPage::default());
         };
         let rest: Vec<&FetchedEntry> = log.entries.iter().filter(|e| e.seq > after).collect();
+        let mut entries = Vec::new();
+        let mut bytes = 0usize;
+        for e in rest.iter().take(limit) {
+            if !entries.is_empty() && bytes + e.sealed.len() > api::MAX_FETCH_BYTES {
+                break;
+            }
+            bytes += e.sealed.len();
+            entries.push((*e).clone());
+        }
         Ok(FetchPage {
-            more: rest.len() > limit,
-            entries: rest.into_iter().take(limit).cloned().collect(),
+            more: rest.len() > entries.len(),
+            entries,
         })
     }
 
@@ -493,19 +519,26 @@ mod tests {
         let m = MailboxId([1; 32]);
         assert_eq!(
             t.append(&m, vec![1], false).await.unwrap(),
-            AppendOutcome::Appended { seq: 1 }
+            AppendOutcome::Appended { seq: 1, first_commit_seq: None }
         );
         assert_eq!(
             t.append(&m, vec![2], true).await.unwrap(),
-            AppendOutcome::Appended { seq: 2 }
+            AppendOutcome::Appended { seq: 2, first_commit_seq: Some(2) }
         );
         assert_eq!(
             t.append(&m, vec![3], true).await.unwrap(),
-            AppendOutcome::CommitConflict { commit_seq: 2 }
+            AppendOutcome::Appended { seq: 3, first_commit_seq: Some(2) }
         );
         assert_eq!(
             t.append(&m, vec![4], false).await.unwrap(),
-            AppendOutcome::Appended { seq: 3 }
+            AppendOutcome::Appended { seq: 4, first_commit_seq: None }
+        );
+        for i in 2..api::MAX_COMMITS_PER_MAILBOX {
+            t.append(&m, vec![i as u8], true).await.unwrap();
+        }
+        assert_eq!(
+            t.append(&m, vec![9], true).await.unwrap(),
+            AppendOutcome::CommitConflict { commit_seq: 2 }
         );
         let p = t.fetch(&m, 1, 1).await.unwrap();
         assert_eq!(p.entries.len(), 1);

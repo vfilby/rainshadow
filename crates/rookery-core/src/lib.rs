@@ -6,9 +6,13 @@
 
 pub mod api;
 mod engine;
+mod policy;
 mod provider;
 mod store;
 pub mod transport;
 
 pub use api::*;
 pub use rookery_proto::ids::{Fingerprint, MemberId, MsgId};
+/// For UIs: drop control and invisible formatting characters (bidi overrides,
+/// zero-width characters) from remote strings before display.
+pub use rookery_proto::names::{is_format_char, strip_unsafe};

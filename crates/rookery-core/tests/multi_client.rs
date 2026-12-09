@@ -434,7 +434,7 @@ async fn http_smoke() {
 }
 
 #[tokio::test]
-async fn fingerprint_mismatch_aborts_join() {
+async fn fingerprint_mismatch_is_not_joined() {
     let t = Arc::new(MemTransport::new());
     let da = tempfile::tempdir().unwrap();
     let db = tempfile::tempdir().unwrap();
@@ -449,9 +449,13 @@ async fn fingerprint_mismatch_aborts_join() {
     bob.join_network(&parsed.to_url(), "bobnick").await.unwrap();
     alice.poll_once().await.unwrap();
     let evs = bob.poll_once().await.unwrap();
+    // The Welcome isn't from the inviter in the link: ignored, and the join keeps waiting
+    // (a link holder could otherwise kill it with a bogus JoinAccept; review L1).
     assert!(evs
         .iter()
-        .any(|e| matches!(e, Event::Error { text, .. } if text.contains("fingerprint"))));
+        .any(|e| matches!(e, Event::Status { text, .. } if text.contains("fingerprint"))));
+    assert!(bob.networks().await.is_empty());
+    bob.poll_once().await.unwrap();
     assert!(bob.networks().await.is_empty());
 }
 

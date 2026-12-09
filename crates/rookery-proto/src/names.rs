@@ -6,6 +6,34 @@ pub const MAX_NICK_LEN: usize = 16;
 pub const MAX_CHANNEL_LEN: usize = 32;
 pub const MAX_NETWORK_NAME_LEN: usize = 64;
 pub const MAX_TOPIC_LEN: usize = 390;
+/// Privmsg / action / edit text, in bytes. Longer remote messages are dropped on receipt.
+pub const MAX_TEXT_LEN: usize = 4096;
+/// Part reason, in bytes.
+pub const MAX_REASON_LEN: usize = 390;
+/// One reaction "emoji", in bytes.
+pub const MAX_REACTION_LEN: usize = 32;
+/// Distinct reactions kept per message.
+pub const MAX_REACTIONS_PER_LINE: usize = 32;
+
+/// Invisible formatting characters that can reorder or hide text in a terminal (bidi
+/// controls, zero-width characters, BOM, tags). Zero-width joiner (U+200D) is kept: emoji
+/// sequences need it.
+pub fn is_format_char(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{061C}' | '\u{180E}'
+        | '\u{200B}' | '\u{200C}' | '\u{200E}' | '\u{200F}'
+        | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}'
+        | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{E0000}'..='\u{E007F}')
+}
+
+/// `s` without control characters and [`is_format_char`] characters.
+pub fn strip_unsafe(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() && !is_format_char(*c))
+        .collect()
+}
 
 /// Nick: 1–16 chars, starts with a letter or one of `[]\`_^{|}`, then also digits and `-`.
 pub fn validate_nick(n: &str) -> Result<()> {
@@ -46,7 +74,10 @@ pub fn normalize_channel(c: &str) -> String {
 }
 
 pub fn validate_network_name(n: &str) -> Result<()> {
-    if !n.trim().is_empty() && n.len() <= MAX_NETWORK_NAME_LEN && !n.chars().any(char::is_control) {
+    if !n.trim().is_empty()
+        && n.len() <= MAX_NETWORK_NAME_LEN
+        && !n.chars().any(|c| c.is_control() || is_format_char(c))
+    {
         Ok(())
     } else {
         Err(ProtoError::Name(format!("invalid network name {n:?}")))
@@ -69,5 +100,8 @@ mod tests {
         assert!(validate_channel("#").is_err());
         assert!(validate_channel("#Gen").is_err());
         assert!(validate_network_name("fnet").is_ok());
+        assert!(validate_network_name("f\u{202E}tenf").is_err());
+        assert_eq!(strip_unsafe("a\u{202E}b\u{200B}c\x1b[31m"), "abc[31m");
+        assert_eq!(strip_unsafe("🐦\u{200D}⬛"), "🐦\u{200D}⬛");
     }
 }

@@ -1,5 +1,5 @@
 //! Local persisted state (SPEC §9): `state.json` and `history/<buffer>.jsonl`.
-//! POC: plaintext at rest.
+//! POC: plaintext at rest, but owner-only: directories 0700, files 0600 (review M7).
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -13,14 +13,43 @@ use sha2::{Digest, Sha256};
 
 use crate::api::{BufferId, ClientError, NetworkId, Result};
 
-/// Write `bytes` to `path` atomically (tmp file + rename).
+fn storage_err(e: std::io::Error) -> ClientError {
+    ClientError::Storage(e.to_string())
+}
+
+/// Create `dir` (and parents) if needed and make it owner-only (0700 on unix).
+pub fn ensure_private_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(storage_err)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(storage_err)?;
+    }
+    Ok(())
+}
+
+/// Write `bytes` to `path` atomically (tmp file + rename). The file is created owner-only
+/// (0600 on unix) before any secret is written to it.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| ClientError::Storage(e.to_string()))?;
+        ensure_private_dir(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| ClientError::Storage(e.to_string()))?;
-    std::fs::rename(&tmp, path).map_err(|e| ClientError::Storage(e.to_string()))
+    let _ = std::fs::remove_file(&tmp);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp).map_err(storage_err)?;
+    f.write_all(bytes).map_err(storage_err)?;
+    f.sync_all().map_err(storage_err)?;
+    drop(f);
+    std::fs::rename(&tmp, path).map_err(storage_err)
 }
 
 pub fn now_ms() -> u64 {
@@ -89,6 +118,10 @@ pub struct QueryRec {
     pub group: GroupRec,
     #[serde(default)]
     pub topic: String,
+    /// I created this group (vs. accepted the peer's Welcome). Only a group I created can
+    /// lose a simultaneous-open tie-break (SPEC §8.3).
+    #[serde(default)]
+    pub created_by_me: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -123,6 +156,10 @@ pub struct NetworkRec {
     pub joined_via_invite: bool,
     #[serde(default)]
     pub last_kp_check_ms: u64,
+    /// Joiners: the inviter (Welcome sender matching the link's fingerprint). The only
+    /// member whose `StateSnapshot` is accepted (SPEC §7.2).
+    #[serde(default)]
+    pub snapshot_from: Option<MemberId>,
 }
 
 /// Serde-friendly NetworkId.

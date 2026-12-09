@@ -16,23 +16,23 @@ use sha2::{Digest, Sha256};
 use crate::ids::{Fingerprint, MailboxId, MemberId, MsgId, SealKey, Secret32};
 
 /// MLS exporter label used to obtain the epoch secret `E`.
-pub const EXPORTER_LABEL: &str = "rookery/v0/epoch";
+pub const EXPORTER_LABEL: &str = "rookery/v1/epoch";
 /// Salt for HKDF-Extract over static secrets.
-pub const STATIC_SALT: &[u8] = b"rookery/v0/static";
+pub const STATIC_SALT: &[u8] = b"rookery/v1/static";
 
-pub const INFO_MAILBOX_MSG: &[u8] = b"rookery/v0/mailbox/msg";
-pub const INFO_SEAL_MSG: &[u8] = b"rookery/v0/seal/msg";
-pub const INFO_MAILBOX_JOIN: &[u8] = b"rookery/v0/mailbox/join";
-pub const INFO_SEAL_JOIN: &[u8] = b"rookery/v0/seal/join";
-pub const INFO_MAILBOX_INVITE: &[u8] = b"rookery/v0/mailbox/invite";
-pub const INFO_SEAL_INVITE: &[u8] = b"rookery/v0/seal/invite";
-pub const INFO_MAILBOX_KP: &[u8] = b"rookery/v0/mailbox/kp";
-pub const INFO_SEAL_KP: &[u8] = b"rookery/v0/seal/kp";
-pub const INFO_MAILBOX_WELCOME: &[u8] = b"rookery/v0/mailbox/welcome";
-pub const INFO_SEAL_WELCOME: &[u8] = b"rookery/v0/seal/welcome";
+pub const INFO_MAILBOX_MSG: &[u8] = b"rookery/v1/mailbox/msg";
+pub const INFO_SEAL_MSG: &[u8] = b"rookery/v1/seal/msg";
+pub const INFO_MAILBOX_JOIN: &[u8] = b"rookery/v1/mailbox/join";
+pub const INFO_SEAL_JOIN: &[u8] = b"rookery/v1/seal/join";
+pub const INFO_MAILBOX_INVITE: &[u8] = b"rookery/v1/mailbox/invite";
+pub const INFO_SEAL_INVITE: &[u8] = b"rookery/v1/seal/invite";
+pub const INFO_MAILBOX_KP: &[u8] = b"rookery/v1/mailbox/kp";
+pub const INFO_SEAL_KP: &[u8] = b"rookery/v1/seal/kp";
+pub const INFO_MAILBOX_WELCOME: &[u8] = b"rookery/v1/mailbox/welcome";
+pub const INFO_SEAL_WELCOME: &[u8] = b"rookery/v1/seal/welcome";
 
-pub const MSGID_DOMAIN: &[u8] = b"rookery/v0/msgid";
-pub const FINGERPRINT_DOMAIN: &[u8] = b"rookery/v0/fp";
+pub const MSGID_DOMAIN: &[u8] = b"rookery/v1/msgid";
+pub const FINGERPRINT_DOMAIN: &[u8] = b"rookery/v1/fp";
 
 /// A mailbox address plus the key that seals everything stored in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

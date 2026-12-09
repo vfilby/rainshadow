@@ -106,7 +106,7 @@ fixed_bytes!(
 );
 
 fixed_bytes!(
-    /// 16-byte identity fingerprint: SHA-256("rookery/v0/fp" || sig_pubkey)[..16].
+    /// 16-byte identity fingerprint: SHA-256("rookery/v1/fp" || sig_pubkey)[..16].
     /// Display as 8 groups of 4 hex chars for safety-number comparison.
     Fingerprint, 16, redact = false
 );

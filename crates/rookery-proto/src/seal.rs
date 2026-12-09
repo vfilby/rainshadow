@@ -23,7 +23,7 @@ use crate::{ProtoError, Result};
 pub const ENVELOPE_VERSION: u8 = 0;
 pub const NONCE_LEN: usize = 24;
 pub const TAG_LEN: usize = 16;
-pub const SEAL_AAD_DOMAIN: &[u8] = b"rookery/v0/seal";
+pub const SEAL_AAD_DOMAIN: &[u8] = b"rookery/v1/seal";
 
 /// Padded plaintext sizes. Typical X-Wing sizes: KeyPackage ~2.7 KB, GroupInfo ~2.8 KB,
 /// external commit ~5 KB, add-commit ~8 KB, Welcome ~8 KB.

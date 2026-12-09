@@ -39,7 +39,8 @@ pub enum AppBody {
     // ---- network group only (ignored elsewhere) ----
     /// Sender sets their nick for this network.
     Nick { nick: String },
-    /// Op announces an open channel (adds/updates the directory entry, keyed by name).
+    /// A member announces an open channel (adds the directory entry, keyed by name; only
+    /// the creator may update it later).
     ChannelAnnounce(ChannelAnnouncement),
     /// Op removes an open channel from the directory.
     ChannelRetire { name: String },
@@ -60,7 +61,11 @@ pub struct ChannelAnnouncement {
     pub topic: String,
     /// Root of the channel's join slot (see [`crate::kdf::join_keys`]).
     pub join_secret: Secret32,
+    /// Must equal the sender of the announcement (receivers drop it otherwise).
     pub created_by: MemberId,
+    /// The channel's MLS group ID. Binds the name to one group: joiners reject GroupInfo
+    /// and Welcomes for this name that carry any other group ID (SPEC §8.1).
+    pub group_id: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +121,7 @@ mod tests {
                 topic: "hi".into(),
                 join_secret: Secret32::random(),
                 created_by: MemberId::random(),
+                group_id: vec![7; 16],
             }],
         }));
         let b = m.encode();

@@ -70,7 +70,7 @@ fn draw_title(f: &mut Frame, app: &App, area: Rect) {
             _ => format!(" {}", b.info.title),
         },
     };
-    let p = Paragraph::new(format::truncate(&text, area.width as usize))
+    let p = Paragraph::new(format::truncate(&format::clean(&text), area.width as usize))
         .style(Style::default().bg(TITLE_BG).fg(Color::White));
     f.render_widget(p, area);
 }
@@ -83,7 +83,7 @@ fn draw_buflist(f: &mut Frame, app: &App, area: Rect) {
             BufferId::Status | BufferId::Network(_) => "",
             _ => "  ",
         };
-        let mut name = b.info.title.clone();
+        let mut name = format::clean(&b.info.title);
         if b.info.invite_only {
             name.push_str(" +i");
         }
@@ -214,13 +214,14 @@ fn draw_nicklist(f: &mut Frame, app: &App, area: Rect) {
     )];
     for m in &app.nicklist {
         let prefix = if m.op { "@" } else { " " };
-        let mut st = Style::default().fg(nick_color(&m.nick));
+        let nick = format::clean(&m.nick);
+        let mut st = Style::default().fg(nick_color(&nick));
         if m.is_me {
             st = st.add_modifier(Modifier::BOLD);
         }
         lines.push(Line::from(vec![
             Span::styled(prefix, Style::default().fg(Color::LightGreen).add_modifier(Modifier::BOLD)),
-            Span::styled(format::truncate(&m.nick, inner_w.saturating_sub(1)), st),
+            Span::styled(format::truncate(&nick, inner_w.saturating_sub(1)), st),
         ]));
     }
     let p = Paragraph::new(lines)
@@ -243,11 +244,14 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
             format!("{}{}", if n.i_am_op { "@" } else { "" }, n.my_nick),
             Style::default().fg(nick_color(&n.my_nick)).bg(BAR_BG),
         ));
-        spans.push(Span::styled(format!(" on {}", n.name), dim));
+        spans.push(Span::styled(format!(" on {}", format::clean(&n.name)), dim));
         spans.push(Span::styled("] ", br));
     }
     spans.push(Span::styled("[", br));
-    spans.push(Span::styled(format!("{}:{}", app.cur + 1, b.info.title), Style::default().fg(Color::White).bg(BAR_BG)));
+    spans.push(Span::styled(
+        format!("{}:{}", app.cur + 1, format::clean(&b.info.title)),
+        Style::default().fg(Color::White).bg(BAR_BG),
+    ));
     spans.push(Span::styled("] ", br));
     let act: Vec<(usize, bool)> = app
         .bufs

@@ -8,6 +8,7 @@
 
 use std::sync::Mutex;
 
+use rookery_proto::api::{MAX_COMMITS_PER_MAILBOX, MAX_ENTRIES_PER_MAILBOX, MAX_FETCH_BYTES};
 use rusqlite::{Connection, OptionalExtension, params};
 
 const SCHEMA: &str = "
@@ -30,9 +31,10 @@ CREATE TABLE IF NOT EXISTS entries (
     created   INTEGER NOT NULL,
     PRIMARY KEY (mailbox, seq)
 ) WITHOUT ROWID;
--- At most one commit per mailbox, enforced by the database as well as by the check in
--- `append` (SPEC §6.2 commit ordering).
-CREATE UNIQUE INDEX IF NOT EXISTS entries_one_commit ON entries (mailbox) WHERE is_commit = 1;
+-- v0 allowed one commit per mailbox; v1 keeps up to MAX_COMMITS_PER_MAILBOX and clients
+-- apply the first *valid* one (SPEC §6.2), so the unique index is gone.
+DROP INDEX IF EXISTS entries_one_commit;
+CREATE INDEX IF NOT EXISTS entries_commits ON entries (mailbox, seq) WHERE is_commit = 1;
 CREATE INDEX IF NOT EXISTS entries_created ON entries (created);
 CREATE TABLE IF NOT EXISTS slots (
     id      BLOB PRIMARY KEY,
@@ -52,9 +54,14 @@ CREATE INDEX IF NOT EXISTS kps_created ON kps (created);
 /// Result of [`Db::append`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppendOutcome {
-    Appended { seq: u64 },
-    /// `commit: true` but the mailbox already holds a commit at `commit_seq`.
+    /// `first_commit_seq` is set for commit appends: the lowest live commit seq in the
+    /// mailbox, possibly `seq` itself.
+    Appended { seq: u64, first_commit_seq: Option<u64> },
+    /// `commit: true` but the mailbox already holds [`MAX_COMMITS_PER_MAILBOX`] live
+    /// commits; `commit_seq` is the first of them.
     Conflict { commit_seq: u64 },
+    /// The mailbox holds [`MAX_ENTRIES_PER_MAILBOX`] live entries.
+    Full,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,31 +130,42 @@ impl Db {
         Ok(())
     }
 
-    /// Appends to a mailbox. With `commit`, atomically refuses if the mailbox already has a
-    /// commit entry. The check, the seq bump and the insert happen in one transaction under
-    /// the connection lock, so concurrent commits get exactly one winner.
+    /// Appends to a mailbox. Commit entries are capped at [`MAX_COMMITS_PER_MAILBOX`] live
+    /// ones per mailbox and all entries at [`MAX_ENTRIES_PER_MAILBOX`]. The checks, the seq
+    /// bump and the insert happen in one transaction under the connection lock, so
+    /// concurrent appends get dense, unique seqs and the commit order is total.
     pub fn append(
         &self,
         id: &[u8; 32],
         payload: &[u8],
         commit: bool,
         now: u64,
+        ttl: u64,
     ) -> rusqlite::Result<AppendOutcome> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let live: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM entries WHERE mailbox = ?1 AND created > ?2",
+            params![&id[..], cutoff(now, ttl)],
+            |r| r.get(0),
+        )?;
+        if live as u64 >= MAX_ENTRIES_PER_MAILBOX {
+            return Ok(AppendOutcome::Full);
+        }
+        let mut first_commit_seq = None;
         if commit {
-            let existing: Option<i64> = tx
-                .query_row(
-                    "SELECT seq FROM entries WHERE mailbox = ?1 AND is_commit = 1",
-                    [&id[..]],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(s) = existing {
+            let (n, first): (i64, Option<i64>) = tx.query_row(
+                "SELECT COUNT(*), MIN(seq) FROM entries
+                 WHERE mailbox = ?1 AND is_commit = 1 AND created > ?2",
+                params![&id[..], cutoff(now, ttl)],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if n as u64 >= MAX_COMMITS_PER_MAILBOX {
                 return Ok(AppendOutcome::Conflict {
-                    commit_seq: s as u64,
+                    commit_seq: first.unwrap_or(0) as u64,
                 });
             }
+            first_commit_seq = first.map(|s| s as u64);
         }
         let last: Option<i64> = tx
             .query_row(
@@ -170,10 +188,15 @@ impl Db {
             params![&id[..], seq, payload, commit, now],
         )?;
         tx.commit()?;
-        Ok(AppendOutcome::Appended { seq: seq as u64 })
+        let seq = seq as u64;
+        Ok(AppendOutcome::Appended {
+            seq,
+            first_commit_seq: commit.then(|| first_commit_seq.unwrap_or(seq)),
+        })
     }
 
-    /// Live entries with `seq > after`, ascending, at most `limit`; plus whether more exist.
+    /// Live entries with `seq > after`, ascending, at most `limit` entries and at most
+    /// [`MAX_FETCH_BYTES`] of payload (always at least one entry); plus whether more exist.
     pub fn fetch(
         &self,
         id: &[u8; 32],
@@ -200,8 +223,21 @@ impl Db {
                 },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let more = out.len() > limit as usize;
+        let mut more = out.len() > limit as usize;
         out.truncate(limit as usize);
+        let mut bytes = 0usize;
+        let mut keep = 0usize;
+        for e in &out {
+            if keep > 0 && bytes + e.payload.len() > MAX_FETCH_BYTES {
+                break;
+            }
+            bytes += e.payload.len();
+            keep += 1;
+        }
+        if keep < out.len() {
+            out.truncate(keep);
+            more = true;
+        }
         Ok((out, more))
     }
 

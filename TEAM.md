@@ -4,6 +4,10 @@ Phase 1 (architect) is done: `SPEC.md`, the workspace, `rookery-proto` (complete
 the stub signatures in `rookery-core`. Phase 2 runs three builders **in parallel in the
 same worktree**, so ownership boundaries are strict.
 
+> **Note (phase 4, protocol v1):** the server no longer has a one-commit-per-mailbox rule.
+> A mailbox keeps up to 16 commits and clients apply the first *valid* one (SPEC §6.2,
+> §8.4). The phase 2 briefs below describe v0.
+
 ## Ownership
 
 | Builder | Owns (may edit) | Must not edit |

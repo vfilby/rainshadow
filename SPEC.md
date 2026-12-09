@@ -1,4 +1,4 @@
-# rookery: POC specification (protocol v0)
+# rookery: POC specification (protocol v1)
 
 rookery is an end-to-end encrypted, metadata-minimizing chat system with IRC-style naming and
 a weechat-style terminal client. A rookery is a raven colony; the raven is the project mark.
@@ -6,6 +6,11 @@ a weechat-style terminal client. A rookery is a raven colony; the raven is the p
 This document is the contract between the three POC builders (server, core, TUI). Byte-level
 formats are implemented once in `crates/rookery-proto`, and **the code in that crate is
 normative** where it and this text disagree.
+
+**v1** (phase 4, security hardening) changed the wire format: every label is `rookery/v1/…`,
+the API lives under `/v1`, invite links carry `v=1`, `ChannelAnnouncement` gained `group_id`,
+and a mailbox keeps several commits (first *valid* one wins). v0 state and links don't work
+with v1. The client-side checks are in §3.1 and §8.4a; what is still open is in §14.
 
 ---
 
@@ -20,7 +25,9 @@ normative** where it and this text disagree.
 3. **Post-quantum confidentiality.** MLS ciphersuite `MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519`
    (0x004D; X25519 + ML-KEM-768 hybrid KEM). Signatures stay Ed25519 (classical) for now.
 4. **FS + PCS** from MLS. Epoch secrets rotate on every commit; mailboxes rotate with them.
-5. **Untrusted server.** Clients enforce all authorization (ops, membership, edits).
+5. **Untrusted server, untrusted members.** Clients enforce all authorization (identity
+   binding §3.1, commit rules §8.4a, ops, edits) before merging anything, and never send a
+   commit their own rules would reject.
 
 ## 1. Nomenclature
 
@@ -55,7 +62,7 @@ add-commit ~7.9 KB, Welcome ~8.1 KB.
   identity. Nicks are **not** in credentials; they are app messages (§8).
 * **Signature key**: Ed25519, fresh per network; the same key and credential are used in the
   network group and in every channel/query in that network.
-* **Fingerprint** = `SHA-256("rookery/v0/fp" || sig_pubkey)[..16]`, shown as `xxxx xxxx …`
+* **Fingerprint** = `SHA-256("rookery/v1/fp" || sig_pubkey)[..16]`, shown as `xxxx xxxx …`
   (`/whois`). Used in invite links.
 * **Group config** (all groups): ciphersuite 0x004D; `PURE_CIPHERTEXT_WIRE_FORMAT_POLICY`
   (all member commits and app messages are PrivateMessage); `use_ratchet_tree_extension(true)`
@@ -64,29 +71,54 @@ add-commit ~7.9 KB, Welcome ~8.1 KB.
   External commits are necessarily PublicMessage; OpenMLS accepts them under this policy
   (verified). The outer seal hides them from the server.
 * **Group IDs**: 16 random bytes. For networks it doubles as the local `NetworkId`.
+  Channel group IDs are published in the directory (`ChannelAnnouncement.group_id`), which
+  binds each open channel name to exactly one group.
 * **Network secret**: 32 random bytes chosen by the founder and distributed in `StateSnapshot`.
   Root for per-member KeyPackage stores and Welcome inboxes (§4).
+
+### 3.1 Identity binding
+
+`BasicCredential` identities are self-asserted, so a member ID means nothing by itself. The
+**network group's leaves are the root of identity**: the binding is member ID → signature
+key, read from the current network group (a member ID on two leaves binds to nothing). Only
+ops can add network leaves, a member ID can't be added twice, and no commit may change a
+leaf's credential or signature key (§8.4a), so the binding can only grow through op-approved
+joins.
+
+Every channel and query check uses it. A leaf is accepted only if its member ID is a network
+member **and** its signature key is that member's network key:
+
+| Where | Check |
+|---|---|
+| Welcome (channel or query) | the sender and **every** leaf of the offered group are bound, no member ID twice, I'm in it |
+| KeyPackage claimed for `/invite`, `/query` | credential = target's member ID, key = target's network key; up to 4 tries skip forged or junk KPs |
+| GroupInfo before an external join | every leaf of the resulting group is bound (so its signer is too) |
+| External joiner, added member | bound (§8.4a) |
+| Application message in a channel or query | the sender's leaf is bound; otherwise dropped |
+
+A channel/query sync first refreshes its network (at most every 500 ms), so a brand-new
+network member is known before its first channel message arrives.
 
 ## 4. Mailbox derivation
 
 Every server object is addressed by a `MailboxId` (32 bytes) and sealed with a `SealKey`
 (32 bytes), derived together as a `MailboxKeys` pair. Implemented in `rookery_proto::kdf`.
 
-* **Epoch root** `E` = `MlsGroup::export_secret(crypto, "rookery/v0/epoch", b"", 32)`
+* **Epoch root** `E` = `MlsGroup::export_secret(crypto, "rookery/v1/epoch", b"", 32)`
   for the current epoch; used directly as the HKDF-SHA256 PRK.
-* **Static root**: PRK = HKDF-Extract(salt = `"rookery/v0/static"`, ikm = secret).
+* **Static root**: PRK = HKDF-Extract(salt = `"rookery/v1/static"`, ikm = secret).
 * Each value = HKDF-Expand(PRK, info, 32), where info = label bytes, optionally followed by
   the 16 raw member-ID bytes.
 
 | Object | Root | Mailbox info / Seal info | Server kind |
 |---|---|---|---|
-| Epoch message mailbox (any group) | `E` | `rookery/v0/mailbox/msg` / `rookery/v0/seal/msg` | append log |
-| Open-channel join slot | channel `join_secret` | `rookery/v0/mailbox/join` / `rookery/v0/seal/join` | slot |
-| Network invite mailbox | link `invite_secret` | `rookery/v0/mailbox/invite` / `rookery/v0/seal/invite` | append log |
-| Member KeyPackage store | `network_secret` | `rookery/v0/mailbox/kp`‖member / `rookery/v0/seal/kp`‖member | kp store |
-| Member Welcome inbox | `network_secret` | `rookery/v0/mailbox/welcome`‖member / `rookery/v0/seal/welcome`‖member | append log |
+| Epoch message mailbox (any group) | `E` | `rookery/v1/mailbox/msg` / `rookery/v1/seal/msg` | append log |
+| Open-channel join slot | channel `join_secret` | `rookery/v1/mailbox/join` / `rookery/v1/seal/join` | slot |
+| Network invite mailbox | link `invite_secret` | `rookery/v1/mailbox/invite` / `rookery/v1/seal/invite` | append log |
+| Member KeyPackage store | `network_secret` | `rookery/v1/mailbox/kp`‖member / `rookery/v1/seal/kp`‖member | kp store |
+| Member Welcome inbox | `network_secret` | `rookery/v1/mailbox/welcome`‖member / `rookery/v1/seal/welcome`‖member | append log |
 
-Message ID = `SHA-256("rookery/v0/msgid" || 0x00 || u16be(len gid) || gid || sender member ID || app bytes)`.
+Message ID = `SHA-256("rookery/v1/msgid" || 0x00 || u16be(len gid) || gid || sender member ID || app bytes)`.
 
 ## 5. Outer envelope (seal)
 
@@ -94,7 +126,7 @@ Everything a client stores on a server is a sealed `rookery_proto::wire::Payload
 
 ```
 sealed = 0x00 || nonce[24] || XChaCha20-Poly1305(seal_key, nonce, aad, padded)
-aad    = "rookery/v0/seal" || mailbox_id[32]      -- binds the blob to its mailbox
+aad    = "rookery/v1/seal" || mailbox_id[32]      -- binds the blob to its mailbox
 padded = u32be(len inner) || inner || zero pad to bucket
 inner  = postcard(Payload)
 buckets: 512, 2 KiB, 8 KiB, 16 KiB, 32 KiB, 64 KiB, 256 KiB, then multiples of 256 KiB; max sealed 1 MiB
@@ -127,23 +159,28 @@ Types and paths: `rookery_proto::api`.
 
 | Method | Path | Auth | Request → Response |
 |---|---|---|---|
-| GET | `/v0/info` | – | → `ServerInfo{software:"rookery", protocol:"v0", ttl_secs, max_payload}` |
-| POST | `/v0/mailbox/{id}` | write | `AppendRequest{payload, commit}` → 200 `AppendResponse{seq}` / **409** `CommitConflict{error:"commit_conflict", commit_seq}` |
-| GET | `/v0/mailbox/{id}?after=N&limit=M` | – | → `FetchResponse{entries:[Entry{seq,payload,commit}], more}` (seq > after, ascending, limit default 100, max 500) |
-| PUT | `/v0/slot/{id}` | write | `SlotBody{payload}` → 204 |
-| GET | `/v0/slot/{id}` | – | → 200 `SlotBody` / 404 |
-| POST | `/v0/kp/{id}` | write | `KpDepositRequest{payloads}` (≤32) → `KpCountResponse{count}` |
-| POST | `/v0/kp/{id}/claim` | write | → 200 `SlotBody` (removed atomically) / 404 |
-| GET | `/v0/kp/{id}/count` | – | → `KpCountResponse` |
+| GET | `/v1/info` | – | → `ServerInfo{software:"rookery", protocol:"v1", ttl_secs, max_payload}` |
+| POST | `/v1/mailbox/{id}` | write | `AppendRequest{payload, commit}` → 200 `AppendResponse{seq, first_commit_seq?}` / **409** `CommitConflict{error:"commit_conflict", commit_seq}` / **507** `mailbox_full` |
+| GET | `/v1/mailbox/{id}?after=N&limit=M` | – | → `FetchResponse{entries:[Entry{seq,payload,commit}], more}` (seq > after, ascending, limit default 100, max 500, at most 4 MiB of payload but always ≥ 1 entry) |
+| PUT | `/v1/slot/{id}` | write | `SlotBody{payload}` → 204 |
+| GET | `/v1/slot/{id}` | – | → 200 `SlotBody` / 404 |
+| POST | `/v1/kp/{id}` | write | `KpDepositRequest{payloads}` (≤32) → `KpCountResponse{count}` |
+| POST | `/v1/kp/{id}/claim` | write | → 200 `SlotBody` (removed atomically) / 404 |
+| GET | `/v1/kp/{id}/count` | – | → `KpCountResponse` |
 
 Errors other than 409 return `ErrorBody{error}` with status 400 (bad ID or body),
-401 (write token), or 413 (payload > 1 MiB).
+401 (write token), 413 (payload > 1 MiB), or 507 (the mailbox holds 16384 live entries).
 
-**Commit ordering:** when `commit: true`, the server atomically checks whether the mailbox
-already has a commit entry. If it does, it returns 409 with that entry's seq; otherwise it
-appends. Epoch mailboxes are per epoch, so "at most one commit per mailbox" equals "exactly
-one winning commit per epoch". That gives a total commit order per group, and the server never
-learns about groups or epochs. Non-commit appends are always accepted.
+**Commit ordering (v1: first *valid* commit wins).** The server can't tell a real commit
+from junk, so it must not let the first writer decide. A mailbox keeps up to **16** live
+commit entries, in seq order. A commit append answers `first_commit_seq` = the lowest live
+commit seq in the mailbox (possibly its own). If that is lower than its own seq, earlier
+commits exist and the client checks them (§8.4). Past 16 commits the server answers 409
+(`commit_seq` = the first). Clients apply the lowest-seq commit that **validates** (§8.4a)
+and skip the rest, so every honest client converges on the same commit, and junk only
+costs a validation. Epoch mailboxes are per epoch, so this totally orders commits per group
+without the server learning about groups or epochs. Non-commit appends are always accepted
+(up to the entry cap).
 
 ### 6.3 Auth (POC stub)
 
@@ -163,6 +200,7 @@ cursors never go backwards.
 ### 6.5 Operational rules
 
 * Bind address `--listen 127.0.0.1:7878` by default, and `--db <path>` (SQLite; `:memory:` for tests).
+* Caps: 16 live commits and 16384 live entries per mailbox; 4 MiB of payload per fetch.
 * **No request logging of mailbox IDs or client IPs** at info level. Debug logging may print
   them only behind an explicit `--debug-log-ids` flag.
 * No per-client state, sessions or cookies.
@@ -181,24 +219,32 @@ cursors never go backwards.
 ### 7.2 Invite (`/network invite`, ops only) and join (`/network join <link> <nick>`)
 
 ```
-rookery://<host[:port]>/join?v=0&tls=<0|1>&tok=<write-token>&s=<invite_secret b64>&fp=<op fingerprint b64>
+rookery://<host[:port]>/join?v=1&tls=<0|1>&tok=<write-token>&s=<invite_secret b64>&fp=<op fingerprint b64>
 ```
 
 1. **Op:** generate `invite_secret` and derive the invite mailbox (§4). Store the invite
    locally (single-use) and poll that mailbox.
-2. **Joiner:** parse the link, add the server, and create a member ID, signature key and
-   KeyPackage. Append `JoinRequest{key_package, nick}` to the invite mailbox and poll it.
+2. **Joiner:** parse the link, add the server, and create a member ID, signature key and a
+   **last-resort** KeyPackage (so staging a bogus Welcome doesn't consume it). Append
+   `JoinRequest{key_package, nick}` to the invite mailbox and poll it.
 3. **Op client (automatic while online):** on the first `JoinRequest`:
-   * validate the KeyPackage;
+   * validate the KeyPackage (its member ID must be new to the network: §8.4a rejects a
+     second leaf with an existing member ID, e.g. an op's);
    * `add_members` → commit to the network epoch mailbox with `commit=true` (§8.4);
    * merge, then send a `StateSnapshot` as the **first app message of the new epoch**;
    * append `JoinAccept{welcome}` to the invite mailbox and mark the invite used.
    Later requests are ignored.
 4. **Joiner:** on `JoinAccept`, stage the Welcome and **check that
-   `fingerprint(welcome_sender().signature_key) == fp`** from the link (abort on mismatch).
-   Then join, read the new epoch mailbox from `after=0`, and apply the `StateSnapshot`.
-   Send `Nick{nick}`, deposit 8 KPs, and start polling the Welcome inbox.
-   Emit `Event::NetworkJoined`.
+   `fingerprint(welcome_sender().signature_key) == fp`** from the link and that the group
+   uses 0x004D. Anyone holding the link can post a `JoinAccept`, so on a mismatch the joiner
+   **ignores it and keeps waiting**. Then join and remember the Welcome sender as
+   `snapshot_from`: **only that member's `StateSnapshot` is accepted** (another member racing
+   a forged snapshot into the new epoch is ignored). Until the snapshot is applied the joiner
+   can't judge network commits (it doesn't know the ops), so it first processes the epoch's
+   non-commit entries ("prescan") and holds back commits until the snapshot is in. Then send
+   `Nick{nick}`, deposit 8 KPs, start polling the Welcome inbox and emit
+   `Event::NetworkJoined`. Other members announce the newcomer when its `Nick` arrives
+   (`--> bob has joined net`).
 
 ### 7.3 Network state
 
@@ -208,7 +254,9 @@ from the `StateSnapshot`:
 * nick table: `MemberId → nick`. On collision, the earlier claimant keeps the plain nick;
   later claimants are shown as `nick~abcd` (first 4 hex characters of their member ID);
 * op set: the founder, plus `Op{member, grant}` messages from current ops (others ignored);
-* channel directory: `ChannelAnnounce` / `ChannelRetire` (POC: any member may announce; retire is ops-only);
+* channel directory: `ChannelAnnounce` / `ChannelRetire` (POC: any member may announce;
+  `created_by` must equal the sender and `group_id` must be 16 bytes; only the creator may
+  update an entry, and only its topic; retire is ops-only);
 * `network_secret` (never rotated in the POC).
 
 Members are the leaves of the network MLS group. A member removed from the network loses
@@ -222,40 +270,80 @@ KP stores: keep at least 4 KPs. After processing any epoch, if `kp_count < 4`, t
 
 * **Create** (`/join #new` when it's not in the directory): new MLS group plus a random
   `join_secret`. Publish `JoinInfo{group_info, epoch, epoch_mailbox, epoch_seal}` to the join
-  slot, then send `ChannelAnnounce{name, topic:"", join_secret, created_by}` in the network group.
-* **Join** (`/join #existing`): read the join slot and build an external commit from
-  `group_info`. Seal it with `epoch_seal` and append it to `epoch_mailbox` with `commit=true`.
-  * On 409: refetch the slot and retry (up to 5 times, with backoff).
-  * On success: I'm at the next epoch. Republish `JoinInfo`.
+  slot, then send `ChannelAnnounce{name, topic:"", join_secret, created_by, group_id}` in the
+  network group.
+* **Join** (`/join #existing`): read the join slot. Every network member can overwrite it, so
+  refuse unless the GroupInfo's group ID equals the directory's `group_id` and its
+  ciphersuite is 0x004D, and every leaf of the group is bound (§3.1). Build the external
+  commit (OpenMLS adds a Remove of my own old leaf if I was already in, "resync"), seal it
+  with `epoch_seal`, append it to `epoch_mailbox` with `commit=true`.
+  * Earlier commits in the mailbox (`first_commit_seq` < mine): the joiner can't decrypt
+    them, so it rules out junk (bad seal, not MLS, wrong group ID or epoch in the clear
+    header) and treats anything else as a lost race: drop the group, refetch the slot, retry
+    (up to 5 times, with backoff). Same on 409.
+  * Otherwise: I'm at the next epoch. Republish `JoinInfo`.
 * **Republish rule:** whoever authors a commit to an open channel republishes `JoinInfo`
   right after the merge.
-* **Membership check:** a member processing an external join checks that the joiner's member
-  ID is a current network member. If not, the first member to notice commits a Remove (§12).
+* **Membership check:** members validate an external join *before* merging it (§8.4a): the
+  joiner must be a bound network member, and the commit may contain nothing but ExternalInit
+  and the joiner's own resync Remove. A rejected join is simply skipped; nothing to evict.
 
 ### 8.2 Invite-only channels (`/join #name +i`)
 
 Not announced and with no join slot. `/invite <nick> [#chan]`:
-1. claim one KP from the target's KP store (`NoKeyPackages` if empty);
-2. commit Add (CAS);
+1. claim one KP from the target's KP store and check it is bound to the target (§3.1);
+   skip up to 4 forged or junk ones (`NoKeyPackages` if none is left);
+2. commit Add (§8.4);
 3. append `GroupWelcome{welcome, kind: Channel{name, invite_only}}` to the target's Welcome inbox.
+
+The invitee accepts only if the sender and every leaf are bound (§3.1) and the ciphersuite is
+0x004D. If the name is in the directory, the Welcome must say `invite_only: false` and carry
+that entry's group ID; an open-channel Welcome for a name not in the directory, or a `+i`
+Welcome for a directory name, is ignored (it would be a fake channel).
 
 `/invite` also works for open channels, using the same path.
 
 ### 8.3 Queries (`/query <nick>`)
 
-Claim the peer's KP and create a 2-member group with a Commit. Deliver
-`GroupWelcome{kind: Query}` to their inbox. If both sides open a query at once, keep the group
-with the lower group ID and drop the other locally (POC).
+Claim the peer's KP (bound, §3.1) and create a 2-member group with a Commit (the only Add a
+query ever gets). Deliver `GroupWelcome{kind: Query}` to their inbox. A query Welcome is
+accepted only if the group is exactly {me, sender}, both bound. **An existing query is never
+replaced because a Welcome arrived**, with one exception: both sides opened one at once (I
+created mine), in which case the group created by the **lower member ID** wins on both
+sides. The group ID plays no part, so a sender can't win by choosing one.
 
 ### 8.4 The commit procedure (all groups)
 
-1. Build the commit at epoch *e* (pending).
+1. Sync, then build the commit at epoch *e* (pending). **Check it against §8.4a first**; a
+   commit honest peers would reject is never sent (it would fork us off the group).
 2. `append(mailbox(e), seal(Mls(commit)), commit=true)`.
-3. **Appended:** `merge_pending_commit` and switch the current mailbox to mailbox(e+1). Then
-   publish any follow-ups: `JoinInfo`, Welcome delivery, `StateSnapshot`.
-4. **409:** `clear_pending_commit`, then fetch mailbox(e) and process everything up to and
-   including the winning commit. Rebuild if the change still applies; give up after 5 attempts
-   with `Event::Error`.
+3. **Appended, no earlier commit** (`first_commit_seq == seq`): `merge_pending_commit` and
+   switch to mailbox(e+1). Then publish follow-ups: `JoinInfo`, Welcome delivery,
+   `StateSnapshot`.
+4. **Appended, earlier commits exist:** process mailbox(e) up to my seq. If one of them is
+   valid it won: it gets merged (which discards my pending commit), and I rebuild and retry.
+   If none is valid, mine is the first valid commit: merge it as in 3.
+5. **409** (commit cap reached): `clear_pending_commit`, back off, retry. Give up after 5
+   attempts with an error.
+
+### 8.4a Authorization rules (checked before merging any commit)
+
+Pure functions in `rookery-core/src/policy.rs`; the inputs (ops, directory, network leaves)
+come from the shared logs, so honest clients agree.
+
+| | Network | Channel | Query |
+|---|---|---|---|
+| Add | ops only; new member ID (never a second leaf for an existing ID) | added leaf must be bound (§3.1); no duplicate IDs | only the creating commit (lone creator adds one bound peer) |
+| Remove someone else | ops only | network ops or the channel's creator (from the directory entry bound to this group) | never |
+| Remove yourself (`/part`, by-reference proposal) | anyone may commit it | same | same |
+| External commit | never | joiner bound; only ExternalInit + its own resync Remove | never |
+| Update path | must keep the committer's credential **and** signature key | same | same |
+| Update / PSK / ReInit / GroupContextExtensions / custom proposals | rejected | rejected | rejected |
+
+**Standalone proposals** are stored only if they are a member's own Remove/SelfRemove;
+anything else (a member proposing to remove someone, a GCE...) is ignored, so honest clients
+never auto-commit a change on someone else's behalf. The auto-commit after a poll pass
+therefore only ever covers self-removes.
 
 ### 8.5 Receiving / polling
 
@@ -263,7 +351,10 @@ For each group, a client polls the **current** epoch mailbox and, for 60 s after
 change, the previous one (late app messages). Entries are processed in seq order:
 * `Mls` PrivateMessage app → decode the `AppMessage` and apply it;
 * commit → merge and advance (mailbox(e+1) is read from `after=0`);
-* proposal (e.g. self-remove from `/part`) → store it; the first member to see it commits the pending proposals (CAS).
+* proposal → store it only if it is the sender's own removal (§8.4a); the first member to see
+  it commits the pending proposals (§8.4);
+* anything undecryptable, malformed or rejected by §8.4a → skipped and logged (no error
+  event: anyone with a mailbox's seal key can append junk).
 
 Skip **own entries:** a client can't decrypt its own PrivateMessages. Remember the seqs your
 own appends got per mailbox and skip them, using the local echo instead. Cursors (last seq
@@ -283,7 +374,13 @@ joining) the invite mailbox I posted to.
 * `Part{reason}`: sent before leaving.
 * Network-only: `Nick`, `ChannelAnnounce`, `ChannelRetire`, `Op`, `StateSnapshot`.
 
-Sender = the member ID from the authenticated MLS credential of the message. Message ID per §4.
+Sender = the member ID from the authenticated MLS credential of the message, accepted in
+channels and queries only if the sender's leaf is bound (§3.1). Message ID per §4.
+
+**Length caps** (bytes; longer remote messages are dropped on receipt, own ones refused):
+text / edit 4096, topic 390, part reason 390 (dropped if longer), reaction 32, 32 distinct
+reactions per message. Network names from a snapshot are stripped of control and
+bidi/format characters and truncated to 64 bytes.
 
 **Threads:** the reply graph within one buffer; `reply_count` counts transitive replies.
 `/thread <prefix>` opens a thread view.
@@ -305,7 +402,8 @@ rookery/
 ```
 
 Writes go to `*.tmp` and are then renamed (atomic) after every state-changing operation and
-after every poll pass that changed anything. A custom provider pairs
+after every poll pass that changed anything. The data and history directories are **0700**
+and every file is created **0600** before anything is written to it. A custom provider pairs
 `openmls_libcrux_crypto::CryptoProvider` (crypto + rand) with
 `openmls_memory_storage::MemoryStorage` (save/load via its `persistence` feature).
 **POC: plaintext at rest** (§12).
@@ -315,6 +413,9 @@ after every poll pass that changed anything. A custom provider pairs
 The layout follows weechat: buffer list on the left, chat in the centre, nick list on the right
 (with an `@` prefix for ops), a title/topic bar on top, and a status bar plus input line at the bottom.
 
+* **Remote strings are sanitized at render time:** control characters, bidi overrides and
+  isolates, zero-width characters, BOM and tag characters are dropped from nicks, text,
+  topics, reactions, buffer titles and network names (ZWJ is kept for emoji sequences).
 * **Startup banner:** an ASCII-art raven and the version, shown in the status buffer on start.
 * **App icon:** the raven mark goes in `assets/` (e.g. `assets/rookery-icon.svg` plus PNG sizes)
   for a future macOS app. The TUI builder creates both the banner and the icon.
@@ -366,15 +467,15 @@ loses those entries. If its epoch mailbox has expired it cannot catch up. The PO
 |---|---|
 | Shared per-server write token | Privacy Pass anonymous rate-limited tokens |
 | Plain HTTP on localhost; all of a client's polls share a connection and IP | TLS, OHTTP relay per request, jittered polling |
-| Network secret never rotates; KP store / Welcome inbox IDs are stable per member (linkable pseudonyms on the server) | Rotate network secret on member removal; derive KP/Welcome mailboxes per network epoch |
+| Network secret never rotates; KP store / Welcome inbox IDs are stable per member (linkable pseudonyms on the server) | Rotate network secret on member removal; derive KP/Welcome mailboxes per network epoch (§14) |
 | Join slot key: all network members can read an open channel's GroupInfo and current epoch mailbox ID (open channels are network-public anyway) | same, but rotate `join_secret` when a member leaves the network |
-| Open-channel membership check is detect-and-remove after the fact | Pre-commit validation via a membership proof inside the external commit (e.g. signed network-member attestation in an extension) |
 | Network invites need the op online; auto-accept | Offline invites via an external commit to the network, plus op approval UI |
 | Removing a member from the network doesn't remove them from its channels | Cascade removes |
 | Plaintext local state (`openmls.json`, history) | Keychain-wrapped key + encrypted SQLite (SQLCipher) |
 | Single device per identity | Per-device leaves + device linking |
 | Topics settable by any channel member, any member may announce channels | Channel ops / modes (`+t`, `+o`) |
-| Query creation race resolved locally | Deterministic query group ID derived from both member IDs |
+| Query creation race resolved by member-ID order (§8.3) | Deterministic query group ID derived from both member IDs |
+| Authorization uses the *current* network state (ops, binding) | Evaluate each channel commit against the network state as of its epoch (needs cross-group ordering) |
 | No history for new joiners, no resync from peers | Optional encrypted history bundles; peer resync |
 | Sender-claimed timestamps | Same (display only), plus local receive time |
 | Ed25519 signatures | Hybrid ML-DSA when OpenMLS supports it for 0x004D-like suites |
@@ -383,7 +484,37 @@ loses those entries. If its epoch mailbox has expired it cannot catch up. The PO
 
 * That a mailbox, slot or KP store with some 32-byte ID exists; its entry count, bucketed
   sizes, commit flags and timing.
-* Which mailboxes a given connection or IP touches (§12): enough to link one client's groups
-  in real time, but not to name them.
+* **Which client reads and writes which mailboxes.** Each client polls all of its mailboxes
+  every 2 s, in a fixed order, from one IP and usually one connection: the current and
+  previous epoch mailbox of every group, its own KP store and Welcome inbox. So the server
+  can:
+  * link one client's mailboxes to each other, and across epochs (the new epoch's mailbox
+    shows up in the same poll cycle the old one stops);
+  * see which clients poll the same mailbox, i.e. **who shares a group with whom**, and so
+    reconstruct the membership graph of every group by IP, without learning names;
+  * follow a member's stable KP store / Welcome inbox for as long as the network exists.
+  (Earlier text said only "link one client's groups but not name them"; that understated
+  it. Fix: §14 M6.)
 * It **never** sees member IDs, nicks, group IDs, epochs, network or channel names, topics,
   member lists or message content.
+
+## 14. Known limitations / roadmap (security review, phase 4)
+
+Fixed in v1 (each with an adversarial test in `rookery-core/src/adversarial_tests.rs` or
+`policy.rs`): identity binding (C1, H5), commit authorization (C2, H1), first valid commit
+wins (H2), snapshot only from the inviter (H3), channels bound to their group (H4),
+ciphersuite pinning (M3), server response caps (M4), private file modes (M7), bogus
+JoinAccepts ignored (L1), TUI string sanitizing (L2), remote length caps (L3), bounded page
+loops (L4). Still open, by design or because the fix is a redesign:
+
+| ID | Limitation | Intended fix |
+|---|---|---|
+| M1 | The `GroupWelcome.kind` (channel name, `+i` flag, "this is a query") is sealed only under the network-derived Welcome-inbox key, so **every network member, and every ex-member, can read who was invited to which `+i` channel or got a query, and when**. | Carry name/kind inside MLS (a GroupInfo/GroupContext extension or the first app message), or HPKE-encrypt the label to the invitee's KeyPackage init key. |
+| M2 | KP stores are addressed by `network_secret` + member ID. Any (ex-)member can **drain** a victim's KPs (they can't be invited or queried until they top up) or **plant junk** (claims skip up to 4 bad KPs, but enough junk still blocks), and the unauthenticated `/kp/{id}/count` lets them watch when the victim is invited. | KPs signed and bound (done), plus per-epoch store IDs, claim tokens handed out inside the network group, and rotation on removal. |
+| M5 | Ex-members keep `network_secret`, every channel `join_secret` and the server write token. They can't read new MLS epochs, but they can still write junk to stores and inboxes, read Welcome-inbox labels (M1), drain KPs (M2), squat commit slots of open channels (below) and attempt external joins (rejected now: not bound). There is also no network removal or cascade in the POC. | Rotate `network_secret` and every `join_secret` on any network removal (new values in a snapshot to the remaining members); per-member anonymous write tokens. |
+| M6 | Polling pattern reveals the group membership graph to the server (§13). | One OHTTP request per mailbox fetch, random order and jitter, decoy fetches; batch-free PIR later. |
+| L5 | Members never compare epoch authenticators, so a server that forks a group or withholds messages goes unnoticed. | Gossip the epoch authenticator in app messages and alert on mismatch. |
+| L6 | Mailbox IDs are in URL paths, so reverse-proxy access logs record them next to client IPs, against the intent of §6.5. | Move IDs into request bodies/headers, or document that proxies must not log paths. |
+| L7 | The `commit` flag plus size buckets let the server tell KPs, Welcomes, GroupInfo, commits and chat apart. | Uniform bucket for control traffic; drop the plaintext flag (needs server-verifiable commits). |
+| H2-residual | First-valid-commit-wins stops a *single* junk commit, but anyone holding the write token and an epoch mailbox ID (any member of the group; any network member for open channels) can fill the 16-commit cap with junk and block membership changes for that epoch. They can also block **external joins**: a joiner can't decrypt other commits, so a plausible-looking junk commit (right group ID and epoch in the clear header) makes it back off. Members can still invite via Welcome. | Server-verifiable commits: mailbox ID = H(epoch-derived verification key); the server accepts only commits signed by the matching key (insiders can still spam, but outsiders and ex-members can't), plus rate-limited anonymous tokens. |
+| Ghost member | If a joiner backs off because of a plausible junk commit but members accepted its join, members see a leaf the joiner doesn't have. The joiner's next join resyncs (replaces its old leaf), but until then the ghost holds a leaf. | Same as H2-residual; or peer confirmation of external joins. |

@@ -28,12 +28,12 @@ pub const MAX_BODY: usize = MAX_PAYLOAD / 3 * 4 + 4 + 4096;
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/v0/info", get(info))
-        .route("/v0/mailbox/{id}", post(append).get(fetch))
-        .route("/v0/slot/{id}", get(slot_get).put(slot_put))
-        .route("/v0/kp/{id}", post(kp_deposit))
-        .route("/v0/kp/{id}/claim", post(kp_claim))
-        .route("/v0/kp/{id}/count", get(kp_count))
+        .route("/v1/info", get(info))
+        .route("/v1/mailbox/{id}", post(append).get(fetch))
+        .route("/v1/slot/{id}", get(slot_get).put(slot_put))
+        .route("/v1/kp/{id}", post(kp_deposit))
+        .route("/v1/kp/{id}/claim", post(kp_claim))
+        .route("/v1/kp/{id}/count", get(kp_count))
         .fallback(|| async { ApiError::NotFound })
         .with_state(state)
 }
@@ -45,6 +45,7 @@ enum ApiError {
     NotFound,
     TooLarge,
     Conflict(u64),
+    Full,
     Internal,
 }
 
@@ -56,6 +57,7 @@ impl IntoResponse for ApiError {
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             ApiError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
             ApiError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+            ApiError::Full => (StatusCode::INSUFFICIENT_STORAGE, "mailbox_full"),
             ApiError::Conflict(commit_seq) => {
                 return (
                     StatusCode::CONFLICT,
@@ -168,13 +170,20 @@ async fn append(
     let req: AppendRequest = read_json(body).await?;
     check_payload(&req.payload)?;
     log_id(&state, "append", &id);
-    let outcome = with_db(&state, move |db, now, _| {
-        db.append(id.as_bytes(), &req.payload.0, req.commit, now)
+    let outcome = with_db(&state, move |db, now, ttl| {
+        db.append(id.as_bytes(), &req.payload.0, req.commit, now, ttl)
     })
     .await?;
     match outcome {
-        AppendOutcome::Appended { seq } => Ok(axum::Json(AppendResponse { seq })),
+        AppendOutcome::Appended {
+            seq,
+            first_commit_seq,
+        } => Ok(axum::Json(AppendResponse {
+            seq,
+            first_commit_seq,
+        })),
         AppendOutcome::Conflict { commit_seq } => Err(ApiError::Conflict(commit_seq)),
+        AppendOutcome::Full => Err(ApiError::Full),
     }
 }
 

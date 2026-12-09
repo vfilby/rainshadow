@@ -19,8 +19,8 @@ pub mod names;
 pub mod seal;
 pub mod wire;
 
-/// Protocol version string; appears in labels (`rookery/v0/...`) and `GET /v0/info`.
-pub const PROTOCOL_VERSION: &str = "v0";
+/// Protocol version string; appears in labels (`rookery/v1/...`) and `GET /v1/info`.
+pub const PROTOCOL_VERSION: &str = "v1";
 
 /// The MLS ciphersuite every rookery group uses: X-Wing (X25519 + ML-KEM-768) KEM,
 /// ChaCha20-Poly1305, SHA-256, Ed25519. IANA/draft codepoint 0x004D.
