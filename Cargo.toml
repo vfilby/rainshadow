@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/rookery-proto",
+    "crates/rookery-server",
+    "crates/rookery-core",
+    "crates/rookery-tui",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.91"
+license = "AGPL-3.0-or-later"
+
+# Shared versions. Builders: add deps to YOUR crate's Cargo.toml with explicit
+# versions; do not edit this table (see TEAM.md).
+[workspace.dependencies]
+rookery-proto = { path = "crates/rookery-proto" }
+rookery-core = { path = "crates/rookery-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+postcard = { version = "1", features = ["use-std"] }
+thiserror = "2"
+anyhow = "1"
+tokio = { version = "1", features = ["full"] }
+base64 = "0.22"
+rand = "0.8"
+hkdf = "0.12"
+sha2 = "0.10"
+chacha20poly1305 = "0.10"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
