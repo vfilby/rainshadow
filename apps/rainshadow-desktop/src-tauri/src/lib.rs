@@ -15,6 +15,7 @@ pub mod attention;
 pub mod bridge;
 pub mod dto;
 pub mod e2e;
+pub mod keychain;
 pub mod native;
 pub mod secret_clip;
 pub mod settings;

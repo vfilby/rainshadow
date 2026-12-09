@@ -13,6 +13,7 @@ import type {
   ChatLineDto,
   Command,
   ConnectivityDto,
+  EncryptionDto,
   EventDto,
   HistoryPageDto,
   InviteDto,
@@ -42,6 +43,13 @@ export class TauriBackend implements Backend {
   retryStartup = () => invoke<AppInfoDto>("retry_startup");
   revealDataDir = () => invoke<void>("reveal_data_dir");
   useDataDir = (path: string | null) => invoke<AppInfoDto>("use_data_dir", { path });
+  unlock = (passcode: string) => invoke<AppInfoDto>("unlock", { passcode });
+  unlockTouchId = () => invoke<AppInfoDto>("unlock_touch_id");
+  encryptionStatus = () => invoke<EncryptionDto>("encryption_status");
+  enableEncryption = (passcode: string) => invoke<EncryptionDto>("enable_encryption", { passcode });
+  changePasscode = (old: string, next: string) => invoke<EncryptionDto>("change_passcode", { old, new: next });
+  disableEncryption = (passcode: string) => invoke<EncryptionDto>("disable_encryption", { passcode });
+  setTouchId = (enabled: boolean) => invoke<EncryptionDto>("set_touch_id", { enabled });
   parseCommand = (input: string) => invoke<Command>("parse_command", { input });
   commandHelp = () => invoke<Array<[string, string]>>("command_help");
   pollNow = () => invoke<void>("poll_now");

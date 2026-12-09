@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bufferKey, MockBackend, parseMock } from "./index";
+import { bufferKey, MOCK_PASSCODE, MockBackend, parseMock } from "./index";
 import type { EventDto } from "./bindings";
 
 describe("MockBackend", () => {
@@ -28,6 +28,29 @@ describe("MockBackend", () => {
     const general = (await be.buffers()).find((b) => b.title === "#general")!.id;
     const theirs = (await be.history(general, 50)).find((l) => l.id && !l.mine)!;
     await expect(be.edit(general, theirs.id!, "x")).rejects.toMatchObject({ kind: "not_permitted" });
+  });
+});
+
+describe("MockBackend encryption at rest", () => {
+  it("is locked until the right passcode; core calls fail meanwhile", async () => {
+    const be = new MockBackend({ botDelayMs: 0, encrypted: true });
+    expect(await be.appInfo()).toMatchObject({ locked: true, touch_id_unlock: false, startup_error: null });
+    await expect(be.buffers()).rejects.toMatchObject({ kind: "encrypted" });
+    await expect(be.unlock("nope")).rejects.toMatchObject({ kind: "wrong_passcode" });
+    expect((await be.unlock(MOCK_PASSCODE)).locked).toBe(false);
+    expect((await be.buffers()).length).toBeGreaterThan(0);
+  });
+
+  it("enable, change, Touch ID and disable follow the core's rules", async () => {
+    const be = new MockBackend({ botDelayMs: 0, touchId: true });
+    expect((await be.encryptionStatus()).encrypted).toBe(false);
+    await expect(be.enableEncryption("short")).rejects.toMatchObject({ kind: "invalid" });
+    expect((await be.enableEncryption("long enough")).encrypted).toBe(true);
+    await expect(be.changePasscode("wrong", "another one")).rejects.toMatchObject({ kind: "wrong_passcode" });
+    await be.changePasscode("long enough", "another one");
+    expect((await be.setTouchId(true)).touch_id).toBe(true);
+    const off = await be.disableEncryption("another one");
+    expect(off).toMatchObject({ encrypted: false, touch_id: false });
   });
 });
 

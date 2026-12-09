@@ -17,6 +17,7 @@ import type {
   ChatLineDto,
   Command,
   ConnectivityDto,
+  EncryptionDto,
   EventDto,
   HistoryPageDto,
   InviteDto,
@@ -50,6 +51,17 @@ export interface Backend {
   revealDataDir(): Promise<void>;
   /** Switch to another data dir (null = default) and start; only while startup failed. */
   useDataDir(path: string | null): Promise<AppInfoDto>;
+
+  // encryption at rest (SPEC §9.1). Passcodes go in, never come back out.
+  /** `app_info.locked`: unlock with the passcode and start. Rejects {kind:"wrong_passcode"}. */
+  unlock(passcode: string): Promise<AppInfoDto>;
+  /** Unlock with Touch ID (system prompt) and start. */
+  unlockTouchId(): Promise<AppInfoDto>;
+  encryptionStatus(): Promise<EncryptionDto>;
+  enableEncryption(passcode: string): Promise<EncryptionDto>;
+  changePasscode(old: string, next: string): Promise<EncryptionDto>;
+  disableEncryption(passcode: string): Promise<EncryptionDto>;
+  setTouchId(enabled: boolean): Promise<EncryptionDto>;
   /** Shared slash-command parser (rainshadow-commands). Rejects {kind:"usage"|"empty"}. */
   parseCommand(input: string): Promise<Command>;
   commandHelp(): Promise<Array<[string, string]>>;

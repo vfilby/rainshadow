@@ -166,7 +166,30 @@ data_dir_from_env: boolean, poll_ms: number,
  * open). Every other core command then fails with kind `startup`; show this message
  * with a Retry button that calls `retry_startup`.
  */
-startup_error: string | null, };
+startup_error: string | null, 
+/**
+ * The data dir is encrypted and not unlocked yet (SPEC §9.1): show the unlock screen
+ * (`unlock` / `unlock_touch_id`) before anything else. The core isn't running.
+ */
+locked: boolean, 
+/**
+ * Offer "Unlock with Touch ID" on the unlock screen.
+ */
+touch_id_unlock: boolean, };
+
+export type EncryptionDto = { encrypted: boolean, 
+/**
+ * A Touch ID (Keychain) unlock is set up.
+ */
+touch_id: boolean, 
+/**
+ * Touch ID unlock can be set up in this build on this Mac.
+ */
+touch_id_available: boolean, 
+/**
+ * Why not, when it isn't (unsigned build, no Touch ID, …). Display-ready.
+ */
+touch_id_unavailable_reason: string | null, min_passcode_len: number, };
 
 export type MenuAction = "settings" | "new_network" | "join_network" | "invite" | "new_channel" | "toggle_nicklist" | "toggle_msgids" | "theme_system" | "theme_dark" | "theme_light" | "status_buffer" | "quick_switcher" | "prev_buffer" | "next_buffer" | "next_unread" | "prev_unread" | "find";
 

@@ -568,6 +568,8 @@ impl From<ClientError> for ErrorDto {
             ClientError::Storage(_) => "storage",
             ClientError::Locked(_) => "locked",
             ClientError::Offline(_) => "offline",
+            ClientError::Encrypted(_) => "encrypted",
+            ClientError::WrongPasscode => "wrong_passcode",
         };
         ErrorDto { kind: kind.into(), message: e.to_string() }
     }
@@ -584,6 +586,24 @@ pub struct AppInfoDto {
     /// open). Every other core command then fails with kind `startup`; show this message
     /// with a Retry button that calls `retry_startup`.
     pub startup_error: Option<String>,
+    /// The data dir is encrypted and not unlocked yet (SPEC §9.1): show the unlock screen
+    /// (`unlock` / `unlock_touch_id`) before anything else. The core isn't running.
+    pub locked: bool,
+    /// Offer "Unlock with Touch ID" on the unlock screen.
+    pub touch_id_unlock: bool,
+}
+
+/// Encryption at rest for Settings (SPEC §9.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EncryptionDto {
+    pub encrypted: bool,
+    /// A Touch ID (Keychain) unlock is set up.
+    pub touch_id: bool,
+    /// Touch ID unlock can be set up in this build on this Mac.
+    pub touch_id_available: bool,
+    /// Why not, when it isn't (unsigned build, no Touch ID, …). Display-ready.
+    pub touch_id_unavailable_reason: Option<String>,
+    pub min_passcode_len: u32,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -686,6 +706,7 @@ pub fn bindings() -> String {
         EventDto::decl(&cfg),
         ErrorDto::decl(&cfg),
         AppInfoDto::decl(&cfg),
+        EncryptionDto::decl(&cfg),
         MenuAction::decl(&cfg),
         AppEventDto::decl(&cfg),
         crate::settings::ThemeDto::decl(&cfg),

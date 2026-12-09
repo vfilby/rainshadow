@@ -30,12 +30,16 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 ts-rs = "12"
+zeroize = "1"
 
 # Invite links go to the clipboard marked concealed and are cleared later (secret_clip.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+# Touch ID unlock: the data key's wrapping key in the data-protection Keychain behind
+# biometric access control (keychain.rs). Needs a signed build with a keychain access group.
+security-framework = { version = "3", features = ["OSX_10_15"] }
 
 [dev-dependencies]
 tempfile = "3"

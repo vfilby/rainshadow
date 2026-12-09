@@ -2,6 +2,7 @@
 // core event stream (GUI.md §2.4: render from events; same model as the TUI's App).
 
 import type {
+  AppInfoDto,
   Backend,
   BufferDto,
   BufferRef,
@@ -148,6 +149,11 @@ export class AppState {
   startupError = $state<string | null>(null);
   retrying = $state(false);
   fatal = $state<string | null>(null);
+  /** The data dir is encrypted and waiting for its passcode (unlock screen). */
+  locked = $state(false);
+  /** The unlock screen offers Touch ID. */
+  touchIdUnlock = $state(false);
+  unlocking = $state(false);
 
   version = $state("");
   dataDir = $state("");
@@ -275,26 +281,28 @@ export class AppState {
       applySettings(this.settings);
       const info = await this.backend.appInfo();
       this.version = info.version;
-      this.dataDir = info.data_dir;
       this.dataDirPinned = info.data_dir_from_env;
-      this.pollMs = info.poll_ms;
-      this.startupError = info.startup_error;
-      if (info.startup_error) return;
-      await this.start();
+      await this.applyInfo(info);
     } catch (e) {
       this.fatal = errText(e);
     }
+  }
+
+  /** Follow app info: startup error and unlock screen block; otherwise start. */
+  private async applyInfo(info: AppInfoDto): Promise<void> {
+    this.dataDir = info.data_dir;
+    this.pollMs = info.poll_ms;
+    this.startupError = info.startup_error;
+    this.locked = info.locked;
+    this.touchIdUnlock = info.touch_id_unlock;
+    if (!info.startup_error && !info.locked) await this.start();
   }
 
   /** Retry opening the data dir after the other client quit. */
   async retry(): Promise<void> {
     this.retrying = true;
     try {
-      const info = await this.backend.retryStartup();
-      this.startupError = info.startup_error;
-      this.pollMs = info.poll_ms;
-      this.dataDir = info.data_dir;
-      if (!info.startup_error) await this.start();
+      await this.applyInfo(await this.backend.retryStartup());
     } catch (e) {
       this.startupError = errText(e);
     } finally {
@@ -306,15 +314,26 @@ export class AppState {
   async useDataDir(path: string | null): Promise<string | null> {
     this.retrying = true;
     try {
-      const info = await this.backend.useDataDir(path);
-      this.startupError = info.startup_error;
-      this.dataDir = info.data_dir;
-      if (!info.startup_error) await this.start();
+      await this.applyInfo(await this.backend.useDataDir(path));
       return null;
     } catch (e) {
       return errText(e);
     } finally {
       this.retrying = false;
+    }
+  }
+
+  /** Unlock screen: passcode, or Touch ID (`passcode` null). Returns an error to show. */
+  async unlock(passcode: string | null): Promise<string | null> {
+    this.unlocking = true;
+    try {
+      const info = passcode === null ? await this.backend.unlockTouchId() : await this.backend.unlock(passcode);
+      await this.applyInfo(info);
+      return null;
+    } catch (e) {
+      return errText(e);
+    } finally {
+      this.unlocking = false;
     }
   }
 

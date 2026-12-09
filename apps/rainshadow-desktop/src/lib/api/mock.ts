@@ -13,6 +13,8 @@
 // * ServerStatus only on change (servers start assumed reachable).
 // * startup_error (data dir locked): every core call fails with kind "startup" until
 //   retry_startup succeeds.
+// * `?encrypted`: app_info.locked until unlock(MOCK_PASSCODE); core calls fail with kind
+//   "encrypted" meanwhile. `?touchid` makes Touch ID unlock available.
 // The slash-command parser here approximates rainshadow-commands; the real one runs in Rust.
 
 import type { Backend, Unsubscribe } from "./backend";
@@ -26,6 +28,7 @@ import type {
   ChatLineDto,
   Command,
   ConnectivityDto,
+  EncryptionDto,
   ErrorDto,
   EventDto,
   HistoryPageDto,
@@ -117,12 +120,22 @@ export interface MockOptions {
   offline?: boolean;
   /** Persist settings in localStorage (dev); tests keep them in memory. */
   persistSettings?: boolean;
+  /** Start with an encrypted data dir (unlock screen; passcode [`MOCK_PASSCODE`]). */
+  encrypted?: boolean;
+  /** Touch ID unlock is available (and, with `encrypted`, already set up). */
+  touchId?: boolean;
 }
+
+/** The mock's passcode for `?encrypted`. */
+export const MOCK_PASSCODE = "correct horse battery";
+const MIN_PASSCODE = 8;
 
 /** Calls that work while startup failed (they don't need the core). */
 const NO_CORE = new Set([
   "appInfo",
   "retryStartup",
+  "unlock",
+  "unlockTouchId",
   "revealDataDir",
   "useDataDir",
   "onEvent",
@@ -153,6 +166,11 @@ export class MockBackend implements Backend {
   private persist: boolean;
   private now = Date.now() - 3_600_000;
   private startupError: string | null;
+  /** Encryption at rest: the passcode (null = plaintext), locked until unlocked. */
+  private passcode: string | null;
+  private dirLocked: boolean;
+  private touchIdAvailable: boolean;
+  private touchId: boolean;
   /** Offline simulation: sends queue here until the server is reachable again. */
   private online = true;
   private offlineSince = Date.now();
@@ -169,6 +187,10 @@ export class MockBackend implements Backend {
     this.persist = opts.persistSettings ?? false;
     this.settings = this.loadSettings();
     this.startupError = opts.locked ? LOCKED_MESSAGE : null;
+    this.passcode = opts.encrypted ? MOCK_PASSCODE : null;
+    this.dirLocked = !!opts.encrypted;
+    this.touchIdAvailable = !!opts.touchId;
+    this.touchId = !!opts.encrypted && !!opts.touchId;
     this.openBuffer({ kind: "status" }, "status", null, false);
     if (!opts.empty) this.seed();
     if (opts.offline) {
@@ -181,14 +203,20 @@ export class MockBackend implements Backend {
         }
       }, 0);
     }
-    // While startup failed, every core call rejects with kind "startup".
+    // While startup failed, every core call rejects with kind "startup"; while the data
+    // dir is encrypted and locked, with kind "encrypted".
     return new Proxy(this, {
       get(t, p, r) {
         const v = Reflect.get(t, p, r);
-        if (typeof v === "function" && typeof p === "string" && !NO_CORE.has(p) && t.startupError && p !== "constructor") {
-          return async () => {
-            throw err("startup", t.startupError!);
-          };
+        if (typeof v === "function" && typeof p === "string" && !NO_CORE.has(p) && p !== "constructor") {
+          if (t.startupError)
+            return async () => {
+              throw err("startup", t.startupError!);
+            };
+          if (t.dirLocked)
+            return async () => {
+              throw err("encrypted", "unlock rainshadow first");
+            };
         }
         return v;
       },
@@ -470,7 +498,72 @@ export class MockBackend implements Backend {
       data_dir_from_env: false,
       poll_ms: this.settings.poll_ms,
       startup_error: this.startupError,
+      locked: !this.startupError && this.dirLocked,
+      touch_id_unlock: !this.startupError && this.dirLocked && this.touchId,
     };
+  }
+
+  // ----- encryption at rest -----
+
+  async unlock(passcode: string): Promise<AppInfoDto> {
+    if (!this.dirLocked) throw err("invalid", "rainshadow isn't locked");
+    await new Promise((r) => setTimeout(r, 150)); // Argon2id isn't instant either
+    if (passcode !== this.passcode) throw err("wrong_passcode", "wrong passcode");
+    this.dirLocked = false;
+    return this.appInfo();
+  }
+
+  async unlockTouchId(): Promise<AppInfoDto> {
+    if (!this.dirLocked) throw err("invalid", "rainshadow isn't locked");
+    if (!this.touchId) throw err("invalid", "Touch ID unlock isn't set up; use the passcode");
+    this.dirLocked = false;
+    return this.appInfo();
+  }
+
+  async encryptionStatus(): Promise<EncryptionDto> {
+    return {
+      encrypted: this.passcode !== null,
+      touch_id: this.touchId,
+      touch_id_available: this.touchIdAvailable,
+      touch_id_unavailable_reason: this.touchIdAvailable
+        ? null
+        : "Touch ID unlock needs a signed rainshadow build with a keychain access group (this build isn't); use the passcode",
+      min_passcode_len: MIN_PASSCODE,
+    };
+  }
+
+  private checkNew(p: string) {
+    if ([...p].length < MIN_PASSCODE) throw err("invalid", `invalid input: the passcode needs at least ${MIN_PASSCODE} characters`);
+  }
+
+  async enableEncryption(passcode: string): Promise<EncryptionDto> {
+    if (this.passcode !== null) throw err("invalid", "invalid input: the data dir is already encrypted");
+    this.checkNew(passcode);
+    this.passcode = passcode;
+    return this.encryptionStatus();
+  }
+
+  async changePasscode(old: string, next: string): Promise<EncryptionDto> {
+    if (this.passcode === null) throw err("invalid", "invalid input: the data dir isn't encrypted");
+    this.checkNew(next);
+    if (old !== this.passcode) throw err("wrong_passcode", "wrong passcode");
+    this.passcode = next;
+    return this.encryptionStatus();
+  }
+
+  async disableEncryption(passcode: string): Promise<EncryptionDto> {
+    if (this.passcode === null) throw err("invalid", "invalid input: the data dir isn't encrypted");
+    if (passcode !== this.passcode) throw err("wrong_passcode", "wrong passcode");
+    this.passcode = null;
+    this.touchId = false;
+    return this.encryptionStatus();
+  }
+
+  async setTouchId(enabled: boolean): Promise<EncryptionDto> {
+    if (this.passcode === null) throw err("invalid", "invalid input: the data dir isn't encrypted");
+    if (enabled && !this.touchIdAvailable) throw err("touch_id", (await this.encryptionStatus()).touch_id_unavailable_reason!);
+    this.touchId = enabled;
+    return this.encryptionStatus();
   }
 
   private dataDir = "(in-memory mock)";

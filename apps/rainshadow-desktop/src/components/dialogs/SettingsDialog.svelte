@@ -4,6 +4,7 @@
   import { useApp } from "../../lib/state/context";
   import Dialog from "../Dialog.svelte";
   import Mountains from "../Mountains.svelte";
+  import EncryptionSettings from "./EncryptionSettings.svelte";
 
   const app = useApp();
   // svelte-ignore state_referenced_locally
@@ -138,6 +139,8 @@
       <small>Shared with the TUI (same identity). Only one rainshadow client can open it at a time.</small>
     </label>
   </section>
+
+  <EncryptionSettings />
 
   <section class="about" data-testid="about">
     <Mountains size={64} />

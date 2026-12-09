@@ -2,7 +2,8 @@
 // Force the mock in the app with `?mock` (or VITE_RAINSHADOW_MOCK=1) for UI work.
 //
 // Mock URL parameters (dev and Playwright): `?empty` first run, `?locked` data dir held by
-// another client, `?offline` server unreachable (sends queue; with a dev control to bring
+// another client, `?encrypted` encrypted data dir (unlock screen; `?touchid` adds Touch ID),
+// `?offline` server unreachable (sends queue; with a dev control to bring
 // it back), `?dev` the dev control only, `?botdelay=ms`, `?joindelay=ms`.
 
 import type { Backend } from "./backend";
@@ -11,7 +12,7 @@ import { TauriBackend } from "./tauri";
 
 export * from "./backend";
 export { copySecret, copyText, SECRET_CLEAR_SECS } from "./clipboard";
-export { MockBackend, parseMock, LOCKED_MESSAGE, DEFAULT_SETTINGS } from "./mock";
+export { MockBackend, parseMock, LOCKED_MESSAGE, DEFAULT_SETTINGS, MOCK_PASSCODE } from "./mock";
 export { TauriBackend, EVENT_CHANNEL, APP_CHANNEL } from "./tauri";
 
 export function isTauri(): boolean {
@@ -29,6 +30,8 @@ export function createBackend(): Backend {
   const mock = new MockBackend({
     empty: params?.has("empty") ?? false,
     locked: params?.has("locked") ?? false,
+    encrypted: params?.has("encrypted") ?? false,
+    touchId: params?.has("touchid") ?? false,
     offline: params?.has("offline") ?? false,
     botDelayMs: num("botdelay"),
     joinDelayMs: num("joindelay"),

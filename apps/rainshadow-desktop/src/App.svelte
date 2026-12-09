@@ -17,6 +17,7 @@
   import ThreadPanel from "./components/ThreadPanel.svelte";
   import Toasts from "./components/Toasts.svelte";
   import TopBar from "./components/TopBar.svelte";
+  import Unlock from "./components/Unlock.svelte";
   import { bufferKey, isTauri, type AppEventDto, type Backend, type MenuAction } from "./lib/api";
   import { AppState } from "./lib/state/app.svelte";
   import { provideApp } from "./lib/state/context";
@@ -162,6 +163,8 @@
   <StartupError message={app.fatal} fatal />
 {:else if app.startupError}
   <StartupError message={app.startupError} />
+{:else if app.locked}
+  <Unlock />
 {:else if !app.ready}
   <div class="loading dim" aria-busy="true" data-tauri-drag-region>opening rainshadow…</div>
 {:else if app.firstRun}

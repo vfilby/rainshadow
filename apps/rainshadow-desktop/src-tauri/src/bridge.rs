@@ -21,14 +21,16 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use rainshadow_commands::Command;
+use rainshadow_core::atrest::{self, AtRest, DataKey};
 use rainshadow_core::{BufferId, Client, ClientConfig, Event};
+use zeroize::Zeroizing;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::RwLock;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::attention::{Attention, ViewState};
 use crate::dto::*;
-use crate::native;
+use crate::{keychain, native};
 use crate::settings::{self, MIN_POLL_MS, SettingsDto};
 
 /// Core events (`listen("rainshadow://event", …)`), payload [`EventDto`].
@@ -53,6 +55,9 @@ pub struct AppState {
     pub attention: Mutex<Attention>,
     /// Last known counts per buffer, for the dock badge (fed by `buffer_updated`).
     pub badge_buffers: Mutex<HashMap<BufferId, BufferDto>>,
+    /// The data dir is encrypted and waiting for `unlock` (SPEC §9.1); inside: the Keychain
+    /// account of its Touch ID unlock, if it has one.
+    locked: Mutex<Option<Option<String>>>,
 }
 
 impl AppState {
@@ -72,6 +77,7 @@ impl AppState {
             settings: Mutex::new(settings),
             attention: Mutex::new(Attention::default()),
             badge_buffers: Mutex::new(HashMap::new()),
+            locked: Mutex::new(None),
         }
     }
 
@@ -79,6 +85,9 @@ impl AppState {
     pub async fn client(&self) -> R<Client> {
         if let Some(c) = self.client.read().await.as_ref() {
             return Ok(c.clone());
+        }
+        if self.locked.lock().expect("locked lock").is_some() {
+            return Err(ErrorDto { kind: "encrypted".into(), message: "unlock rainshadow first".into() });
         }
         let msg = self
             .startup_error
@@ -100,16 +109,42 @@ impl AppState {
     }
 
     /// Open the core client, start polling and event forwarding. On failure (typically
-    /// `ClientError::Locked`) record the message for the UI instead of crashing.
+    /// `ClientError::Locked`) record the message for the UI instead of crashing. An
+    /// encrypted data dir isn't opened: it's marked locked for the unlock screen.
     pub async fn start(&self, app: &AppHandle) -> Result<(), String> {
+        self.start_with(app, None).await
+    }
+
+    /// [`AppState::start`] with the data key of an encrypted dir (from `unlock*`).
+    pub async fn start_with(&self, app: &AppHandle, key: Option<DataKey>) -> Result<(), String> {
         let mut slot = self.client.write().await;
         if slot.is_some() {
             return Ok(());
         }
-        let mut cfg = ClientConfig::new(self.data_dir());
+        let dir = self.data_dir();
+        if key.is_none() {
+            match atrest::inspect(&dir) {
+                Ok(AtRest::Encrypted { keychain }) => {
+                    *self.locked.lock().expect("locked lock") = Some(keychain);
+                    *self.startup_error.lock().expect("startup lock") = None;
+                    return Err(format!("{} is encrypted; unlock it first", dir.display()));
+                }
+                Ok(AtRest::Plaintext) => *self.locked.lock().expect("locked lock") = None,
+                Err(e) => {
+                    // E.g. another client holds it; not "locked" in the encryption sense.
+                    *self.locked.lock().expect("locked lock") = None;
+                    let msg = e.to_string();
+                    *self.startup_error.lock().expect("startup lock") = Some(msg.clone());
+                    return Err(msg);
+                }
+            }
+        }
+        let mut cfg = ClientConfig::new(dir);
         cfg.poll_interval = Duration::from_millis(self.poll_ms());
+        cfg.data_key = key;
         match Client::open(cfg).await {
             Ok(client) => {
+                *self.locked.lock().expect("locked lock") = None;
                 spawn_event_forwarder(app.clone(), &client);
                 client.start();
                 let bufs: HashMap<_, _> =
@@ -198,13 +233,112 @@ async fn resync_badge(app: &AppHandle, client: &Client) {
 
 #[tauri::command]
 pub async fn app_info(state: State<'_, AppState>) -> R<AppInfoDto> {
+    let locked = state.locked.lock().expect("locked lock").clone();
     Ok(AppInfoDto {
         version: env!("CARGO_PKG_VERSION").into(),
         data_dir: state.data_dir().display().to_string(),
         data_dir_from_env: state.data_dir_from_env,
         poll_ms: state.poll_ms(),
         startup_error: state.startup_error.lock().expect("startup lock").clone(),
+        locked: locked.is_some(),
+        touch_id_unlock: matches!(locked, Some(Some(_))) && keychain::availability().is_ok(),
     })
+}
+
+// ----- encryption at rest (SPEC §9.1) -----
+// Passcodes arrive from the password field, are zeroized after use and never come back out.
+
+fn locked_err() -> ErrorDto {
+    ErrorDto::invalid("rainshadow isn't locked")
+}
+
+/// Unlock an encrypted data dir with its passcode and start the core. Wrong passcode:
+/// error kind `wrong_passcode`. Argon2id takes about a second; runs off the async runtime.
+#[tauri::command]
+pub async fn unlock(app: AppHandle, state: State<'_, AppState>, passcode: String) -> R<AppInfoDto> {
+    let passcode = Zeroizing::new(passcode);
+    if state.locked.lock().expect("locked lock").is_none() {
+        return Err(locked_err());
+    }
+    let dir = state.data_dir();
+    let key = tauri::async_runtime::spawn_blocking(move || atrest::unlock(&dir, &passcode))
+        .await
+        .map_err(|e| ErrorDto::invalid(e.to_string()))??;
+    let _ = state.start_with(&app, Some(key)).await;
+    app_info(state).await
+}
+
+/// Unlock with Touch ID (shows the system prompt), then start the core.
+#[tauri::command]
+pub async fn unlock_touch_id(app: AppHandle, state: State<'_, AppState>) -> R<AppInfoDto> {
+    let account = state.locked.lock().expect("locked lock").clone().ok_or_else(locked_err)?;
+    let account = account.ok_or_else(|| ErrorDto::invalid("Touch ID unlock isn't set up; use the passcode"))?;
+    let dir = state.data_dir();
+    let key = tauri::async_runtime::spawn_blocking(move || -> R<DataKey> {
+        let gone = || ErrorDto::invalid("Touch ID unlock no longer works (fingerprints changed?); use the passcode");
+        let kek = keychain::load(&account).map_err(|m| ErrorDto { kind: "touch_id".into(), message: m })?.ok_or_else(gone)?;
+        atrest::unlock_with_keychain_key(&dir, &kek)?.ok_or_else(gone)
+    })
+    .await
+    .map_err(|e| ErrorDto::invalid(e.to_string()))??;
+    let _ = state.start_with(&app, Some(key)).await;
+    app_info(state).await
+}
+
+/// Settings → Encryption.
+#[tauri::command]
+pub async fn encryption_status(state: State<'_, AppState>) -> R<EncryptionDto> {
+    let s = state.client().await?.encryption_status().await?;
+    let avail = keychain::availability();
+    Ok(EncryptionDto {
+        encrypted: s.is_encrypted(),
+        touch_id: matches!(s, AtRest::Encrypted { keychain: Some(_) }),
+        touch_id_available: avail.is_ok(),
+        touch_id_unavailable_reason: avail.err(),
+        min_passcode_len: atrest::MIN_PASSCODE_LEN as u32,
+    })
+}
+
+/// Encrypt the data dir with a new passcode (rewrites every file; the core pauses meanwhile).
+#[tauri::command]
+pub async fn enable_encryption(state: State<'_, AppState>, passcode: String) -> R<EncryptionDto> {
+    let passcode = Zeroizing::new(passcode);
+    state.client().await?.enable_encryption(&passcode).await?;
+    encryption_status(state).await
+}
+
+/// Change the passcode (needs the current one). Touch ID keeps working.
+#[tauri::command]
+pub async fn change_passcode(state: State<'_, AppState>, old: String, new: String) -> R<EncryptionDto> {
+    let (old, new) = (Zeroizing::new(old), Zeroizing::new(new));
+    state.client().await?.change_passcode(&old, &new).await?;
+    encryption_status(state).await
+}
+
+/// Decrypt the data dir back to plaintext files (needs the passcode); removes Touch ID unlock.
+#[tauri::command]
+pub async fn disable_encryption(state: State<'_, AppState>, passcode: String) -> R<EncryptionDto> {
+    let passcode = Zeroizing::new(passcode);
+    if let Some(account) = state.client().await?.disable_encryption(&passcode).await? {
+        keychain::delete(&account);
+    }
+    encryption_status(state).await
+}
+
+/// Turn "Unlock with Touch ID" on or off (encrypted dirs only).
+#[tauri::command]
+pub async fn set_touch_id(state: State<'_, AppState>, enabled: bool) -> R<EncryptionDto> {
+    let client = state.client().await?;
+    let old = if enabled {
+        keychain::availability().map_err(|m| ErrorDto { kind: "touch_id".into(), message: m })?;
+        client.add_keychain_unlock(keychain::store).await?
+    } else {
+        client.remove_keychain_unlock().await?
+    };
+    if let Some(account) = old {
+        keychain::delete(&account);
+    }
+    encryption_status(state).await
 }
 
 /// Try opening the core again (after the user closed the other rainshadow client).
@@ -703,6 +837,13 @@ macro_rules! bridge_handlers {
         tauri::generate_handler![
             $crate::bridge::app_info,
             $crate::bridge::retry_startup,
+            $crate::bridge::unlock,
+            $crate::bridge::unlock_touch_id,
+            $crate::bridge::encryption_status,
+            $crate::bridge::enable_encryption,
+            $crate::bridge::change_passcode,
+            $crate::bridge::disable_encryption,
+            $crate::bridge::set_touch_id,
             $crate::bridge::parse_command,
             $crate::bridge::command_help,
             $crate::bridge::poll_now,
