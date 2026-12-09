@@ -555,7 +555,7 @@ export class AppState {
         title: this.titleFor(line),
         topic: null,
         unread: 0,
-        invite_only: false,
+        closed: false,
         mentions: 0,
         last_activity_ms: line.ts_ms,
       });

@@ -117,7 +117,7 @@ pub struct BufferDto {
     pub title: String,
     pub topic: Option<String>,
     pub unread: usize,
-    pub invite_only: bool,
+    pub closed: bool,
     /// Unread lines that mention me; every unread line in a query counts. Reset by `mark_read`.
     pub mentions: usize,
     /// Newest line's timestamp (ms since epoch); 0 if the buffer is empty.
@@ -131,7 +131,7 @@ impl From<&BufferInfo> for BufferDto {
             title: clean(&b.title),
             topic: b.topic.as_deref().map(clean),
             unread: b.unread,
-            invite_only: b.invite_only,
+            closed: b.closed,
             mentions: b.mentions,
             last_activity_ms: b.last_activity_ms,
         }
@@ -187,7 +187,7 @@ pub struct ChannelDto {
     /// With leading `#`.
     pub name: String,
     pub topic: String,
-    pub invite_only: bool,
+    pub closed: bool,
     pub joined: bool,
     pub member_count: Option<usize>,
     /// I created this channel, so I may kick here without being a network op.
@@ -199,7 +199,7 @@ impl From<&ChannelInfo> for ChannelDto {
         ChannelDto {
             name: clean(&c.name),
             topic: clean(&c.topic),
-            invite_only: c.invite_only,
+            closed: c.closed,
             joined: c.joined,
             member_count: c.member_count,
             i_created: c.i_created,
@@ -758,7 +758,7 @@ mod tests {
             title: "#general".into(),
             topic: Some("caw".into()),
             unread: 4,
-            invite_only: false,
+            closed: false,
             mentions: 2,
             last_activity_ms: 1_700_000_000_000,
         }
@@ -791,11 +791,11 @@ mod tests {
         "", "   ", "hello flock", "//not a command", "/me caws", "/me",
         "/server add http://h:7878 tok", "/server add http://h:7878", "/server list", "/server",
         "/network create ravenmoot", "/network create ravenmoot alice", "/network invite",
-        "/network join rainshadow://h/join?v=1 bob", "/network join bob", "/network join",
+        "/network join rainshadow://h/join?v=2 bob", "/network join bob", "/network join",
         "/network list", "/network", "/network leave", "/network part", "/network pending",
         "/network cancel 0123456789abcdef", "/network invites", "/network revoke 0123456789abcdef",
         "/network bogus", "/nick huginn", "/nick", "/join #general", "/join general",
-        "/join #Ops +i", "/join", "/invite bob", "/invite bob #ops", "/invite", "/part",
+        "/join #Ops +i", "/join #Ops closed", "/join ops open", "/join #ops closed now", "/join #ops +x", "/join", "/invite bob", "/invite bob #ops", "/invite", "/part",
         "/part bye all", "/topic", "/topic new topic here", "/list", "/names", "/whois bob",
         "/whois", "/query muninn", "/query", "/msg bob hi there", "/msg #general hi", "/msg bob",
         "/reply a64a yes", "/reply a64a", "/thread a64a", "/thread", "/edit a64a fixed",

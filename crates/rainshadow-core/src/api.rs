@@ -16,7 +16,8 @@
 //! # Nomenclature (IRC)
 //! * **server** – a `rainshadow-server` instance (dead-drop relay). Added with [`Client::add_server`].
 //! * **network** – an encrypted community (an MLS group); one nick per network.
-//! * **channel** – `#name`; open (in the network directory, self-join) or invite-only (`+i`).
+//! * **channel** – `#name`; open (in the network directory, self-join) or closed (not listed,
+//!   invitation by a member only; `+i` in IRC terms).
 //! * **query** – a DM with one other network member.
 //! * **buffer** – anything the UI shows as a window: status, network, channel, query.
 
@@ -134,8 +135,8 @@ pub struct ChannelInfo {
     /// With leading `#`.
     pub name: String,
     pub topic: String,
-    /// Invite-only channels are only listed if I am in them.
-    pub invite_only: bool,
+    /// Closed channels are only listed if I am in them (and only to me).
+    pub closed: bool,
     pub joined: bool,
     /// Known only for joined channels.
     pub member_count: Option<usize>,
@@ -161,8 +162,8 @@ pub struct BufferInfo {
     pub title: String,
     pub topic: Option<String>,
     pub unread: usize,
-    /// True for channels with `+i`.
-    pub invite_only: bool,
+    /// True for closed channels (not in the directory, invitation only).
+    pub closed: bool,
     /// Unread lines that mention me (see [`ChatLine::mentions_me`]); every unread line in
     /// a query counts. Reset by [`Client::mark_read`].
     pub mentions: usize,
@@ -600,21 +601,23 @@ impl Client {
 
     // ----- channels -----
 
-    /// `/list`: open channels from the network directory plus invite-only channels I'm in.
+    /// `/list`: open channels from the network directory plus closed channels I'm in. A
+    /// closed channel of mine and a later open channel may share a name: both are listed.
     pub async fn list_channels(&self, network: NetworkId) -> Result<Vec<ChannelInfo>> {
         self.inner.engine.lock().await.list_channels(network)
     }
 
     /// Create a channel; I become its first member. Open channels are announced in the
-    /// network directory (POC: any network member may create one); `invite_only` (`+i`)
-    /// channels are never announced. Errors if an open channel of that name exists.
+    /// network directory (POC: any network member may create one); `closed` channels are
+    /// never announced, and only their members can invite others. Errors if an open
+    /// channel of that name exists.
     pub async fn create_channel(
         &self,
         network: NetworkId,
         name: &str,
-        invite_only: bool,
+        closed: bool,
     ) -> Result<BufferId> {
-        with_engine_net!(self, |e| e.create_channel(network, name, invite_only).await)
+        with_engine_net!(self, |e| e.create_channel(network, name, closed).await)
     }
 
     /// Join an existing open channel from the directory (MLS external commit).

@@ -434,7 +434,7 @@ impl App {
                 title: "status".into(),
                 topic: None,
                 unread: 0,
-                invite_only: false,
+                closed: false,
                 mentions: 0,
                 last_activity_ms: 0,
             }));
@@ -617,7 +617,7 @@ impl App {
             title,
             topic: None,
             unread: 0,
-            invite_only: false,
+            closed: false,
             mentions: 0,
             last_activity_ms: 0,
         });
@@ -739,7 +739,7 @@ impl App {
                 let b = &mut self.bufs[i];
                 b.info.title = info.title.clone();
                 b.info.topic = info.topic.clone();
-                b.info.invite_only = info.invite_only;
+                b.info.closed = info.closed;
                 b.info.last_activity_ms = info.last_activity_ms;
                 if i != self.cur || held {
                     b.unread = info.unread;
@@ -974,7 +974,7 @@ impl App {
             let mut listed = Vec::new();
             for n in self.nets.clone() {
                 for c in self.backend.list_channels(n.id).await.unwrap_or_default() {
-                    if !c.invite_only {
+                    if !c.closed {
                         listed.push(palette::Listed { network: n.id, net_name: n.name.clone(), name: c.name, topic: c.topic });
                     }
                 }
@@ -1955,9 +1955,9 @@ impl App {
                 be.set_nick(net, &nick).await?;
                 self.nets = be.networks().await;
             }
-            Command::Join { channel, invite_only } => {
+            Command::Join { channel, closed } => {
                 let net = self.need_net()?;
-                let b = if invite_only {
+                let b = if closed {
                     be.create_channel(net, &channel, true).await?
                 } else {
                     match be.join_channel(net, &channel).await {
@@ -2025,15 +2025,19 @@ impl App {
                     chans.sort_by(|a, b| b.joined.cmp(&a.joined).then(a.name.cmp(&b.name)));
                     let w = chans.iter().map(|c| c.name.chars().count()).max().unwrap_or(8).max(7);
                     self.info(&format!("channels on {name} ({}):", chans.len()));
-                    self.info(&format!("    {:<w$}  mode  users  topic", "channel"));
+                    self.info(&format!("    {:<w$}  kind   users  topic", "channel"));
                     for c in chans {
                         let joined = if c.joined { "*" } else { " " };
-                        let mode = if c.invite_only { "+i" } else { "  " };
+                        let kind = if c.closed { "closed" } else { "open" };
                         let n = c.member_count.map(|n| n.to_string()).unwrap_or_else(|| "-".into());
                         let topic = crate::format::truncate(&crate::format::clean(&c.topic), 40);
-                        self.info(&format!("  {joined} {:<w$}  {mode}   {n:>5}  {topic}", c.name));
+                        self.info(&format!("  {joined} {:<w$}  {kind:<6} {n:>5}  {topic}", c.name));
                     }
-                    self.info("* = joined · /join #name joins (or creates) · +i channels are never listed to non-members");
+                    self.info(
+                        "* = joined · /join #name joins (or creates) an open channel · \
+                         /join #name closed creates a closed one: never listed to non-members, \
+                         members /invite others",
+                    );
                 }
             }
             Command::Names => {

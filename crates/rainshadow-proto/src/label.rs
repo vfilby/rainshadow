@@ -1,0 +1,71 @@
+//! The group label (SPEC §8.2): what a channel or query MLS group *is*. Set once by the
+//! group's creator as a GroupContext extension and never changed (GroupContextExtensions
+//! proposals are rejected, SPEC §8.4a), so every member agrees on it. It travels only inside
+//! MLS: encrypted in Welcomes (readable only with the invitee's KeyPackage private key), and
+//! in the GroupInfo an open channel publishes to its join slot (open channels are
+//! network-public anyway).
+//!
+//! Every leaf of every rainshadow group advertises [`EXTENSION_TYPE`] in its capabilities:
+//! MLS requires each member to support every GroupContext extension.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{ProtoError, Result};
+
+/// GroupContext extension type carrying a postcard-encoded [`GroupLabel`]. From the
+/// private-use range (RFC 9420 §17.3: 0xF000–0xFFFF).
+pub const EXTENSION_TYPE: u16 = 0xF2C5;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GroupLabel {
+    /// A channel. Closed channels are never announced in the network directory; members
+    /// invite others. Open channels are in the directory and self-joinable.
+    Channel { name: String, closed: bool },
+    /// A query (DM): exactly two members.
+    Query,
+}
+
+impl GroupLabel {
+    pub fn encode(&self) -> Vec<u8> {
+        postcard::to_stdvec(self).expect("GroupLabel encoding is infallible")
+    }
+
+    /// Strict: trailing bytes are an error, so a label has exactly one encoding.
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        match postcard::take_from_bytes::<Self>(bytes) {
+            Ok((l, [])) => Ok(l),
+            Ok(_) => Err(ProtoError::Encoding(
+                "trailing bytes after group label".into(),
+            )),
+            Err(e) => Err(ProtoError::Encoding(e.to_string())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_and_strict() {
+        for l in [
+            GroupLabel::Channel {
+                name: "#nest".into(),
+                closed: true,
+            },
+            GroupLabel::Channel {
+                name: "#general".into(),
+                closed: false,
+            },
+            GroupLabel::Query,
+        ] {
+            let b = l.encode();
+            assert_eq!(GroupLabel::decode(&b).unwrap(), l);
+            let mut long = b.clone();
+            long.push(0);
+            assert!(GroupLabel::decode(&long).is_err());
+        }
+        assert!(GroupLabel::decode(&[]).is_err());
+        assert!(GroupLabel::decode(&[9]).is_err());
+    }
+}

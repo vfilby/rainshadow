@@ -36,7 +36,8 @@ pub enum Command {
     /// `/network revoke <id>`: revoke an unused invite.
     NetworkRevoke(String),
     Nick(String),
-    Join { channel: String, invite_only: bool },
+    /// `/join #chan [closed]` (`+i` is an alias for `closed`, `open` the default).
+    Join { channel: String, closed: bool },
     Invite { nick: String, channel: Option<String> },
     Part(Option<String>),
     Topic(Option<String>),
@@ -72,7 +73,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("server", "/server add <url> <token> | /server list"),
     ("network", "/network create <name> [nick] | invite | join [<link>] <nick> | list | leave | pending | cancel <id> | invites | revoke <id>"),
     ("nick", "/nick <nick>"),
-    ("join", "/join #chan [+i]"),
+    ("join", "/join #chan [closed]   (closed: not listed; members invite others; +i works too)"),
     ("invite", "/invite <nick> [#chan]"),
     ("part", "/part [reason]"),
     ("topic", "/topic [text]"),
@@ -202,8 +203,8 @@ pub fn parse(input: &str) -> Result<Command, String> {
         },
         "join" | "j" => match word(args) {
             ("", _) => return bad(),
-            (c, "") => Command::Join { channel: chan_name(c), invite_only: false },
-            (c, "+i") => Command::Join { channel: chan_name(c), invite_only: true },
+            (c, "" | "open") => Command::Join { channel: chan_name(c), closed: false },
+            (c, "closed" | "+i") => Command::Join { channel: chan_name(c), closed: true },
             _ => return bad(),
         },
         "invite" => match word(args) {
@@ -336,12 +337,16 @@ mod tests {
     fn channels() {
         assert_eq!(
             parse("/join #General"),
-            Ok(Command::Join { channel: "#general".into(), invite_only: false })
+            Ok(Command::Join { channel: "#general".into(), closed: false })
         );
         assert_eq!(
-            parse("/join ops +i"),
-            Ok(Command::Join { channel: "#ops".into(), invite_only: true })
+            parse("/join #general open"),
+            Ok(Command::Join { channel: "#general".into(), closed: false })
         );
+        for c in ["/join ops +i", "/join #ops closed", "/j ops closed"] {
+            assert_eq!(parse(c), Ok(Command::Join { channel: "#ops".into(), closed: true }), "{c}");
+        }
+        assert!(parse("/join #a closed extra").is_err());
         assert!(parse("/join #a +x").is_err());
         assert_eq!(
             parse("/invite bob #ops"),
@@ -396,12 +401,12 @@ mod tests {
     #[test]
     fn network_join_recovers_wrapped_link() {
         // Exactly what a terminal copy of the wrapped invite line produces.
-        let pasted = "/network join rainshadow://127.0.0.1:7878/join?v=1&tls=0&tok=37c17752942e75d87fe4bb       \u{2502}\n                     \u{2502}                   \u{2502} d055bc45fe&s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oH       \u{2502}\n                     \u{2502}                   \u{2502} XKp4LPeECH2HAqDA bob";
+        let pasted = "/network join rainshadow://127.0.0.1:7878/join?v=2&tls=0&tok=37c17752942e75d87fe4bb       \u{2502}\n                     \u{2502}                   \u{2502} d055bc45fe&s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oH       \u{2502}\n                     \u{2502}                   \u{2502} XKp4LPeECH2HAqDA bob";
         assert_eq!(
             parse(pasted),
             Ok(Command::NetworkJoin {
                 link: Some(
-                    "rainshadow://127.0.0.1:7878/join?v=1&tls=0&tok=37c17752942e75d87fe4bbd055bc45fe&s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oHXKp4LPeECH2HAqDA".into()
+                    "rainshadow://127.0.0.1:7878/join?v=2&tls=0&tok=37c17752942e75d87fe4bbd055bc45fe&s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oHXKp4LPeECH2HAqDA".into()
                 ),
                 nick: "bob".into(),
             })

@@ -52,8 +52,8 @@ pub enum AppBody {
     StateSnapshot(NetworkSnapshot),
 }
 
-/// Directory entry for an open channel. Only open channels are announced; invite-only
-/// (`+i`) channels never appear in the directory.
+/// Directory entry for an open channel. Only open channels are announced; closed channels
+/// never appear in the directory, nor anywhere else in the network group (SPEC §8.2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelAnnouncement {
     /// Includes the leading `#`.

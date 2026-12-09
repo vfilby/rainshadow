@@ -53,9 +53,9 @@ describe("dispatch", () => {
     expect(await submit(app, "/join #fresh", here())).toBeNull();
     await tick();
     expect(app.current!.dto.title).toBe("#fresh");
-    expect(await submit(app, "/join #secret +i", here())).toBeNull();
+    expect(await submit(app, "/join #secret closed", here())).toBeNull();
     await tick();
-    expect(app.current!.dto.invite_only).toBe(true);
+    expect(app.current!.dto.closed).toBe(true);
   });
 
   it("/reply, /edit and /react resolve msgid prefixes", async () => {
@@ -105,7 +105,7 @@ describe("dispatch", () => {
   it("refuses to post an invite link from the status buffer", async () => {
     const { app } = await boot();
     await app.switchTo("status");
-    const err = await submit(app, "rainshadow://x/join?v=1", { buffer: { kind: "status" }, threadRoot: null });
+    const err = await submit(app, "rainshadow://x/join?v=2", { buffer: { kind: "status" }, threadRoot: null });
     expect(err).toMatch(/looks like an invite link/);
   });
 

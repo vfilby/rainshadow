@@ -227,7 +227,7 @@ mod tests {
             title: String::new(),
             topic: None,
             unread,
-            invite_only: false,
+            closed: false,
             mentions,
             last_activity_ms: 0,
         };

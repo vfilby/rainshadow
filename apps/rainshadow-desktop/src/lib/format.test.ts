@@ -59,11 +59,11 @@ describe("mentions", () => {
 });
 
 describe("invite links", () => {
-  const link = "rainshadow://127.0.0.1:7878/join?v=1&tls=0&tok=37c1&s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oHXKp4LPeECH2HAqDA";
+  const link = "rainshadow://127.0.0.1:7878/join?v=2&tls=0&tok=37c1&s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oHXKp4LPeECH2HAqDA";
 
   it("cleans a wrapped terminal copy", () => {
     const mangled =
-      "rainshadow://127.0.0.1:7878/join?v=1&tls=0&tok=37c1       │\n                     │      │ &s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oH       │\n   │ XKp4LPeECH2HAqDA";
+      "rainshadow://127.0.0.1:7878/join?v=2&tls=0&tok=37c1       │\n                     │      │ &s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oH       │\n   │ XKp4LPeECH2HAqDA";
     expect(cleanLink(mangled)).toBe(link);
     expect(cleanLink(`junk before ${link}`)).toBe(link);
   });
@@ -72,7 +72,7 @@ describe("invite links", () => {
     const fp = inviteFingerprint(link)!;
     expect(fp).toMatch(/^([0-9a-f]{4} ){7}[0-9a-f]{4}$/);
     expect(inviteServer(link)).toBe("127.0.0.1:7878");
-    expect(inviteFingerprint("rainshadow://x/join?v=1")).toBeNull();
+    expect(inviteFingerprint("rainshadow://x/join?v=2")).toBeNull();
   });
 });
 

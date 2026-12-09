@@ -98,7 +98,8 @@ fn buffer_item(b: &BufView, net_name: &str) -> Item {
     let (glyph, hint) = match &b.info.id {
         BufferId::Status => ("◆", "global notices".to_string()),
         BufferId::Network(_) => ("◆", "network".to_string()),
-        BufferId::Channel { .. } => (if b.info.invite_only { "i" } else { "#" }, net_name.to_string()),
+        BufferId::Channel { .. } if b.info.closed => ("#", format!("closed · {net_name}")),
+        BufferId::Channel { .. } => ("#", net_name.to_string()),
         BufferId::Query { .. } => ("●", format!("DM · {net_name}")),
     };
     Item {
@@ -234,7 +235,7 @@ mod tests {
                 title: title.into(),
                 topic: None,
                 unread,
-                invite_only: false,
+                closed: false,
                 mentions,
                 last_activity_ms: 0,
             },

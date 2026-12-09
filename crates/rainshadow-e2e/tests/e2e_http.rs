@@ -26,6 +26,7 @@ const MSG_ROOT: &str = "the eagle flies at midnight";
 const MSG_REPLY: &str = "acknowledged in the thread";
 const MSG_EDIT: &str = "the eagle flies at dawn instead";
 const MSG_SECRET: &str = "nest coordinates are classified";
+const SECRET_TOPIC: &str = "only the inner circle reads this";
 const MSG_QUERY: &str = "private word between corvids";
 const MSG_ACTION: &str = "preens its glossy feathers";
 const MSG_AFTER_PART: &str = "still here after carol left";
@@ -210,21 +211,26 @@ async fn full_flow_over_http_leaks_no_plaintext() {
         assert_eq!(c.resolve_msgid(&open, prefix).await.unwrap(), root);
     }
 
-    // --- +i channel invite -------------------------------------------------------------
+    // --- closed channel invite ----------------------------------------------------------
     let secret = alice.create_channel(net, SECRET_CHAN, true).await.unwrap();
+    alice.set_topic(&secret, SECRET_TOPIC).await.unwrap();
     poll(&[&alice, &bob, &carol]).await;
     assert!(
         !carol.list_channels(net).await.unwrap().iter().any(|c| c.name == SECRET_CHAN),
-        "+i channels are not in the directory"
+        "closed channels are not in the directory"
     );
     assert!(bob.join_channel(net, SECRET_CHAN).await.is_err());
     alice.invite(&secret, BOB).await.unwrap();
     poll(&[&alice, &bob, &carol]).await;
-    assert!(bob.buffers().await.iter().any(|b| b.id == secret && b.invite_only));
+    assert!(bob.buffers().await.iter().any(|b| b.id == secret && b.closed));
     alice.send(&secret, MSG_SECRET, None).await.unwrap();
     poll(&[&alice, &bob, &carol]).await;
     assert!(texts(&bob.history(&secret, 100).await.unwrap()).contains(&format!("{ALICE}: {MSG_SECRET}")));
     assert!(carol.history(&secret, 100).await.is_err() || carol.history(&secret, 100).await.unwrap().is_empty());
+    // carol is on the network but wasn't invited: nothing she processed names it.
+    assert!(!carol.list_channels(net).await.unwrap().iter().any(|c| c.name == SECRET_CHAN));
+    let ch = texts(&carol.history(&BufferId::Network(net), 500).await.unwrap()).join("\n");
+    assert!(!ch.contains(&SECRET_CHAN[1..]) && !ch.contains(SECRET_TOPIC), "{ch}");
 
     // --- query -------------------------------------------------------------------------
     let q = bob.open_query(net, CAROL).await.unwrap();
@@ -272,7 +278,7 @@ async fn full_flow_over_http_leaks_no_plaintext() {
     // --- metadata scan of the real server DB ------------------------------------------
     let mut needles: Vec<(String, Vec<u8>)> = [
         NETWORK, ALICE, BOB, CAROL, "davenick", "muninrenamed", OPEN_CHAN, SECRET_CHAN,
-        &OPEN_CHAN[1..], &SECRET_CHAN[1..], TOPIC, MSG_ROOT, MSG_REPLY, MSG_EDIT, MSG_SECRET,
+        &OPEN_CHAN[1..], &SECRET_CHAN[1..], TOPIC, SECRET_TOPIC, MSG_ROOT, MSG_REPLY, MSG_EDIT, MSG_SECRET,
         MSG_QUERY, MSG_ACTION, MSG_AFTER_PART, MSG_RESTART, PART_REASON,
     ]
     .iter()

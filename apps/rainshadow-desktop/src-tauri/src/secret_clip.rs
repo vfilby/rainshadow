@@ -60,14 +60,14 @@ mod mac {
         fn concealed_and_cleared_only_if_unchanged() {
             let pb = scratch();
             let string_type = unsafe { NSPasteboardTypeString }.to_string();
-            let count = copy_concealed(&pb, "rainshadow://h/join?v=1&s=secret").unwrap();
-            assert_eq!(read(&pb, &string_type).as_deref(), Some("rainshadow://h/join?v=1&s=secret"));
+            let count = copy_concealed(&pb, "rainshadow://h/join?v=2&s=secret").unwrap();
+            assert_eq!(read(&pb, &string_type).as_deref(), Some("rainshadow://h/join?v=2&s=secret"));
             assert!(read(&pb, CONCEALED).is_some(), "marked concealed");
             assert!(clear_if_unchanged(&pb, count));
             assert_eq!(read(&pb, &string_type), None, "cleared");
 
             // The user copied something else in the meantime: leave it alone.
-            let count = copy_concealed(&pb, "rainshadow://h/join?v=1&s=other").unwrap();
+            let count = copy_concealed(&pb, "rainshadow://h/join?v=2&s=other").unwrap();
             pb.clearContents();
             pb.setString_forType(&NSString::from_str("my own text"), unsafe { NSPasteboardTypeString });
             assert!(!clear_if_unchanged(&pb, count));

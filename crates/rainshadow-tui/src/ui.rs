@@ -181,8 +181,8 @@ fn draw_buflist(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
             _ => "  ",
         };
         let mut name = format::clean(&b.info.title);
-        if b.info.invite_only {
-            name.push_str(" +i");
+        if b.info.closed {
+            name.push_str(" (closed)");
         }
         let num = format!("{:>2}.", i + 1);
         let mut name_style = match b.info.id {
@@ -745,7 +745,7 @@ mod tests {
         assert!(find(&s, "⣾⣿⣿⣿⣿⣿⣿⡄"), "banner moon row: {}", s.join("\n"));
         assert!(find(&s, " 1. status"));
         assert!(find(&s, "corvidae"));
-        assert!(find(&s, "  #nest +i"));
+        assert!(find(&s, "  #nest (closed)"));
         assert!(find(&s, "  muninn"));
         assert!(find(&s, "night-watch"));
         assert!(find(&s, "[rainshadow] "));
@@ -1092,8 +1092,9 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         assert!(find(&s, "channels on corvidae (3):"), "{all}");
-        assert!(find(&s, "    channel   mode  users  topic"), "{all}");
-        assert!(find(&s, "* #nest     +i       2  ops only"), "{all}");
+        assert!(find(&s, "    channel   kind   users  topic"), "{all}");
+        assert!(find(&s, "* #nest     closed     2  ops only"), "{all}");
+        assert!(find(&s, "* #general  open       5"), "{all}");
 
         app.submit("/kick poe flapping").await;
         app.drain(&mut rx);

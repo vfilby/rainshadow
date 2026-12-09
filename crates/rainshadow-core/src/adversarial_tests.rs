@@ -111,6 +111,7 @@ impl Engine {
 
     fn t_kp(&self, signer: &SignatureKeyPair, cred: CredentialWithKey) -> Vec<u8> {
         let b = KeyPackage::builder()
+            .leaf_node_capabilities(capabilities(&[]))
             .build(CS, &self.provider, signer, cred)
             .unwrap();
         to_bytes(&MlsMessageOut::from(b.key_package().clone())).unwrap()
@@ -145,42 +146,49 @@ impl Engine {
         self.parse_kp(&b).unwrap()
     }
 
-    /// New MLS group owned by (signer, cred), optionally with a chosen group ID / suite.
+    /// New MLS group owned by (signer, cred), optionally with a chosen group ID / suite,
+    /// labelled `label` (any bytes: a forger may write anything there).
     fn t_group(
         &self,
         signer: &SignatureKeyPair,
         cred: CredentialWithKey,
         gid: Option<Vec<u8>>,
         cs: Ciphersuite,
+        label: Option<Vec<u8>>,
     ) -> MlsGroup {
         let gid = gid.unwrap_or_else(|| MemberId::random().0.to_vec());
-        let cfg = MlsGroupCreateConfig::builder()
+        let mut b = MlsGroupCreateConfig::builder()
             .ciphersuite(cs)
             .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
             .use_ratchet_tree_extension(true)
-            .build();
+            .capabilities(capabilities(&[]));
+        if let Some(l) = label {
+            let ext = Extension::Unknown(label::EXTENSION_TYPE, UnknownExtension(l));
+            b = b.with_group_context_extensions(Extensions::single(ext).unwrap());
+        }
+        let cfg = b.build();
         MlsGroup::new_with_group_id(&self.provider, signer, &cfg, GroupId::from_slice(&gid), cred)
             .unwrap()
     }
 
-    /// Build a group as (signer, cred), add `target` with one of their KPs, and drop the
-    /// Welcome into their inbox labelled `kind`.
+    /// Build a group as (signer, cred) labelled `label`, add `target` with one of their KPs,
+    /// and drop the Welcome into their inbox.
     async fn t_forge_group_welcome(
         &mut self,
         net: NetworkId,
         signer: &SignatureKeyPair,
         cred: CredentialWithKey,
         target: MemberId,
-        kind: GroupKind,
+        label: Option<Vec<u8>>,
         gid: Option<Vec<u8>>,
     ) -> MlsGroup {
         let kp = self.t_claim_raw(net, target).await;
-        let mut g = self.t_group(signer, cred, gid, CS);
+        let mut g = self.t_group(signer, cred, gid, CS, label);
         let (_c, w, _) = g
             .add_members(&self.provider, signer, std::slice::from_ref(&kp))
             .unwrap();
         g.merge_pending_commit(&self.provider).unwrap();
-        self.deliver_welcome(net, target, &w, kind).await.unwrap();
+        self.deliver_welcome(net, target, &w).await.unwrap();
         g
     }
 
@@ -219,6 +227,11 @@ impl Engine {
             .with_config(join_config())
             .build_group(&self.provider, vgi, cred)
             .unwrap()
+            .leaf_node_parameters(
+                LeafNodeParameters::builder()
+                    .with_capabilities(capabilities(&[]))
+                    .build(),
+            )
             .load_psks(self.provider.storage())
             .unwrap()
             .build(self.provider.rand(), self.provider.crypto(), signer, |_| true)
@@ -284,7 +297,7 @@ async fn c1a_forged_query_welcome_is_rejected() {
         let a = e.t_member(n.net, "alicenick");
         let b = e.t_member(n.net, "bobnick");
         let (s, c) = e.t_forged_cred(a);
-        e.t_forge_group_welcome(n.net, &s, c, b, GroupKind::Query, None)
+        e.t_forge_group_welcome(n.net, &s, c, b, Some(GroupLabel::Query.encode()), None)
             .await;
         (a, b)
     };
@@ -313,7 +326,8 @@ async fn c1a_existing_query_is_not_replaced() {
         let mut e = n.carol.inner.engine.lock().await;
         let b = e.t_member(n.net, "bobnick");
         let (s, c) = e.t_forged_cred(alice_id);
-        e.t_forge_group_welcome(n.net, &s, c, b, GroupKind::Query, Some(vec![0u8; 16]))
+        let q = Some(GroupLabel::Query.encode());
+        e.t_forge_group_welcome(n.net, &s, c, b, q, Some(vec![0u8; 16]))
             .await;
     }
     n.bob.poll_once().await.unwrap();
@@ -347,7 +361,7 @@ async fn c1b_forged_key_package_is_rejected() {
         e.t_deposit_kp(n.net, a, kp).await;
     }
     let r = n.bob.invite(&ch, "alicenick").await;
-    assert!(r.is_err(), "bob invited a forged 'alice' key package into a +i channel");
+    assert!(r.is_err(), "bob invited a forged 'alice' key package into a closed channel");
 }
 
 /// C1c: carol external-joins an open channel claiming alice's member ID and speaks as her.
@@ -641,7 +655,12 @@ async fn h3_snapshot_only_from_inviter() {
 async fn plant_fake_join_info(e: &mut Engine, net: NetworkId, name: &str, gid: Option<Vec<u8>>, cs: Ciphersuite) {
     let signer = e.signer(net).unwrap();
     let cred = e.cred(net).unwrap();
-    let g = e.t_group(&signer, cred, gid, cs);
+    // Labelled as the real channel, so only the group ID / ciphersuite checks can catch it.
+    let label = GroupLabel::Channel {
+        name: name.into(),
+        closed: false,
+    };
+    let g = e.t_group(&signer, cred, gid, cs, Some(label.encode()));
     let gi = g.export_group_info(e.provider.crypto(), &signer, true).unwrap();
     let ann = e
         .net(net)
@@ -747,10 +766,13 @@ async fn h4_fake_channel_welcome_is_rejected() {
             &signer,
             cred,
             a,
-            GroupKind::Channel {
-                name: "#general".into(),
-                invite_only: false,
-            },
+            Some(
+                GroupLabel::Channel {
+                    name: "#general".into(),
+                    closed: false,
+                }
+                .encode(),
+            ),
             None,
         )
         .await;
@@ -794,7 +816,7 @@ async fn l1_bogus_join_accept_does_not_abort_join() {
         let kp = e.parse_kp(&key_package).unwrap();
         let signer = e.signer(n.net).unwrap();
         let cred = e.cred(n.net).unwrap();
-        let mut g = e.t_group(&signer, cred, None, CS);
+        let mut g = e.t_group(&signer, cred, None, CS, None);
         let (_c, w, _) = g
             .add_members(&e.provider, &signer, std::slice::from_ref(&kp))
             .unwrap();
@@ -1058,4 +1080,333 @@ async fn line_before_nick_is_refreshed_when_nick_arrives() {
     // Re-announcing the same nick changes nothing, so nothing is re-sent.
     e.apply_network_body(n.net, stranger, AppBody::Nick { nick: "latecomer".into() });
     assert!(!e.take_events().iter().any(|ev| matches!(ev, Event::LineUpdated(_))));
+}
+
+// ---------------------------------------------------------------------------------------
+// M1: closed channels and queries are invisible to the network
+// ---------------------------------------------------------------------------------------
+
+const HIDDEN: &str = "#zq-hidden-nest";
+const HIDDEN_TOPIC: &str = "zq hidden topic";
+const OPEN: &str = "#zq-open-room";
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Every file under `dir`, recursively.
+fn files_under(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(files_under(&p));
+        } else {
+            out.push((p.clone(), std::fs::read(&p).unwrap()));
+        }
+    }
+    out
+}
+
+/// What someone holding `secret` reads from `member`'s Welcome inbox: (sealed size, payload).
+async fn read_welcome_inbox(
+    t: &MemTransport,
+    secret: &Secret32,
+    member: &MemberId,
+) -> Vec<(usize, Payload)> {
+    let k = kdf::welcome_keys(secret, member);
+    let page = t.fetch(&k.mailbox, 0, 500).await.unwrap();
+    page.entries
+        .iter()
+        .map(|e| (e.sealed.len(), seal::open(&k.seal, &k.mailbox, &e.sealed).unwrap()))
+        .collect()
+}
+
+/// M1: alice invites bob to a closed channel, an open channel and a query. carol (a network
+/// member who wasn't invited) and dave (an ex-member who kept the network secret) open every
+/// Welcome inbox: they see three Welcomes of equal size and nothing else, can't decrypt
+/// them, and nothing they hold mentions the closed channel.
+#[tokio::test]
+async fn m1_welcome_inboxes_reveal_no_group_label() {
+    let n = setup().await;
+    let dave = n.dave().await;
+    let link = n.alice.create_invite(n.net).await.unwrap();
+    dave.join_network(&link, "davenick").await.unwrap();
+    poll_all(&[&n.alice, &dave, &n.bob, &n.carol]).await;
+    let (dave_secret, members) = {
+        let e = dave.inner.engine.lock().await;
+        (e.t_secret(n.net), e.network_members(n.net).unwrap())
+    };
+    assert_eq!(members.len(), 4);
+    dave.leave_network(n.net).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    assert_eq!(n.alice.networks().await[0].member_count, 3, "dave is out");
+
+    let hidden = n.alice.create_channel(n.net, HIDDEN, true).await.unwrap();
+    n.alice.set_topic(&hidden, HIDDEN_TOPIC).await.unwrap();
+    n.alice.invite(&hidden, "bobnick").await.unwrap();
+    n.alice.send(&hidden, "zq hidden message", None).await.unwrap();
+    let open = n.alice.create_channel(n.net, OPEN, false).await.unwrap();
+    n.alice.invite(&open, "bobnick").await.unwrap();
+    n.alice.open_query(n.net, "bobnick").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+
+    // bob got all three, from the labels inside MLS.
+    let bb = n.bob.buffers().await;
+    let alice_id = n.alice.networks().await[0].my_member;
+    assert!(bb.iter().any(|b| b.id == chan(n.net, HIDDEN) && b.closed), "{bb:?}");
+    assert!(bb.iter().any(|b| b.id == chan(n.net, OPEN) && !b.closed), "{bb:?}");
+    assert!(bb.iter().any(|b| b.id == BufferId::Query { network: n.net, peer: alice_id }));
+    let h = n.bob.history(&chan(n.net, HIDDEN), 50).await.unwrap();
+    assert!(h.iter().any(|l| l.text == "zq hidden message"), "{h:?}");
+
+    let carol_secret = n.carol.inner.engine.lock().await.t_secret(n.net);
+    assert_eq!(carol_secret, dave_secret, "the POC never rotates the network secret");
+    let bob_id = n.bob.networks().await[0].my_member;
+    let mut bob_inbox = Vec::new();
+    for m in &members {
+        for (size, p) in read_welcome_inbox(&n.t, &dave_secret, m).await {
+            // The envelope holds nothing but the MLS Welcome, which holds no plaintext label.
+            let Payload::GroupWelcome { welcome } = p else {
+                panic!("not a GroupWelcome")
+            };
+            for needle in [HIDDEN, &HIDDEN[1..], OPEN, &OPEN[1..], HIDDEN_TOPIC] {
+                assert!(!contains(&welcome, needle.as_bytes()), "{needle} readable in an inbox");
+            }
+            // Neither attacker can open the Welcome itself (it's for bob's KeyPackage).
+            for c in [&n.carol, &dave] {
+                let e = c.inner.engine.lock().await;
+                let MlsMessageBodyIn::Welcome(w) = parse_msg(&welcome).unwrap().extract() else {
+                    panic!("not a Welcome")
+                };
+                assert!(StagedWelcome::new_from_welcome(&e.provider, &join_config(), w, None).is_err());
+            }
+            if *m == bob_id {
+                bob_inbox.push(size);
+            }
+        }
+    }
+    assert_eq!(bob_inbox.len(), 3, "bob's inbox: {bob_inbox:?}");
+    assert!(
+        bob_inbox.iter().all(|s| *s == bob_inbox[0]),
+        "closed channel, open channel and query Welcomes differ in size: {bob_inbox:?}"
+    );
+
+    // Nothing carol or dave processed (network log, snapshot, directory, notices) names it.
+    let carol_list = n.carol.list_channels(n.net).await.unwrap();
+    assert!(!carol_list.iter().any(|c| c.name == HIDDEN), "{carol_list:?}");
+    assert!(carol_list.iter().any(|c| c.name == OPEN), "control: open channels are listed");
+    n.carol.shutdown().await.unwrap();
+    dave.shutdown().await.unwrap();
+    for (who, dir) in [("carol", n.dirs[2].path()), ("dave", n.dirs[3].path())] {
+        for (p, bytes) in files_under(dir) {
+            for needle in [&HIDDEN[1..], HIDDEN_TOPIC, "zq hidden message"] {
+                assert!(!contains(&bytes, needle.as_bytes()), "{who}'s {p:?} mentions {needle}");
+            }
+        }
+    }
+    // Control: the scan does find it where it belongs.
+    n.alice.shutdown().await.unwrap();
+    assert!(
+        files_under(n.dirs[0].path())
+            .iter()
+            .any(|(_, b)| contains(b, &HIDDEN.as_bytes()[1..]))
+    );
+    // And the server never sees it.
+    for blob in n.t.dump_all() {
+        assert!(!contains(&blob, &HIDDEN.as_bytes()[1..]));
+        assert!(!contains(&blob, HIDDEN_TOPIC.as_bytes()));
+    }
+}
+
+/// A newcomer bootstraps from a StateSnapshot: it carries the directory, never closed
+/// channels.
+#[tokio::test]
+async fn m1_snapshot_omits_closed_channels() {
+    let n = setup().await;
+    let hidden = n.alice.create_channel(n.net, HIDDEN, true).await.unwrap();
+    n.alice.set_topic(&hidden, HIDDEN_TOPIC).await.unwrap();
+    n.alice.create_channel(n.net, OPEN, false).await.unwrap();
+    let snap = n.alice.inner.engine.lock().await.snapshot(n.net).unwrap();
+    let bytes = serde_json::to_vec(&snap).unwrap();
+    assert!(!contains(&bytes, &HIDDEN.as_bytes()[1..]));
+    assert!(!contains(&bytes, HIDDEN_TOPIC.as_bytes()));
+    assert!(contains(&bytes, &OPEN.as_bytes()[1..]), "control");
+    let dave = n.dave().await;
+    let link = n.alice.create_invite(n.net).await.unwrap();
+    dave.join_network(&link, "davenick").await.unwrap();
+    poll_all(&[&n.alice, &dave]).await;
+    let l = dave.list_channels(n.net).await.unwrap();
+    assert!(l.iter().any(|c| c.name == OPEN) && !l.iter().any(|c| c.name == HIDDEN), "{l:?}");
+}
+
+/// Welcomes whose label is missing, garbled, trailing-junked or names an invalid channel
+/// are ignored, even from a properly bound member.
+#[tokio::test]
+async fn m1_bad_group_labels_are_rejected() {
+    let n = setup().await;
+    let before = n.alice.buffers().await.len();
+    let mut trailing = GroupLabel::Query.encode();
+    trailing.push(0);
+    let bad_name = GroupLabel::Channel {
+        name: "#Not Valid".into(),
+        closed: true,
+    };
+    for label in [None, Some(vec![0xff, 0xff, 0xff]), Some(trailing), Some(bad_name.encode())] {
+        let mut e = n.carol.inner.engine.lock().await;
+        let a = e.t_member(n.net, "alicenick");
+        let signer = e.signer(n.net).unwrap();
+        let cred = e.cred(n.net).unwrap();
+        e.t_forge_group_welcome(n.net, &signer, cred, a, label, None).await;
+    }
+    poll_all(&[&n.alice]).await;
+    let after = n.alice.buffers().await;
+    assert_eq!(after.len(), before, "alice accepted a badly labelled Welcome: {after:?}");
+}
+
+/// The label decides what the group is, and the SPEC §8.2/§8.3 rules apply to it: a closed
+/// label can't take a directory name, an open label needs its directory entry, and a query
+/// label needs exactly {me, sender}.
+#[tokio::test]
+async fn m1_label_rules_are_enforced() {
+    let n = setup().await;
+    n.bob.create_channel(n.net, "#general", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let (a, b) = {
+        let e = n.carol.inner.engine.lock().await;
+        (e.t_member(n.net, "alicenick"), e.t_member(n.net, "bobnick"))
+    };
+    let labels = [
+        GroupLabel::Channel { name: "#general".into(), closed: true },
+        GroupLabel::Channel { name: "#nowhere".into(), closed: false },
+    ];
+    for label in labels {
+        let mut e = n.carol.inner.engine.lock().await;
+        let signer = e.signer(n.net).unwrap();
+        let cred = e.cred(n.net).unwrap();
+        e.t_forge_group_welcome(n.net, &signer, cred, a, Some(label.encode()), None).await;
+    }
+    // A "query" with three people: carol adds bob and alice at once.
+    {
+        let mut e = n.carol.inner.engine.lock().await;
+        let signer = e.signer(n.net).unwrap();
+        let cred = e.cred(n.net).unwrap();
+        let kb = e.t_claim_raw(n.net, b).await;
+        let ka = e.t_claim_raw(n.net, a).await;
+        let mut g = e.t_group(&signer, cred, None, CS, Some(GroupLabel::Query.encode()));
+        let (_c, w, _) = g.add_members(&e.provider, &signer, &[kb, ka]).unwrap();
+        e.deliver_welcome(n.net, a, &w).await.unwrap();
+    }
+    n.alice.poll_once().await.unwrap();
+    let ab = n.alice.buffers().await;
+    assert!(!ab.iter().any(|x| x.id == chan(n.net, "#general")), "fake closed #general: {ab:?}");
+    assert!(!ab.iter().any(|x| x.id == chan(n.net, "#nowhere")), "open channel outside the directory");
+    let carol_id = n.carol.networks().await[0].my_member;
+    assert!(
+        !ab.iter().any(|x| x.id == BufferId::Query { network: n.net, peer: carol_id }),
+        "three-member query"
+    );
+    // The real #general still works for her.
+    n.alice.join_channel(n.net, "#general").await.unwrap();
+}
+
+/// carol overwrites #general's join slot with a group that has the real group ID but is
+/// labelled as something else: the joiner refuses on the label.
+#[tokio::test]
+async fn m1_join_info_with_wrong_label_is_rejected() {
+    let n = setup().await;
+    n.bob.create_channel(n.net, "#general", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let real = n
+        .bob
+        .inner
+        .engine
+        .lock()
+        .await
+        .t_group_id(&GroupRef::Channel(n.net, "#general".into()))
+        .unwrap();
+    for label in [
+        GroupLabel::Channel { name: "#general".into(), closed: true },
+        GroupLabel::Channel { name: "#other".into(), closed: false },
+        GroupLabel::Query,
+    ] {
+        {
+            let mut e = n.carol.inner.engine.lock().await;
+            let signer = e.signer(n.net).unwrap();
+            let cred = e.cred(n.net).unwrap();
+            let mut g = e.t_group(&signer, cred, Some(real.clone()), CS, Some(label.encode()));
+            let gi = g.export_group_info(e.provider.crypto(), &signer, true).unwrap();
+            let ann = e.net(n.net).unwrap().directory[0].clone();
+            let keys = epoch_keys(&g, &e.provider).unwrap();
+            g.delete(e.provider.storage()).unwrap(); // the next round reuses the group ID
+            let p = Payload::JoinInfo {
+                group_info: to_bytes(&gi).unwrap(),
+                epoch: g.epoch().as_u64(),
+                epoch_mailbox: keys.mailbox,
+                epoch_seal: keys.seal,
+            };
+            let k = kdf::join_keys(&ann.join_secret);
+            let t = e.transport_for_net(n.net).unwrap();
+            t.put_slot(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap())
+                .await
+                .unwrap();
+        }
+        let r = n.alice.join_channel(n.net, "#general").await;
+        let msg = format!("{r:?}");
+        assert!(r.is_err() && msg.contains("labelled"), "{label:?}: {msg}");
+    }
+}
+
+/// Name clash: bob's closed #clash predates carol's open #clash. bob's channel keeps
+/// working, both show in his /list, invites to the closed one are refused up front (invitees
+/// would reject them), and its topic never reaches carol's directory entry.
+#[tokio::test]
+async fn m1_closed_and_open_channel_name_clash() {
+    let n = setup().await;
+    let closed = n.bob.create_channel(n.net, "#clash", true).await.unwrap();
+    n.bob.invite(&closed, "alicenick").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    // carol can't know: her create succeeds and lands in the directory.
+    n.carol.create_channel(n.net, "#clash", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let l = n.bob.list_channels(n.net).await.unwrap();
+    let clash: Vec<_> = l.iter().filter(|c| c.name == "#clash").collect();
+    assert_eq!(clash.len(), 2, "{l:?}");
+    assert!(clash.iter().any(|c| c.closed && c.joined));
+    assert!(clash.iter().any(|c| !c.closed && !c.joined));
+    let nb = n.bob.history(&BufferId::Network(n.net), 50).await.unwrap();
+    assert!(nb.iter().any(|x| x.text.contains("your closed #clash")), "{nb:?}");
+
+    let r = n.bob.invite(&closed, "carolnick").await;
+    assert!(r.is_err(), "inviting to a shadowed closed channel should fail up front");
+    let r = n.bob.join_channel(n.net, "#clash").await;
+    assert!(format!("{r:?}").contains("closed channel named #clash"), "{r:?}");
+    n.bob.set_topic(&closed, "zq clash topic").await.unwrap();
+    n.bob.send(&closed, "still private", None).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let h = n.alice.history(&chan(n.net, "#clash"), 50).await.unwrap();
+    assert!(h.iter().any(|x| x.text == "still private"), "{h:?}");
+    let cl = n.carol.list_channels(n.net).await.unwrap();
+    let c = cl.iter().find(|c| c.name == "#clash").unwrap();
+    assert!(c.topic.is_empty() && c.joined, "{c:?}");
+    assert_eq!(c.member_count, Some(1), "carol's #clash is hers alone");
+}
+
+/// State from protocol v1 (no `protocol` field) holding networks is refused with a clear
+/// message; a fresh or servers-only state is adopted.
+#[tokio::test]
+async fn state_from_another_protocol_is_refused() {
+    let n = setup().await;
+    let mut st = n.alice.inner.engine.lock().await.state.clone();
+    assert_eq!(st.protocol, rainshadow_proto::CLIENT_PROTOCOL);
+    assert!(check_protocol(&mut st).is_ok());
+    st.protocol = 0;
+    let e = check_protocol(&mut st).unwrap_err().to_string();
+    assert!(e.contains("older rainshadow") && e.contains("protocol v1"), "{e}");
+    st.protocol = rainshadow_proto::CLIENT_PROTOCOL + 1;
+    assert!(check_protocol(&mut st).unwrap_err().to_string().contains("newer rainshadow"));
+    st.networks.clear();
+    st.protocol = 0;
+    assert!(check_protocol(&mut st).is_ok());
+    assert_eq!(st.protocol, rainshadow_proto::CLIENT_PROTOCOL);
 }

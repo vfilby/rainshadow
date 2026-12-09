@@ -128,7 +128,7 @@ test.describe("rainshadow desktop", () => {
     const dlg = page.getByTestId("invite-dialog");
     await expect(dlg).toBeVisible();
     const link = await page.getByTestId("invite-link").inputValue();
-    expect(link).toMatch(/^rainshadow:\/\/127\.0\.0\.1:7878\/join\?v=1&/);
+    expect(link).toMatch(/^rainshadow:\/\/127\.0\.0\.1:7878\/join\?v=2&/);
     await expect(page.getByTestId("invite-fp")).toHaveText(/^([0-9a-f]{4} ){7}[0-9a-f]{4}$/);
     await page.getByTestId("copy-invite").click();
     await expect(page.getByTestId("copy-invite")).toHaveText(/Copied/);
@@ -144,7 +144,7 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("join-network-dialog")).toBeVisible();
     // what a terminal copy of a wrapped link looks like
     const mangled =
-      "rainshadow://127.0.0.1:7878/join?v=1&tls=0&tok=37c17752       │\n          │   │ 942e75d8&s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oH   │\n   │ XKp4LPeECH2HAqDA";
+      "rainshadow://127.0.0.1:7878/join?v=2&tls=0&tok=37c17752       │\n          │   │ 942e75d8&s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oH   │\n   │ XKp4LPeECH2HAqDA";
     await page.getByTestId("join-link").fill(mangled);
     await expect(page.getByTestId("join-network-dialog")).toContainText("127.0.0.1:7878");
     await page.getByTestId("join-nick").fill("bob");
@@ -165,7 +165,9 @@ test.describe("rainshadow desktop", () => {
     await page.getByTestId("channel-name").fill("lore");
     await expect(page.getByTestId("join-instead")).toBeVisible(); // #lore exists
     await page.getByTestId("channel-name").fill("plans");
-    await page.getByTestId("channel-invite-only").check();
+    await expect(page.getByTestId("channel-open")).toBeChecked(); // open is the default
+    await page.getByTestId("channel-closed").check();
+    await expect(page.getByTestId("new-channel-dialog")).toContainText("/join #plans closed");
     await page.getByTestId("create-channel").click();
     await expect(page.getByTestId("buffer-title")).toContainText("#plans");
     await expect(page.getByTestId("buf-#plans")).toContainText("🔒");
@@ -355,7 +357,7 @@ test.describe("rainshadow desktop", () => {
 
   test("pasting an invite link into a channel offers to join instead of sending", async ({ page }) => {
     await open(page);
-    await composer(page).fill("rainshadow://127.0.0.1:7878/join?v=1&tls=0&tok=ab&s=cd&fp=Wsb4oHXKp4LPeECH2HAqDA");
+    await composer(page).fill("rainshadow://127.0.0.1:7878/join?v=2&tls=0&tok=ab&s=cd&fp=Wsb4oHXKp4LPeECH2HAqDA");
     await composer(page).press("Enter");
     await expect(page.getByTestId("invite-hint")).toBeVisible();
     await expect(lines(page).filter({ hasText: "rainshadow://" })).toHaveCount(0);

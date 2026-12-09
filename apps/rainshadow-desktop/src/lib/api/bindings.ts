@@ -7,7 +7,7 @@ export type BufferDto = { id: BufferRef,
 /**
  * `status`, network name, `#chan`, or peer nick.
  */
-title: string, topic: string | null, unread: number, invite_only: boolean, 
+title: string, topic: string | null, unread: number, closed: boolean, 
 /**
  * Unread lines that mention me; every unread line in a query counts. Reset by `mark_read`.
  */
@@ -29,7 +29,7 @@ export type ChannelDto = {
 /**
  * With leading `#`.
  */
-name: string, topic: string, invite_only: boolean, joined: boolean, member_count: number | null, 
+name: string, topic: string, closed: boolean, joined: boolean, member_count: number | null, 
 /**
  * I created this channel, so I may kick here without being a network op.
  */
@@ -212,4 +212,4 @@ poll_ms: number,
  */
 data_dir?: string, };
 
-export type Command = { "kind": "say", "args": string } | { "kind": "server_add", "args": { url: string, token: string, } } | { "kind": "server_list" } | { "kind": "network_create", "args": { name: string, nick: string | null, } } | { "kind": "network_invite" } | { "kind": "network_join", "args": { link: string | null, nick: string, } } | { "kind": "network_list" } | { "kind": "network_leave" } | { "kind": "network_pending" } | { "kind": "network_cancel", "args": string } | { "kind": "network_invites" } | { "kind": "network_revoke", "args": string } | { "kind": "nick", "args": string } | { "kind": "join", "args": { channel: string, invite_only: boolean, } } | { "kind": "invite", "args": { nick: string, channel: string | null, } } | { "kind": "part", "args": string | null } | { "kind": "topic", "args": string | null } | { "kind": "list" } | { "kind": "names" } | { "kind": "whois", "args": string } | { "kind": "query", "args": string } | { "kind": "msg", "args": { target: string, text: string, } } | { "kind": "me", "args": string } | { "kind": "reply", "args": { prefix: string, text: string, } } | { "kind": "thread", "args": string } | { "kind": "edit", "args": { prefix: string, text: string, } } | { "kind": "react", "args": { prefix: string, emoji: string, } } | { "kind": "op", "args": string } | { "kind": "deop", "args": string } | { "kind": "kick", "args": { nick: string, channel: string | null, reason: string | null, } } | { "kind": "search", "args": string } | { "kind": "mark_unread", "args": string } | { "kind": "buffer", "args": number } | { "kind": "close" } | { "kind": "poll" } | { "kind": "ids" } | { "kind": "help", "args": string | null } | { "kind": "quit" };
+export type Command = { "kind": "say", "args": string } | { "kind": "server_add", "args": { url: string, token: string, } } | { "kind": "server_list" } | { "kind": "network_create", "args": { name: string, nick: string | null, } } | { "kind": "network_invite" } | { "kind": "network_join", "args": { link: string | null, nick: string, } } | { "kind": "network_list" } | { "kind": "network_leave" } | { "kind": "network_pending" } | { "kind": "network_cancel", "args": string } | { "kind": "network_invites" } | { "kind": "network_revoke", "args": string } | { "kind": "nick", "args": string } | { "kind": "join", "args": { channel: string, closed: boolean, } } | { "kind": "invite", "args": { nick: string, channel: string | null, } } | { "kind": "part", "args": string | null } | { "kind": "topic", "args": string | null } | { "kind": "list" } | { "kind": "names" } | { "kind": "whois", "args": string } | { "kind": "query", "args": string } | { "kind": "msg", "args": { target: string, text: string, } } | { "kind": "me", "args": string } | { "kind": "reply", "args": { prefix: string, text: string, } } | { "kind": "thread", "args": string } | { "kind": "edit", "args": { prefix: string, text: string, } } | { "kind": "react", "args": { prefix: string, emoji: string, } } | { "kind": "op", "args": string } | { "kind": "deop", "args": string } | { "kind": "kick", "args": { nick: string, channel: string | null, reason: string | null, } } | { "kind": "search", "args": string } | { "kind": "mark_unread", "args": string } | { "kind": "buffer", "args": number } | { "kind": "close" } | { "kind": "poll" } | { "kind": "ids" } | { "kind": "help", "args": string | null } | { "kind": "quit" };

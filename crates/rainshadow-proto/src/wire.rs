@@ -52,18 +52,12 @@ pub enum Payload {
     KeyPackage(Vec<u8>),
 
     /// Delivered to a member's Welcome inbox when they are added to a channel or query.
+    /// Since protocol v2 the Welcome is all there is: what the group *is* (channel name,
+    /// open or closed, query) travels inside MLS as the [`crate::label::GroupLabel`]
+    /// GroupContext extension, encrypted to the invitee's KeyPackage. Whoever holds the
+    /// network secret (and can open this envelope) learns none of it (SPEC §8.2, review M1).
     GroupWelcome {
         /// TLS-serialized `MLSMessage(Welcome)`.
         welcome: Vec<u8>,
-        kind: GroupKind,
     },
-}
-
-/// What kind of MLS group a Welcome is for. Every group except the network itself
-/// lives *inside* a network (nicks, ops, KP stores come from the network).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum GroupKind {
-    Network,
-    Channel { name: String, invite_only: bool },
-    Query,
 }

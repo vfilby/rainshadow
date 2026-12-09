@@ -6,7 +6,7 @@ import { CATALOG, paletteItems, scopeOf, type Sources } from "./palette";
 
 const n = "01".repeat(16);
 const buf = (id: BufferRef, title: string, unread = 0, mentions = 0) => ({
-  dto: { id, title, topic: null, unread, invite_only: false, mentions, last_activity_ms: 0 } as BufferDto,
+  dto: { id, title, topic: null, unread, closed: false, mentions, last_activity_ms: 0 } as BufferDto,
   mentions,
   netName: id.kind === "status" ? "" : "corvidae",
 });

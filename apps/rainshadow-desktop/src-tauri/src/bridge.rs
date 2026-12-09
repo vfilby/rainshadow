@@ -473,12 +473,12 @@ pub async fn create_channel(
     state: State<'_, AppState>,
     network: String,
     name: String,
-    invite_only: bool,
+    closed: bool,
 ) -> R<BufferRef> {
     let b = state
         .client()
         .await?
-        .create_channel(network_from_str(&network)?, &name, invite_only)
+        .create_channel(network_from_str(&network)?, &name, closed)
         .await?;
     Ok((&b).into())
 }

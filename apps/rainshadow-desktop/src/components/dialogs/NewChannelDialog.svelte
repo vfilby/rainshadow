@@ -1,4 +1,4 @@
-<!-- New channel (GUI.md §4.6): name (auto #), +i toggle; if an open channel exists, offer to join it. -->
+<!-- New channel (GUI.md §4.6): name (auto #), open or closed; if an open channel exists, offer to join it. -->
 <script lang="ts">
   import { onMount } from "svelte";
   import type { ChannelDto } from "../../lib/api";
@@ -13,7 +13,7 @@
 
   // svelte-ignore state_referenced_locally
   let name = $state(initial.replace(/^#/, ""));
-  let inviteOnly = $state(false);
+  let closed = $state(false);
   let error = $state<string | null>(null);
   let busy = $state(false);
   let existing = $state<ChannelDto[]>([]);
@@ -27,7 +27,9 @@
   });
 
   const full = $derived(chanName(name || ""));
-  const clash = $derived(name.trim() ? existing.find((c) => c.name === full) : undefined);
+  // An open channel of that name (in the directory), or a closed one I'm already in.
+  const clash = $derived(name.trim() ? existing.find((c) => c.name === full && !c.closed) : undefined);
+  const mine = $derived(name.trim() ? existing.find((c) => c.name === full && c.closed) : undefined);
 
   async function create(e: SubmitEvent) {
     e.preventDefault();
@@ -35,7 +37,7 @@
     if (!name.trim()) return (error = "name the channel");
     busy = true;
     try {
-      const b = await app.backend.createChannel(network, full, inviteOnly);
+      const b = await app.backend.createChannel(network, full, closed);
       app.close();
       app.goTo(b);
     } catch (err) {
@@ -56,7 +58,7 @@
   }
 </script>
 
-<Dialog title="New channel in {net?.name ?? ''}" onclose={() => app.close()} command="/join {full}{inviteOnly ? ' +i' : ''}" testid="new-channel-dialog">
+<Dialog title="New channel in {net?.name ?? ''}" onclose={() => app.close()} command="/join {full}{closed ? ' closed' : ''}" testid="new-channel-dialog">
   <form id="new-channel" onsubmit={create}>
     <label class="field">
       <span>Name</span>
@@ -65,14 +67,32 @@
         <input class="input" bind:value={name} placeholder="general" autocomplete="off" data-testid="channel-name" />
       </div>
     </label>
-    <label class="toggle">
-      <input type="checkbox" bind:checked={inviteOnly} data-testid="channel-invite-only" />
-      <span>
-        <b>Invite-only (+i)</b><br />
-        <span class="dim">Not listed in the directory; members are added with <code>/invite</code>. Equally encrypted either way.</span>
-      </span>
-    </label>
-    {#if clash && !clash.invite_only}
+    <fieldset class="kind">
+      <legend class="sr-only">Kind</legend>
+      <label class="toggle">
+        <input type="radio" name="kind" value={false} bind:group={closed} data-testid="channel-open" />
+        <span>
+          <b>Open</b><br />
+          <span class="dim">Listed in the network's directory; anyone on the network can join.</span>
+        </span>
+      </label>
+      <label class="toggle">
+        <input type="radio" name="kind" value={true} bind:group={closed} data-testid="channel-closed" />
+        <span>
+          <b>Closed 🔒</b><br />
+          <span class="dim"
+            >Not listed, and its name stays hidden from everyone outside it, even other network members. Members add
+            people with <code>/invite</code>. Equally encrypted either way.</span
+          >
+        </span>
+      </label>
+    </fieldset>
+    {#if mine}
+      <div class="clash" role="status">
+        You're already in a closed {full}.
+        <button type="button" class="btn" onclick={() => (app.close(), app.goTo({ kind: "channel", network, name: full }))}>Open it</button>
+      </div>
+    {:else if clash}
       <div class="clash" role="status">
         {full} already exists{clash.joined ? " and you're in it" : ""}.
         <button type="button" class="btn" onclick={joinInstead} data-testid="join-instead">{clash.joined ? "Open it" : "Join it instead"}</button>
@@ -96,6 +116,11 @@
   }
   .hash .input {
     flex: 1;
+  }
+  .kind {
+    border: 0;
+    padding: 0;
+    margin: 0;
   }
   .toggle {
     display: flex;

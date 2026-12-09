@@ -74,8 +74,8 @@ export class TauriBackend implements Backend {
 
   listChannels = (network: string) =>
     invoke<ChannelDto[]>("list_channels", { network });
-  createChannel = (network: string, name: string, inviteOnly: boolean) =>
-    invoke<BufferRef>("create_channel", { network, name, inviteOnly });
+  createChannel = (network: string, name: string, closed: boolean) =>
+    invoke<BufferRef>("create_channel", { network, name, closed });
   joinChannel = (network: string, name: string) =>
     invoke<BufferRef>("join_channel", { network, name });
   invite = (channel: BufferRef, nick: string) => invoke<void>("invite", { channel, nick });

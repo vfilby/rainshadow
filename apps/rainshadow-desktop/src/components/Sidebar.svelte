@@ -51,9 +51,9 @@
     onclick={() => select(b)}
   >
     {#if b.dto.id.kind === "channel"}
-      <span class="glyph" aria-hidden="true">{b.dto.invite_only ? "🔒" : "#"}</span>
+      <span class="glyph" aria-hidden="true">{b.dto.closed ? "🔒" : "#"}</span>
       <span class="title">{b.dto.title.replace(/^#/, "")}</span>
-      {#if b.dto.invite_only}<span class="sr-only">invite-only</span>{/if}
+      {#if b.dto.closed}<span class="sr-only">closed channel</span>{/if}
     {:else if b.dto.id.kind === "query"}
       <span class="glyph at" aria-hidden="true">●</span>
       <span class="title">{b.dto.title}</span>

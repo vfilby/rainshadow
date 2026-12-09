@@ -151,7 +151,9 @@ pub struct GroupRec {
 pub struct ChannelRec {
     pub name: String,
     pub group: GroupRec,
-    pub invite_only: bool,
+    /// Closed channel: not in the directory, joined only by invitation (SPEC §8.2).
+    #[serde(alias = "invite_only")]
+    pub closed: bool,
     pub topic: String,
     /// Open channels only.
     pub join_secret: Option<Secret32>,
@@ -260,6 +262,10 @@ pub struct State {
     /// `retry_pending` can re-queue them. Capped.
     #[serde(default)]
     pub failed: Vec<OutboxEntry>,
+    /// Client protocol this state was written for (`rainshadow_proto::CLIENT_PROTOCOL`);
+    /// 0 = written before the field existed (protocol v1).
+    #[serde(default)]
+    pub protocol: u32,
 }
 
 /// Which group an outbox entry is for (serde-friendly `GroupRef`).

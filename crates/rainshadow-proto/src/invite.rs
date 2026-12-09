@@ -1,7 +1,8 @@
 //! `rainshadow://` network invite links (SPEC.md §7).
 //!
-//! `rainshadow://<host>[:<port>]/join?v=1&tls=<0|1>&tok=<write-token>&s=<invite-secret>&fp=<inviter-fp>`
+//! `rainshadow://<host>[:<port>]/join?v=2&tls=<0|1>&tok=<write-token>&s=<invite-secret>&fp=<inviter-fp>`
 //!
+//! * `v`   – [`crate::CLIENT_PROTOCOL`]; links from other versions are refused with a clear error
 //! * `tls=1` → server base URL `https://host[:port]`, `tls=0` → `http://…`
 //! * `tok` – the server's write token (POC auth stub; `[A-Za-z0-9_-]+`)
 //! * `s`   – 32-byte invite secret, base64url; derives the invite mailbox + seal key
@@ -80,8 +81,9 @@ impl InviteLink {
 
     pub fn to_url(&self) -> String {
         format!(
-            "{SCHEME}{}/join?v=1&tls={}&tok={}&s={}&fp={}",
+            "{SCHEME}{}/join?v={}&tls={}&tok={}&s={}&fp={}",
             self.authority,
+            crate::CLIENT_PROTOCOL,
             if self.tls { 1 } else { 0 },
             self.write_token,
             self.invite_secret.to_b64(),
@@ -110,8 +112,22 @@ impl InviteLink {
                 _ => {} // forward compatible
             }
         }
-        if v != Some("1") {
-            return Err(bad("unsupported version"));
+        let want = crate::CLIENT_PROTOCOL.to_string();
+        match v {
+            Some(v) if v == want => {}
+            Some(v) if v.parse::<u32>().is_ok_and(|n| n < crate::CLIENT_PROTOCOL) => {
+                return Err(ProtoError::Invite(format!(
+                    "this link is from an older rainshadow (protocol v{v}; this one speaks \
+                     v{want}); ask for a new link from an up-to-date client"
+                )));
+            }
+            Some(v) if v.parse::<u32>().is_ok() => {
+                return Err(ProtoError::Invite(format!(
+                    "this link is from a newer rainshadow (protocol v{v}; this one speaks \
+                     v{want}); update this client"
+                )));
+            }
+            _ => return Err(bad("unsupported version")),
         }
         let tls = match tls {
             Some("1") => true,
@@ -148,7 +164,7 @@ mod tests {
         )
         .unwrap();
         let u = l.to_url();
-        assert!(u.starts_with("rainshadow://127.0.0.1:7878/join?v=1&tls=0&tok=tok_EN-1&s="));
+        assert!(u.starts_with("rainshadow://127.0.0.1:7878/join?v=2&tls=0&tok=tok_EN-1&s="));
         let p = InviteLink::parse(&u).unwrap();
         assert_eq!(p, l);
         assert_eq!(p.server_url(), "http://127.0.0.1:7878");
@@ -159,5 +175,18 @@ mod tests {
         assert!(InviteLink::parse("https://x/join?v=0").is_err());
         assert!(InviteLink::parse("rainshadow://x/join?v=0&tls=0&tok=a&s=a&fp=a").is_err());
         assert!(InviteLink::new("ftp://x", "t", Secret32::random(), Fingerprint::random()).is_err());
+    }
+
+    #[test]
+    fn other_versions_say_so() {
+        let l = InviteLink::new("http://h:1", "t", Secret32::random(), Fingerprint::random())
+            .unwrap()
+            .to_url();
+        let old = l.replace("v=2", "v=1");
+        let e = InviteLink::parse(&old).unwrap_err().to_string();
+        assert!(e.contains("older rainshadow") && e.contains("v1"), "{e}");
+        let new = l.replace("v=2", "v=3");
+        let e = InviteLink::parse(&new).unwrap_err().to_string();
+        assert!(e.contains("newer rainshadow"), "{e}");
     }
 }

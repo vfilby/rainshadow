@@ -293,11 +293,11 @@ export class MockBackend implements Backend {
     return net;
   }
 
-  private openBuffer(id: BufferRef, title: string, topic: string | null, inviteOnly: boolean): BufferDto {
+  private openBuffer(id: BufferRef, title: string, topic: string | null, closed: boolean): BufferDto {
     const k = bufferKey(id);
     let b = this.bufs.get(k);
     if (!b) {
-      b = { id, title, topic, unread: 0, invite_only: inviteOnly, mentions: 0, last_activity_ms: 0 };
+      b = { id, title, topic, unread: 0, closed: closed, mentions: 0, last_activity_ms: 0 };
       this.bufs.set(k, b);
       this.lines.set(k, []);
       this.emit({ type: "buffer_opened", buffer: { ...b } });
@@ -381,9 +381,9 @@ export class MockBackend implements Backend {
     const corv = this.addNet("corvidae", "huginn", true, [mun, corvus, poe, lenore]);
     const nid = corv.dto.id;
     corv.channels = [
-      { name: "#general", topic: "Nevermore · be kind to the flock", invite_only: false, joined: true, member_count: 5, i_created: false },
-      { name: "#lore", topic: "myths, omens, Odin's ravens", invite_only: false, joined: false, member_count: 3, i_created: false },
-      { name: "#nest", topic: "ops only", invite_only: true, joined: true, member_count: 2, i_created: true },
+      { name: "#general", topic: "Nevermore · be kind to the flock", closed: false, joined: true, member_count: 5, i_created: false },
+      { name: "#lore", topic: "myths, omens, Odin's ravens", closed: false, joined: false, member_count: 3, i_created: false },
+      { name: "#nest", topic: "ops only", closed: true, joined: true, member_count: 2, i_created: true },
     ];
     this.notice({ kind: "network", network: nid }, "--", "network corvidae: 5 members, you are an op");
 
@@ -401,7 +401,7 @@ export class MockBackend implements Backend {
 
     const nest: BufferRef = { kind: "channel", network: nid, name: "#nest" };
     this.openBuffer(nest, "#nest", "ops only", true);
-    this.notice(nest, "-->", "huginn created #nest (+i)");
+    this.notice(nest, "-->", "huginn created #nest (closed: not listed; members invite others)");
 
     const q: BufferRef = { kind: "query", network: nid, peer: mun.id };
     this.openBuffer(q, "muninn", null, false);
@@ -410,7 +410,7 @@ export class MockBackend implements Backend {
 
     const sent = this.member("sentinel", true, false);
     const nw = this.addNet("night-watch", "huginn", false, [sent]);
-    nw.channels = [{ name: "#watch", topic: "all quiet", invite_only: false, joined: true, member_count: 2, i_created: false }];
+    nw.channels = [{ name: "#watch", topic: "all quiet", closed: false, joined: true, member_count: 2, i_created: false }];
     const w: BufferRef = { kind: "channel", network: nw.dto.id, name: "#watch" };
     this.openBuffer(w, "#watch", "all quiet", false);
     // A long night's log, so scrollback has to page ("load older").
@@ -635,7 +635,7 @@ export class MockBackend implements Backend {
     this.needOnline("creating an invite");
     const n = this.net(network);
     if (!n.dto.i_am_op) throw err("not_permitted", "not permitted: only ops can invite to the network");
-    const link = `rainshadow://127.0.0.1:7878/join?v=1&tls=0&tok=${hex(32)}&s=${b64(43)}&fp=${b64(22)}`;
+    const link = `rainshadow://127.0.0.1:7878/join?v=2&tls=0&tok=${hex(32)}&s=${b64(43)}&fp=${b64(22)}`;
     n.invites.push({ id: hex(16), created_ms: Date.now(), used: false, link });
     return link;
   }
@@ -743,20 +743,20 @@ export class MockBackend implements Backend {
   // ----- channels -----
 
   async listChannels(network: string) {
-    return this.net(network).channels.filter((c) => !c.invite_only || c.joined).map((c) => ({ ...c }));
+    return this.net(network).channels.filter((c) => !c.closed || c.joined).map((c) => ({ ...c }));
   }
 
-  async createChannel(network: string, name: string, inviteOnly: boolean): Promise<BufferRef> {
+  async createChannel(network: string, name: string, closed: boolean): Promise<BufferRef> {
     this.needOnline("/join");
     const n = this.net(network);
     const chan = name.startsWith("#") ? name.toLowerCase() : `#${name.toLowerCase()}`;
     if (!/^#[\p{L}\p{N}_-]{1,32}$/u.test(chan)) throw err("invalid", `invalid input: bad channel name ${chan}`);
     if (n.channels.some((c) => c.name === chan)) throw err("invalid", `invalid input: ${chan} already exists`);
-    n.channels.push({ name: chan, topic: "", invite_only: inviteOnly, joined: true, member_count: 1, i_created: true });
+    n.channels.push({ name: chan, topic: "", closed: closed, joined: true, member_count: 1, i_created: true });
     const id: BufferRef = { kind: "channel", network, name: chan };
-    this.openBuffer(id, chan, null, inviteOnly);
-    this.notice(id, "-->", `${n.dto.my_nick} created ${chan}${inviteOnly ? " (+i)" : ""}`);
-    if (!inviteOnly) this.emit({ type: "directory_changed", network });
+    this.openBuffer(id, chan, null, closed);
+    this.notice(id, "-->", `${n.dto.my_nick} created ${chan}${closed ? " (closed: not listed; members invite others)" : ""}`);
+    if (!closed) this.emit({ type: "directory_changed", network });
     return id;
   }
 
@@ -764,7 +764,7 @@ export class MockBackend implements Backend {
     this.needOnline("/join");
     const n = this.net(network);
     const chan = name.startsWith("#") ? name.toLowerCase() : `#${name.toLowerCase()}`;
-    const c = n.channels.find((x) => x.name === chan && !x.invite_only);
+    const c = n.channels.find((x) => x.name === chan && !x.closed);
     if (!c) throw err("no_such_channel", `no such channel ${chan}`);
     c.joined = true;
     const id: BufferRef = { kind: "channel", network, name: chan };
@@ -984,7 +984,7 @@ const MOCK_HELP: Array<[string, string]> = [
   ["server", "/server add <url> <token> | /server list"],
   ["network", "/network create <name> [nick] | invite | join [<link>] <nick> | list | leave | pending | cancel <id> | invites | revoke <id>"],
   ["nick", "/nick <nick>"],
-  ["join", "/join #chan [+i]"],
+  ["join", "/join #chan [closed]   (closed: not listed; members invite others; +i works too)"],
   ["invite", "/invite <nick> [#chan]"],
   ["kick", "/kick <nick> [#chan] [reason]"],
   ["part", "/part [reason]"],
@@ -1039,9 +1039,9 @@ export function parseMock(input: string): Command {
       if (!args) throw usage();
       return { kind: "me", args };
     case "join": {
-      const [c, mode] = args.split(/\s+/);
-      if (!c) throw usage();
-      return { kind: "join", args: { channel: chan(c), invite_only: mode === "+i" } };
+      const [c, mode = "", extra] = args.split(/\s+/).filter(Boolean);
+      if (!c || extra !== undefined || !["", "open", "closed", "+i"].includes(mode)) throw usage();
+      return { kind: "join", args: { channel: chan(c), closed: mode === "closed" || mode === "+i" } };
     }
     case "part":
       return { kind: "part", args: args || null };

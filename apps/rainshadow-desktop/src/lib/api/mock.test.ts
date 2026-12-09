@@ -39,7 +39,8 @@ describe("helpers", () => {
 
   it("parseMock mirrors the common rainshadow-commands forms", () => {
     expect(parseMock("hello")).toEqual({ kind: "say", args: "hello" });
-    expect(parseMock("/join lore +i")).toEqual({ kind: "join", args: { channel: "#lore", invite_only: true } });
+    expect(parseMock("/join lore +i")).toEqual({ kind: "join", args: { channel: "#lore", closed: true } });
+    expect(parseMock("/join lore closed")).toEqual({ kind: "join", args: { channel: "#lore", closed: true } });
     expect(parseMock("/network join bob")).toEqual({ kind: "network_join", args: { link: null, nick: "bob" } });
     expect(() => parseMock("/nick")).toThrow();
   });

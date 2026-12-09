@@ -52,7 +52,7 @@
       {/if}
     {:else}
       <h1 data-testid="buffer-title">
-        {#if id.kind === "channel" && v?.dto.invite_only}<span class="lock" title="invite-only (+i)">🔒</span>{/if}{v?.dto.title}
+        {#if id.kind === "channel" && v?.dto.closed}<span class="lock" title="closed channel: not listed in the directory; members invite others">🔒</span>{/if}{v?.dto.title}
       </h1>
       {#if id.kind === "channel"}
         {#if editing}

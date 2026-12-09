@@ -258,7 +258,7 @@ async fn open_channel_messages_threads_edits_reactions() {
 }
 
 #[tokio::test]
-async fn invite_only_channel_and_query() {
+async fn closed_channel_and_query() {
     let n = setup().await;
     let secret = n.alice.create_channel(n.net, "#secret", true).await.unwrap();
     poll(&[&n.alice, &n.bob, &n.carol]).await;
@@ -267,7 +267,7 @@ async fn invite_only_channel_and_query() {
 
     n.alice.invite(&secret, "bobnick").await.unwrap();
     let evs = n.bob.poll_once().await.unwrap();
-    assert!(evs.iter().any(|e| matches!(e, Event::BufferOpened(b) if b.id == secret && b.invite_only)));
+    assert!(evs.iter().any(|e| matches!(e, Event::BufferOpened(b) if b.id == secret && b.closed)));
     n.bob.send(&secret, "psst", None).await.unwrap();
     poll(&[&n.alice, &n.bob, &n.carol]).await;
     assert_eq!(
@@ -278,7 +278,7 @@ async fn invite_only_channel_and_query() {
     assert!(n.carol.list_channels(n.net).await.unwrap().is_empty());
     let bl = n.bob.list_channels(n.net).await.unwrap();
     assert_eq!(bl.len(), 1);
-    assert!(bl[0].invite_only && bl[0].joined);
+    assert!(bl[0].closed && bl[0].joined);
 
     // query
     let q = n.bob.open_query(n.net, "carolnick").await.unwrap();

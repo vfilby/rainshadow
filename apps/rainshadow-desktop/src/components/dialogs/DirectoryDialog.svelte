@@ -1,4 +1,5 @@
-<!-- Channel directory (/list, GUI.md §4.7): open channels with topic and members, Join buttons. -->
+<!-- Channel directory (/list, GUI.md §4.7): open channels with topic and members, Join buttons,
+     plus the closed channels I'm in (only I see those). -->
 <script lang="ts">
   import { onMount } from "svelte";
   import type { ChannelDto } from "../../lib/api";
@@ -46,10 +47,10 @@
     <p class="dim">No channels{filter ? " match" : " yet"}. Create one with “New channel”.</p>
   {:else}
     <ul class="chans">
-      {#each shown as c (c.name)}
+      {#each shown as c (`${c.closed ? "closed" : "open"}:${c.name}`)}
         <li>
           <div class="meta">
-            <div class="name">{c.invite_only ? "🔒 " : ""}{c.name}{#if c.member_count !== null}<span class="dim count"> · {c.member_count}</span>{/if}</div>
+            <div class="name">{c.closed ? "🔒 " : ""}{c.name}{#if c.closed}<span class="dim kind"> · closed</span>{/if}{#if c.member_count !== null}<span class="dim count"> · {c.member_count}</span>{/if}</div>
             <div class="topic dim">{c.topic || "no topic"}</div>
           </div>
           <button class="btn" class:primary={!c.joined} onclick={() => join(c)} data-testid="dir-join-{c.name}">{c.joined ? "Open" : "Join"}</button>

@@ -85,10 +85,10 @@
     }
   },
   {
-    "input": "/network join rainshadow://h/join?v=1 bob",
+    "input": "/network join rainshadow://h/join?v=2 bob",
     "ok": {
       "args": {
-        "link": "rainshadow://h/join?v=1",
+        "link": "rainshadow://h/join?v=2",
         "nick": "bob"
       },
       "kind": "network_join"
@@ -178,7 +178,7 @@
     "ok": {
       "args": {
         "channel": "#general",
-        "invite_only": false
+        "closed": false
       },
       "kind": "join"
     }
@@ -188,7 +188,7 @@
     "ok": {
       "args": {
         "channel": "#general",
-        "invite_only": false
+        "closed": false
       },
       "kind": "join"
     }
@@ -198,10 +198,38 @@
     "ok": {
       "args": {
         "channel": "#ops",
-        "invite_only": true
+        "closed": true
       },
       "kind": "join"
     }
+  },
+  {
+    "input": "/join #Ops closed",
+    "ok": {
+      "args": {
+        "channel": "#ops",
+        "closed": true
+      },
+      "kind": "join"
+    }
+  },
+  {
+    "input": "/join ops open",
+    "ok": {
+      "args": {
+        "channel": "#ops",
+        "closed": false
+      },
+      "kind": "join"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/join #ops closed now"
+  },
+  {
+    "error": "usage",
+    "input": "/join #ops +x"
   },
   {
     "error": "usage",

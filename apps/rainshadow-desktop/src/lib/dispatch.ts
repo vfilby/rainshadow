@@ -148,7 +148,7 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
     case "join": {
       const net = needNet(t);
       let b: BufferRef;
-      if (cmd.args.invite_only) {
+      if (cmd.args.closed) {
         b = await be.createChannel(net, cmd.args.channel, true);
       } else {
         try {

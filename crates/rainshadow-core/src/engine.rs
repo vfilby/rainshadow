@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use openmls::prelude::tls_codec::Deserialize as _;
 use openmls::prelude::{
-    BasicCredential, Ciphersuite, Credential, CredentialWithKey, GroupId, KeyPackage,
-    KeyPackageIn, LeafNodeIndex, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig,
+    BasicCredential, Capabilities, Ciphersuite, Credential, CredentialWithKey, Extension,
+    ExtensionType, Extensions, GroupContext, GroupId, KeyPackage, KeyPackageIn,
+    LeafNodeIndex, LeafNodeParameters, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig,
     MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessageContent, Proposal,
     ProtocolVersion, PURE_CIPHERTEXT_WIRE_FORMAT_POLICY, Sender, StagedCommit,
-    StagedWelcome,
+    StagedWelcome, UnknownExtension,
 };
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_traits::OpenMlsProvider as _;
@@ -21,9 +22,10 @@ use rainshadow_proto::b64::B64;
 use rainshadow_proto::ids::{Fingerprint, MailboxId, MemberId, MsgId, Secret32};
 use rainshadow_proto::invite::InviteLink;
 use rainshadow_proto::kdf::{self, MailboxKeys};
+use rainshadow_proto::label::{self, GroupLabel};
 use rainshadow_proto::names;
 use rainshadow_proto::seal;
-use rainshadow_proto::wire::{GroupKind, Payload};
+use rainshadow_proto::wire::Payload;
 
 use crate::api::{
     BufferId, BufferInfo, ChannelInfo, ChatLine, ClientConfig, ClientError, Event, LineKind,
@@ -52,13 +54,33 @@ const NET_FRESH_MS: u64 = 500;
 /// Key packages tried per claim before giving up (skips planted/forged ones).
 const KP_CLAIM_TRIES: usize = 4;
 
-fn create_config() -> MlsGroupCreateConfig {
-    MlsGroupCreateConfig::builder()
+/// Capabilities of every leaf we make (group creation, KeyPackages, external joins): MLS
+/// only admits leaves that support each GroupContext extension, here the group label.
+fn capabilities(extra: &[ExtensionType]) -> Capabilities {
+    let mut ext = vec![ExtensionType::Unknown(label::EXTENSION_TYPE)];
+    ext.extend_from_slice(extra);
+    Capabilities::builder().extensions(ext).build()
+}
+
+/// `label`: channels and queries carry one (SPEC §8.2); the network group doesn't.
+fn create_config(label: Option<&GroupLabel>) -> Result<MlsGroupCreateConfig> {
+    let mut b = MlsGroupCreateConfig::builder()
         .ciphersuite(CS)
         .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
         .use_ratchet_tree_extension(true)
         .max_past_epochs(3)
-        .build()
+        .capabilities(capabilities(&[]));
+    if let Some(l) = label {
+        let ext = Extension::Unknown(label::EXTENSION_TYPE, UnknownExtension(l.encode()));
+        b = b.with_group_context_extensions(Extensions::single(ext).map_err(mls)?);
+    }
+    Ok(b.build())
+}
+
+/// The group's label, if it has exactly one well-formed label extension.
+fn group_label(ext: &Extensions<GroupContext>) -> Option<GroupLabel> {
+    ext.unknown(label::EXTENSION_TYPE)
+        .and_then(|u| GroupLabel::decode(&u.0).ok())
 }
 
 fn join_config() -> MlsGroupJoinConfig {
@@ -67,6 +89,31 @@ fn join_config() -> MlsGroupJoinConfig {
         .use_ratchet_tree_extension(true)
         .max_past_epochs(3)
         .build()
+}
+
+/// Networks, channels and queries from another client protocol can't be used: their groups
+/// lack (or have different) group labels, and their peers speak another wire format. Fail
+/// with a clear message instead of misbehaving. State holding only servers is adopted.
+fn check_protocol(state: &mut State) -> Result<()> {
+    use rainshadow_proto::CLIENT_PROTOCOL;
+    if state.protocol == CLIENT_PROTOCOL {
+        return Ok(());
+    }
+    if state.networks.is_empty() && state.pending_joins.is_empty() {
+        state.protocol = CLIENT_PROTOCOL;
+        return Ok(());
+    }
+    let theirs = state.protocol.max(1);
+    let how = if theirs < CLIENT_PROTOCOL {
+        "an older rainshadow"
+    } else {
+        "a newer rainshadow"
+    };
+    Err(ClientError::Storage(format!(
+        "this data dir was written by {how} (protocol v{theirs}; this one speaks \
+         v{CLIENT_PROTOCOL}) and can't be used. Move it aside or choose another data dir, \
+         then join your networks again with new invite links"
+    )))
 }
 
 fn mls<E: std::fmt::Debug>(e: E) -> ClientError {
@@ -312,7 +359,8 @@ impl Engine {
             dir: cfg.data_dir.clone(),
         };
         let provider = RProvider::load(&paths.openmls())?;
-        let state = paths.load_state()?;
+        let mut state = paths.load_state()?;
+        check_protocol(&mut state)?;
         Ok(Self {
             cfg,
             paths,
@@ -865,12 +913,13 @@ impl Engine {
         &self,
         signer: &SignatureKeyPair,
         cred: CredentialWithKey,
+        label: Option<&GroupLabel>,
     ) -> Result<GroupRec> {
         let gid = MemberId::random().0.to_vec();
         let group = MlsGroup::new_with_group_id(
             &self.provider,
             signer,
-            &create_config(),
+            &create_config(label)?,
             GroupId::from_slice(&gid),
             cred,
         )
@@ -884,10 +933,10 @@ impl Engine {
         })
     }
 
-    fn new_group(&self, net: NetworkId) -> Result<GroupRec> {
+    fn new_group(&self, net: NetworkId, label: &GroupLabel) -> Result<GroupRec> {
         let signer = self.signer(net)?;
         let cred = self.cred(net)?;
-        self.new_group_with(&signer, cred)
+        self.new_group_with(&signer, cred, Some(label))
     }
 
     /// Encrypt + append an application message. Does not echo locally.
@@ -1442,6 +1491,7 @@ impl Engine {
         let mut out = Vec::new();
         for _ in 0..n {
             let b = KeyPackage::builder()
+                .leaf_node_capabilities(capabilities(&[]))
                 .build(CS, &self.provider, &signer, cred.clone())
                 .map_err(mls)?;
             out.push(to_bytes(&MlsMessageOut::from(b.key_package().clone()))?);
@@ -1523,16 +1573,15 @@ impl Engine {
         net: NetworkId,
         target: MemberId,
         welcome: &MlsMessageOut,
-        kind: GroupKind,
     ) -> Result<()> {
         let secret = self
             .net(net)?
             .network_secret
             .ok_or(ClientError::Invalid("network not ready".into()))?;
         let k = kdf::welcome_keys(&secret, &target);
+        // No label out here: it's inside the Welcome (SPEC §8.2).
         let p = Payload::GroupWelcome {
             welcome: to_bytes(welcome)?,
-            kind,
         };
         let t = self.transport_for_net(net)?;
         t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false)
@@ -1751,8 +1800,21 @@ impl Engine {
                     }
                     None => {
                         n.directory.push(a);
+                        let shadowed = n.channels.iter().any(|c| c.name == name && c.closed);
                         let nick = self.display_nick(net, &sender);
                         self.notice(&b, "--", format!("{nick} created channel {name}"));
+                        // They can't know about my closed channel of that name. Mine keeps
+                        // working, but invitees would now reject it (SPEC §8.2).
+                        if shadowed {
+                            self.notice(
+                                &b,
+                                "--",
+                                format!(
+                                    "your closed {name} keeps its members, but nobody new can be \
+                                     invited to it while an open {name} is listed"
+                                ),
+                            );
+                        }
                     }
                 }
                 self.emit(Event::DirectoryChanged(net));
@@ -2219,8 +2281,8 @@ impl Engine {
                 cursor = e.seq;
                 self.net_mut(net)?.welcome_cursor = cursor;
                 self.dirty = true;
-                if let Ok(Payload::GroupWelcome { welcome, kind }) = seal::open(&k.seal, &k.mailbox, &e.sealed)
-                    && let Err(err) = self.accept_group_welcome(net, &welcome, kind).await {
+                if let Ok(Payload::GroupWelcome { welcome }) = seal::open(&k.seal, &k.mailbox, &e.sealed)
+                    && let Err(err) = self.accept_group_welcome(net, &welcome).await {
                         self.report(Some(BufferId::Network(net)), &err);
                     }
             }
@@ -2231,12 +2293,7 @@ impl Engine {
         Ok(())
     }
 
-    async fn accept_group_welcome(
-        &mut self,
-        net: NetworkId,
-        bytes: &[u8],
-        kind: GroupKind,
-    ) -> Result<()> {
+    async fn accept_group_welcome(&mut self, net: NetworkId, bytes: &[u8]) -> Result<()> {
         let MlsMessageBodyIn::Welcome(w) = parse_msg(bytes)?.extract() else {
             return Ok(());
         };
@@ -2279,18 +2336,29 @@ impl Engine {
             return Ok(());
         }
         let by = self.display_nick(net, &sender);
-        match kind {
-            GroupKind::Network => Ok(()),
-            GroupKind::Channel { name, invite_only } => {
-                let name = names::normalize_channel(&name);
-                names::validate_channel(&name)?;
+        // What the group is comes from inside MLS (set by its creator, agreed by every
+        // member), never from the envelope (SPEC §8.2, review M1).
+        let Some(label) = group_label(staged.group_context().extensions()) else {
+            return Err(ClientError::NotPermitted(format!(
+                "{by} sent a Welcome to a group without a valid label; ignored"
+            )));
+        };
+        match label {
+            GroupLabel::Channel { name, closed } => {
+                if names::normalize_channel(&name) != name || names::validate_channel(&name).is_err() {
+                    return Err(ClientError::NotPermitted(format!(
+                        "{by} sent a Welcome to a channel with an invalid name; ignored"
+                    )));
+                }
                 if self.channel(net, &name).is_some() {
                     return Err(ClientError::Invalid(format!(
                         "{by} invited you to {name}, but you are already in a channel with that name"
                     )));
                 }
                 // A name in the directory belongs to one MLS group; anything else claiming
-                // that name is fake. Open channels must be in the directory (review H4).
+                // that name is fake, including a closed channel of the same name (closed
+                // names never shadow directory names). Open channels must be in the
+                // directory (review H4).
                 let dir = self
                     .net(net)?
                     .directory
@@ -2298,12 +2366,12 @@ impl Engine {
                     .find(|c| c.name == name)
                     .cloned();
                 match &dir {
-                    Some(d) if invite_only || d.group_id != gid => {
+                    Some(d) if closed || d.group_id != gid => {
                         return Err(ClientError::NotPermitted(format!(
                             "{by} invited you to a group posing as {name}; ignored"
                         )));
                     }
-                    None if !invite_only => {
+                    None if !closed => {
                         return Err(ClientError::NotPermitted(format!(
                             "{by} invited you to {name}, which isn't in the directory; ignored"
                         )));
@@ -2320,7 +2388,7 @@ impl Engine {
                         prev: None,
                         prev_until_ms: 0,
                     },
-                    invite_only,
+                    closed,
                     topic: dir.as_ref().map(|d| d.topic.clone()).unwrap_or_default(),
                     join_secret: dir.map(|d| d.join_secret),
                 });
@@ -2336,7 +2404,7 @@ impl Engine {
                 self.sync_group(&GroupRef::Channel(net, name)).await?;
                 Ok(())
             }
-            GroupKind::Query => {
+            GroupLabel::Query => {
                 if seen.len() != 2 || !seen.contains(&sender) || sender == me {
                     return Err(ClientError::NotPermitted(
                         "ignored a query Welcome that isn't exactly you and the sender".into(),
@@ -2472,7 +2540,7 @@ impl Engine {
             credential: BasicCredential::new(me.0.to_vec()).into(),
             signature_key: signer.public().into(),
         };
-        let grec = self.new_group_with(&signer, cred)?;
+        let grec = self.new_group_with(&signer, cred, None)?;
         let id = NetworkId(grec.group_id.0.as_slice().try_into().unwrap());
         self.state.networks.push(NetworkRec {
             id: id.into(),
@@ -2576,11 +2644,7 @@ impl Engine {
         // doesn't consume it (review L1). The leaf must advertise the extension.
         let kp = KeyPackage::builder()
             .mark_as_last_resort()
-            .leaf_node_capabilities(
-                openmls::prelude::Capabilities::builder()
-                    .extensions(vec![openmls::prelude::ExtensionType::LastResort])
-                    .build(),
-            )
+            .leaf_node_capabilities(capabilities(&[ExtensionType::LastResort]))
             .build(CS, &self.provider, &signer, cred)
             .map_err(mls)?;
         let kp_bytes = to_bytes(&MlsMessageOut::from(kp.key_package().clone()))?;
@@ -2679,12 +2743,19 @@ impl Engine {
         let n = self.net(net)?;
         let me = n.my_member;
         let mut out: Vec<ChannelInfo> = Vec::new();
+        // A directory entry is "joined" only if my channel of that name is that very group:
+        // a closed channel of mine may share the name of a later open one (SPEC §8.2).
+        let mine = |d: &ChannelAnnouncement| {
+            n.channels
+                .iter()
+                .find(|c| c.name == d.name && !c.closed && c.group.group_id.0 == d.group_id)
+        };
         for d in &n.directory {
-            let joined = n.channels.iter().find(|c| c.name == d.name);
+            let joined = mine(d);
             out.push(ChannelInfo {
                 name: d.name.clone(),
                 topic: joined.map(|c| c.topic.clone()).unwrap_or_else(|| d.topic.clone()),
-                invite_only: false,
+                closed: false,
                 joined: joined.is_some(),
                 member_count: joined.and_then(|c| {
                     self.load_group(&c.group.group_id.0)
@@ -2693,18 +2764,17 @@ impl Engine {
                 }),
                 // Same test as kick and the commit policy: the directory entry for this
                 // exact group names me as creator.
-                i_created: d.created_by == me
-                    && joined.is_some_and(|c| c.group.group_id.0 == d.group_id),
+                i_created: d.created_by == me && joined.is_some(),
             });
         }
         for c in &n.channels {
-            if out.iter().any(|o| o.name == c.name) {
+            if out.iter().any(|o| o.name == c.name && o.joined) {
                 continue;
             }
             out.push(ChannelInfo {
                 name: c.name.clone(),
                 topic: c.topic.clone(),
-                invite_only: c.invite_only,
+                closed: c.closed,
                 joined: true,
                 member_count: self
                     .load_group(&c.group.group_id.0)
@@ -2721,7 +2791,7 @@ impl Engine {
         &mut self,
         net: NetworkId,
         name: &str,
-        invite_only: bool,
+        closed: bool,
     ) -> Result<BufferId> {
         let name = names::normalize_channel(name);
         names::validate_channel(&name)?;
@@ -2734,16 +2804,20 @@ impl Engine {
                 "{name} already exists in the directory; use /join {name}"
             )));
         }
-        let grec = self.new_group(net)?;
-        let js = if invite_only {
-            None
-        } else {
-            Some(Secret32::random())
-        };
+        let grec = self.new_group(
+            net,
+            &GroupLabel::Channel {
+                name: name.clone(),
+                closed,
+            },
+        )?;
+        // Closed channels get no join secret, so no join slot and no directory entry: no
+        // GroupInfo (which carries the label) is ever published for them.
+        let js = if closed { None } else { Some(Secret32::random()) };
         self.net_mut(net)?.channels.push(ChannelRec {
             name: name.clone(),
             group: grec,
-            invite_only,
+            closed,
             topic: String::new(),
             join_secret: js,
         });
@@ -2769,7 +2843,7 @@ impl Engine {
         if let Some(bi) = self.buffer_info(&b) {
             self.emit(Event::BufferOpened(bi));
         }
-        let mode = if invite_only { " (+i)" } else { "" };
+        let mode = if closed { " (closed: not listed; members invite others)" } else { "" };
         self.notice(&b, "-->", format!("you have created {name}{mode}"));
         Ok(b)
     }
@@ -2781,7 +2855,15 @@ impl Engine {
             network: net,
             name: name.clone(),
         };
-        if self.channel(net, &name).is_some() {
+        if let Some(c) = self.channel(net, &name) {
+            // The name is taken locally by my closed channel; an open channel of the same
+            // name (created by someone who couldn't know) can't be joined alongside it.
+            if c.closed && self.net(net)?.directory.iter().any(|d| d.name == name) {
+                return Err(ClientError::Invalid(format!(
+                    "you're in a closed channel named {name}, so you can't join the open {name} \
+                     from the directory too; /part your closed {name} first"
+                )));
+            }
             return Ok(b);
         }
         self.require_online_net(net, "/join")?;
@@ -2832,6 +2914,11 @@ impl Engine {
                 .with_config(join_config())
                 .build_group(&self.provider, vgi, cred.clone())
                 .map_err(mls)?
+                .leaf_node_parameters(
+                    LeafNodeParameters::builder()
+                        .with_capabilities(capabilities(&[]))
+                        .build(),
+                )
                 .load_psks(self.provider.storage())
                 .map_err(mls)?
                 .build(
@@ -2843,6 +2930,17 @@ impl Engine {
                 .map_err(mls)?
                 .finalize(&self.provider)
                 .map_err(mls)?;
+            // The group must call itself this open channel (SPEC §8.2).
+            let want = GroupLabel::Channel {
+                name: name.clone(),
+                closed: false,
+            };
+            if group_label(group.extensions()) != Some(want) {
+                let _ = group.delete(self.provider.storage());
+                return Err(ClientError::NotPermitted(format!(
+                    "{name}'s join info is for a group labelled as something else; refusing"
+                )));
+            }
             // Everyone in the group must be the network member it claims to be (review C1).
             let mut seen: Vec<MemberId> = Vec::new();
             for l in leaves(&group) {
@@ -2907,7 +3005,7 @@ impl Engine {
                     prev: Some(prev),
                     prev_until_ms: now_ms() + PREV_WINDOW_MS,
                 },
-                invite_only: false,
+                closed: false,
                 topic: ann.topic.clone(),
                 join_secret: Some(ann.join_secret),
             });
@@ -2993,6 +3091,13 @@ impl Engine {
         if target == self.my_member(net)? {
             return Err(ClientError::Invalid("you can't invite yourself".into()));
         }
+        // Invitees reject a closed channel whose name is in the directory (SPEC §8.2).
+        if ch.closed && self.net(net)?.directory.iter().any(|d| d.name == *name) {
+            return Err(ClientError::NotPermitted(format!(
+                "an open {name} now exists in the directory, so nobody can be invited to your \
+                 closed {name}; create a closed channel with another name"
+            )));
+        }
         let g = GroupRef::Channel(net, name.clone());
         self.sync_group(&g).await?;
         if member_ids(&self.load_gref(&g)?).contains(&target) {
@@ -3011,16 +3116,7 @@ impl Engine {
         let Some(Some(welcome)) = w else {
             return Ok(());
         };
-        self.deliver_welcome(
-            net,
-            target,
-            &welcome,
-            GroupKind::Channel {
-                name: name.clone(),
-                invite_only: ch.invite_only,
-            },
-        )
-        .await?;
+        self.deliver_welcome(net, target, &welcome).await?;
         let who = self.display_nick(net, &target);
         self.notice(buffer, "--", format!("you invited {who} to {name}"));
         Ok(())
@@ -3040,7 +3136,7 @@ impl Engine {
         }
         self.require_online_net(net, "opening a new query")?;
         let kp = self.claim_kp(net, target).await?;
-        let grec = self.new_group(net)?;
+        let grec = self.new_group(net, &GroupLabel::Query)?;
         self.net_mut(net)?.queries.push(QueryRec {
             peer: target,
             group: grec,
@@ -3063,8 +3159,7 @@ impl Engine {
                 return Err(e);
             }
         };
-        self.deliver_welcome(net, target, &welcome, GroupKind::Query)
-            .await?;
+        self.deliver_welcome(net, target, &welcome).await?;
         if let Some(bi) = self.buffer_info(&b) {
             self.emit(Event::BufferOpened(bi));
         }
@@ -3150,12 +3245,17 @@ impl Engine {
         // Open channels carry their topic in the network directory so later joiners (who
         // can't read pre-join channel messages) learn it. Only the creator may update the
         // directory entry (see apply_network_body), so others' topics stay channel-local.
-        if let GroupRef::Channel(net, name) = &g {
+        // Only for the directory entry of this very group: a closed channel's topic must
+        // never reach the network group, even if an open channel shares its name.
+        if let GroupRef::Channel(net, name) = &g
+            && let Some(ch) = self.channel(*net, name).filter(|c| !c.closed)
+        {
+            let gid = ch.group.group_id.0.clone();
             let entry = self
                 .net(*net)?
                 .directory
                 .iter()
-                .find(|c| &c.name == name && c.created_by == me)
+                .find(|c| &c.name == name && c.created_by == me && c.group_id == gid)
                 .cloned();
             if let Some(mut ann) = entry {
                 ann.topic = topic.to_string();
@@ -3264,7 +3364,7 @@ impl Engine {
             .get(b)
             .map(|h| (h.unread, h.mentions, h.lines.last().map(|l| l.ts_ms).unwrap_or(0)))
             .unwrap_or((0, 0, 0));
-        let (title, topic, invite_only) = match b {
+        let (title, topic, closed) = match b {
             BufferId::Status => ("status".to_string(), None, false),
             BufferId::Network(n) => (self.net(*n).ok()?.name.clone(), None, false),
             BufferId::Channel { network, name } => {
@@ -3272,7 +3372,7 @@ impl Engine {
                 (
                     name.clone(),
                     Some(c.topic.clone()).filter(|t| !t.is_empty()),
-                    c.invite_only,
+                    c.closed,
                 )
             }
             BufferId::Query { network, peer } => {
@@ -3289,7 +3389,7 @@ impl Engine {
             title,
             topic,
             unread,
-            invite_only,
+            closed,
             mentions,
             last_activity_ms,
         })

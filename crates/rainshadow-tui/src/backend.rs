@@ -28,7 +28,7 @@ pub trait Backend: Send + Sync {
     async fn set_op(&self, network: NetworkId, nick: &str, grant: bool) -> Result<()>;
 
     async fn list_channels(&self, network: NetworkId) -> Result<Vec<ChannelInfo>>;
-    async fn create_channel(&self, network: NetworkId, name: &str, invite_only: bool)
+    async fn create_channel(&self, network: NetworkId, name: &str, closed: bool)
     -> Result<BufferId>;
     async fn join_channel(&self, network: NetworkId, name: &str) -> Result<BufferId>;
     async fn invite(&self, channel: &BufferId, nick: &str) -> Result<()>;
@@ -132,9 +132,9 @@ impl Backend for Client {
         &self,
         network: NetworkId,
         name: &str,
-        invite_only: bool,
+        closed: bool,
     ) -> Result<BufferId> {
-        Client::create_channel(self, network, name, invite_only).await
+        Client::create_channel(self, network, name, closed).await
     }
     async fn join_channel(&self, network: NetworkId, name: &str) -> Result<BufferId> {
         Client::join_channel(self, network, name).await

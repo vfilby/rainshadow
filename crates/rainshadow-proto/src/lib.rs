@@ -7,6 +7,7 @@
 //! * [`app`]: application messages carried inside MLS application messages (SPEC.md §8).
 //! * [`api`]: HTTP request/response bodies and paths for the server (SPEC.md §6).
 //! * [`invite`]: `rainshadow://` invite links (SPEC.md §7).
+//! * [`label`]: the in-MLS group label (channel name, open/closed, query; SPEC.md §8.2).
 //! * [`names`]: nick / channel name validation.
 
 pub mod api;
@@ -15,12 +16,19 @@ pub mod b64;
 pub mod ids;
 pub mod invite;
 pub mod kdf;
+pub mod label;
 pub mod names;
 pub mod seal;
 pub mod wire;
 
-/// Protocol version string; appears in labels (`rainshadow/v1/...`) and `GET /v1/info`.
+/// Server API version string: the `/v1/...` paths and `GET /v1/info`. Also the version in
+/// the derivation labels (`rainshadow/v1/...`). Neither changed in client protocol v2.
 pub const PROTOCOL_VERSION: &str = "v1";
+
+/// Client-to-client protocol revision (SPEC.md, top). Invite links carry `v=<this>` and
+/// local state records it; anything else is refused with a clear error. v2: group labels
+/// moved from the Welcome envelope into MLS (review M1).
+pub const CLIENT_PROTOCOL: u32 = 2;
 
 /// The MLS ciphersuite every rainshadow group uses: X-Wing (X25519 + ML-KEM-768) KEM,
 /// ChaCha20-Poly1305, SHA-256, Ed25519. IANA/draft codepoint 0x004D.

@@ -37,7 +37,7 @@
       }
       try {
         for (const c of await app.backend.listChannels(n.id)) {
-          if (!c.invite_only) ls.push({ network: n.id, netName: n.name, name: c.name, topic: c.topic });
+          if (!c.closed) ls.push({ network: n.id, netName: n.name, name: c.name, topic: c.topic });
         }
       } catch {
         // same
@@ -93,7 +93,7 @@
         return app.goTo(b);
       }
       case "join":
-        return exec(app, { kind: "join", args: { channel: t.name, invite_only: false } }, { buffer: { kind: "network", network: t.network }, threadRoot: null });
+        return exec(app, { kind: "join", args: { channel: t.name, closed: false } }, { buffer: { kind: "network", network: t.network }, threadRoot: null });
       case "command": {
         if (!t.run) return app.requestComposer({ text: t.line });
         const err = await submit(app, t.line, target);

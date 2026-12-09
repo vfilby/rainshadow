@@ -91,7 +91,7 @@ export interface Backend {
 
   // channels
   listChannels(network: string): Promise<ChannelDto[]>;
-  createChannel(network: string, name: string, inviteOnly: boolean): Promise<BufferRef>;
+  createChannel(network: string, name: string, closed: boolean): Promise<BufferRef>;
   joinChannel(network: string, name: string): Promise<BufferRef>;
   invite(channel: BufferRef, nick: string): Promise<void>;
   kick(channel: BufferRef, nick: string, reason: string | null): Promise<void>;

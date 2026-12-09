@@ -165,11 +165,11 @@ impl State {
         }
     }
 
-    fn open_buffer(&mut self, id: BufferId, topic: Option<String>, invite_only: bool) -> BufferInfo {
+    fn open_buffer(&mut self, id: BufferId, topic: Option<String>, closed: bool) -> BufferInfo {
         if let Some(b) = self.buffers.iter().find(|b| b.id == id) {
             return b.clone();
         }
-        let info = BufferInfo { title: self.title_of(&id), id: id.clone(), topic, unread: 0, invite_only, mentions: 0, last_activity_ms: 0 };
+        let info = BufferInfo { title: self.title_of(&id), id: id.clone(), topic, unread: 0, closed, mentions: 0, last_activity_ms: 0 };
         self.buffers.push(info.clone());
         self.lines.entry(id).or_default();
         info
@@ -331,7 +331,7 @@ impl FakeBackend {
                     info: ChannelInfo {
                         name: "#general".into(),
                         topic: "Nevermore · be kind to the flock".into(),
-                        invite_only: false,
+                        closed: false,
                         joined: true,
                         member_count: Some(5),
                         i_created: false,
@@ -343,7 +343,7 @@ impl FakeBackend {
                     info: ChannelInfo {
                         name: "#lore".into(),
                         topic: "myths, omens, Odin's ravens".into(),
-                        invite_only: false,
+                        closed: false,
                         joined: false,
                         member_count: None,
                         i_created: false,
@@ -355,7 +355,7 @@ impl FakeBackend {
                     info: ChannelInfo {
                         name: "#nest".into(),
                         topic: "ops only".into(),
-                        invite_only: true,
+                        closed: true,
                         joined: true,
                         member_count: Some(2),
                         i_created: false,
@@ -388,8 +388,8 @@ impl FakeBackend {
 
         let nest = BufferId::Channel { network: corv, name: "#nest".into() };
         st.open_buffer(nest.clone(), Some("ops only".into()), true);
-        st.notice(&nest, "-->", "huginn created #nest (+i)");
-        st.message(&nest, &mun, LineKind::Privmsg, "invite-only: not listed in the directory, server sees only a random mailbox", None);
+        st.notice(&nest, "-->", "huginn created #nest (closed: not listed; members invite others)");
+        st.message(&nest, &mun, LineKind::Privmsg, "closed: not listed in the directory, server sees only a random mailbox", None);
 
         let q = BufferId::Query { network: corv, peer: mun.id };
         st.open_buffer(q.clone(), None, false);
@@ -416,7 +416,7 @@ impl FakeBackend {
                 info: ChannelInfo {
                     name: "#watch".into(),
                     topic: "all quiet".into(),
-                    invite_only: false,
+                    closed: false,
                     joined: true,
                     member_count: Some(2),
                     i_created: false,
@@ -824,12 +824,12 @@ impl Backend for FakeBackend {
             .net(network)?
             .chans
             .iter()
-            .filter(|c| !c.info.invite_only || c.info.joined)
+            .filter(|c| !c.info.closed || c.info.joined)
             .map(|c| c.info.clone())
             .collect())
     }
 
-    async fn create_channel(&self, network: NetworkId, name: &str, invite_only: bool) -> Result<BufferId> {
+    async fn create_channel(&self, network: NetworkId, name: &str, closed: bool) -> Result<BufferId> {
         self.need_server("/join")?;
         let (b, buf, note) = {
             let mut st = self.lock();
@@ -842,7 +842,7 @@ impl Backend for FakeBackend {
                 info: ChannelInfo {
                     name: name.into(),
                     topic: String::new(),
-                    invite_only,
+                    closed,
                     joined: true,
                     member_count: Some(1),
                     i_created: false,
@@ -851,14 +851,14 @@ impl Backend for FakeBackend {
                 creator: Some(me.id),
             });
             let b = BufferId::Channel { network, name: name.into() };
-            let buf = st.open_buffer(b.clone(), None, invite_only);
-            let mode = if invite_only { " (+i)" } else { "" };
+            let buf = st.open_buffer(b.clone(), None, closed);
+            let mode = if closed { " (closed: not listed; members invite others)" } else { "" };
             let note = st.notice(&b, "-->", &format!("{} created {name}{mode}", me.nick));
             (b, buf, note)
         };
         self.emit(Event::BufferOpened(buf));
         self.emit(Event::Line(note));
-        if !invite_only {
+        if !closed {
             self.emit(Event::DirectoryChanged(network));
         }
         Ok(b)
@@ -873,14 +873,14 @@ impl Backend for FakeBackend {
             let c = n
                 .chans
                 .iter_mut()
-                .find(|c| c.info.name == name && (!c.info.invite_only || c.info.joined))
+                .find(|c| c.info.name == name && (!c.info.closed || c.info.joined))
                 .ok_or_else(|| ClientError::NoSuchChannel(name.into()))?;
             c.info.joined = true;
             if !c.members.contains(&me.id) {
                 c.members.push(me.id);
             }
             c.info.member_count = Some(c.members.len());
-            let (topic, io) = (c.info.topic.clone(), c.info.invite_only);
+            let (topic, io) = (c.info.topic.clone(), c.info.closed);
             let b = BufferId::Channel { network, name: name.into() };
             let buf = st.open_buffer(b.clone(), (!topic.is_empty()).then_some(topic), io);
             let note = st.notice(&b, "-->", &format!("{} joined {name}", me.nick));
