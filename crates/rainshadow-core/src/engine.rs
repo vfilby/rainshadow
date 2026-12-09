@@ -355,10 +355,14 @@ impl Engine {
     pub fn open(cfg: ClientConfig) -> Result<Self> {
         crate::store::ensure_private_dir(&cfg.data_dir)?;
         let lock = crate::store::lock_data_dir(&cfg.data_dir)?;
+        // SPEC §9.1: finish or undo an interrupted encrypt/decrypt, then check the key.
+        crate::atrest::recover(&cfg.data_dir)?;
+        crate::atrest::check_key(&cfg.data_dir, cfg.data_key.as_ref())?;
         let paths = Paths {
             dir: cfg.data_dir.clone(),
+            key: cfg.data_key.clone(),
         };
-        let provider = RProvider::load(&paths.openmls())?;
+        let provider = RProvider::load(paths.read(crate::store::OPENMLS_FILE)?.as_deref().map(|v| &v[..]))?;
         let mut state = paths.load_state()?;
         check_protocol(&mut state)?;
         Ok(Self {
@@ -386,7 +390,7 @@ impl Engine {
     pub fn save(&mut self) -> Result<()> {
         if self.dirty {
             self.paths.save_state(&self.state)?;
-            self.provider.save(&self.paths.openmls())?;
+            self.paths.write(crate::store::OPENMLS_FILE, &self.provider.snapshot()?)?;
             self.dirty = false;
         }
         self.paths.save_histories(&mut self.hist)
@@ -650,7 +654,10 @@ impl Engine {
 
     fn ensure_hist(&mut self, b: &BufferId) {
         if !self.hist.contains_key(b) {
-            let lines = self.paths.load_history(b).unwrap_or_default();
+            let lines = self.paths.load_history(b).unwrap_or_else(|e| {
+                self.events.push(Event::Error { buffer: None, text: format!("reading history: {e}") });
+                vec![]
+            });
             self.hist.insert(
                 b.clone(),
                 Hist {
@@ -3555,6 +3562,9 @@ pub(crate) mod usability;
 
 #[path = "outbox.rs"]
 pub(crate) mod outbox;
+
+#[path = "encryption.rs"]
+pub(crate) mod encryption;
 
 #[cfg(test)]
 #[path = "adversarial_tests.rs"]

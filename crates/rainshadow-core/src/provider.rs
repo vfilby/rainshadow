@@ -2,12 +2,12 @@
 //! snapshot to `openmls.json` ourselves (SPEC §9).
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use openmls_libcrux_crypto::CryptoProvider;
 use openmls_memory_storage::MemoryStorage;
 use openmls_traits::OpenMlsProvider;
 use rainshadow_proto::b64::B64;
+use zeroize::Zeroizing;
 
 use crate::api::{ClientError, Result};
 
@@ -24,25 +24,23 @@ impl RProvider {
         })
     }
 
-    /// Load a snapshot written by [`RProvider::save`]; missing file = empty store.
-    pub fn load(path: &Path) -> Result<Self> {
+    /// Load a snapshot made by [`RProvider::snapshot`]; `None` (no file yet) = empty store.
+    pub fn load(snapshot: Option<&[u8]>) -> Result<Self> {
         let p = Self::new()?;
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                let pairs: Vec<(B64, B64)> = serde_json::from_slice(&bytes)
-                    .map_err(|e| ClientError::Storage(format!("openmls.json: {e}")))?;
-                let mut map = p.storage.values.write().unwrap();
-                for (k, v) in pairs {
-                    map.insert(k.0, v.0);
-                }
+        if let Some(bytes) = snapshot {
+            let pairs: Vec<(B64, B64)> = serde_json::from_slice(bytes)
+                .map_err(|e| ClientError::Storage(format!("openmls.json: {e}")))?;
+            let mut map = p.storage.values.write().unwrap();
+            for (k, v) in pairs {
+                map.insert(k.0, v.0);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(ClientError::Storage(e.to_string())),
         }
         Ok(p)
     }
 
-    pub fn save(&self, path: &Path) -> Result<()> {
+    /// The whole store serialized in memory (never via a plaintext temp file), for
+    /// `Paths::write`, which encrypts it when the data dir is encrypted.
+    pub fn snapshot(&self) -> Result<Zeroizing<Vec<u8>>> {
         let pairs: Vec<(B64, B64)> = {
             let map: std::sync::RwLockReadGuard<'_, HashMap<Vec<u8>, Vec<u8>>> =
                 self.storage.values.read().unwrap();
@@ -50,9 +48,12 @@ impl RProvider {
                 .map(|(k, v)| (B64(k.clone()), B64(v.clone())))
                 .collect()
         };
-        let bytes =
-            serde_json::to_vec(&pairs).map_err(|e| ClientError::Storage(e.to_string()))?;
-        crate::store::write_atomic(path, &bytes)
+        let out = serde_json::to_vec(&pairs).map_err(|e| ClientError::Storage(e.to_string()));
+        for (k, v) in pairs {
+            drop(Zeroizing::new(k.0));
+            drop(Zeroizing::new(v.0));
+        }
+        out.map(Zeroizing::new)
     }
 }
 

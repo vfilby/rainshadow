@@ -4,11 +4,16 @@
 //! After the scenario, every row and column of the server's SQLite database is scanned for
 //! plaintext metadata (nicks, channel/network names, message text, member IDs, fingerprints)
 //! in UTF-8, UTF-16LE/BE, hex and base64 (standard + url-safe, all three alignments).
+//!
+//! bob encrypts his data dir at rest before doing anything and carol halfway through
+//! (SPEC §9.1); their data dirs (contents and file names) get the same scan, plus the
+//! network/join secrets and the write token.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine as _;
+use rainshadow_core::atrest;
 use rainshadow_core::{BufferId, ChatLine, Client, ClientConfig, Event, LineKind, NetworkId};
 use rainshadow_server::{AppState, Db, ServerConfig, SystemClock};
 
@@ -67,9 +72,14 @@ async fn start_server() -> Server {
     }
 }
 
+const PASSCODE: &str = "nevermore, quoth the passcode";
+
 async fn client(dir: &Path) -> Client {
     let mut cfg = ClientConfig::new(dir.to_path_buf());
     cfg.poll_interval = Duration::from_millis(100);
+    if atrest::inspect(dir).unwrap().is_encrypted() {
+        cfg.data_key = Some(atrest::unlock(dir, PASSCODE).unwrap());
+    }
     Client::open(cfg).await.unwrap()
 }
 
@@ -120,6 +130,8 @@ async fn full_flow_over_http_leaks_no_plaintext() {
     let alice = client(dirs[0].path()).await;
     let bob = client(dirs[1].path()).await;
     let carol = client(dirs[2].path()).await;
+    // bob encrypts his (still empty) data dir first; carol does later, mid-conversation.
+    bob.enable_encryption(PASSCODE).await.unwrap();
 
     // --- server + network create -----------------------------------------------------
     let entry = alice.add_server(&server.url, TOKEN).await.unwrap();
@@ -232,6 +244,10 @@ async fn full_flow_over_http_leaks_no_plaintext() {
     let ch = texts(&carol.history(&BufferId::Network(net), 500).await.unwrap()).join("\n");
     assert!(!ch.contains(&SECRET_CHAN[1..]) && !ch.contains(SECRET_TOPIC), "{ch}");
 
+    // --- carol encrypts at rest, with history, MLS state and secrets already on disk -----
+    carol.enable_encryption(PASSCODE).await.unwrap();
+    assert!(carol.encryption_status().await.unwrap().is_encrypted());
+
     // --- query -------------------------------------------------------------------------
     let q = bob.open_query(net, CAROL).await.unwrap();
     bob.send(&q, MSG_QUERY, None).await.unwrap();
@@ -298,7 +314,77 @@ async fn full_flow_over_http_leaks_no_plaintext() {
     }
     let hits = scan_db(&server.db_path, &needles);
     assert!(hits.is_empty(), "plaintext metadata found in server DB:\n{}", hits.join("\n"));
+
+    // --- encrypted data dirs (bob, carol): nothing above, nor any secret ---------------
+    // alice's plaintext dir has the secrets the others hold too.
+    let st: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dirs[0].path().join("state.json")).unwrap()).unwrap();
+    let mut secrets = vec![st["networks"][0]["network_secret"].as_str().unwrap().to_string()];
+    for c in st["networks"][0]["channels"].as_array().unwrap() {
+        secrets.extend(c["join_secret"].as_str().map(str::to_string));
+    }
+    assert!(secrets.len() >= 2, "{secrets:?}");
+    for s in &secrets {
+        needles.push(("secret (b64url)".into(), s.as_bytes().to_vec()));
+        needles.push(("secret".into(), rainshadow_proto::b64::decode(s).unwrap()));
+    }
+    needles.push(("write token".into(), TOKEN.as_bytes().to_vec()));
+    // The scan would see them: alice's dir is plaintext.
+    let alice_hits = scan_dir(dirs[0].path(), &needles, false);
+    for want in [NETWORK, &SECRET_CHAN[1..], "write token", "secret (b64url)"] {
+        assert!(alice_hits.iter().any(|h| h.contains(want)), "{want}: {alice_hits:?}");
+    }
+    for d in &dirs[1..] {
+        let hits = scan_dir(d.path(), &needles, true);
+        assert!(hits.is_empty(), "plaintext in encrypted data dir:\n{}", hits.join("\n"));
+    }
+    // And they open again with the passcode, everything still there.
+    drop((bob, carol));
+    let bob = client(dirs[1].path()).await;
+    assert!(texts(&bob.history(&secret, 100).await.unwrap()).contains(&format!("{ALICE}: {MSG_SECRET}")));
+    let carol = client(dirs[2].path()).await;
+    let cq = carol.buffers().await.into_iter().find(|b| matches!(b.id, BufferId::Query { .. })).unwrap();
+    assert!(texts(&carol.history(&cq.id, 100).await.unwrap()).contains(&format!("{BOB}: {MSG_QUERY}")));
     server.task.abort();
+}
+
+/// Scan every file under a data dir, and its relative path, for the needles. With
+/// `encrypted`, every file but `lock` and `vault.json` must also be ciphertext.
+fn scan_dir(dir: &Path, needles: &[(String, Vec<u8>)], encrypted: bool) -> Vec<String> {
+    let expanded: Vec<(String, &'static str, Vec<u8>)> = needles
+        .iter()
+        .flat_map(|(label, n)| encodings(n).into_iter().map(move |(e, b)| (label.clone(), e, b)))
+        .collect();
+    let mut hits = vec![];
+    let mut stack = vec![dir.to_path_buf()];
+    let mut nfiles = 0;
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            nfiles += 1;
+            let rel = p.strip_prefix(dir).unwrap().display().to_string();
+            let bytes = std::fs::read(&p).unwrap();
+            for (label, enc, n) in &expanded {
+                if contains(&bytes, n) {
+                    hits.push(format!("{rel}: {label} ({enc})"));
+                }
+                if contains(rel.as_bytes(), n) {
+                    hits.push(format!("file name {rel}: {label} ({enc})"));
+                }
+            }
+            if encrypted && rel != "lock" && rel != atrest::VAULT_FILE && !atrest::is_encrypted(&bytes) {
+                hits.push(format!("{rel}: not encrypted"));
+            }
+        }
+    }
+    assert!(nfiles >= 4, "expected a populated data dir: {}", dir.display());
+    hits.sort();
+    hits.dedup();
+    hits
 }
 
 // ---------------------------------------------------------------------------------------

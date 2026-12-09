@@ -35,3 +35,10 @@ sha2 = "0.10"
 chacha20poly1305 = "0.10"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Argon2id (passcode unlock, SPEC §9.1) is ~50x slower unoptimized; debug builds and tests
+# would take many seconds per unlock with the real cost.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

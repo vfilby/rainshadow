@@ -15,6 +15,12 @@ tokio.workspace = true
 tracing.workspace = true
 rand.workspace = true
 sha2.workspace = true
+# Encryption at rest (SPEC §9.1).
+hkdf.workspace = true
+chacha20poly1305.workspace = true
+aes = { version = "0.8", features = ["zeroize"] }
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
+zeroize = "1"
 async-trait = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 dirs = "6"

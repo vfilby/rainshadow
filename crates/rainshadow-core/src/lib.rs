@@ -5,6 +5,7 @@
 //! Everything else is private to the core builder.
 
 pub mod api;
+pub mod atrest;
 mod engine;
 mod policy;
 mod provider;

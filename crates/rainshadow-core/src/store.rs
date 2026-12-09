@@ -1,5 +1,6 @@
 //! Local persisted state (SPEC §9): `state.json` and `history/<buffer>.jsonl`.
-//! POC: plaintext at rest, but owner-only: directories 0700, files 0600 (review M7).
+//! Owner-only either way (directories 0700, files 0600, review M7); encrypted with the data
+//! key when the data dir is encrypted (`atrest`, SPEC §9.1).
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -10,10 +11,11 @@ use rainshadow_proto::ids::{Fingerprint, MailboxId, MemberId, MsgId, SealKey, Se
 use rainshadow_proto::kdf::MailboxKeys;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::api::{BufferId, ClientError, NetworkId, Result};
 
-fn storage_err(e: std::io::Error) -> ClientError {
+pub(crate) fn storage_err(e: std::io::Error) -> ClientError {
     ClientError::Storage(e.to_string())
 }
 
@@ -50,6 +52,21 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     f.sync_all().map_err(storage_err)?;
     drop(f);
     std::fs::rename(&tmp, path).map_err(storage_err)
+}
+
+/// Create a new owner-only file (0600 from the start) and fsync it. Fails if it exists.
+pub(crate) fn write_new_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path).map_err(storage_err)?;
+    f.write_all(bytes).map_err(storage_err)?;
+    f.sync_all().map_err(storage_err)
 }
 
 /// C5: take an exclusive advisory lock on `<dir>/lock` so two rainshadow clients (TUI and
@@ -370,52 +387,64 @@ pub fn hex(b: &[u8]) -> String {
 
 pub struct Paths {
     pub dir: PathBuf,
+    /// The data key when the dir is encrypted (SPEC §9.1); `None` = plaintext.
+    pub key: Option<crate::atrest::DataKey>,
 }
 
+pub const STATE_FILE: &str = "state.json";
+pub const OPENMLS_FILE: &str = "openmls.json";
+
 impl Paths {
-    pub fn state(&self) -> PathBuf {
-        self.dir.join("state.json")
+    /// A buffer's history file, relative to the data dir.
+    pub fn history_rel(b: &BufferId) -> String {
+        format!("history/{}.jsonl", buffer_key(b))
     }
-    pub fn openmls(&self) -> PathBuf {
-        self.dir.join("openmls.json")
-    }
+    /// Its path on disk (the name is encrypted in an encrypted dir, `atrest::disk_rel`).
     pub fn history(&self, b: &BufferId) -> PathBuf {
-        self.dir.join("history").join(format!("{}.jsonl", buffer_key(b)))
+        self.dir.join(crate::atrest::disk_rel(self.key.as_ref(), &Self::history_rel(b)))
+    }
+
+    /// Read a private file (decrypted if the dir is encrypted); `None` if it's missing.
+    pub fn read(&self, rel: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        crate::atrest::read_file(&self.dir, rel, self.key.as_ref())
+    }
+
+    /// Write a private file atomically (encrypted if the dir is encrypted).
+    pub fn write(&self, rel: &str, plain: &[u8]) -> Result<()> {
+        crate::atrest::write_file(&self.dir, rel, self.key.as_ref(), plain)
     }
 
     pub fn load_state(&self) -> Result<State> {
-        match std::fs::read(self.state()) {
-            Ok(b) => serde_json::from_slice(&b)
+        match self.read(STATE_FILE)? {
+            Some(b) => serde_json::from_slice(&b)
                 .map_err(|e| ClientError::Storage(format!("state.json: {e}"))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
-            Err(e) => Err(ClientError::Storage(e.to_string())),
+            None => Ok(State::default()),
         }
     }
 
     pub fn save_state(&self, s: &State) -> Result<()> {
-        let b = serde_json::to_vec_pretty(s).map_err(|e| ClientError::Storage(e.to_string()))?;
-        write_atomic(&self.state(), &b)
+        let b = Zeroizing::new(serde_json::to_vec_pretty(s).map_err(|e| ClientError::Storage(e.to_string()))?);
+        self.write(STATE_FILE, &b)
     }
 
     pub fn load_history(&self, b: &BufferId) -> Result<Vec<StoredLine>> {
-        match std::fs::read_to_string(self.history(b)) {
-            Ok(s) => Ok(s
+        match self.read(&Self::history_rel(b))? {
+            Some(bytes) => Ok(String::from_utf8_lossy(&bytes)
                 .lines()
                 .filter(|l| !l.trim().is_empty())
                 .filter_map(|l| serde_json::from_str(l).ok())
                 .collect()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-            Err(e) => Err(ClientError::Storage(e.to_string())),
+            None => Ok(vec![]),
         }
     }
 
     pub fn save_history(&self, b: &BufferId, lines: &[StoredLine]) -> Result<()> {
-        let mut out = String::new();
+        let mut out = Zeroizing::new(String::new());
         for l in lines {
             out.push_str(&serde_json::to_string(l).map_err(|e| ClientError::Storage(e.to_string()))?);
             out.push('\n');
         }
-        write_atomic(&self.history(b), out.as_bytes())
+        self.write(&Self::history_rel(b), out.as_bytes())
     }
 
     pub fn save_histories(&self, h: &mut HashMap<BufferId, Hist>) -> Result<()> {

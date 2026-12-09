@@ -1,0 +1,404 @@
+//! Encryption at rest (SPEC §9.1) driven through real client flows over `MemTransport`:
+//! nothing private may appear in an encrypted data dir, and everything must come back
+//! after a restart with the key.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use rainshadow_core::atrest::{self, AtRest, KdfParams};
+use rainshadow_core::transport::{MemTransport, Transport};
+use rainshadow_core::{BufferId, Client, ClientConfig, ClientError, Event, NetworkId};
+
+const URL: &str = "http://mem.test:7878";
+const TOKEN: &str = "write-token-Zq7uQ3vX";
+const NETWORK: &str = "ravenmoot-network";
+const CHANNEL: &str = "#midnightcouncil";
+/// A closed channel: its name must not leak either (SPEC §8.2).
+const CLOSED: &str = "#hushedconclave";
+const TOPIC: &str = "the topic is quoth the raven";
+const PASS: &str = "correct horse battery";
+
+fn cfg(t: &Arc<MemTransport>, dir: &Path, key: Option<atrest::DataKey>) -> ClientConfig {
+    let mut c = ClientConfig::new(dir.to_path_buf());
+    let t2 = t.clone();
+    c.transport_factory = Some(Arc::new(move |_url: &str, _tok: &str| {
+        t2.clone() as Arc<dyn Transport>
+    }));
+    c.data_key = key;
+    c.kdf_params = KdfParams::INSECURE_TEST;
+    c
+}
+
+async fn poll(cs: &[&Client]) {
+    for _ in 0..3 {
+        for c in cs {
+            for e in c.poll_once().await.unwrap() {
+                if let Event::Error { text, .. } = &e {
+                    panic!("unexpected error event: {text}");
+                }
+            }
+        }
+    }
+}
+
+fn chan(net: NetworkId, name: &str) -> BufferId {
+    BufferId::Channel {
+        network: net,
+        name: name.to_string(),
+    }
+}
+
+/// Every file under `dir`, recursively.
+fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = vec![];
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push((
+                    p.strip_prefix(dir).unwrap().display().to_string(),
+                    std::fs::read(&p).unwrap(),
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Assert no needle (as given) appears in any file under `dir`.
+fn assert_clean(dir: &Path, needles: &[Vec<u8>]) {
+    let all = files(dir);
+    assert!(
+        all.iter().any(|(n, _)| n == "state.json"),
+        "{:?}",
+        all.iter().map(|f| &f.0).collect::<Vec<_>>()
+    );
+    assert!(all.iter().any(|(n, _)| n.starts_with("history/")));
+    for (name, bytes) in &all {
+        for n in needles {
+            assert!(
+                !find(bytes, n),
+                "{name} contains {:?} in plaintext",
+                String::from_utf8_lossy(n)
+            );
+        }
+        if name != "lock" && name != atrest::VAULT_FILE {
+            assert!(atrest::is_encrypted(bytes), "{name} is not encrypted");
+        }
+    }
+}
+
+/// Secrets as stored in a *plaintext* data dir (alice's), in base64url and hex.
+fn secrets_of(plain_dir: &Path) -> Vec<Vec<u8>> {
+    let v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(plain_dir.join("state.json")).unwrap()).unwrap();
+    let mut b64s = vec![
+        v["networks"][0]["network_secret"]
+            .as_str()
+            .expect("network_secret")
+            .to_string(),
+    ];
+    for c in v["networks"][0]["channels"].as_array().unwrap() {
+        if let Some(s) = c["join_secret"].as_str() {
+            b64s.push(s.to_string());
+        }
+    }
+    let mut out = vec![];
+    for s in b64s {
+        let raw = rainshadow_proto::b64::decode(&s).unwrap();
+        out.push(s.into_bytes());
+        out.push(hex(&raw).into_bytes());
+        out.push(raw);
+    }
+    out
+}
+
+#[tokio::test]
+async fn encrypted_data_dirs_hold_no_plaintext() {
+    let t = Arc::new(MemTransport::new());
+    let dirs: Vec<tempfile::TempDir> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    // alice stays plaintext (to read the shared secrets from); bob encrypts his fresh
+    // dir before doing anything; carol migrates an existing dir mid-conversation.
+    let alice = Client::open(cfg(&t, dirs[0].path(), None)).await.unwrap();
+    let bob = Client::open(cfg(&t, dirs[1].path(), None)).await.unwrap();
+    let carol = Client::open(cfg(&t, dirs[2].path(), None)).await.unwrap();
+    bob.enable_encryption(PASS).await.unwrap();
+    assert!(matches!(
+        bob.enable_encryption(PASS).await,
+        Err(ClientError::Invalid(_))
+    ));
+    assert!(matches!(
+        carol.enable_encryption("short").await,
+        Err(ClientError::Invalid(_))
+    ));
+
+    alice.add_server(URL, TOKEN).await.unwrap();
+    let net = alice
+        .create_network(None, NETWORK, "alicenickname")
+        .await
+        .unwrap();
+    for (c, nick) in [(&bob, "bobnickname"), (&carol, "carolnickname")] {
+        let link = alice.create_invite(net).await.unwrap();
+        c.join_network(&link, nick).await.unwrap();
+        alice.poll_once().await.unwrap();
+        c.poll_once().await.unwrap();
+    }
+    poll(&[&alice, &bob, &carol]).await;
+    let ch = alice.create_channel(net, CHANNEL, false).await.unwrap();
+    alice.set_topic(&ch, TOPIC).await.unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    bob.join_channel(net, CHANNEL).await.unwrap();
+    carol.join_channel(net, CHANNEL).await.unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    alice
+        .send(&ch, "first message: the eagle lands", None)
+        .await
+        .unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    // A closed channel bob makes and invites carol to (before carol encrypts).
+    let cc = bob.create_channel(net, CLOSED, true).await.unwrap();
+    bob.invite(&cc, "carolnickname").await.unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    bob.send(&cc, "behind closed doors we speak", None)
+        .await
+        .unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    let q = bob.open_query(net, "carolnickname").await.unwrap();
+    bob.send(&q, "psst a private whisper", None).await.unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+
+    // carol turns encryption on with history, MLS state and secrets already on disk.
+    assert_eq!(carol.encryption_status().await.unwrap(), AtRest::Plaintext);
+    // Sanity: while plaintext her dir names the closed channel, so the scan below would see it.
+    assert!(
+        files(dirs[2].path())
+            .iter()
+            .any(|(_, b)| find(b, b"hushedconclave"))
+    );
+    // Plaintext history names are hashes any network member can recompute (which queries
+    // and closed channels she has); encrypted, none of them may be left.
+    let plain_names: Vec<String> = files(dirs[2].path())
+        .into_iter()
+        .map(|f| f.0)
+        .filter(|n| n.starts_with("history/"))
+        .collect();
+    assert!(plain_names.len() >= 4, "{plain_names:?}");
+    carol.enable_encryption(PASS).await.unwrap();
+    assert!(carol.encryption_status().await.unwrap().is_encrypted());
+    carol
+        .send(&chan(net, CHANNEL), "second message after the switch", None)
+        .await
+        .unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    // Queued while offline: the outbox lives in state.json too.
+    t.set_offline(true);
+    carol
+        .send(&chan(net, CHANNEL), "queued while the server sleeps", None)
+        .await
+        .unwrap();
+    bob.send(&chan(net, CHANNEL), "bob queued this one too", None)
+        .await
+        .unwrap();
+    for c in [&alice, &bob, &carol] {
+        c.shutdown().await.unwrap();
+    }
+    drop((alice, bob, carol));
+
+    let mut needles: Vec<Vec<u8>> = [
+        "alicenickname",
+        "bobnickname",
+        "carolnickname",
+        NETWORK,
+        CHANNEL,
+        "midnightcouncil",
+        CLOSED,
+        "hushedconclave",
+        "behind closed doors",
+        TOPIC,
+        "the eagle lands",
+        "private whisper",
+        "after the switch",
+        "server sleeps",
+        "bob queued",
+        TOKEN,
+        "mem.test",
+    ]
+    .iter()
+    .map(|s| s.as_bytes().to_vec())
+    .collect();
+    needles.extend(secrets_of(dirs[0].path()));
+    // Sanity: the plaintext dir does contain them, so the scan would catch a leak.
+    let alice_files = files(dirs[0].path());
+    for n in [&b"carolnickname"[..], b"the eagle lands", TOKEN.as_bytes()] {
+        assert!(
+            alice_files.iter().any(|(_, b)| find(b, n)),
+            "{:?}",
+            String::from_utf8_lossy(n)
+        );
+    }
+    assert_clean(dirs[1].path(), &needles);
+    assert_clean(dirs[2].path(), &needles);
+    let names: Vec<String> = files(dirs[2].path()).into_iter().map(|f| f.0).collect();
+    for n in &plain_names {
+        assert!(!names.contains(n), "{n} kept its plaintext name");
+    }
+
+    // Locked without the key; wrong passcode is a clear error.
+    assert!(matches!(
+        Client::open(cfg(&t, dirs[2].path(), None)).await.err(),
+        Some(ClientError::Encrypted(_))
+    ));
+    assert!(matches!(
+        atrest::unlock(dirs[2].path(), "not the passcode"),
+        Err(ClientError::WrongPasscode)
+    ));
+    // bob's key doesn't open carol's dir.
+    let bob_key = atrest::unlock(dirs[1].path(), PASS).unwrap();
+    assert!(
+        Client::open(cfg(&t, dirs[2].path(), Some(bob_key)))
+            .await
+            .is_err()
+    );
+
+    // With the key everything is back, and chatting continues.
+    t.set_offline(false);
+    let k = atrest::unlock(dirs[2].path(), PASS).unwrap();
+    let carol = Client::open(cfg(&t, dirs[2].path(), Some(k)))
+        .await
+        .unwrap();
+    let alice = Client::open(cfg(&t, dirs[0].path(), None)).await.unwrap();
+    let k = atrest::unlock(dirs[1].path(), PASS).unwrap();
+    let bob = Client::open(cfg(&t, dirs[1].path(), Some(k)))
+        .await
+        .unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    let h: Vec<String> = carol
+        .history(&chan(net, CHANNEL), 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|l| l.text)
+        .collect();
+    for want in [
+        "first message: the eagle lands",
+        "second message after the switch",
+        "queued while the server sleeps",
+        "bob queued this one too",
+    ] {
+        assert!(h.iter().any(|t| t == want), "{want:?} missing from {h:?}");
+    }
+    let hc: Vec<String> = carol
+        .history(&chan(net, CLOSED), 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|l| l.text)
+        .collect();
+    assert!(
+        hc.iter().any(|t| t == "behind closed doors we speak"),
+        "{hc:?}"
+    );
+    let hq: Vec<String> = carol
+        .history(&q_for(&carol, net).await, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|l| l.text)
+        .collect();
+    assert!(hq.iter().any(|t| t == "psst a private whisper"), "{hq:?}");
+    let ha: Vec<String> = alice
+        .history(&chan(net, CHANNEL), 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|l| l.text)
+        .collect();
+    assert!(ha.iter().any(|t| t == "bob queued this one too"), "{ha:?}");
+
+    // Passcode change keeps the data; then turning it off decrypts everything in place.
+    assert!(matches!(
+        carol
+            .change_passcode("nope nope nope", "new passcode here")
+            .await,
+        Err(ClientError::WrongPasscode)
+    ));
+    carol
+        .change_passcode(PASS, "new passcode here")
+        .await
+        .unwrap();
+    assert!(matches!(
+        carol.disable_encryption(PASS).await,
+        Err(ClientError::WrongPasscode)
+    ));
+    assert_eq!(
+        carol.disable_encryption("new passcode here").await.unwrap(),
+        None
+    );
+    carol
+        .send(&chan(net, CHANNEL), "plaintext again", None)
+        .await
+        .unwrap();
+    carol.shutdown().await.unwrap();
+    drop(carol);
+    assert_eq!(atrest::inspect(dirs[2].path()).unwrap(), AtRest::Plaintext);
+    let carol = Client::open(cfg(&t, dirs[2].path(), None)).await.unwrap();
+    let h: Vec<String> = carol
+        .history(&chan(net, CHANNEL), 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|l| l.text)
+        .collect();
+    assert!(
+        h.iter().any(|t| t == "first message: the eagle lands"),
+        "{h:?}"
+    );
+    assert!(h.iter().any(|t| t == "plaintext again"), "{h:?}");
+    for (name, bytes) in files(dirs[2].path()) {
+        assert!(!atrest::is_encrypted(&bytes), "{name} still encrypted");
+    }
+}
+
+async fn q_for(c: &Client, net: NetworkId) -> BufferId {
+    c.buffers()
+        .await
+        .into_iter()
+        .map(|b| b.id)
+        .find(|b| matches!(b, BufferId::Query { network, .. } if *network == net))
+        .expect("query buffer")
+}
+
+#[tokio::test]
+async fn plaintext_dir_refuses_a_key_and_inspect_respects_the_lock() {
+    let t = Arc::new(MemTransport::new());
+    let d = tempfile::tempdir().unwrap();
+    let c = Client::open(cfg(&t, d.path(), None)).await.unwrap();
+    // Another client has it open: inspect says so instead of touching anything.
+    assert!(matches!(
+        atrest::inspect(d.path()),
+        Err(ClientError::Locked(_))
+    ));
+    c.enable_encryption(PASS).await.unwrap();
+    let k = atrest::unlock(d.path(), PASS).unwrap();
+    c.disable_encryption(PASS).await.unwrap();
+    c.shutdown().await.unwrap();
+    drop(c);
+    // A stale key for a now-plaintext dir is refused rather than silently ignored.
+    assert!(Client::open(cfg(&t, d.path(), Some(k))).await.is_err());
+    assert_eq!(atrest::inspect(d.path()).unwrap(), AtRest::Plaintext);
+    assert_eq!(
+        atrest::inspect(&d.path().join("does-not-exist")).unwrap(),
+        AtRest::Plaintext
+    );
+}

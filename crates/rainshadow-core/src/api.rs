@@ -44,6 +44,14 @@ pub struct ClientConfig {
     pub poll_interval: Duration,
     /// Test hook; `None` = HTTP.
     pub transport_factory: Option<TransportFactory>,
+    /// Data key of an encrypted data dir, from [`crate::atrest::unlock`] (passcode) or
+    /// [`crate::atrest::unlock_with_keychain_key`]. Required iff the dir is encrypted
+    /// (check with [`crate::atrest::inspect`] first); opening fails with
+    /// [`ClientError::Encrypted`] otherwise.
+    pub data_key: Option<crate::atrest::DataKey>,
+    /// Argon2id cost for passcodes set through this client. Default
+    /// [`crate::atrest::KdfParams::DEFAULT`]; tests lower it.
+    pub kdf_params: crate::atrest::KdfParams,
 }
 
 impl ClientConfig {
@@ -59,6 +67,8 @@ impl ClientConfig {
             data_dir,
             poll_interval: Duration::from_secs(2),
             transport_factory: None,
+            data_key: None,
+            kdf_params: crate::atrest::KdfParams::DEFAULT,
         }
     }
 }
@@ -372,6 +382,12 @@ pub enum ClientError {
     /// /join needs the server, try again when it's back"). Messages are queued instead.
     #[error("{0}")]
     Offline(String),
+    /// The data dir is encrypted and no (or the wrong) data key was given: unlock it first.
+    #[error("{0}")]
+    Encrypted(String),
+    /// The passcode doesn't unlock the data dir.
+    #[error("wrong passcode")]
+    WrongPasscode,
 }
 
 pub type Result<T> = std::result::Result<T, ClientError>;
@@ -545,6 +561,52 @@ impl Client {
         self.inner.stop.notify_waiters();
         let mut e = self.inner.engine.lock().await;
         e.save()
+    }
+
+    // ----- encryption at rest (SPEC §9.1) -----
+    // These run under the engine lock: polling and commands wait until they're done. The
+    // Argon2id step takes about a second with the default cost.
+
+    /// Is this client's data dir encrypted, and is Touch ID set up?
+    pub async fn encryption_status(&self) -> Result<crate::atrest::AtRest> {
+        self.inner.engine.lock().await.encryption_status()
+    }
+
+    /// Encrypt the data dir under a new data key wrapped by `passcode` (at least
+    /// [`crate::atrest::MIN_PASSCODE_LEN`] characters). Rewrites every private file; crash-safe.
+    pub async fn enable_encryption(&self, passcode: &str) -> Result<()> {
+        let mut e = self.inner.engine.lock().await;
+        let params = e.cfg.kdf_params;
+        e.enable_encryption(passcode, params)
+    }
+
+    /// Decrypt the data dir back to plaintext files (needs the passcode). Returns the
+    /// Keychain account of a Touch ID wrapping that is now useless, for the caller to delete.
+    pub async fn disable_encryption(&self, passcode: &str) -> Result<Option<String>> {
+        self.inner.engine.lock().await.disable_encryption(passcode)
+    }
+
+    /// Replace the passcode (needs the current one). Touch ID, if set up, keeps working.
+    pub async fn change_passcode(&self, old: &str, new: &str) -> Result<()> {
+        let mut e = self.inner.engine.lock().await;
+        let params = e.cfg.kdf_params;
+        e.change_passcode(old, new, params)
+    }
+
+    /// Add a Keychain wrapping of the data key: core makes a random wrapping key and calls
+    /// `store(account, key)` to put it in the Keychain (service
+    /// [`crate::atrest::KEYCHAIN_SERVICE`]); the vault only changes if that succeeds.
+    /// Returns the account of a replaced wrapping, for the caller to delete.
+    pub async fn add_keychain_unlock(
+        &self,
+        store: impl FnOnce(&str, &[u8; 32]) -> std::result::Result<(), String>,
+    ) -> Result<Option<String>> {
+        self.inner.engine.lock().await.add_keychain_unlock(store)
+    }
+
+    /// Drop the Keychain wrapping; returns its account for the caller to delete.
+    pub async fn remove_keychain_unlock(&self) -> Result<Option<String>> {
+        self.inner.engine.lock().await.remove_keychain_unlock()
     }
 
     // ----- servers (/server) -----
