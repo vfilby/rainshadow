@@ -269,11 +269,36 @@ pub type Result<T> = std::result::Result<T, ClientError>;
 // Client
 // ---------------------------------------------------------------------------------------
 
+pub(crate) struct Inner {
+    engine: tokio::sync::Mutex<crate::engine::Engine>,
+    tx: tokio::sync::broadcast::Sender<Event>,
+    poll_interval: Duration,
+    started: std::sync::atomic::AtomicBool,
+    stop: tokio::sync::Notify,
+    stopped: std::sync::atomic::AtomicBool,
+}
+
 /// Cheap-to-clone handle to the client engine.
 #[derive(Clone)]
 pub struct Client {
-    #[allow(dead_code)]
-    pub(crate) inner: Arc<()>, // core builder: replace with real shared state
+    pub(crate) inner: Arc<Inner>,
+}
+
+/// Lock the engine, run one async engine method, persist, broadcast its events.
+macro_rules! with_engine {
+    ($self:ident, |$e:ident| $body:expr) => {{
+        let (out, events) = {
+            let mut guard = $self.inner.engine.lock().await;
+            let $e = &mut *guard;
+            let out = $body;
+            guard.save_or_report();
+            (out, guard.take_events())
+        };
+        for ev in events {
+            let _ = $self.inner.tx.send(ev);
+        }
+        out
+    }};
 }
 
 impl Client {
@@ -281,42 +306,86 @@ impl Client {
 
     /// Open (or create) local state in `config.data_dir`. Does no network I/O.
     pub async fn open(config: ClientConfig) -> Result<Client> {
-        let _ = config;
-        todo!("core builder")
+        let poll_interval = config.poll_interval;
+        let engine = crate::engine::Engine::open(config)?;
+        let (tx, _) = tokio::sync::broadcast::channel(4096);
+        Ok(Client {
+            inner: Arc::new(Inner {
+                engine: tokio::sync::Mutex::new(engine),
+                tx,
+                poll_interval,
+                started: std::sync::atomic::AtomicBool::new(false),
+                stop: tokio::sync::Notify::new(),
+                stopped: std::sync::atomic::AtomicBool::new(false),
+            }),
+        })
     }
 
     /// Subscribe to events. Multiple subscribers allowed (tokio broadcast; lagging
     /// receivers drop old events and should re-query state).
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Event> {
-        todo!("core builder")
+        self.inner.tx.subscribe()
     }
 
     /// Start the background poller (idempotent). Polls every `poll_interval`.
+    /// The poller holds only a weak reference: it ends when the last `Client` is dropped
+    /// or on [`Client::shutdown`].
     pub fn start(&self) {
-        todo!("core builder")
+        use std::sync::atomic::Ordering;
+        if self.inner.started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let weak = Arc::downgrade(&self.inner);
+        let interval = self.inner.poll_interval;
+        tokio::spawn(async move {
+            loop {
+                let Some(inner) = weak.upgrade() else { break };
+                if inner.stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                let client = Client { inner };
+                let _ = client.poll_once().await;
+                let inner = client.inner;
+                tokio::select! {
+                    _ = tokio::time::sleep(interval) => {}
+                    _ = inner.stop.notified() => break,
+                }
+            }
+        });
     }
 
     /// One full poll pass over every live mailbox; returns the events it produced (they are
     /// also broadcast). Used by tests and by "/poll" in the TUI.
     pub async fn poll_once(&self) -> Result<Vec<Event>> {
-        todo!("core builder")
+        let events = {
+            let mut e = self.inner.engine.lock().await;
+            e.poll_pass().await;
+            e.take_events()
+        };
+        for ev in &events {
+            let _ = self.inner.tx.send(ev.clone());
+        }
+        Ok(events)
     }
 
     /// Persist everything and stop the poller.
     pub async fn shutdown(&self) -> Result<()> {
-        todo!("core builder")
+        use std::sync::atomic::Ordering;
+        self.inner.stopped.store(true, Ordering::SeqCst);
+        self.inner.stop.notify_waiters();
+        let mut e = self.inner.engine.lock().await;
+        e.save()
     }
 
     // ----- servers (/server) -----
 
     /// `/server add <url> <token>`: verify via `GET /v0/info` and remember.
     pub async fn add_server(&self, url: &str, write_token: &str) -> Result<ServerEntry> {
-        let _ = (url, write_token);
-        todo!("core builder")
+        with_engine!(self, |e| e.add_server(url, write_token).await)
     }
 
     pub async fn servers(&self) -> Vec<ServerEntry> {
-        todo!("core builder")
+        self.inner.engine.lock().await.servers()
     }
 
     // ----- networks (/network) -----
@@ -329,46 +398,40 @@ impl Client {
         name: &str,
         nick: &str,
     ) -> Result<NetworkId> {
-        let _ = (server_url, name, nick);
-        todo!("core builder")
+        with_engine!(self, |e| e.create_network(server_url, name, nick).await)
     }
 
     /// `/network invite`: create a single-use invite and return the `rookery://` link.
     /// Ops only. My client auto-accepts the first JoinRequest on it while I'm online.
     pub async fn create_invite(&self, network: NetworkId) -> Result<String> {
-        let _ = network;
-        todo!("core builder")
+        with_engine!(self, |e| e.create_invite(network))
     }
 
     /// `/network join <link> <nick>`: post a JoinRequest. Completes asynchronously:
     /// [`Event::NetworkJoined`] fires once the inviter's Welcome arrives.
     pub async fn join_network(&self, link: &str, nick: &str) -> Result<()> {
-        let _ = (link, nick);
-        todo!("core builder")
+        with_engine!(self, |e| e.join_network(link, nick).await)
     }
 
     pub async fn networks(&self) -> Vec<NetworkInfo> {
-        todo!("core builder")
+        self.inner.engine.lock().await.networks()
     }
 
     /// `/nick <nick>` in a network.
     pub async fn set_nick(&self, network: NetworkId, nick: &str) -> Result<()> {
-        let _ = (network, nick);
-        todo!("core builder")
+        with_engine!(self, |e| e.set_nick(network, nick).await)
     }
 
     /// `/op <nick>` / `/deop <nick>`. Ops only.
     pub async fn set_op(&self, network: NetworkId, nick: &str, grant: bool) -> Result<()> {
-        let _ = (network, nick, grant);
-        todo!("core builder")
+        with_engine!(self, |e| e.set_op(network, nick, grant).await)
     }
 
     // ----- channels -----
 
     /// `/list`: open channels from the network directory plus invite-only channels I'm in.
     pub async fn list_channels(&self, network: NetworkId) -> Result<Vec<ChannelInfo>> {
-        let _ = network;
-        todo!("core builder")
+        self.inner.engine.lock().await.list_channels(network)
     }
 
     /// Create a channel; I become its first member. Open channels are announced in the
@@ -380,43 +443,37 @@ impl Client {
         name: &str,
         invite_only: bool,
     ) -> Result<BufferId> {
-        let _ = (network, name, invite_only);
-        todo!("core builder")
+        with_engine!(self, |e| e.create_channel(network, name, invite_only).await)
     }
 
     /// Join an existing open channel from the directory (MLS external commit).
     /// Errors with `NoSuchChannel` if it's not in the directory. (The TUI's `/join`
     /// calls `create_channel` in that case.)
     pub async fn join_channel(&self, network: NetworkId, name: &str) -> Result<BufferId> {
-        let _ = (network, name);
-        todo!("core builder")
+        with_engine!(self, |e| e.join_channel(network, name).await)
     }
 
     /// `/invite <nick> [#chan]`: add a network member to a channel I'm in (claims one of
     /// their key packages, commits an Add, delivers the Welcome to their inbox).
     pub async fn invite(&self, channel: &BufferId, nick: &str) -> Result<()> {
-        let _ = (channel, nick);
-        todo!("core builder")
+        with_engine!(self, |e| e.invite(channel, nick).await)
     }
 
     /// `/part [reason]`: leave a channel or close a query.
     pub async fn part(&self, buffer: &BufferId, reason: Option<&str>) -> Result<()> {
-        let _ = (buffer, reason);
-        todo!("core builder")
+        with_engine!(self, |e| e.part(buffer, reason).await)
     }
 
     /// `/topic <text>`.
     pub async fn set_topic(&self, channel: &BufferId, topic: &str) -> Result<()> {
-        let _ = (channel, topic);
-        todo!("core builder")
+        with_engine!(self, |e| e.set_topic(channel, topic).await)
     }
 
     // ----- queries -----
 
     /// `/query <nick>`: open (or return the existing) DM buffer with a network member.
     pub async fn open_query(&self, network: NetworkId, nick: &str) -> Result<BufferId> {
-        let _ = (network, nick);
-        todo!("core builder")
+        with_engine!(self, |e| e.open_query(network, nick).await)
     }
 
     // ----- messages -----
@@ -428,8 +485,7 @@ impl Client {
         text: &str,
         reply_to: Option<MsgId>,
     ) -> Result<MsgId> {
-        let _ = (buffer, text, reply_to);
-        todo!("core builder")
+        with_engine!(self, |e| e.send(buffer, text, reply_to, false).await)
     }
 
     /// `/me <text>`.
@@ -439,14 +495,12 @@ impl Client {
         text: &str,
         reply_to: Option<MsgId>,
     ) -> Result<MsgId> {
-        let _ = (buffer, text, reply_to);
-        todo!("core builder")
+        with_engine!(self, |e| e.send(buffer, text, reply_to, true).await)
     }
 
     /// `/edit <msgid-prefix> <text>`: only my own messages.
     pub async fn edit(&self, buffer: &BufferId, target: MsgId, text: &str) -> Result<()> {
-        let _ = (buffer, target, text);
-        todo!("core builder")
+        with_engine!(self, |e| e.edit(buffer, target, text).await)
     }
 
     /// `/react <msgid-prefix> <emoji>` (toggle via `remove`).
@@ -457,43 +511,42 @@ impl Client {
         emoji: &str,
         remove: bool,
     ) -> Result<()> {
-        let _ = (buffer, target, emoji, remove);
-        todo!("core builder")
+        with_engine!(self, |e| e.react(buffer, target, emoji, remove).await)
     }
 
     // ----- queries over local state -----
 
     pub async fn buffers(&self) -> Vec<BufferInfo> {
-        todo!("core builder")
+        self.inner.engine.lock().await.buffers()
+    }
+
+    /// Reset a buffer's unread counter (call when the user views it). Added by core.
+    pub async fn mark_read(&self, buffer: &BufferId) {
+        self.inner.engine.lock().await.mark_read(buffer)
     }
 
     /// `/names`: members of a channel/query/network buffer.
     pub async fn names(&self, buffer: &BufferId) -> Result<Vec<Member>> {
-        let _ = buffer;
-        todo!("core builder")
+        self.inner.engine.lock().await.names(buffer)
     }
 
     /// `/whois <nick>`.
     pub async fn whois(&self, network: NetworkId, nick: &str) -> Result<Member> {
-        let _ = (network, nick);
-        todo!("core builder")
+        self.inner.engine.lock().await.whois(network, nick)
     }
 
     /// Last `limit` lines of a buffer, oldest first.
     pub async fn history(&self, buffer: &BufferId, limit: usize) -> Result<Vec<ChatLine>> {
-        let _ = (buffer, limit);
-        todo!("core builder")
+        self.inner.engine.lock().await.history(buffer, limit)
     }
 
     /// `/thread <msgid-prefix>`: the root plus all transitive replies, oldest first.
     pub async fn thread(&self, buffer: &BufferId, root: MsgId) -> Result<Vec<ChatLine>> {
-        let _ = (buffer, root);
-        todo!("core builder")
+        self.inner.engine.lock().await.thread(buffer, root)
     }
 
     /// Resolve a hex prefix (≥ 4 chars) to a message id in a buffer.
     pub async fn resolve_msgid(&self, buffer: &BufferId, hex_prefix: &str) -> Result<MsgId> {
-        let _ = (buffer, hex_prefix);
-        todo!("core builder")
+        self.inner.engine.lock().await.resolve_msgid(buffer, hex_prefix)
     }
 }

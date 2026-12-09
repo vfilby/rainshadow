@@ -5,6 +5,9 @@
 //! Everything else is private to the core builder.
 
 pub mod api;
+mod engine;
+mod provider;
+mod store;
 pub mod transport;
 
 pub use api::*;

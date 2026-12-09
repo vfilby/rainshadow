@@ -1,0 +1,163 @@
+//! The UI's view of the client engine. `rookery_core::Client` implements it for real use;
+//! [`crate::fake::FakeBackend`] implements it with canned data for `--fake` and tests.
+
+use async_trait::async_trait;
+use rookery_core::{
+    BufferId, BufferInfo, ChannelInfo, ChatLine, Client, Event, Member, MsgId, NetworkId,
+    NetworkInfo, Result, ServerEntry,
+};
+use tokio::sync::broadcast;
+
+#[async_trait]
+pub trait Backend: Send + Sync {
+    fn subscribe(&self) -> broadcast::Receiver<Event>;
+    fn start(&self);
+    async fn poll_once(&self) -> Result<Vec<Event>>;
+    async fn shutdown(&self) -> Result<()>;
+
+    async fn add_server(&self, url: &str, write_token: &str) -> Result<ServerEntry>;
+    async fn servers(&self) -> Vec<ServerEntry>;
+
+    async fn create_network(&self, server: Option<&str>, name: &str, nick: &str)
+    -> Result<NetworkId>;
+    async fn create_invite(&self, network: NetworkId) -> Result<String>;
+    async fn join_network(&self, link: &str, nick: &str) -> Result<()>;
+    async fn networks(&self) -> Vec<NetworkInfo>;
+    async fn set_nick(&self, network: NetworkId, nick: &str) -> Result<()>;
+    async fn set_op(&self, network: NetworkId, nick: &str, grant: bool) -> Result<()>;
+
+    async fn list_channels(&self, network: NetworkId) -> Result<Vec<ChannelInfo>>;
+    async fn create_channel(&self, network: NetworkId, name: &str, invite_only: bool)
+    -> Result<BufferId>;
+    async fn join_channel(&self, network: NetworkId, name: &str) -> Result<BufferId>;
+    async fn invite(&self, channel: &BufferId, nick: &str) -> Result<()>;
+    async fn part(&self, buffer: &BufferId, reason: Option<&str>) -> Result<()>;
+    async fn set_topic(&self, channel: &BufferId, topic: &str) -> Result<()>;
+    async fn open_query(&self, network: NetworkId, nick: &str) -> Result<BufferId>;
+
+    async fn send(&self, buffer: &BufferId, text: &str, reply_to: Option<MsgId>) -> Result<MsgId>;
+    async fn send_action(&self, buffer: &BufferId, text: &str, reply_to: Option<MsgId>)
+    -> Result<MsgId>;
+    async fn edit(&self, buffer: &BufferId, target: MsgId, text: &str) -> Result<()>;
+    async fn react(&self, buffer: &BufferId, target: MsgId, emoji: &str, remove: bool)
+    -> Result<()>;
+
+    async fn buffers(&self) -> Vec<BufferInfo>;
+    async fn names(&self, buffer: &BufferId) -> Result<Vec<Member>>;
+    async fn whois(&self, network: NetworkId, nick: &str) -> Result<Member>;
+    async fn history(&self, buffer: &BufferId, limit: usize) -> Result<Vec<ChatLine>>;
+    async fn thread(&self, buffer: &BufferId, root: MsgId) -> Result<Vec<ChatLine>>;
+    async fn resolve_msgid(&self, buffer: &BufferId, hex_prefix: &str) -> Result<MsgId>;
+}
+
+#[async_trait]
+impl Backend for Client {
+    fn subscribe(&self) -> broadcast::Receiver<Event> {
+        Client::subscribe(self)
+    }
+    fn start(&self) {
+        Client::start(self)
+    }
+    async fn poll_once(&self) -> Result<Vec<Event>> {
+        Client::poll_once(self).await
+    }
+    async fn shutdown(&self) -> Result<()> {
+        Client::shutdown(self).await
+    }
+    async fn add_server(&self, url: &str, write_token: &str) -> Result<ServerEntry> {
+        Client::add_server(self, url, write_token).await
+    }
+    async fn servers(&self) -> Vec<ServerEntry> {
+        Client::servers(self).await
+    }
+    async fn create_network(
+        &self,
+        server: Option<&str>,
+        name: &str,
+        nick: &str,
+    ) -> Result<NetworkId> {
+        Client::create_network(self, server, name, nick).await
+    }
+    async fn create_invite(&self, network: NetworkId) -> Result<String> {
+        Client::create_invite(self, network).await
+    }
+    async fn join_network(&self, link: &str, nick: &str) -> Result<()> {
+        Client::join_network(self, link, nick).await
+    }
+    async fn networks(&self) -> Vec<NetworkInfo> {
+        Client::networks(self).await
+    }
+    async fn set_nick(&self, network: NetworkId, nick: &str) -> Result<()> {
+        Client::set_nick(self, network, nick).await
+    }
+    async fn set_op(&self, network: NetworkId, nick: &str, grant: bool) -> Result<()> {
+        Client::set_op(self, network, nick, grant).await
+    }
+    async fn list_channels(&self, network: NetworkId) -> Result<Vec<ChannelInfo>> {
+        Client::list_channels(self, network).await
+    }
+    async fn create_channel(
+        &self,
+        network: NetworkId,
+        name: &str,
+        invite_only: bool,
+    ) -> Result<BufferId> {
+        Client::create_channel(self, network, name, invite_only).await
+    }
+    async fn join_channel(&self, network: NetworkId, name: &str) -> Result<BufferId> {
+        Client::join_channel(self, network, name).await
+    }
+    async fn invite(&self, channel: &BufferId, nick: &str) -> Result<()> {
+        Client::invite(self, channel, nick).await
+    }
+    async fn part(&self, buffer: &BufferId, reason: Option<&str>) -> Result<()> {
+        Client::part(self, buffer, reason).await
+    }
+    async fn set_topic(&self, channel: &BufferId, topic: &str) -> Result<()> {
+        Client::set_topic(self, channel, topic).await
+    }
+    async fn open_query(&self, network: NetworkId, nick: &str) -> Result<BufferId> {
+        Client::open_query(self, network, nick).await
+    }
+    async fn send(&self, buffer: &BufferId, text: &str, reply_to: Option<MsgId>) -> Result<MsgId> {
+        Client::send(self, buffer, text, reply_to).await
+    }
+    async fn send_action(
+        &self,
+        buffer: &BufferId,
+        text: &str,
+        reply_to: Option<MsgId>,
+    ) -> Result<MsgId> {
+        Client::send_action(self, buffer, text, reply_to).await
+    }
+    async fn edit(&self, buffer: &BufferId, target: MsgId, text: &str) -> Result<()> {
+        Client::edit(self, buffer, target, text).await
+    }
+    async fn react(
+        &self,
+        buffer: &BufferId,
+        target: MsgId,
+        emoji: &str,
+        remove: bool,
+    ) -> Result<()> {
+        Client::react(self, buffer, target, emoji, remove).await
+    }
+    async fn buffers(&self) -> Vec<BufferInfo> {
+        Client::buffers(self).await
+    }
+    async fn names(&self, buffer: &BufferId) -> Result<Vec<Member>> {
+        Client::names(self, buffer).await
+    }
+    async fn whois(&self, network: NetworkId, nick: &str) -> Result<Member> {
+        Client::whois(self, network, nick).await
+    }
+    async fn history(&self, buffer: &BufferId, limit: usize) -> Result<Vec<ChatLine>> {
+        Client::history(self, buffer, limit).await
+    }
+    async fn thread(&self, buffer: &BufferId, root: MsgId) -> Result<Vec<ChatLine>> {
+        Client::thread(self, buffer, root).await
+    }
+    async fn resolve_msgid(&self, buffer: &BufferId, hex_prefix: &str) -> Result<MsgId> {
+        Client::resolve_msgid(self, buffer, hex_prefix).await
+    }
+}

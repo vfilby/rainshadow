@@ -1,0 +1,272 @@
+//! Local persisted state (SPEC §9): `state.json` and `history/<buffer>.jsonl`.
+//! POC: plaintext at rest.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+use rookery_proto::app::ChannelAnnouncement;
+use rookery_proto::b64::B64;
+use rookery_proto::ids::{Fingerprint, MailboxId, MemberId, MsgId, SealKey, Secret32};
+use rookery_proto::kdf::MailboxKeys;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::api::{BufferId, ClientError, NetworkId, Result};
+
+/// Write `bytes` to `path` atomically (tmp file + rename).
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| ClientError::Storage(e.to_string()))?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| ClientError::Storage(e.to_string()))?;
+    std::fs::rename(&tmp, path).map_err(|e| ClientError::Storage(e.to_string()))
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Read position in one append-log mailbox.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MailboxCursor {
+    pub mailbox: MailboxId,
+    pub seal: SealKey,
+    /// Last seq processed.
+    pub cursor: u64,
+    /// Seqs of my own appends not yet passed by `cursor` (skipped when fetched).
+    #[serde(default)]
+    pub my_seqs: BTreeSet<u64>,
+}
+
+impl MailboxCursor {
+    pub fn new(keys: MailboxKeys) -> Self {
+        Self {
+            mailbox: keys.mailbox,
+            seal: keys.seal,
+            cursor: 0,
+            my_seqs: BTreeSet::new(),
+        }
+    }
+
+    /// Advance the cursor, forgetting own seqs that are now behind it.
+    pub fn advance(&mut self, seq: u64) {
+        if seq > self.cursor {
+            self.cursor = seq;
+        }
+        let c = self.cursor;
+        self.my_seqs.retain(|s| *s > c);
+    }
+}
+
+/// Mailbox state of one MLS group.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GroupRec {
+    pub group_id: B64,
+    pub cur: MailboxCursor,
+    /// Previous epoch's mailbox, polled until `prev_until_ms` for late app messages.
+    pub prev: Option<MailboxCursor>,
+    #[serde(default)]
+    pub prev_until_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChannelRec {
+    pub name: String,
+    pub group: GroupRec,
+    pub invite_only: bool,
+    pub topic: String,
+    /// Open channels only.
+    pub join_secret: Option<Secret32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QueryRec {
+    pub peer: MemberId,
+    pub group: GroupRec,
+    #[serde(default)]
+    pub topic: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InviteRec {
+    pub secret: Secret32,
+    pub cursor: MailboxCursor,
+    pub used: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NetworkRec {
+    pub id: NetworkIdS,
+    pub name: String,
+    pub server_url: String,
+    pub my_member: MemberId,
+    pub sig_pub: B64,
+    pub my_nick: String,
+    /// None until the StateSnapshot arrives (joiners).
+    pub network_secret: Option<Secret32>,
+    /// Nick claims in claim order (earlier claimant wins collisions).
+    pub nicks: Vec<(MemberId, String)>,
+    pub ops: Vec<MemberId>,
+    pub directory: Vec<ChannelAnnouncement>,
+    pub group: GroupRec,
+    pub channels: Vec<ChannelRec>,
+    pub queries: Vec<QueryRec>,
+    pub invites: Vec<InviteRec>,
+    pub welcome_cursor: u64,
+    /// Nick announced and KPs deposited.
+    pub bootstrapped: bool,
+    /// Joined via invite (emit NetworkJoined at bootstrap).
+    pub joined_via_invite: bool,
+    #[serde(default)]
+    pub last_kp_check_ms: u64,
+}
+
+/// Serde-friendly NetworkId.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkIdS(pub MemberId);
+
+impl From<NetworkId> for NetworkIdS {
+    fn from(n: NetworkId) -> Self {
+        NetworkIdS(MemberId(n.0))
+    }
+}
+impl From<NetworkIdS> for NetworkId {
+    fn from(n: NetworkIdS) -> Self {
+        NetworkId(n.0.0)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PendingJoin {
+    pub server_url: String,
+    pub invite_secret: Secret32,
+    pub inviter_fp: Fingerprint,
+    pub member: MemberId,
+    pub sig_pub: B64,
+    pub nick: String,
+    pub cursor: MailboxCursor,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ServerRec {
+    pub url: String,
+    pub token: String,
+    pub ttl_secs: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct State {
+    pub servers: Vec<ServerRec>,
+    pub networks: Vec<NetworkRec>,
+    pub pending_joins: Vec<PendingJoin>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    Privmsg,
+    Action,
+    Notice,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StoredLine {
+    pub id: Option<MsgId>,
+    pub from: Option<MemberId>,
+    /// Marker for notices (`-->`, `<--`, `--`); fallback nick otherwise.
+    pub nick: String,
+    pub ts_ms: u64,
+    pub kind: Kind,
+    pub text: String,
+    pub reply_to: Option<MsgId>,
+    pub edited: bool,
+    pub reactions: Vec<(String, Vec<MemberId>)>,
+    pub mine: bool,
+}
+
+#[derive(Default)]
+pub struct Hist {
+    pub lines: Vec<StoredLine>,
+    pub unread: usize,
+    pub dirty: bool,
+}
+
+/// Stable file key for a buffer's history.
+pub fn buffer_key(b: &BufferId) -> String {
+    let canon = match b {
+        BufferId::Status => "status".to_string(),
+        BufferId::Network(n) => format!("net:{}", hex(&n.0)),
+        BufferId::Channel { network, name } => format!("chan:{}:{name}", hex(&network.0)),
+        BufferId::Query { network, peer } => format!("query:{}:{}", hex(&network.0), peer.to_hex()),
+    };
+    let d = Sha256::digest(canon.as_bytes());
+    hex(&d[..16])
+}
+
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+pub struct Paths {
+    pub dir: PathBuf,
+}
+
+impl Paths {
+    pub fn state(&self) -> PathBuf {
+        self.dir.join("state.json")
+    }
+    pub fn openmls(&self) -> PathBuf {
+        self.dir.join("openmls.json")
+    }
+    pub fn history(&self, b: &BufferId) -> PathBuf {
+        self.dir.join("history").join(format!("{}.jsonl", buffer_key(b)))
+    }
+
+    pub fn load_state(&self) -> Result<State> {
+        match std::fs::read(self.state()) {
+            Ok(b) => serde_json::from_slice(&b)
+                .map_err(|e| ClientError::Storage(format!("state.json: {e}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+            Err(e) => Err(ClientError::Storage(e.to_string())),
+        }
+    }
+
+    pub fn save_state(&self, s: &State) -> Result<()> {
+        let b = serde_json::to_vec_pretty(s).map_err(|e| ClientError::Storage(e.to_string()))?;
+        write_atomic(&self.state(), &b)
+    }
+
+    pub fn load_history(&self, b: &BufferId) -> Result<Vec<StoredLine>> {
+        match std::fs::read_to_string(self.history(b)) {
+            Ok(s) => Ok(s
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+            Err(e) => Err(ClientError::Storage(e.to_string())),
+        }
+    }
+
+    pub fn save_history(&self, b: &BufferId, lines: &[StoredLine]) -> Result<()> {
+        let mut out = String::new();
+        for l in lines {
+            out.push_str(&serde_json::to_string(l).map_err(|e| ClientError::Storage(e.to_string()))?);
+            out.push('\n');
+        }
+        write_atomic(&self.history(b), out.as_bytes())
+    }
+
+    pub fn save_histories(&self, h: &mut HashMap<BufferId, Hist>) -> Result<()> {
+        for (b, hist) in h.iter_mut() {
+            if hist.dirty {
+                self.save_history(b, &hist.lines)?;
+                hist.dirty = false;
+            }
+        }
+        Ok(())
+    }
+}
