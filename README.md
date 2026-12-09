@@ -3,7 +3,7 @@
 *Gather where the storm doesn't reach. Private communication sheltered from the clouds.*
 
 An end-to-end encrypted, metadata-minimizing chat system with IRC-style naming
-(networks, `#channels`, queries, nicks, ops). Two equal clients on one core: a
+(networks, open and closed `#channels`, queries, nicks, ops). Two equal clients on one core: a
 weechat-style terminal client and a macOS desktop app. A rain shadow is the dry lee side of a mountain range, where the clouds have already dropped
 their rain; the mountain range is the project mark.
 
@@ -14,6 +14,10 @@ their rain; the mountain range is the project mark.
 
 Status: prototype. See `SPEC.md` for the protocol, `GUI.md` for the desktop app, and
 `TEAM.md` / `TEAM-GUI.md` for how it was built.
+
+Client protocol **v2** (closed channels): data dirs and invite links from v1 clients don't
+work with this version, and say so. Move the old data dir aside, recreate the network and
+hand out new links. The server is unchanged (an old server keeps working).
 
 ## Layout
 
@@ -103,9 +107,9 @@ Both clients take the same slash commands (the app's composer uses the shared pa
 | `/network pending` · `cancel <id>` | joins waiting for an inviter · cancel one |
 | `/network list` · `/network leave` | networks you're on · leave the current one |
 | `/nick <nick>` | change your nick on the current network |
-| `/list` | channel directory (open channels + `+i` channels you're in) |
+| `/list` | channel directory (open channels + closed channels you're in) |
 | `/join #chan` | join an open channel, or create it if it doesn't exist |
-| `/join #chan +i` | create an invite-only channel (never listed in the directory) |
+| `/join #chan closed` | create a closed channel: never listed, its name hidden from everyone outside it; members `/invite` others (`+i` works too) |
 | `/invite <nick> [#chan]` | add a network member to a channel you're in |
 | `/part [reason]` · `/close` | leave a channel / close a query |
 | `/topic [text]` | show or set the channel topic |

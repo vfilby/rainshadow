@@ -62,7 +62,8 @@ last activity), each with a `+` (new channel · new DM via the palette). The TUI
 shows the same split with a `direct messages` divider. The network row opens its
 network buffer (network status, joins, nick changes). Markers:
 - `@` after the network name if I'm an op;
-- `+i` channels get a small lock glyph (it means "invite-only", not "more encrypted");
+- closed channels get a small lock glyph (it means "not listed, invitation only", not "more
+  encrypted"; the TUI writes `(closed)`);
 - unread count badge (dim), mention count badge (accent `--mention`), bold title if unread.
 
 Hovering a network shows `+` (new channel) and `⋯` (invite, nick, list channels, leave).
@@ -137,11 +138,13 @@ its footer ("or type `/network join <link> <nick>`").
    `clean_link` in the bridge), nick field. On submit, the dialog shows a waiting state with the inviter
    fingerprint from the link and keeps waiting in the background until `network_joined`.
    Duplicate joins show the core's "you're already on X" error inline.
-6. **New channel**: name (auto `#`), invite-only toggle with explanation ("not listed in
-   the directory; members are added with /invite"), then create. If an open channel with
-   that name exists → offer "Join it instead".
+6. **New channel**: name (auto `#`), then **Open** (listed in the directory, anyone on the
+   network can join; the default) or **Closed** 🔒 (not listed, its name hidden from everyone
+   outside it; members add people with /invite), then create. The footer shows the command
+   (`/join #name` / `/join #name closed`). If an open channel with that name exists → offer
+   "Join it instead"; if I'm already in a closed one → "Open it".
 7. **Channel directory** (`/list`): a sheet listing open channels with topic and member
-   count, plus Join buttons.
+   count, plus Join buttons, and the closed channels I'm in (🔒, "closed"; only I see them).
 8. **Invite to channel**: nick picker (network members not in the channel).
 9. **Settings** (⌘,): theme (system/light/dark), message font (proportional/monospace),
    show msgids always, notifications (mentions+queries / all / none), poll interval

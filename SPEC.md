@@ -1,4 +1,4 @@
-# rainshadow: POC specification (protocol v1)
+# rainshadow: POC specification (client protocol v2)
 
 rainshadow is an end-to-end encrypted, metadata-minimizing chat system with IRC-style naming and
 a weechat-style terminal client. A rain shadow is the dry lee side of a mountain range; the range is the project mark.
@@ -11,6 +11,16 @@ normative** where it and this text disagree.
 the API lives under `/v1`, invite links carry `v=1`, `ChannelAnnouncement` gained `group_id`,
 and a mailbox keeps several commits (first *valid* one wins). v0 state and links don't work
 with v1. The client-side checks are in §3.1 and §8.4a; what is still open is in §14.
+
+**v2** (closed channels, review M1) is a client-to-client change only. What a channel or
+query group *is* (name, open/closed, query) moved out of the Welcome envelope into MLS, as
+the **group label** GroupContext extension (§8.2); `Payload::GroupWelcome` lost its `kind`.
+Invite links carry `v=2` and `state.json` records `"protocol": 2`
+(`rainshadow_proto::CLIENT_PROTOCOL`); a v1 link or a v1 data dir holding networks is
+refused with an error that says so, instead of half-working. Unchanged, because nothing they
+cover changed: the server and its `/v1` API (it never sees the difference), and the
+`rainshadow/v1/…` derivation labels (§4, §5). "Invite-only (`+i`)" channels are now called
+**closed** channels; `/join #x +i` still works.
 
 ---
 
@@ -36,7 +46,7 @@ with v1. The client-side checks are in §3.1 and §8.4a; what is still open is i
 | **server** | A `rainshadow-server` instance: a dumb dead-drop relay. Self-hosted or central; same binary. |
 | **network** | An encrypted community, implemented as one MLS group (the "workspace"). Holds the nick table, ops, channel directory, network secret. |
 | **nick** | Your name inside one network. Backed by a per-network pseudonymous **member ID** and signature key; nothing links your nicks across networks. |
-| **channel** | `#name`, its own MLS group. **Open** = announced in the network directory, self-joinable by any network member (MLS external commit). **Invite-only (`+i`)** = never announced; members are added via Welcome. |
+| **channel** | `#name`, its own MLS group. **Open** = announced in the network directory, self-joinable by any network member (MLS external commit). **Closed** (IRC `+i`) = never announced, its name and existence hidden from everyone outside it (other network members, ex-members, the server); any member can add others via Welcome (§8.2). |
 | **query** | A DM: a 2-member MLS group inside a network. |
 | **op (`@`)** | Network operator. The founder is the first op. Ops can invite to the network and grant/revoke op. |
 | **reply / thread** | IRCv3 `+reply`: a message may name a parent msgid. A thread is a root plus its transitive replies. |
@@ -68,6 +78,9 @@ add-commit ~7.9 KB, Welcome ~8.1 KB.
   (all member commits and app messages are PrivateMessage); `use_ratchet_tree_extension(true)`
   (trees travel in Welcome/GroupInfo, never stored separately on the server);
   `max_past_epochs(3)` (late app messages from the previous epochs still decrypt).
+  Every leaf we create (group creation, KeyPackages, external joins) lists the group-label
+  extension type `0xF2C5` in its capabilities: MLS only admits leaves that support every
+  GroupContext extension, and channel and query groups carry one (§8.2).
   External commits are necessarily PublicMessage; OpenMLS accepts them under this policy
   (verified). The outer seal hides them from the server.
 * **Group IDs**: 16 random bytes. For networks it doubles as the local `NetworkId`.
@@ -138,7 +151,7 @@ group-encrypted at all, and they contain credentials (member IDs) and signature 
 
 `Payload` variants and where they appear (see `wire.rs`): `Mls` (epoch mailboxes),
 `JoinInfo` (join slot), `JoinRequest`/`JoinAccept` (invite mailbox), `KeyPackage` (kp store),
-`GroupWelcome{welcome, kind}` (welcome inbox).
+`GroupWelcome{welcome}` (welcome inbox; v1 also had a plaintext `kind` here, see §8.2).
 
 ## 6. Server
 
@@ -219,8 +232,11 @@ cursors never go backwards.
 ### 7.2 Invite (`/network invite`, ops only) and join (`/network join <link> <nick>`)
 
 ```
-rainshadow://<host[:port]>/join?v=1&tls=<0|1>&tok=<write-token>&s=<invite_secret b64>&fp=<op fingerprint b64>
+rainshadow://<host[:port]>/join?v=2&tls=<0|1>&tok=<write-token>&s=<invite_secret b64>&fp=<op fingerprint b64>
 ```
+
+`v` is the client protocol (2). Links with another `v` are refused with "this link is from an
+older/newer rainshadow".
 
 1. **Op:** generate `invite_secret` and derive the invite mailbox (§4). Store the invite
    locally (single-use) and poll that mailbox.
@@ -273,8 +289,9 @@ KP stores: keep at least 4 KPs. After processing any epoch, if `kp_count < 4`, t
   slot, then send `ChannelAnnounce{name, topic:"", join_secret, created_by, group_id}` in the
   network group.
 * **Join** (`/join #existing`): read the join slot. Every network member can overwrite it, so
-  refuse unless the GroupInfo's group ID equals the directory's `group_id` and its
-  ciphersuite is 0x004D, and every leaf of the group is bound (§3.1). Build the external
+  refuse unless the GroupInfo's group ID equals the directory's `group_id`, its
+  ciphersuite is 0x004D, its group label (§8.2) is `Channel{name: <this name>, closed: false}`,
+  and every leaf of the group is bound (§3.1). Build the external
   commit (OpenMLS adds a Remove of my own old leaf if I was already in, "resync"), seal it
   with `epoch_seal`, append it to `epoch_mailbox` with `commit=true`.
   * Earlier commits in the mailbox (`first_commit_seq` < mine): the joiner can't decrypt
@@ -288,26 +305,75 @@ KP stores: keep at least 4 KPs. After processing any epoch, if `kp_count < 4`, t
   joiner must be a bound network member, and the commit may contain nothing but ExternalInit
   and the joiner's own resync Remove. A rejected join is simply skipped; nothing to evict.
 
-### 8.2 Invite-only channels (`/join #name +i`)
+### 8.2 Closed channels (`/join #name closed`, alias `+i`) and the group label
 
-Not announced and with no join slot. `/invite <nick> [#chan]`:
+A closed channel is not announced, has no join slot and no join secret, so no GroupInfo of it
+is ever published. Only members can add people. `/invite <nick> [#chan]` (any member; also
+works for open channels, same path):
 1. claim one KP from the target's KP store and check it is bound to the target (§3.1);
    skip up to 4 forged or junk ones (`NoKeyPackages` if none is left);
 2. commit Add (§8.4);
-3. append `GroupWelcome{welcome, kind: Channel{name, invite_only}}` to the target's Welcome inbox.
+3. append `GroupWelcome{welcome}` to the target's Welcome inbox.
 
-The invitee accepts only if the sender and every leaf are bound (§3.1) and the ciphersuite is
-0x004D. If the name is in the directory, the Welcome must say `invite_only: false` and carry
-that entry's group ID; an open-channel Welcome for a name not in the directory, or a `+i`
-Welcome for a directory name, is ignored (it would be a fake channel).
+**Group label.** Every channel and query group carries a GroupContext extension of type
+`0xF2C5` (private-use range) holding `postcard(GroupLabel)`, with
+`GroupLabel = Channel{name, closed} | Query` (`rainshadow_proto::label`; decoding is strict,
+trailing bytes are an error). The creator sets it in `MlsGroupCreateConfig`; nothing can change
+it afterwards, because GroupContextExtensions proposals are rejected (§8.4a). The network group
+has none. Being part of the GroupContext, the label is bound into the key schedule, so every
+member agrees on it, and a Welcome claiming another label for an existing group is just a
+different (fake) group, subject to all the checks below.
 
-`/invite` also works for open channels, using the same path.
+The invitee reads the label from the staged Welcome and accepts only if: the sender and every
+leaf are bound (§3.1), no member ID appears twice, the ciphersuite is 0x004D, the label
+decodes, and then
+* `Channel{name, closed}`: `name` is a valid, normalized channel name I'm not already in.
+  If `name` is in the directory, the label must say `closed: false` and the group ID must be
+  that entry's; an open label for a name not in the directory, or a closed label for a
+  directory name, is ignored (it would be a fake channel).
+* `Query`: §8.3.
+* no label, or garbage: ignored.
+
+**Why in MLS, and not HPKE to the KeyPackage.** In v1 the label sat next to the Welcome in
+the envelope, sealed only with a key derived from `network_secret`, so every (ex-)member could
+read who was invited to which `+i` channel, or got a query, and when (review M1). The Welcome
+already encrypts its GroupInfo (and so the GroupContext) to the invitee's KeyPackage init key
+(X-Wing HPKE), so a GroupContext extension gets exactly that protection for free, needs no new
+crypto or key handling, and additionally makes the label a group-wide fact instead of the
+inviter's claim: a member can no longer tell an invitee a different name for the same group.
+HPKE-encrypting a separate label to the claimed KeyPackage would protect the label equally
+but keep it an unauthenticated per-invite claim, and needs the KP private key looked up and
+used before OpenMLS deletes it. The cost: every leaf must advertise the extension type, so v1
+KeyPackages and groups don't mix with v2 (hence the version bump).
+
+**Name clashes.** Closed names are invisible, so they can't reserve anything in the network:
+* creating a closed channel whose name is in the directory is refused (`/join` it instead);
+* creating an open channel needs the name to be free in the directory, and refuses a name I
+  already use locally;
+* someone else (who can't know) may later announce an open channel with the name of my
+  closed one. The directory accepts it (all members must agree on the directory). My closed
+  channel keeps its members and its local name, but nobody new can join it: invitees would
+  reject it under the rule above, so `/invite` to it fails up front with a clear error, and
+  the network buffer says so when the announcement arrives. `/list` shows both (the open one
+  as not joined), `/join #name` explains instead of switching to the closed one, and a topic
+  set in the closed channel never updates the directory entry (that requires the entry's
+  group ID to be the channel's own).
+* There is no rename: the way out is a new closed channel with another name.
+
+Who may add: any current member (§8.4a: a channel Add only needs a bound invitee, and only
+members can commit to the group). Non-members can't, since they hold no epoch secrets and
+closed channels publish no GroupInfo to join externally.
+
+**Never leaves the channel group:** the closed channel's name, label, topic, member list and
+messages. Not in the directory, the `StateSnapshot`, any network-group app message, the
+network buffer of anyone outside it, or any server-visible object. Tested in
+`adversarial_tests.rs` (`m1_*`) and by the HTTP end-to-end server-DB scan.
 
 ### 8.3 Queries (`/query <nick>`)
 
-Claim the peer's KP (bound, §3.1) and create a 2-member group with a Commit (the only Add a
-query ever gets). Deliver `GroupWelcome{kind: Query}` to their inbox. A query Welcome is
-accepted only if the group is exactly {me, sender}, both bound. **An existing query is never
+Claim the peer's KP (bound, §3.1) and create a 2-member group labelled `Query` (§8.2) with a
+Commit (the only Add a query ever gets). Deliver `GroupWelcome{welcome}` to their inbox. A
+`Query`-labelled Welcome is accepted only if the group is exactly {me, sender}, both bound. **An existing query is never
 replaced because a Welcome arrived**, with one exception: both sides opened one at once (I
 created mine), in which case the group created by the **lower member ID** wins on both
 sides. The group ID plays no part, so a sender can't win by choosing one.
@@ -339,6 +405,9 @@ come from the shared logs, so honest clients agree.
 | External commit | never | joiner bound; only ExternalInit + its own resync Remove | never |
 | Update path | must keep the committer's credential **and** signature key | same | same |
 | Update / PSK / ReInit / GroupContextExtensions / custom proposals | rejected | rejected | rejected |
+
+Rejecting GroupContextExtensions is also what keeps a group's label (§8.2) fixed for its
+lifetime.
 
 **Standalone proposals** are stored only if they are a member's own Remove/SelfRemove;
 anything else (a member proposing to remove someone, a GCE...) is ignored, so honest clients
@@ -397,7 +466,8 @@ group state. Others commit the proposal. Closing a query is local only in the PO
 ```
 rainshadow/
   openmls.json        # MemoryStorage::save_to_file snapshot (all MLS state + signature keys)
-  state.json          # servers (+tokens), networks, groups, cursors, nick/op/dir tables, invites
+  state.json          # servers (+tokens), networks, groups, cursors, nick/op/dir tables, invites,
+                      # "protocol": 2 (other versions holding networks are refused at open)
   history/<buffer>.jsonl   # chat lines (buffer key = stable hash of BufferId)
 ```
 
@@ -432,7 +502,7 @@ thread root shows `[n replies]`.
 | `/network join <link> <nick>` | join via link |
 | `/nick <nick>` | set nick in current network |
 | `/join #chan` | join open channel, or create it (open) if it doesn't exist |
-| `/join #chan +i` | create invite-only channel |
+| `/join #chan closed` (or `+i`) | create a closed channel |
 | `/invite <nick> [#chan]` | add member to channel |
 | `/part [reason]` | leave current channel / close query |
 | `/topic [text]` | show/set topic |
@@ -498,6 +568,30 @@ loses those entries. If its epoch mailbox has expired it cannot catch up. The PO
 * It **never** sees member IDs, nicks, group IDs, epochs, network or channel names, topics,
   member lists or message content.
 
+### 13.1 What others on the network learn about closed channels and queries
+
+A **network member** who isn't in a closed channel, or an **ex-member** who kept
+`network_secret` (it isn't rotated, §12), can derive every member's Welcome inbox and open its
+envelopes. Since v2 they learn:
+* that member *X* was added to **some** channel or query, and when (one `GroupWelcome` per
+  invite, appended at invite time), and how many such invitations *X* got;
+* a rough size of that group: the Welcome carries the ratchet tree, so its bucketed size grows
+  with the group. Measured: 2–3 members → 8 KiB bucket, 4–7 → 16 KiB, 8–15 → 32 KiB. A query
+  (2 members) looks exactly like a small channel, open or closed;
+* the KeyPackageRef of the KP it was encrypted to (the MLS Welcome header) and the ciphersuite:
+  this names *X*'s KP, which they knew from the inbox anyway;
+* via the unauthenticated `/kp/{id}/count`, that one of *X*'s KPs was just claimed (M2).
+
+They do **not** learn the channel's name, whether it is a channel or a query, open or closed,
+who sent the invitation, who else is in it, its topic or anything said in it: none of that is
+outside MLS, and the Welcome itself is readable only with *X*'s KeyPackage private key. The
+same holds for the **server**, which can't even open the envelope; it sees what §13 says.
+Open channels stay network-public by design: directory, join slot GroupInfo (including its
+label) and join events are visible to every network member.
+
+An **ex-member of a closed channel** keeps whatever they saw while in it (name, history),
+and can't read anything after their removal (MLS FS/PCS).
+
 ## 14. Known limitations / roadmap (security review, phase 4)
 
 Fixed in v1 (each with an adversarial test in `rainshadow-core/src/adversarial_tests.rs` or
@@ -505,13 +599,22 @@ Fixed in v1 (each with an adversarial test in `rainshadow-core/src/adversarial_t
 wins (H2), snapshot only from the inviter (H3), channels bound to their group (H4),
 ciphersuite pinning (M3), server response caps (M4), private file modes (M7), bogus
 JoinAccepts ignored (L1), TUI string sanitizing (L2), remote length caps (L3), bounded page
-loops (L4). Still open, by design or because the fix is a redesign:
+loops (L4).
+
+Fixed in v2: **M1** (Welcome-inbox labels). The label moved into MLS (§8.2); a network member
+or ex-member reading Welcome inboxes no longer learns channel names, open/closed or "query"
+(tests `m1_*`). Residuals, listed in §13.1: that *some* invitation reached a member and when,
+per-member invitation counts, and the group-size bucket of the Welcome. Rotating Welcome-inbox
+and KP-store IDs per network epoch (part of M2) would also cut ex-members off from those; not
+done yet.
+
+Still open, by design or because the fix is a redesign:
 
 | ID | Limitation | Intended fix |
 |---|---|---|
-| M1 | The `GroupWelcome.kind` (channel name, `+i` flag, "this is a query") is sealed only under the network-derived Welcome-inbox key, so **every network member, and every ex-member, can read who was invited to which `+i` channel or got a query, and when**. | Carry name/kind inside MLS (a GroupInfo/GroupContext extension or the first app message), or HPKE-encrypt the label to the invitee's KeyPackage init key. |
+| M1-residual | Holders of `network_secret` (members, ex-members) still see that a member received *an* invitation, when, how many, and its group-size bucket (§13.1). | Per-network-epoch Welcome inbox and KP store IDs, rotated `network_secret` on removal (M2/M5); pad Welcomes to one bucket per size class or a fixed size; decoy Welcomes. |
 | M2 | KP stores are addressed by `network_secret` + member ID. Any (ex-)member can **drain** a victim's KPs (they can't be invited or queried until they top up) or **plant junk** (claims skip up to 4 bad KPs, but enough junk still blocks), and the unauthenticated `/kp/{id}/count` lets them watch when the victim is invited. | KPs signed and bound (done), plus per-epoch store IDs, claim tokens handed out inside the network group, and rotation on removal. |
-| M5 | Ex-members keep `network_secret`, every channel `join_secret` and the server write token. They can't read new MLS epochs, but they can still write junk to stores and inboxes, read Welcome-inbox labels (M1), drain KPs (M2), squat commit slots of open channels (below) and attempt external joins (rejected now: not bound). There is also no network removal or cascade in the POC. | Rotate `network_secret` and every `join_secret` on any network removal (new values in a snapshot to the remaining members); per-member anonymous write tokens. |
+| M5 | Ex-members keep `network_secret`, every channel `join_secret` and the server write token. They can't read new MLS epochs, but they can still write junk to stores and inboxes, watch Welcome inboxes for invitation timing (M1-residual), drain KPs (M2), squat commit slots of open channels (below) and attempt external joins (rejected now: not bound). There is also no network removal or cascade in the POC. | Rotate `network_secret` and every `join_secret` on any network removal (new values in a snapshot to the remaining members); per-member anonymous write tokens. |
 | M6 | Polling pattern reveals the group membership graph to the server (§13). | One OHTTP request per mailbox fetch, random order and jitter, decoy fetches; batch-free PIR later. |
 | L5 | Members never compare epoch authenticators, so a server that forks a group or withholds messages goes unnoticed. | Gossip the epoch authenticator in app messages and alert on mismatch. |
 | L6 | Mailbox IDs are in URL paths, so reverse-proxy access logs record them next to client IPs, against the intent of §6.5. | Move IDs into request bodies/headers, or document that proxies must not log paths. |
