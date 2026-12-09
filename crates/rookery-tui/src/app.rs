@@ -98,9 +98,25 @@ fn local_line(buffer: BufferId, marker: &str, text: &str) -> ChatLine {
     }
 }
 
-/// Best effort: put `text` on the macOS clipboard via `pbcopy`. Never under `cargo test`.
+/// Best effort: put `text` on the clipboard. Never under `cargo test`.
+///
+/// Sends OSC 52 so the terminal you're typing in sets *its* clipboard; that works over
+/// SSH and through tmux (`set-clipboard on`), where `pbcopy` would only fill the remote
+/// Mac's clipboard. Also runs `pbcopy` for the local case and for terminals without OSC 52.
 fn copy_to_clipboard(text: &str) -> bool {
-    if cfg!(test) || !cfg!(target_os = "macos") {
+    if cfg!(test) {
+        return false;
+    }
+    let osc52 = crossterm::execute!(
+        std::io::stdout(),
+        crossterm::clipboard::CopyToClipboard::to_clipboard_from(text)
+    )
+    .is_ok();
+    osc52 | pbcopy(text)
+}
+
+fn pbcopy(text: &str) -> bool {
+    if !cfg!(target_os = "macos") {
         return false;
     }
     use std::io::Write;
@@ -701,6 +717,7 @@ impl App {
                 // pane borders. The clipboard is the primary path; the printed copy is a fallback.
                 if copy_to_clipboard(&link) {
                     self.info("invite link copied to your clipboard (don't select it below; just paste it).");
+                    self.info("  over SSH this needs a terminal with OSC 52 (iTerm2, Ghostty, WezTerm, kitty; not Terminal.app)");
                     self.info("send it to them privately; they run:  /network join <paste> <nick>");
                     self.info("  (on this Mac, /network join <nick> reads the link from the clipboard)");
                 } else {
