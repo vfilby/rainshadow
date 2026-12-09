@@ -767,6 +767,8 @@ impl Backend for FakeBackend {
         Ok(())
     }
 
+    async fn mark_read(&self, _buffer: &BufferId) {}
+
     async fn buffers(&self) -> Vec<BufferInfo> {
         self.lock().buffers.clone()
     }

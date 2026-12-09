@@ -3423,6 +3423,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rookery-e2e"
+version = "0.0.1"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "rookery-core",
+ "rookery-proto",
+ "rookery-server",
+ "rusqlite",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "rookery-proto"
 version = "0.0.1"
 dependencies = [

@@ -5,6 +5,7 @@ members = [
     "crates/rookery-server",
     "crates/rookery-core",
     "crates/rookery-tui",
+    "crates/rookery-e2e",
 ]
 
 [workspace.package]

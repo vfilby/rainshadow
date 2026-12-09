@@ -1491,7 +1491,7 @@ impl Engine {
         let kp = self.parse_kp(kp_bytes)?;
         let w = self
             .commit_with(&GroupRef::Network(net), |g, p, s| {
-                let (c, w, _) = g.add_members(p, s, &[kp.clone()]).map_err(mls)?;
+                let (c, w, _) = g.add_members(p, s, std::slice::from_ref(&kp)).map_err(mls)?;
                 Ok(Some((c, Some(w))))
             })
             .await?;
@@ -2261,7 +2261,7 @@ impl Engine {
                 if member_ids(grp).contains(&target) {
                     return Ok(None);
                 }
-                let (c, w, _) = grp.add_members(p, s, &[kp.clone()]).map_err(mls)?;
+                let (c, w, _) = grp.add_members(p, s, std::slice::from_ref(&kp)).map_err(mls)?;
                 Ok(Some((c, Some(w))))
             })
             .await?;
@@ -2306,7 +2306,7 @@ impl Engine {
         let g = GroupRef::Query(net, target);
         let r = self
             .commit_with(&g, |grp, p, s| {
-                let (c, w, _) = grp.add_members(p, s, &[kp.clone()]).map_err(mls)?;
+                let (c, w, _) = grp.add_members(p, s, std::slice::from_ref(&kp)).map_err(mls)?;
                 Ok(Some((c, Some(w))))
             })
             .await;
@@ -2399,6 +2399,24 @@ impl Engine {
         let (id, msg) = self.send_app(&g, body.clone()).await?;
         let me = self.my_member(g.net())?;
         self.apply_body(&g, me, id, msg.ts_ms, body, true);
+        // Open channels carry their topic in the network directory so later joiners (who
+        // can't read pre-join channel messages) learn it. Only the creator may update the
+        // directory entry (see apply_network_body), so others' topics stay channel-local.
+        if let GroupRef::Channel(net, name) = &g {
+            let entry = self
+                .net(*net)?
+                .directory
+                .iter()
+                .find(|c| &c.name == name && c.created_by == me)
+                .cloned();
+            if let Some(mut ann) = entry {
+                ann.topic = topic.to_string();
+                let ng = GroupRef::Network(*net);
+                let body = AppBody::ChannelAnnounce(ann);
+                let (id, msg) = self.send_app(&ng, body.clone()).await?;
+                self.apply_body(&ng, me, id, msg.ts_ms, body, true);
+            }
+        }
         Ok(())
     }
 

@@ -1,0 +1,20 @@
+[package]
+name = "rookery-e2e"
+description = "End-to-end tests: real rookery-server (in-process, over HTTP) + rookery-core clients"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+rookery-core.workspace = true
+rookery-proto.workspace = true
+rookery-server = { path = "../rookery-server" }
+tokio.workspace = true
+base64.workspace = true
+axum = "0.8"
+rusqlite = { version = "0.37", features = ["bundled"] }
+tempfile = "3"

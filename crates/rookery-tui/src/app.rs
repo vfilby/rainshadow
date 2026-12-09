@@ -68,6 +68,10 @@ pub struct App {
     nick_dirty: bool,
     nets_dirty: bool,
     need_history: Vec<BufferId>,
+    /// The current buffer was viewed (switched to, or got lines while shown): tell the backend.
+    read_dirty: bool,
+    /// `/network join` is pending: switch to the network once it completes.
+    awaiting_join: bool,
 }
 
 fn now_ms() -> u64 {
@@ -92,6 +96,23 @@ fn local_line(buffer: BufferId, marker: &str, text: &str) -> ChatLine {
         reactions: vec![],
         mine: false,
     }
+}
+
+/// Best effort: put `text` on the macOS clipboard via `pbcopy`. Never under `cargo test`.
+fn copy_to_clipboard(text: &str) -> bool {
+    if cfg!(test) || !cfg!(target_os = "macos") {
+        return false;
+    }
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() else {
+        return false;
+    };
+    let wrote = child
+        .stdin
+        .take()
+        .is_some_and(|mut s| s.write_all(text.as_bytes()).is_ok());
+    child.wait().is_ok_and(|st| st.success()) && wrote
 }
 
 fn err_text(e: &ClientError) -> String {
@@ -123,6 +144,8 @@ impl App {
             nick_dirty: true,
             nets_dirty: false,
             need_history: vec![],
+            read_dirty: true,
+            awaiting_join: false,
         };
         app.reload().await;
         app
@@ -145,7 +168,9 @@ impl App {
         }
         for info in infos {
             let lines = self.backend.history(&info.id, HISTORY).await.unwrap_or_default();
+            let unread = info.unread;
             let mut v = self.empty_view(info);
+            v.unread = unread;
             v.lines = lines.into_iter().map(|line| Entry { line, error: false, raw: false }).collect();
             bufs.push(v);
         }
@@ -169,7 +194,9 @@ impl App {
         self.cur = cur_id
             .and_then(|id| self.bufs.iter().position(|b| b.info.id == id))
             .unwrap_or(0);
+        self.bufs[self.cur].unread = 0;
         self.nick_dirty = true;
+        self.read_dirty = true;
     }
 
     fn empty_view(&self, info: BufferInfo) -> BufView {
@@ -255,6 +282,7 @@ impl App {
             b.scroll = 0;
             self.thread = None;
             self.nick_dirty = true;
+            self.read_dirty = true;
         }
     }
 
@@ -344,6 +372,9 @@ impl App {
                 }
                 self.push_local(Some(BufferId::Network(info.id)), "--", &text, false);
                 self.push_local(Some(BufferId::Status), "--", &text, false);
+                if std::mem::take(&mut self.awaiting_join) {
+                    self.go_to(BufferId::Network(info.id));
+                }
             }
             Event::DirectoryChanged(_) => {}
             Event::Status { buffer, text } => self.push_local(Some(buffer), "--", &text, false),
@@ -375,8 +406,11 @@ impl App {
                 b.unread += 1;
             }
             b.highlight |= hl;
-        } else if b.scroll > 0 {
-            b.scroll += 1;
+        } else {
+            self.read_dirty = true;
+            if b.scroll > 0 {
+                b.scroll += 1;
+            }
         }
         b.lines.push(Entry { line: l, error: false, raw: false });
     }
@@ -409,6 +443,10 @@ impl App {
                     self.bufs[i].info = info;
                 }
             }
+        }
+        if self.read_dirty && !self.bufs.is_empty() {
+            self.read_dirty = false;
+            self.backend.mark_read(&self.current_id()).await;
         }
         if self.nick_dirty {
             self.nick_dirty = false;
@@ -638,9 +676,14 @@ impl App {
                 let link = be.create_invite(net).await?;
                 self.info("single-use invite (keep this client online until they join):");
                 self.info(&link);
+                // The link usually wraps in the chat pane, so terminal copy/paste breaks it.
+                if copy_to_clipboard(&link) {
+                    self.info("(copied to the clipboard)");
+                }
             }
             Command::NetworkJoin { link, nick } => {
                 be.join_network(&link, &nick).await?;
+                self.awaiting_join = true;
                 self.info("join request left in the drop; waiting for an op's client to admit you…");
             }
             Command::NetworkList => {

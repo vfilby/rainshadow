@@ -43,6 +43,8 @@ pub trait Backend: Send + Sync {
     -> Result<()>;
 
     async fn buffers(&self) -> Vec<BufferInfo>;
+    /// The user is looking at `buffer`: reset its unread counter.
+    async fn mark_read(&self, buffer: &BufferId);
     async fn names(&self, buffer: &BufferId) -> Result<Vec<Member>>;
     async fn whois(&self, network: NetworkId, nick: &str) -> Result<Member>;
     async fn history(&self, buffer: &BufferId, limit: usize) -> Result<Vec<ChatLine>>;
@@ -144,6 +146,9 @@ impl Backend for Client {
     }
     async fn buffers(&self) -> Vec<BufferInfo> {
         Client::buffers(self).await
+    }
+    async fn mark_read(&self, buffer: &BufferId) {
+        Client::mark_read(self, buffer).await
     }
     async fn names(&self, buffer: &BufferId) -> Result<Vec<Member>> {
         Client::names(self, buffer).await
