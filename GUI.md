@@ -56,8 +56,10 @@ in Rust.
 └──────────────┴──────────────────────────────────────────────┴────────────┘
 ```
 
-**Sidebar (left, ~200px, resizable).** Networks in creation order. Under each: joined
-`#channels` (alphabetical), then queries (by last activity). The network row opens its
+**Sidebar (left, ~200px, resizable).** Networks in creation order. Under each, two
+sections: **Channels** (joined `#channels`, alphabetical) and **Direct messages** (queries, by
+last activity), each with a `+` (new channel · new DM via the palette). The TUI's buffer list
+shows the same split with a `direct messages` divider. The network row opens its
 network buffer (network status, joins, nick changes). Markers:
 - `@` after the network name if I'm an op;
 - `+i` channels get a small lock glyph (it means "invite-only", not "more encrypted");
@@ -71,6 +73,13 @@ and ⌘0, not from the sidebar. It holds global notices and errors.
 (setting; default proportional UI font with a monospace timestamp/nick column):
 - `HH:MM  nick  text`. The nick color is stable per nick (same hash as the TUI's nick colors)
   and right-aligned in a fixed-width column.
+- Message text is **markdown**, rendered the same in both clients (`rainshadow_commands::markdown`;
+  the app's `src/lib/markdown.ts` is a port checked against Rust-generated fixtures):
+  `**bold**`, `*italic*`/`_italic_`, `~~strike~~`, `` `code` ``, fenced code blocks, `> ` quotes,
+  `-`/`1.` lists, `#`–`###` headings, `[text](https://…)` and bare links. Line-oriented (every
+  line stays a line); `_` only on word boundaries. Links are never opened or fetched, and a
+  label that differs from its URL shows the URL after it. Notices, reply quotes, search
+  snippets and notifications show plain text. Topics render inline markdown.
 - `/me` → `* nick text` in italics; notices (`-->`, `<--`, `--`) dimmed, full-width.
 - Replies: a one-line `↳ parent-nick: snippet` quote above the text (click → scroll to parent).
 - Thread roots: `↳ N replies` link → opens the thread panel.
@@ -152,8 +161,12 @@ its footer ("or type `/network join <link> <nick>`").
   Set via `app.set_badge_count` / `set_badge_label` from the Rust side on unread changes.
 - **Menu bar**: rainshadow (About, Settings ⌘,, Quit), File (New network ⌘N, Join network ⌘J,
   Invite ⌘I, New channel ⌘T), Edit (standard), View (Toggle nicklist ⌘⇧L, Show msgids,
-  Theme), Window (Status ⌘0, Quick switcher ⌘K).
-- **Keyboard**: ⌘K quick switcher (fuzzy over buffers, networks and nicks → query), ⌘1..9 buffer
+  Theme), Window (Status ⌘0, Command palette ⌘K).
+- **Keyboard**: ⌘K command palette (TUI: Ctrl-K at the end of the input, or Ctrl-G): one fuzzy
+  list of buffers, people (→ open a DM), directory channels (→ join), slash commands from the
+  shared catalog (`rainshadow_commands::palette`; no-argument ones run, others fill the
+  composer) and app actions (dialogs). `/` narrows to commands, `#` to channels, `@` to people
+  and DMs; nothing typed lists mentions, then unread, then the rest. ⌘1..9 buffer
   N in sidebar order, ⌘[ / ⌘] previous/next buffer, ⌥↑/⌥↓ next unread, Esc closes thread or
   dialog, ⌘F find in buffer (client-side over loaded lines until core search, gap C7).
 - **Single instance**: a second launch focuses the existing window. The TUI and the

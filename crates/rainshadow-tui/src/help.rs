@@ -62,7 +62,7 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
         "client",
         &[
             e("set", "/set [<key> <value>]", "show or change TUI settings (saved in tui.conf)", "/set timestamp %H:%M:%S"),
-            e("buffer", "/buffer <n>", "switch buffer (also Alt-1..9, Ctrl-N/P, or click)", "/buffer 3"),
+            e("buffer", "/buffer <n>", "switch buffer (also Ctrl-K, Alt-1..9, Ctrl-N/P, or click)", "/buffer 3"),
             e("ids", "/ids", "toggle the msgid column (also F2)", "/ids"),
             e("poll", "/poll", "check the drops now instead of waiting", "/poll"),
             e("help", "/help [command] · /help start", "this help; the first-steps guide", "/help kick"),
@@ -72,6 +72,7 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
 ];
 
 pub const KEYS: &[(&str, &str)] = &[
+    ("Ctrl-K · Ctrl-G", "palette: jump to a channel, DM or person, or run a command (/ # @ narrow it)"),
     ("Alt-1..9 · Ctrl-N/P · Alt-←/→", "switch buffer"),
     ("PgUp/PgDn · mouse wheel", "scroll; PgUp at the top loads older history"),
     ("Tab", "complete a nick; with nothing to complete, move the input channel ↔ thread"),

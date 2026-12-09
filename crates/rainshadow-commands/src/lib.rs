@@ -3,6 +3,12 @@
 //! Shared by both clients: the TUI parses its input line with [`parse`], and the desktop
 //! app's composer calls the same parser through a Tauri command, so a slash command means
 //! the same thing everywhere. Executing a [`Command`] is each client's job.
+//!
+//! Also shared: [`markdown`] (how message text is formatted) and [`palette`] (the command
+//! palette's catalog and ranking).
+
+pub mod markdown;
+pub mod palette;
 
 use serde::{Deserialize, Serialize};
 

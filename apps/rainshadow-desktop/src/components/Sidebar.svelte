@@ -1,4 +1,5 @@
-<!-- Sidebar (GUI.md §3): networks, their #channels and queries, badges, pending joins. -->
+<!-- Sidebar (GUI.md §3): networks; under each, its #channels and its direct messages as
+     separate sections; badges, pending joins. -->
 <script lang="ts">
   import { bufferKey } from "../lib/api";
   import { errText, type BufView } from "../lib/state/app.svelte";
@@ -69,8 +70,8 @@
 
 <nav class="sidebar" aria-label="Networks and channels">
   <div class="top" data-tauri-drag-region>
-    <button class="switcher" onclick={() => app.open({ kind: "switcher" })} aria-label="Quick switcher" data-testid="open-switcher">
-      <span>Jump to…</span><kbd>⌘K</kbd>
+    <button class="switcher" onclick={() => app.open({ kind: "switcher" })} aria-label="Command palette" data-testid="open-switcher">
+      <span>Jump to or run…</span><kbd>⌘K</kbd>
     </button>
   </div>
 
@@ -124,11 +125,35 @@
             </div>
           {/if}
         </div>
+        {#if s.channels.length > 0}
+          <div class="sub" data-testid="sub-channels-{s.net.name}">
+            <span>Channels</span>
+            <button
+              class="icon-btn sub-add"
+              aria-label="Join or create a channel in {s.net.name}"
+              title="Join or create a channel"
+              onclick={() => app.open({ kind: "new_channel", network: s.net.id })}>+</button
+            >
+          </div>
+        {/if}
         {#each s.channels as b (bufferKey(b.dto.id))}
           {@render row(b, true)}
         {/each}
+        <div class="sub" data-testid="sub-dms-{s.net.name}">
+          <span>Direct messages</span>
+          <button
+            class="icon-btn sub-add"
+            aria-label="New direct message"
+            title="New direct message"
+            onclick={() => app.open({ kind: "switcher", value: "@" })}>+</button
+          >
+        </div>
         {#each s.queries as b (bufferKey(b.dto.id))}
           {@render row(b, true)}
+        {:else}
+          <button class="row indent empty" onclick={() => app.open({ kind: "switcher", value: "@" })}>
+            <span class="glyph" aria-hidden="true">＋</span><span class="title">message someone…</span>
+          </button>
         {/each}
       </section>
     {/each}
@@ -292,6 +317,32 @@
     border: 0;
     border-top: 1px solid var(--border);
     margin: 4px 0;
+  }
+  .sub {
+    display: flex;
+    align-items: center;
+    height: 22px;
+    margin-top: 6px;
+    padding: 0 4px 0 12px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--fg-faint);
+  }
+  .sub span {
+    flex: 1;
+  }
+  .sub-add {
+    opacity: 0;
+    transition: opacity 0.1s;
+  }
+  .sub:hover .sub-add,
+  .sub:focus-within .sub-add {
+    opacity: 1;
+  }
+  .row.empty {
+    color: var(--fg-faint);
+    font-style: italic;
   }
   .row {
     width: 100%;

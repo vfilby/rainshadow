@@ -13,7 +13,7 @@
   <div class="hero">
     <Mountains size={176} />
     <h1>r a i n s h a d o w</h1>
-    <p class="tag">dead drops for the flock</p>
+    <p class="tag">Gather where the storm doesn't reach. Private communication sheltered from the clouds.</p>
   </div>
 
   <div class="card">

@@ -8,6 +8,7 @@
 //! │ [nick] input            ([nick → thread] while the thread has the input)  │
 //! ```
 //! `*` the member panel opens with F3, `/names` or a click on `[N users ▸]`.
+//! Ctrl-K floats the command palette over the top of it all.
 
 use std::collections::HashMap;
 
@@ -75,7 +76,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     let mut hit = HitMap { buflist: main[0], split, ..Default::default() };
     draw_title(f, app, title_r, split);
-    draw_buflist(f, app, main[0]);
+    draw_buflist(f, app, main[0], &mut hit);
     if let Some(r) = chat_r {
         hit.chat = r;
         draw_chat(f, app, r, &mut hit);
@@ -99,6 +100,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
     draw_status(f, app, status_r, &mut hit);
     draw_input(f, app, input_r);
+    draw_palette(f, app, area, &mut hit);
     app.hit = hit;
 }
 
@@ -120,6 +122,20 @@ fn draw_title(f: &mut Frame, app: &App, area: Rect, split: bool) {
         return;
     }
     let b = app.current();
+    let bar = Style::default().bg(TITLE_BG).fg(Color::White);
+    // A topic is markdown, like messages (one line of it).
+    if app.search.is_none()
+        && (app.thread.is_none() || split)
+        && b.info.id != BufferId::Status
+        && let Some(t) = b.info.topic.as_ref().filter(|t| !t.is_empty())
+    {
+        let first = format::clean(t).lines().next().unwrap_or("").to_string();
+        let mut spans = vec![Span::styled(format!(" {}: ", format::clean(&b.info.title)), bar)];
+        spans.extend(format::md_spans(&rainshadow_commands::markdown::inline(&first), bar));
+        let spans = format::truncate_spans(spans, area.width as usize);
+        f.render_widget(Paragraph::new(Line::from(spans)).style(bar), area);
+        return;
+    }
     let text = if let Some(s) = &app.search {
         let scope = s.scope.as_ref().map(|b| app.title_of(b)).unwrap_or_else(|| "all buffers".into());
         let n = s.results.len();
@@ -147,10 +163,19 @@ fn draw_title(f: &mut Frame, app: &App, area: Rect, split: bool) {
     f.render_widget(p, area);
 }
 
-fn draw_buflist(f: &mut Frame, app: &App, area: Rect) {
+fn draw_buflist(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
     let inner_w = area.width.saturating_sub(1) as usize;
-    let mut lines = Vec::new();
+    // Rows: one per buffer, plus a "direct messages" divider above each network's DMs.
+    let mut rows: Vec<(Line<'static>, Option<usize>)> = Vec::new();
     for (i, b) in app.bufs.iter().enumerate() {
+        let first_dm = matches!(b.info.id, BufferId::Query { .. })
+            && !app.bufs.get(i.wrapping_sub(1)).is_some_and(|p| matches!(p.info.id, BufferId::Query { .. }));
+        if first_dm {
+            rows.push((
+                Line::styled(format::truncate("     direct messages", inner_w), Style::default().fg(Color::DarkGray)),
+                None,
+            ));
+        }
         let indent = match b.info.id {
             BufferId::Status | BufferId::Network(_) => "",
             _ => "  ",
@@ -190,8 +215,14 @@ fn draw_buflist(f: &mut Frame, app: &App, area: Rect) {
             let used: usize = spans.iter().map(|s| s.content.width()).sum();
             spans.push(Span::styled(" ".repeat(inner_w.saturating_sub(used)), Style::default().bg(Color::Indexed(238))));
         }
-        lines.push(Line::from(spans));
+        rows.push((Line::from(spans), Some(i)));
     }
+    // More buffers than rows: scroll so the current one stays in view.
+    let h = area.height as usize;
+    let cur_row = rows.iter().position(|(_, b)| *b == Some(app.cur)).unwrap_or(0);
+    let skip = if rows.len() <= h || cur_row + 3 < h { 0 } else { (cur_row + 3 - h).min(rows.len() - h) };
+    hit.buflist_rows = rows.iter().skip(skip).take(h).map(|(_, b)| *b).collect();
+    let lines: Vec<Line<'static>> = rows.into_iter().skip(skip).take(h).map(|(l, _)| l).collect();
     let p = Paragraph::new(lines).block(
         Block::default().borders(Borders::RIGHT).border_style(Style::default().fg(Color::DarkGray)),
     );
@@ -517,6 +548,88 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
     let used: usize = spans.iter().map(|s| s.content.width()).sum();
     spans.push(Span::styled(" ".repeat((area.width as usize).saturating_sub(used)), dim));
     f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The command palette, floating over the top of the window.
+fn draw_palette(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
+    let Some(p) = &app.palette else { return };
+    let w = area.width.saturating_sub(4).min(72);
+    if w < 24 || area.height < 8 {
+        return;
+    }
+    let max_list = (area.height as usize).saturating_sub(6).min(14);
+    let list_h = p.items.len().clamp(1, max_list.max(1));
+    let r = Rect { x: area.x + (area.width - w) / 2, y: area.y + 1, width: w, height: list_h as u16 + 4 };
+    f.render_widget(Clear, r);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(ACCENT))
+        .title(Span::styled(" jump to… ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)))
+        .title_bottom(Span::styled(
+            " ↑↓ move · ↩ open · esc · / commands · # channels · @ people ",
+            Style::default().fg(Color::DarkGray),
+        ));
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    let iw = inner.width as usize;
+
+    // Query line, then a rule.
+    let prompt = "› ";
+    let q = format::clean(&p.query);
+    let shown = if q.is_empty() {
+        Line::from(vec![
+            Span::styled(prompt, Style::default().fg(ACCENT)),
+            Span::styled("channel, DM, person or /command", Style::default().fg(Color::DarkGray)),
+        ])
+    } else {
+        Line::from(vec![Span::styled(prompt, Style::default().fg(ACCENT)), Span::raw(format::truncate(&q, iw.saturating_sub(3)))])
+    };
+    f.render_widget(Paragraph::new(shown), Rect { height: 1, ..inner });
+    f.render_widget(Paragraph::new(dim_rule("", iw)), Rect { y: inner.y + 1, height: 1, ..inner });
+    let cx = inner.x + (prompt.width() + q.width()).min(iw.saturating_sub(1)) as u16;
+    f.set_cursor_position(Position::new(cx, inner.y));
+
+    // Items, scrolled so the selection is visible.
+    let list = Rect { y: inner.y + 2, height: list_h as u16, ..inner };
+    let first = p.sel.saturating_sub(list_h - 1);
+    let mut lines = Vec::new();
+    if p.items.is_empty() {
+        lines.push(Line::styled(format!("  nothing matches “{}”", q), Style::default().fg(Color::DarkGray)));
+    }
+    for (k, it) in p.items.iter().enumerate().skip(first).take(list_h) {
+        let selected = k == p.sel;
+        let badge = match (it.mentions, it.unread) {
+            (m, _) if m > 0 => format!(" @{m} "),
+            (_, u) if u > 0 => format!(" {u} "),
+            _ => String::new(),
+        };
+        let label = format::truncate(&format::clean(&it.label), iw.saturating_sub(4 + badge.width()).min(36));
+        let hint_w = iw.saturating_sub(2 + label.width() + 2 + badge.width());
+        let hint = format::truncate(&format::clean(&it.hint), hint_w);
+        let pad = iw.saturating_sub(2 + label.width() + 2 + hint.width() + badge.width());
+        let (bg, label_st, hint_st) = if selected {
+            (ACCENT, Style::default().fg(Color::Black).add_modifier(Modifier::BOLD), Style::default().fg(Color::Black))
+        } else {
+            (Color::Reset, Style::default().fg(Color::White).add_modifier(Modifier::BOLD), Style::default().fg(Color::DarkGray))
+        };
+        let badge_st = if it.mentions > 0 {
+            Style::default().fg(Color::Black).bg(MENTION).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Black).bg(Color::Yellow)
+        };
+        let glyph_st = if selected { hint_st } else { Style::default().fg(Color::DarkGray) };
+        let spans = vec![
+            Span::styled(format!("{} ", it.glyph), glyph_st.bg(bg)),
+            Span::styled(label, label_st.bg(bg)),
+            Span::styled("  ", hint_st.bg(bg)),
+            Span::styled(hint, hint_st.bg(bg)),
+            Span::styled(" ".repeat(pad), hint_st.bg(bg)),
+            Span::styled(badge, badge_st),
+        ];
+        lines.push(Line::from(spans));
+    }
+    f.render_widget(Paragraph::new(lines), list);
+    hit.palette = Some((list, first));
 }
 
 fn draw_input(f: &mut Frame, app: &App, area: Rect) {
@@ -1185,15 +1298,117 @@ mod tests {
         assert!(s[0].contains("⚠ offline: 127.0.0.1:7878"), "{}", s.join("\n"));
     }
 
+    #[tokio::test]
+    async fn palette_jumps_starts_dms_and_runs_commands() {
+        let (mut app, mut term, mut rx, _f) = setup().await;
+        let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        // Ctrl-K with the cursor at the end opens it; nothing typed lists what has activity first
+        app.on_key(ctrl('k'));
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, " jump to… "), "{all}");
+        assert!(find(&s, "channel, DM, person or /command"), "{all}");
+        assert_eq!(app.palette.as_ref().unwrap().items[0].label, "#general", "{all}");
+        // type to narrow, Enter to go
+        for c in "lor".chars() {
+            app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        render(&mut app, &mut term).await; // loads members and the directory
+        // #lore isn't joined yet: choosing it joins it
+        assert_eq!(app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).as_deref(), Some("/join #lore"));
+        assert!(app.palette.is_none());
+        app.submit("/join #lore").await;
+        app.drain(&mut rx);
+        app.sync().await;
+        assert_eq!(app.current().info.title, "#lore");
+        // now it's a buffer: choosing it just switches
+        app.switch_to(0);
+        app.on_key(ctrl('k'));
+        for c in "lor".chars() {
+            app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        assert!(app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).is_none());
+        assert_eq!(app.current().info.title, "#lore");
+
+        // @ lists people: one without a DM yet runs /query on their network
+        app.on_key(ctrl('g'));
+        for c in "@corv".chars() {
+            app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        render(&mut app, &mut term).await; // loads the members
+        let line = app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert_eq!(line, "/query corvus");
+        app.submit(&line).await;
+        app.drain(&mut rx);
+        app.sync().await;
+        assert_eq!(app.current().info.title, "corvus");
+
+        // commands: arguments go to the input line, no-argument ones run
+        app.on_key(ctrl('k'));
+        for c in "/join".chars() {
+            app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        assert!(app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).is_none());
+        assert_eq!(app.input, "/join ");
+        // ... and Ctrl-K mid-line still kills to the end
+        app.cursor = 2;
+        app.on_key(ctrl('k'));
+        assert!(app.palette.is_none());
+        assert_eq!(app.input, "/j");
+        app.input.clear();
+        app.cursor = 0;
+        app.on_key(ctrl('k'));
+        for c in "/ids".chars() {
+            app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        assert_eq!(app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).as_deref(), Some("/ids"));
+        // Esc closes, Backspace on an empty query too
+        app.on_key(ctrl('k'));
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.palette.is_none());
+        app.on_key(ctrl('k'));
+        app.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert!(app.palette.is_none());
+
+        // click an item
+        app.on_key(ctrl('k'));
+        let s = render(&mut app, &mut term).await;
+        let y = s.iter().position(|l| l.contains("# #general  corvidae")).unwrap_or_else(|| panic!("{}", s.join("\n"))) as u16;
+        click(&mut app, 40, y);
+        assert!(app.palette.is_none());
+        assert_eq!(app.current().info.title, "#general");
+    }
+
+    #[tokio::test]
+    async fn dms_are_listed_apart_from_channels() {
+        let (mut app, mut term, _rx, _f) = setup().await;
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        let div = row_of(&s, "direct messages").unwrap_or_else(|| panic!("{all}"));
+        let dm = row_of(&s, "  muninn").unwrap();
+        assert!(row_of(&s, "  #nest").unwrap() < div && div + 1 == dm, "{all}");
+        // the divider isn't a buffer; the row below it still is
+        click(&mut app, 3, div);
+        assert_eq!(app.cur, 0);
+        click(&mut app, 3, dm);
+        assert_eq!(app.current().info.title, "muninn");
+    }
+
     /// `cargo test -p rainshadow-tui dump -- --ignored --nocapture` prints the screens.
     #[tokio::test]
     #[ignore]
     async fn dump() {
-        let (mut app, mut term, _rx, _f) = setup().await;
+        let (mut app, mut term, mut _rx, _f) = setup().await;
         println!("{}", render(&mut app, &mut term).await.join("\n"));
         app.switch_to(pos(&app, "#general"));
         println!("{}", render(&mut app, &mut term).await.join("\n"));
         app.submit("/list").await;
+        println!("{}", render(&mut app, &mut term).await.join("\n"));
+        app.submit("**markdown**: _works_ `here`, see [docs](https://ex.org)\n- one\n- two\n> quoted\n```\ncargo test\n```").await;
+        app.drain(&mut _rx);
+        println!("{}", render(&mut app, &mut term).await.join("\n"));
+        app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        app.on_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
         println!("{}", render(&mut app, &mut term).await.join("\n"));
     }
 }

@@ -66,7 +66,7 @@
   }
 
   const SHORTCUTS: Array<[string, string]> = [
-    ["⌘K", "quick switcher"],
+    ["⌘K", "command palette: jump anywhere, / commands, # channels, @ people"],
     ["⌘1 … ⌘9", "buffer N in the sidebar"],
     ["⌘[  ⌘]", "previous / next buffer"],
     ["⌥↑  ⌥↓", "next buffer with unread"],

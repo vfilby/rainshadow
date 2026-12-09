@@ -1,0 +1,218 @@
+[
+  {
+    "name": "join",
+    "usage": "/join #chan [+i]",
+    "what": "join or create a channel (+i = invite-only)",
+    "args": "required"
+  },
+  {
+    "name": "query",
+    "usage": "/query <nick>",
+    "what": "open a direct message",
+    "args": "required"
+  },
+  {
+    "name": "msg",
+    "usage": "/msg <nick|#chan> <text>",
+    "what": "send one message without switching",
+    "args": "required"
+  },
+  {
+    "name": "me",
+    "usage": "/me <text>",
+    "what": "action line",
+    "args": "required"
+  },
+  {
+    "name": "search",
+    "usage": "/search <text>",
+    "what": "search local history",
+    "args": "required"
+  },
+  {
+    "name": "topic",
+    "usage": "/topic [text]",
+    "what": "show or set the channel topic",
+    "args": "optional"
+  },
+  {
+    "name": "names",
+    "usage": "/names",
+    "what": "who's in this channel",
+    "args": "none"
+  },
+  {
+    "name": "whois",
+    "usage": "/whois <nick>",
+    "what": "fingerprint and op status",
+    "args": "required"
+  },
+  {
+    "name": "list",
+    "usage": "/list",
+    "what": "the network's channel directory",
+    "args": "none"
+  },
+  {
+    "name": "invite",
+    "usage": "/invite <nick> [#chan]",
+    "what": "add a network member to a channel",
+    "args": "required"
+  },
+  {
+    "name": "part",
+    "usage": "/part [reason]",
+    "what": "leave this channel",
+    "args": "optional"
+  },
+  {
+    "name": "close",
+    "usage": "/close",
+    "what": "close this DM, or leave this channel",
+    "args": "none"
+  },
+  {
+    "name": "nick",
+    "usage": "/nick <nick>",
+    "what": "change your nick on this network",
+    "args": "required"
+  },
+  {
+    "name": "reply",
+    "usage": "/reply <msgid> <text>",
+    "what": "reply in a thread",
+    "args": "required"
+  },
+  {
+    "name": "thread",
+    "usage": "/thread <msgid>",
+    "what": "open a thread",
+    "args": "required"
+  },
+  {
+    "name": "edit",
+    "usage": "/edit <msgid> <text>",
+    "what": "edit your own message",
+    "args": "required"
+  },
+  {
+    "name": "react",
+    "usage": "/react <msgid> <emoji>",
+    "what": "toggle a reaction",
+    "args": "required"
+  },
+  {
+    "name": "unread",
+    "usage": "/unread <msgid>",
+    "what": "mark unread from that message on",
+    "args": "required"
+  },
+  {
+    "name": "op",
+    "usage": "/op <nick>",
+    "what": "grant network op",
+    "args": "required"
+  },
+  {
+    "name": "deop",
+    "usage": "/deop <nick>",
+    "what": "drop network op",
+    "args": "required"
+  },
+  {
+    "name": "kick",
+    "usage": "/kick <nick> [#chan] [reason]",
+    "what": "remove someone from a channel",
+    "args": "required"
+  },
+  {
+    "name": "network invite",
+    "usage": "/network invite",
+    "what": "make a single-use invite link",
+    "args": "none"
+  },
+  {
+    "name": "network create",
+    "usage": "/network create <name> [nick]",
+    "what": "start a new network (you become its op)",
+    "args": "required"
+  },
+  {
+    "name": "network join",
+    "usage": "/network join [<link>] <nick>",
+    "what": "join a network from an invite link",
+    "args": "required"
+  },
+  {
+    "name": "network list",
+    "usage": "/network list",
+    "what": "networks you're on",
+    "args": "none"
+  },
+  {
+    "name": "network invites",
+    "usage": "/network invites",
+    "what": "invite links you made",
+    "args": "none"
+  },
+  {
+    "name": "network revoke",
+    "usage": "/network revoke <id>",
+    "what": "stop an unused invite link",
+    "args": "required"
+  },
+  {
+    "name": "network pending",
+    "usage": "/network pending",
+    "what": "joins waiting for an inviter",
+    "args": "none"
+  },
+  {
+    "name": "network cancel",
+    "usage": "/network cancel <id>",
+    "what": "stop waiting on a join",
+    "args": "required"
+  },
+  {
+    "name": "network leave",
+    "usage": "/network leave",
+    "what": "leave this network (asks to confirm)",
+    "args": "none"
+  },
+  {
+    "name": "server add",
+    "usage": "/server add <url> <token>",
+    "what": "register a dead-drop server",
+    "args": "required"
+  },
+  {
+    "name": "server list",
+    "usage": "/server list",
+    "what": "servers you've added",
+    "args": "none"
+  },
+  {
+    "name": "ids",
+    "usage": "/ids",
+    "what": "toggle the message-id column",
+    "args": "none"
+  },
+  {
+    "name": "poll",
+    "usage": "/poll",
+    "what": "check the drops now",
+    "args": "none"
+  },
+  {
+    "name": "help",
+    "usage": "/help [command]",
+    "what": "commands and keys",
+    "args": "optional"
+  },
+  {
+    "name": "quit",
+    "usage": "/quit",
+    "what": "exit",
+    "args": "none"
+  }
+]

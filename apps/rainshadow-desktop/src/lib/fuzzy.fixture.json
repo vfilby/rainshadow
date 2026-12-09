@@ -1,0 +1,82 @@
+[
+  {
+    "query": "",
+    "score": 0.0,
+    "target": "#general"
+  },
+  {
+    "query": "gen",
+    "score": 17.92,
+    "target": "#general"
+  },
+  {
+    "query": "#gen",
+    "score": 31.92,
+    "target": "#general"
+  },
+  {
+    "query": "gnrl",
+    "score": 14.92,
+    "target": "#general"
+  },
+  {
+    "query": "xyz",
+    "score": null,
+    "target": "#general"
+  },
+  {
+    "query": "mun",
+    "score": 19.94,
+    "target": "muninn"
+  },
+  {
+    "query": "nin",
+    "score": 14.94,
+    "target": "muninn"
+  },
+  {
+    "query": "net inv",
+    "score": 37.86,
+    "target": "network invite"
+  },
+  {
+    "query": "ni",
+    "score": 13.86,
+    "target": "network invite"
+  },
+  {
+    "query": "join",
+    "score": 28.96,
+    "target": "join"
+  },
+  {
+    "query": "jn",
+    "score": 10.96,
+    "target": "join"
+  },
+  {
+    "query": "Q",
+    "score": 7.95,
+    "target": "query"
+  },
+  {
+    "query": "wtch",
+    "score": 20.94,
+    "target": "#watch"
+  },
+  {
+    "query": "lore",
+    "score": 26.95,
+    "target": "#lore"
+  },
+  {
+    "query": "cor",
+    "score": 19.92,
+    "target": "corvidae"
+  },
+  {
+    "query": "se",
+    "score": 12.89,
+    "target": "server list"
+  }
+]

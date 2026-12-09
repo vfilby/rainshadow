@@ -1,5 +1,7 @@
 # rainshadow
 
+*Gather where the storm doesn't reach. Private communication sheltered from the clouds.*
+
 An end-to-end encrypted, metadata-minimizing chat system with IRC-style naming
 (networks, `#channels`, queries, nicks, ops). Two equal clients on one core: a
 weechat-style terminal client and a macOS desktop app. A rain shadow is the dry lee side of a mountain range, where the clouds have already dropped
@@ -117,8 +119,13 @@ Both clients take the same slash commands (the app's composer uses the shared pa
 | `/kick <nick> [#chan] [reason]` | remove someone from a channel (ops, or the channel's creator) |
 | `/search <text>` · `/unread <msgid>` | search local history · mark unread from a message |
 | `/retry [msgid]` · `/discard [all \| <msgid>]` | resend failed messages (same message, same place) and probe offline servers now · drop failed (or, with `all`, queued) messages for good |
+| Ctrl-K · Ctrl-G (app: ⌘K) | command palette: jump to a channel, DM or person, join a listed channel, or run a command; `/` `#` `@` narrow it |
 | `/buffer <n>` · Alt-1..9 · Ctrl-N/P | switch buffers (TUI; the app uses ⌘1..9, ⌘K) |
 | `/poll` · `/help [cmd]` · `/quit` | poll now · help · exit |
+
+Messages are markdown in both clients: `**bold**`, `*italic*`, `~~strike~~`, `` `code` ``,
+fenced code blocks, `> ` quotes, `-`/`1.` lists, `#` headings and `[text](https://…)` links
+(shown, never opened; the URL is always visible).
 
 ### When the server is unreachable
 

@@ -837,6 +837,64 @@ mod tests {
         );
     }
 
+    /// Write (UPDATE_BINDINGS=1) or check a file generated from Rust for the frontend.
+    fn generated(rel: &str, want: String) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(rel);
+        if std::env::var_os("UPDATE_BINDINGS").is_some() {
+            std::fs::write(&path, &want).unwrap();
+            return;
+        }
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(have == want, "{rel} is stale: UPDATE_BINDINGS=1 cargo test -p rainshadow-desktop fixture");
+    }
+
+    fn pretty(v: &impl serde::Serialize) -> String {
+        let mut s = serde_json::to_string_pretty(v).unwrap();
+        s.push('\n');
+        s
+    }
+
+    /// Messages the app's markdown port (src/lib/markdown.ts) must parse exactly like
+    /// `rainshadow_commands::markdown` (the TUI's).
+    const MARKDOWN_CASES: &[&str] = &[
+        "", "hello flock", "a **bold** move", "*i* _j_ ***both*** ~~gone~~", "*a **b** c*",
+        "snake_case_name", "2 * 3 * 4", "**unclosed", "a ** b ** c", "~5 min", "~single~",
+        "file_*.rs", r"\*not\* italic", r"C:\path", "run `cargo *test*` now", "`` a ` b ``",
+        "a ` b", "*a `*` b*", "see https://example.org/x_(y).", "[the docs](https://ex.org/d) ok",
+        "[x](javascript:alert(1))", "xhttp://a.b", "https://a.b/_x_", "**see https://a.b/c**",
+        "# Title\n> quoted *bit*\n- one\n  - two\n3. three\nplain #general\n#nothash", ">_<", ">",
+        "```rust\nfn main() {}\n  x\n```\nafter", "```ls -la```", "```oops\nmore", "```\n**x**\n```",
+        "```two words\nbody\n```", "1) first\n10. tenth\n1234. no", "+ plus\n\t- tab", "## h2 **b**\n### h3\n#### h4",
+        "line one\r\nline two", "🐦‍⬛ *ravén* _ñandú_ **日本**", "_a_b_", "a_b_ c", "__dunder__ x",
+        "* item with *it*", "-not a list", "*", "**", "``", "[](https://a.b)", "[a](https://a.b c)",
+    ];
+
+    #[test]
+    fn markdown_fixture_is_up_to_date() {
+        let cases: Vec<serde_json::Value> = MARKDOWN_CASES
+            .iter()
+            .map(|input| {
+                serde_json::json!({
+                    "input": input,
+                    "blocks": rainshadow_commands::markdown::parse(input),
+                    "plain": rainshadow_commands::markdown::plain(input),
+                })
+            })
+            .collect();
+        generated("src/lib/markdown.fixture.json", pretty(&cases));
+    }
+
+    #[test]
+    fn palette_fixtures_are_up_to_date() {
+        use rainshadow_commands::palette;
+        generated("src/lib/palette.catalog.json", pretty(&palette::CATALOG));
+        let cases: Vec<serde_json::Value> = palette::FUZZY_CASES
+            .iter()
+            .map(|(q, t)| serde_json::json!({ "query": q, "target": t, "score": palette::fuzzy_score(q, t) }))
+            .collect();
+        generated("src/lib/fuzzy.fixture.json", pretty(&cases));
+    }
+
     #[test]
     fn remote_strings_are_stripped_of_spoofing_chars() {
         let mut l = line();

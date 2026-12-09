@@ -1,0 +1,187 @@
+//! The command palette's shared parts: what commands it offers and how it ranks matches.
+//! The TUI (Ctrl-K) and the desktop app (⌘K) both use these. The app gets [`CATALOG`] as
+//! generated JSON and checks its port of [`fuzzy_score`] against generated cases.
+
+use serde::Serialize;
+
+/// How the palette runs a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Args {
+    /// No arguments: Enter runs it.
+    None,
+    /// Optional arguments: Enter puts `/name ` in the input line to finish.
+    Optional,
+    /// Required arguments: Enter puts `/name ` in the input line to finish.
+    Required,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct CmdInfo {
+    /// Command words after the slash, e.g. `network invite`.
+    pub name: &'static str,
+    pub usage: &'static str,
+    /// What it does, one short line.
+    pub what: &'static str,
+    pub args: Args,
+}
+
+const fn c(name: &'static str, usage: &'static str, what: &'static str, args: Args) -> CmdInfo {
+    CmdInfo { name, usage, what, args }
+}
+
+/// Slash commands every client supports, in the order the palette lists them.
+/// Client-only commands (the TUI's `/set`, `/retry`, …) are added by that client.
+pub const CATALOG: &[CmdInfo] = &[
+    c("join", "/join #chan [+i]", "join or create a channel (+i = invite-only)", Args::Required),
+    c("query", "/query <nick>", "open a direct message", Args::Required),
+    c("msg", "/msg <nick|#chan> <text>", "send one message without switching", Args::Required),
+    c("me", "/me <text>", "action line", Args::Required),
+    c("search", "/search <text>", "search local history", Args::Required),
+    c("topic", "/topic [text]", "show or set the channel topic", Args::Optional),
+    c("names", "/names", "who's in this channel", Args::None),
+    c("whois", "/whois <nick>", "fingerprint and op status", Args::Required),
+    c("list", "/list", "the network's channel directory", Args::None),
+    c("invite", "/invite <nick> [#chan]", "add a network member to a channel", Args::Required),
+    c("part", "/part [reason]", "leave this channel", Args::Optional),
+    c("close", "/close", "close this DM, or leave this channel", Args::None),
+    c("nick", "/nick <nick>", "change your nick on this network", Args::Required),
+    c("reply", "/reply <msgid> <text>", "reply in a thread", Args::Required),
+    c("thread", "/thread <msgid>", "open a thread", Args::Required),
+    c("edit", "/edit <msgid> <text>", "edit your own message", Args::Required),
+    c("react", "/react <msgid> <emoji>", "toggle a reaction", Args::Required),
+    c("unread", "/unread <msgid>", "mark unread from that message on", Args::Required),
+    c("op", "/op <nick>", "grant network op", Args::Required),
+    c("deop", "/deop <nick>", "drop network op", Args::Required),
+    c("kick", "/kick <nick> [#chan] [reason]", "remove someone from a channel", Args::Required),
+    c("network invite", "/network invite", "make a single-use invite link", Args::None),
+    c("network create", "/network create <name> [nick]", "start a new network (you become its op)", Args::Required),
+    c("network join", "/network join [<link>] <nick>", "join a network from an invite link", Args::Required),
+    c("network list", "/network list", "networks you're on", Args::None),
+    c("network invites", "/network invites", "invite links you made", Args::None),
+    c("network revoke", "/network revoke <id>", "stop an unused invite link", Args::Required),
+    c("network pending", "/network pending", "joins waiting for an inviter", Args::None),
+    c("network cancel", "/network cancel <id>", "stop waiting on a join", Args::Required),
+    c("network leave", "/network leave", "leave this network (asks to confirm)", Args::None),
+    c("server add", "/server add <url> <token>", "register a dead-drop server", Args::Required),
+    c("server list", "/server list", "servers you've added", Args::None),
+    c("ids", "/ids", "toggle the message-id column", Args::None),
+    c("poll", "/poll", "check the drops now", Args::None),
+    c("help", "/help [command]", "commands and keys", Args::Optional),
+    c("quit", "/quit", "exit", Args::None),
+];
+
+/// Fuzzy subsequence score: `None` if `query` (whitespace ignored) isn't a subsequence of
+/// `target`, case-insensitively; otherwise higher is better. Prefix matches, consecutive
+/// runs and matches right after a word boundary (space `#` `.` `_` `-`) score more; shorter
+/// targets win ties.
+pub fn fuzzy_score(query: &str, target: &str) -> Option<f64> {
+    let q: Vec<char> = query.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    let t: Vec<char> = target.to_lowercase().chars().collect();
+    if q.is_empty() {
+        return Some(0.0);
+    }
+    let mut score = 0.0;
+    let mut ti = 0;
+    let mut run = 0;
+    for &c in &q {
+        let found = (ti..t.len()).find(|&j| t[j] == c)?;
+        run = if found == ti { run + 1 } else { 1 };
+        score += 1.0 + run as f64 * 2.0;
+        if found == 0 {
+            score += 5.0;
+        }
+        if found > 0 && (t[found - 1].is_whitespace() || matches!(t[found - 1], '#' | '.' | '_' | '-')) {
+            score += 3.0;
+        }
+        ti = found + 1;
+    }
+    Some(score - t.len() as f64 * 0.01)
+}
+
+/// What a palette query is restricted to, from its first character.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// Everything.
+    All,
+    /// `/…`: commands only.
+    Commands,
+    /// `#…`: channels only.
+    Channels,
+    /// `@…`: people and direct messages only.
+    People,
+}
+
+/// Split a palette query into its scope and the text to match. `#` stays in the text
+/// (channel labels start with it); `/` and `@` are dropped.
+pub fn scope_of(query: &str) -> (Scope, &str) {
+    let q = query.trim_start();
+    if let Some(r) = q.strip_prefix('/') {
+        (Scope::Commands, r)
+    } else if let Some(r) = q.strip_prefix('@') {
+        (Scope::People, r)
+    } else if q.starts_with('#') {
+        (Scope::Channels, q)
+    } else {
+        (Scope::All, q)
+    }
+}
+
+/// Fuzzy cases both clients must score identically (the app's vitest reads them as JSON).
+pub const FUZZY_CASES: &[(&str, &str)] = &[
+    ("", "#general"),
+    ("gen", "#general"),
+    ("#gen", "#general"),
+    ("gnrl", "#general"),
+    ("xyz", "#general"),
+    ("mun", "muninn"),
+    ("nin", "muninn"),
+    ("net inv", "network invite"),
+    ("ni", "network invite"),
+    ("join", "join"),
+    ("jn", "join"),
+    ("Q", "query"),
+    ("wtch", "#watch"),
+    ("lore", "#lore"),
+    ("cor", "corvidae"),
+    ("se", "server list"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranks_prefix_and_runs_higher() {
+        let s = |q, t| fuzzy_score(q, t);
+        assert!(s("xyz", "#general").is_none());
+        assert!(s("gen", "#general").unwrap() > s("gnrl", "#general").unwrap());
+        assert!(s("mun", "muninn").unwrap() > s("nin", "muninn").unwrap());
+        assert!(s("join", "join").unwrap() > s("join", "#rejoinder").unwrap());
+        assert_eq!(s("", "x"), Some(0.0));
+        assert!(s("ni", "network invite").is_some());
+    }
+
+    #[test]
+    fn scopes() {
+        assert_eq!(scope_of("/net"), (Scope::Commands, "net"));
+        assert_eq!(scope_of("@mun"), (Scope::People, "mun"));
+        assert_eq!(scope_of("#gen"), (Scope::Channels, "#gen"));
+        assert_eq!(scope_of("gen"), (Scope::All, "gen"));
+    }
+
+    #[test]
+    fn catalog_commands_parse() {
+        // Every no-argument entry runs as-is through the shared parser.
+        for c in CATALOG.iter().filter(|c| c.args == Args::None) {
+            let line = format!("/{}", c.name);
+            assert!(crate::parse(&line).is_ok(), "{line}");
+        }
+        // Every entry names a real command.
+        for c in CATALOG {
+            let first = c.name.split(' ').next().unwrap();
+            assert!(crate::HELP.iter().any(|(n, _)| *n == first), "{}", c.name);
+        }
+    }
+}

@@ -1,0 +1,888 @@
+[
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": []
+      }
+    ],
+    "input": "",
+    "plain": ""
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "hello flock"
+          }
+        ]
+      }
+    ],
+    "input": "hello flock",
+    "plain": "hello flock"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "a "
+          },
+          {
+            "bold": true,
+            "text": "bold"
+          },
+          {
+            "text": " move"
+          }
+        ]
+      }
+    ],
+    "input": "a **bold** move",
+    "plain": "a bold move"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "italic": true,
+            "text": "i"
+          },
+          {
+            "text": " "
+          },
+          {
+            "italic": true,
+            "text": "j"
+          },
+          {
+            "text": " "
+          },
+          {
+            "bold": true,
+            "italic": true,
+            "text": "both"
+          },
+          {
+            "text": " "
+          },
+          {
+            "strike": true,
+            "text": "gone"
+          }
+        ]
+      }
+    ],
+    "input": "*i* _j_ ***both*** ~~gone~~",
+    "plain": "i j both gone"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "italic": true,
+            "text": "a "
+          },
+          {
+            "bold": true,
+            "italic": true,
+            "text": "b"
+          },
+          {
+            "italic": true,
+            "text": " c"
+          }
+        ]
+      }
+    ],
+    "input": "*a **b** c*",
+    "plain": "a b c"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "snake_case_name"
+          }
+        ]
+      }
+    ],
+    "input": "snake_case_name",
+    "plain": "snake_case_name"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "2 * 3 * 4"
+          }
+        ]
+      }
+    ],
+    "input": "2 * 3 * 4",
+    "plain": "2 * 3 * 4"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "**unclosed"
+          }
+        ]
+      }
+    ],
+    "input": "**unclosed",
+    "plain": "**unclosed"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "a ** b ** c"
+          }
+        ]
+      }
+    ],
+    "input": "a ** b ** c",
+    "plain": "a ** b ** c"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "~5 min"
+          }
+        ]
+      }
+    ],
+    "input": "~5 min",
+    "plain": "~5 min"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "~single~"
+          }
+        ]
+      }
+    ],
+    "input": "~single~",
+    "plain": "~single~"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "file_*.rs"
+          }
+        ]
+      }
+    ],
+    "input": "file_*.rs",
+    "plain": "file_*.rs"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "*not* italic"
+          }
+        ]
+      }
+    ],
+    "input": "\\*not\\* italic",
+    "plain": "*not* italic"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "C:\\path"
+          }
+        ]
+      }
+    ],
+    "input": "C:\\path",
+    "plain": "C:\\path"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "run "
+          },
+          {
+            "code": true,
+            "text": "cargo *test*"
+          },
+          {
+            "text": " now"
+          }
+        ]
+      }
+    ],
+    "input": "run `cargo *test*` now",
+    "plain": "run cargo *test* now"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "code": true,
+            "text": "a ` b"
+          }
+        ]
+      }
+    ],
+    "input": "`` a ` b ``",
+    "plain": "a ` b"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "a ` b"
+          }
+        ]
+      }
+    ],
+    "input": "a ` b",
+    "plain": "a ` b"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "italic": true,
+            "text": "a "
+          },
+          {
+            "code": true,
+            "italic": true,
+            "text": "*"
+          },
+          {
+            "italic": true,
+            "text": " b"
+          }
+        ]
+      }
+    ],
+    "input": "*a `*` b*",
+    "plain": "a * b"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "see "
+          },
+          {
+            "link": "https://example.org/x_(y)",
+            "text": "https://example.org/x_(y)"
+          },
+          {
+            "text": "."
+          }
+        ]
+      }
+    ],
+    "input": "see https://example.org/x_(y).",
+    "plain": "see https://example.org/x_(y)."
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "link": "https://ex.org/d",
+            "text": "the docs"
+          },
+          {
+            "text": " ok"
+          }
+        ]
+      }
+    ],
+    "input": "[the docs](https://ex.org/d) ok",
+    "plain": "the docs ok"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "[x](javascript:alert(1))"
+          }
+        ]
+      }
+    ],
+    "input": "[x](javascript:alert(1))",
+    "plain": "[x](javascript:alert(1))"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "xhttp://a.b"
+          }
+        ]
+      }
+    ],
+    "input": "xhttp://a.b",
+    "plain": "xhttp://a.b"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "link": "https://a.b/_x_",
+            "text": "https://a.b/_x_"
+          }
+        ]
+      }
+    ],
+    "input": "https://a.b/_x_",
+    "plain": "https://a.b/_x_"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "bold": true,
+            "text": "see "
+          },
+          {
+            "bold": true,
+            "link": "https://a.b/c",
+            "text": "https://a.b/c"
+          }
+        ]
+      }
+    ],
+    "input": "**see https://a.b/c**",
+    "plain": "see https://a.b/c"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "Title"
+          }
+        ]
+      },
+      {
+        "kind": "quote",
+        "spans": [
+          {
+            "text": "quoted "
+          },
+          {
+            "italic": true,
+            "text": "bit"
+          }
+        ]
+      },
+      {
+        "indent": 0,
+        "kind": "bullet",
+        "spans": [
+          {
+            "text": "one"
+          }
+        ]
+      },
+      {
+        "indent": 1,
+        "kind": "bullet",
+        "spans": [
+          {
+            "text": "two"
+          }
+        ]
+      },
+      {
+        "indent": 0,
+        "kind": "ordered",
+        "marker": "3.",
+        "spans": [
+          {
+            "text": "three"
+          }
+        ]
+      },
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "plain #general"
+          }
+        ]
+      },
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "#nothash"
+          }
+        ]
+      }
+    ],
+    "input": "# Title\n> quoted *bit*\n- one\n  - two\n3. three\nplain #general\n#nothash",
+    "plain": "Title\n> quoted bit\n• one\n• two\n3. three\nplain #general\n#nothash"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": ">_<"
+          }
+        ]
+      }
+    ],
+    "input": ">_<",
+    "plain": ">_<"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "quote",
+        "spans": []
+      }
+    ],
+    "input": ">",
+    "plain": "> "
+  },
+  {
+    "blocks": [
+      {
+        "kind": "code",
+        "lang": "rust",
+        "text": "fn main() {}\n  x"
+      },
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "after"
+          }
+        ]
+      }
+    ],
+    "input": "```rust\nfn main() {}\n  x\n```\nafter",
+    "plain": "fn main() {}\n  x\nafter"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "code",
+        "text": "ls -la"
+      }
+    ],
+    "input": "```ls -la```",
+    "plain": "ls -la"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "```oops"
+          }
+        ]
+      },
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "more"
+          }
+        ]
+      }
+    ],
+    "input": "```oops\nmore",
+    "plain": "```oops\nmore"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "code",
+        "text": "**x**"
+      }
+    ],
+    "input": "```\n**x**\n```",
+    "plain": "**x**"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "code",
+        "text": "two words\nbody"
+      }
+    ],
+    "input": "```two words\nbody\n```",
+    "plain": "two words\nbody"
+  },
+  {
+    "blocks": [
+      {
+        "indent": 0,
+        "kind": "ordered",
+        "marker": "1)",
+        "spans": [
+          {
+            "text": "first"
+          }
+        ]
+      },
+      {
+        "indent": 0,
+        "kind": "ordered",
+        "marker": "10.",
+        "spans": [
+          {
+            "text": "tenth"
+          }
+        ]
+      },
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "1234. no"
+          }
+        ]
+      }
+    ],
+    "input": "1) first\n10. tenth\n1234. no",
+    "plain": "1) first\n10. tenth\n1234. no"
+  },
+  {
+    "blocks": [
+      {
+        "indent": 0,
+        "kind": "bullet",
+        "spans": [
+          {
+            "text": "plus"
+          }
+        ]
+      },
+      {
+        "indent": 2,
+        "kind": "bullet",
+        "spans": [
+          {
+            "text": "tab"
+          }
+        ]
+      }
+    ],
+    "input": "+ plus\n\t- tab",
+    "plain": "• plus\n• tab"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "h2 "
+          },
+          {
+            "bold": true,
+            "text": "b"
+          }
+        ]
+      },
+      {
+        "kind": "heading",
+        "level": 3,
+        "spans": [
+          {
+            "text": "h3"
+          }
+        ]
+      },
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "#### h4"
+          }
+        ]
+      }
+    ],
+    "input": "## h2 **b**\n### h3\n#### h4",
+    "plain": "h2 b\nh3\n#### h4"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "line one"
+          }
+        ]
+      },
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "line two"
+          }
+        ]
+      }
+    ],
+    "input": "line one\r\nline two",
+    "plain": "line one\nline two"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "🐦‍⬛ "
+          },
+          {
+            "italic": true,
+            "text": "ravén"
+          },
+          {
+            "text": " "
+          },
+          {
+            "italic": true,
+            "text": "ñandú"
+          },
+          {
+            "text": " "
+          },
+          {
+            "bold": true,
+            "text": "日本"
+          }
+        ]
+      }
+    ],
+    "input": "🐦‍⬛ *ravén* _ñandú_ **日本**",
+    "plain": "🐦‍⬛ ravén ñandú 日本"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "italic": true,
+            "text": "a_b"
+          }
+        ]
+      }
+    ],
+    "input": "_a_b_",
+    "plain": "a_b"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "a_b_ c"
+          }
+        ]
+      }
+    ],
+    "input": "a_b_ c",
+    "plain": "a_b_ c"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "bold": true,
+            "text": "dunder"
+          },
+          {
+            "text": " x"
+          }
+        ]
+      }
+    ],
+    "input": "__dunder__ x",
+    "plain": "dunder x"
+  },
+  {
+    "blocks": [
+      {
+        "indent": 0,
+        "kind": "bullet",
+        "spans": [
+          {
+            "text": "item with "
+          },
+          {
+            "italic": true,
+            "text": "it"
+          }
+        ]
+      }
+    ],
+    "input": "* item with *it*",
+    "plain": "• item with it"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "-not a list"
+          }
+        ]
+      }
+    ],
+    "input": "-not a list",
+    "plain": "-not a list"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "*"
+          }
+        ]
+      }
+    ],
+    "input": "*",
+    "plain": "*"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "**"
+          }
+        ]
+      }
+    ],
+    "input": "**",
+    "plain": "**"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "``"
+          }
+        ]
+      }
+    ],
+    "input": "``",
+    "plain": "``"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "[]("
+          },
+          {
+            "link": "https://a.b",
+            "text": "https://a.b"
+          },
+          {
+            "text": ")"
+          }
+        ]
+      }
+    ],
+    "input": "[](https://a.b)",
+    "plain": "[](https://a.b)"
+  },
+  {
+    "blocks": [
+      {
+        "kind": "para",
+        "spans": [
+          {
+            "text": "[a]("
+          },
+          {
+            "link": "https://a.b",
+            "text": "https://a.b"
+          },
+          {
+            "text": " c)"
+          }
+        ]
+      }
+    ],
+    "input": "[a](https://a.b c)",
+    "plain": "[a](https://a.b c)"
+  }
+]

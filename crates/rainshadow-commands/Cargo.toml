@@ -1,6 +1,6 @@
 [package]
 name = "rainshadow-commands"
-description = "IRC-style slash-command parsing shared by the rainshadow TUI and desktop clients"
+description = "Slash-command parsing, chat markdown and the command palette, shared by the rainshadow TUI and desktop clients"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

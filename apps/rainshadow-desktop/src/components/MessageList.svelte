@@ -7,6 +7,7 @@
   import { tick } from "svelte";
   import { bufferKey } from "../lib/api";
   import { dayKey, dayLabel } from "../lib/format";
+  import { mdPlain } from "../lib/markdown";
   import type { BufView, UiLine } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
   import MessageLine from "./MessageLine.svelte";
@@ -67,7 +68,7 @@
         if (atBottom) el.scrollTop = el.scrollHeight;
         const last = lines[count - 1];
         if (last && !last.mine && !last.local) {
-          announce = last.kind === "notice" ? last.text : `${last.nick}: ${last.text}`;
+          announce = last.kind === "notice" ? last.text : `${last.nick}: ${mdPlain(last.text)}`;
         }
       }
       lastCount = count;
@@ -118,7 +119,8 @@
     <div class="status-hero">
       <Mountains size={112} />
       <h2>r a i n s h a d o w</h2>
-      <p class="dim">dead drops for the flock · MLS + X-Wing (post-quantum) · no IDs on the server</p>
+      <p>Gather where the storm doesn't reach. Private communication sheltered from the clouds.</p>
+      <p class="dim">MLS + X-Wing (post-quantum) · dead-drop server · no IDs on the server</p>
       <p class="dim">Global notices and errors land here. <kbd>⌘K</kbd> jumps anywhere, <kbd>/help</kbd> lists commands.</p>
     </div>
   {/if}

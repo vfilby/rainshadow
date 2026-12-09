@@ -219,6 +219,83 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("buffer-title")).toHaveText("corvidae");
   });
 
+  test("command palette: scopes, joining, commands and actions", async ({ page }) => {
+    await open(page);
+    const input = page.getByTestId("switcher-input");
+    const items = page.getByTestId("palette-item");
+    // # lists channels, including directory ones to join
+    await page.keyboard.press("ControlOrMeta+k");
+    await input.fill("#lo");
+    await expect(items.first()).toContainText("join · corvidae");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("buffer-title")).toHaveText("#lore");
+    // / lists commands: no-argument ones run
+    await page.keyboard.press("ControlOrMeta+k");
+    await input.fill("/ids");
+    await expect(items.first()).toContainText("/ids");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("switcher")).toBeHidden();
+    await send(page, "with ids");
+    await expect(lines(page).filter({ hasText: "with ids" }).locator(".id")).toHaveCount(1);
+    // ... the rest put the command in the composer to finish
+    await page.keyboard.press("ControlOrMeta+k");
+    await input.fill("/topic");
+    await expect(items.first()).toContainText("/topic");
+    await page.keyboard.press("Enter");
+    await expect(composer(page)).toHaveValue("/topic ");
+    await composer(page).fill("");
+    // app actions open their dialog
+    await page.keyboard.press("ControlOrMeta+k");
+    await input.fill("settings");
+    await expect(items.first()).toContainText("Settings…");
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("dialog", { name: /settings/i })).toBeVisible();
+    await page.keyboard.press("Escape");
+    // @ lists people; the DM section's + opens it scoped
+    await page.getByTestId("sub-dms-corvidae").hover();
+    await page.getByTestId("sub-dms-corvidae").getByRole("button", { name: "New direct message" }).click();
+    await expect(input).toHaveValue("@");
+    await input.fill("@corv");
+    await expect(items).toHaveCount(1);
+    await expect(items.first()).toContainText("corvus");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("buffer-title")).toHaveText("corvus");
+  });
+
+  test("sidebar keeps direct messages apart from channels", async ({ page }) => {
+    await open(page);
+    const net = page.getByRole("region", { name: "Network corvidae" });
+    const order = await net.locator(".sub, .row").evaluateAll((els) =>
+      els.map((e) => (e.classList.contains("sub") ? `[${e.textContent?.replace(/\+/g, "").trim()}]` : e.getAttribute("data-testid"))),
+    );
+    const dms = order.indexOf("[Direct messages]");
+    expect(order.indexOf("[Channels]")).toBeLessThan(order.indexOf("buf-#general"));
+    expect(order.indexOf("buf-#general")).toBeLessThan(dms);
+    expect(order.indexOf("buf-muninn")).toBeGreaterThan(dms);
+  });
+
+  test("messages render markdown", async ({ page }) => {
+    await open(page);
+    await send(page, "a **bold** _move_ with `code` and [docs](https://ex.org/d)");
+    const l = lines(page).filter({ hasText: "bold" }).last();
+    await expect(l.locator(".md-b")).toHaveText("bold");
+    await expect(l.locator(".md-i")).toHaveText("move");
+    await expect(l.locator("code.md-code")).toHaveText("code");
+    await expect(l.locator(".md-link")).toHaveText("docs");
+    await expect(l.locator(".md-href")).toHaveText(" (https://ex.org/d)");
+    await expect(l).not.toContainText("**");
+    // blocks: lists, quotes, code
+    await composer(page).fill("steps:");
+    await composer(page).press("Shift+Enter");
+    await composer(page).pressSequentially("- one");
+    await composer(page).press("Shift+Enter");
+    await composer(page).pressSequentially("> quoted");
+    await composer(page).press("Enter");
+    const b = lines(page).filter({ hasText: "steps:" }).last();
+    await expect(b.locator(".md-bullet")).toHaveText("•one");
+    await expect(b.locator(".md-quote")).toHaveText("quoted");
+  });
+
   test("unread badges clear when the buffer is opened", async ({ page }) => {
     await open(page);
     const q = page.getByTestId("buf-muninn");

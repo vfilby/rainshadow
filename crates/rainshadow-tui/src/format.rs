@@ -11,6 +11,7 @@
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use rainshadow_commands::markdown as md;
 use rainshadow_core::{BufferId, ChatLine, LineKind};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -84,6 +85,28 @@ pub fn truncate(s: &str, w: usize) -> String {
         used += cw;
     }
     out.push('…');
+    out
+}
+
+/// Truncate styled spans to `w` display columns, appending `…` if cut.
+pub fn truncate_spans(spans: Vec<Span<'static>>, w: usize) -> Vec<Span<'static>> {
+    let total: usize = spans.iter().map(|s| s.content.width()).sum();
+    if total <= w {
+        return spans;
+    }
+    let mut out = Vec::new();
+    let mut used = 0;
+    for s in spans {
+        let sw = s.content.width();
+        if used + sw < w {
+            used += sw;
+            out.push(s);
+            continue;
+        }
+        let t = truncate(&s.content, w - used);
+        out.push(Span::styled(t, s.style));
+        break;
+    }
     out
 }
 
@@ -188,7 +211,7 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
     if let (Some(_), Some((pnick, ptext)), false) = (l.reply_to, ctx.parent, ctx.no_quote) {
         let pnick = clean(pnick);
         let pnick = pnick.as_str();
-        let q = truncate(&clean(&first_line(ptext)), text_w.saturating_sub(pnick.width() + 4));
+        let q = truncate(&clean(&first_line(&md::plain(ptext))), text_w.saturating_sub(pnick.width() + 4));
         out.push(Line::from(vec![
             Span::raw(" ".repeat(gutter)),
             sep.clone(),
@@ -208,8 +231,9 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
 
     let nick = clean(&l.nick);
     let text = clean(&l.text);
-    // Nick column and the body spans.
-    let (nick_span, mut body): (Span<'static>, Vec<Span<'static>>) = match l.kind {
+    // Nick column, and the body as blocks: (first-row prefix, continuation prefix, spans).
+    // Messages are markdown; notices (client and system lines) are verbatim.
+    let (nick_span, mut blocks): (Span<'static>, Vec<RowBlock>) = match l.kind {
         LineKind::Privmsg => {
             let mut st = Style::default().fg(nick_color(&nick));
             if l.mine {
@@ -225,22 +249,21 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
             } else {
                 Style::default()
             };
-            (Span::styled(nick_cell(&nick, nick_w), st), vec![Span::styled(text.clone(), body_st)])
+            (Span::styled(nick_cell(&nick, nick_w), st), md_blocks(&text, body_st))
         }
-        LineKind::Action => (
-            Span::styled(nick_cell("*", nick_w), Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
-            vec![
-                Span::styled(format!("{nick} "), Style::default().fg(nick_color(&nick))),
-                Span::styled(
-                    text.clone(),
-                    if highlight {
-                        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().add_modifier(Modifier::ITALIC)
-                    },
-                ),
-            ],
-        ),
+        LineKind::Action => {
+            let body_st = if highlight {
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().add_modifier(Modifier::ITALIC)
+            };
+            let mut blocks = md_blocks(&text, body_st);
+            blocks[0].2.insert(0, Span::styled(format!("{nick} "), Style::default().fg(nick_color(&nick))));
+            (
+                Span::styled(nick_cell("*", nick_w), Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+                blocks,
+            )
+        }
         LineKind::Notice => {
             let marker = if nick.is_empty() { "--" } else { nick.as_str() };
             let (mst, bst) = if ctx.error {
@@ -253,14 +276,14 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
                 };
                 (Style::default().fg(c), Style::default().fg(Color::Gray))
             };
-            (Span::styled(nick_cell(marker, nick_w), mst), vec![Span::styled(text.clone(), bst)])
+            (Span::styled(nick_cell(marker, nick_w), mst), vec![(vec![], vec![], vec![Span::styled(text.clone(), bst)])])
         }
     };
 
     if let Some(tag) = ctx.tag {
-        body.insert(0, Span::styled(format!("[{}] ", clean(tag)), Style::default().fg(Color::Cyan)));
+        blocks[0].2.insert(0, Span::styled(format!("[{}] ", clean(tag)), Style::default().fg(Color::Cyan)));
     }
-    let (nick_span, body) = if ctx.pending || ctx.failed.is_some() {
+    let nick_span = if ctx.pending || ctx.failed.is_some() {
         // Not on the server yet: the whole line is muted (pending) or red (failed).
         let st = if ctx.failed.is_some() {
             Style::default().fg(Color::Red)
@@ -268,20 +291,25 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
             Style::default().fg(Color::DarkGray).add_modifier(Modifier::ITALIC)
         };
         let mark = if ctx.failed.is_some() { "✗ " } else { "⏳ " };
-        let mut b: Vec<Span<'static>> = vec![Span::styled(mark, st)];
-        b.extend(body.into_iter().map(|s| Span::styled(s.content, st)));
+        for b in blocks.iter_mut() {
+            for sp in b.0.iter_mut().chain(b.1.iter_mut()).chain(b.2.iter_mut()) {
+                sp.style = st;
+            }
+        }
+        blocks[0].2.insert(0, Span::styled(mark, st));
+        let last = &mut blocks.last_mut().expect("at least one block").2;
         match ctx.failed {
-            Some(why) => b.push(Span::styled(
+            Some(why) => last.push(Span::styled(
                 format!("  (not sent: {} · /retry or /discard)", clean(why)),
                 Style::default().fg(Color::Red),
             )),
-            None => b.push(Span::styled("  (queued)", dim)),
+            None => last.push(Span::styled("  (queued)", dim)),
         }
-        (Span::styled(nick_span.content, st), b)
+        Span::styled(nick_span.content, st)
     } else {
-        (nick_span, body)
+        nick_span
     };
-    let mut body = body;
+    let body = &mut blocks.last_mut().expect("at least one block").2;
     if l.edited {
         body.push(Span::styled(" (edited)", dim));
     }
@@ -304,20 +332,117 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
         };
         body.push(Span::styled(text, st));
     }
-    for (i, chunk) in wrap_spans(body, text_w).into_iter().enumerate() {
-        let mut spans = if i == 0 {
-            vec![time.clone(), nick_span.clone(), sep.clone()]
-        } else {
-            vec![Span::raw(" ".repeat(gutter)), sep.clone()]
-        };
-        let used: usize = chunk.iter().map(|s| s.content.width()).sum();
-        spans.extend(chunk);
-        if i == 0 && id_col > 0
-            && let Some(id) = l.id {
-                spans.push(Span::raw(" ".repeat(text_w.saturating_sub(used))));
-                spans.push(Span::styled(format!(" {}", &id.to_hex()[..ID_CHARS]), dim));
+    let mut first = true;
+    for (p_first, p_cont, spans) in blocks {
+        let pw = p_first.iter().map(|s| s.content.width()).sum::<usize>();
+        for (ci, chunk) in wrap_spans(spans, text_w.saturating_sub(pw).max(4)).into_iter().enumerate() {
+            let mut row = if first {
+                vec![time.clone(), nick_span.clone(), sep.clone()]
+            } else {
+                vec![Span::raw(" ".repeat(gutter)), sep.clone()]
+            };
+            row.extend(if ci == 0 { p_first.clone() } else { p_cont.clone() });
+            let used: usize = pw + chunk.iter().map(|s| s.content.width()).sum::<usize>();
+            row.extend(chunk);
+            if first
+                && id_col > 0
+                && let Some(id) = l.id
+            {
+                row.push(Span::raw(" ".repeat(text_w.saturating_sub(used))));
+                row.push(Span::styled(format!(" {}", &id.to_hex()[..ID_CHARS]), dim));
             }
-        out.push(Line::from(spans));
+            first = false;
+            out.push(Line::from(row));
+        }
+    }
+    out
+}
+
+/// One block of a message body: (prefix on its first row, prefix on wrapped rows, spans).
+type RowBlock = (Vec<Span<'static>>, Vec<Span<'static>>, Vec<Span<'static>>);
+
+const CODE_FG: Color = Color::Indexed(180);
+const CODE_BG: Color = Color::Indexed(236);
+const LINK_FG: Color = Color::LightBlue;
+
+/// Inline markdown spans → styled spans on top of `base`. A link whose text isn't its URL
+/// shows the URL after it (dimmed), so link text can't disguise where it points.
+pub fn md_spans(spans: &[md::Span], base: Style) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    for s in spans {
+        let mut st = base;
+        if s.bold {
+            st = st.add_modifier(Modifier::BOLD);
+        }
+        if s.italic {
+            st = st.add_modifier(Modifier::ITALIC);
+        }
+        if s.strike {
+            st = st.add_modifier(Modifier::CROSSED_OUT);
+        }
+        if s.code {
+            st = st.fg(CODE_FG).bg(CODE_BG);
+        }
+        if s.link.is_some() {
+            st = st.fg(LINK_FG).add_modifier(Modifier::UNDERLINED);
+        }
+        out.push(Span::styled(s.text.clone(), st));
+        if let Some(url) = &s.link
+            && *url != s.text
+        {
+            out.push(Span::styled(format!(" ({url})"), Style::default().fg(Color::DarkGray)));
+        }
+    }
+    out
+}
+
+/// Message text → blocks to wrap, with list/quote prefixes and code lines.
+fn md_blocks(text: &str, base: Style) -> Vec<RowBlock> {
+    let dim = Style::default().fg(Color::DarkGray);
+    let mut out: Vec<RowBlock> = Vec::new();
+    for b in md::parse(text) {
+        match &b {
+            md::Block::Para { spans } => out.push((vec![], vec![], md_spans(spans, base))),
+            md::Block::Heading { level, spans } => {
+                let mut st = base.add_modifier(Modifier::BOLD);
+                if *level == 1 {
+                    st = st.add_modifier(Modifier::UNDERLINED);
+                }
+                out.push((vec![], vec![], md_spans(spans, st)));
+            }
+            md::Block::Quote { spans } => {
+                let bar = vec![Span::styled("▎ ", dim)];
+                out.push((bar.clone(), bar, md_spans(spans, base.fg(Color::Gray))));
+            }
+            md::Block::Bullet { indent, spans } => {
+                let pad = "  ".repeat(*indent as usize);
+                let mark = if *indent == 0 { "• " } else { "◦ " };
+                out.push((
+                    vec![Span::styled(format!("{pad}{mark}"), dim)],
+                    vec![Span::raw(format!("{pad}  "))],
+                    md_spans(spans, base),
+                ));
+            }
+            md::Block::Ordered { indent, marker, spans } => {
+                let pad = "  ".repeat(*indent as usize);
+                let w = marker.width() + 1;
+                out.push((
+                    vec![Span::styled(format!("{pad}{marker} "), dim)],
+                    vec![Span::raw(format!("{pad}{}", " ".repeat(w)))],
+                    md_spans(spans, base),
+                ));
+            }
+            md::Block::Code { text, .. } => {
+                let st = Style::default().fg(CODE_FG).bg(CODE_BG);
+                for l in text.split('\n') {
+                    // A trailing space keeps empty code lines visible as a bar.
+                    out.push((vec![Span::styled(" ", st)], vec![Span::styled(" ", st)], vec![Span::styled(format!("{l} "), st)]));
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push((vec![], vec![], vec![]));
     }
     out
 }
@@ -526,6 +651,45 @@ mod tests {
         assert!(is_highlighted(&l));
         l.buffer = BufferId::Query { network: rainshadow_core::NetworkId([0; 16]), peer: rainshadow_core::MemberId([0; 16]) };
         assert!(!is_highlighted(&l), "queries count as mentions but aren't drawn highlighted");
+    }
+
+    #[test]
+    fn markdown_is_formatted() {
+        let ctx = LineCtx::default();
+        let out = format_line(&line("alice", "a **bold** and `code` move", LineKind::Privmsg), &ctx, 80);
+        assert_eq!(plain(&out[0]), "14:02        alice │ a bold and code move");
+        let bold = out[0].spans.iter().find(|s| s.content == "bold").unwrap();
+        assert!(bold.style.add_modifier.contains(Modifier::BOLD));
+        let code = out[0].spans.iter().find(|s| s.content == "code").unwrap();
+        assert_eq!(code.style.bg, Some(CODE_BG));
+
+        // blocks: list items, quotes and code each get their own rows and prefixes
+        let l = line("bob", "steps:\n- one\n- two\n> quoted\n```\nls -la\n```", LineKind::Privmsg);
+        let p: Vec<String> = format_line(&l, &ctx, 80).iter().map(plain).collect();
+        assert_eq!(p[0], "14:02          bob │ steps:");
+        assert_eq!(p[1], "                   │ • one");
+        assert_eq!(p[2], "                   │ • two");
+        assert_eq!(p[3], "                   │ ▎ quoted");
+        assert_eq!(p[4], "                   │  ls -la ");
+
+        // a wrapped list item hangs under its text
+        let l = line("bob", "- one two three four", LineKind::Privmsg);
+        let p: Vec<String> = format_line(&l, &ctx, ctx.prefix_w() + 10).iter().map(plain).collect();
+        assert_eq!(p[0], "14:02          bob │ • one two");
+        assert_eq!(p[1], "                   │   three");
+
+        // link text never hides its target
+        let l = line("eve", "[bank](https://evil.example)", LineKind::Privmsg);
+        assert_eq!(plain(&format_line(&l, &ctx, 80)[0]), "14:02          eve │ bank (https://evil.example)");
+
+        // notices are verbatim
+        let l = line("--", "usage: /join #chan [+i] **x**", LineKind::Notice);
+        assert!(plain(&format_line(&l, &ctx, 80)[0]).ends_with("**x**"));
+        // reply quotes are plain text
+        let mut r = line("bob", "yes", LineKind::Privmsg);
+        r.reply_to = Some(MsgId([1; 32]));
+        let ctx = LineCtx { parent: Some(("alice", "is **this** ok?")), ..Default::default() };
+        assert!(plain(&format_line(&r, &ctx, 80)[0]).contains("alice: is this ok?"));
     }
 
     #[test]

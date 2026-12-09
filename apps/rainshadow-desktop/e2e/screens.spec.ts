@@ -15,6 +15,18 @@ test.describe("screens", () => {
       await page.waitForTimeout(300);
       await page.screenshot({ path: `${DIR}/${theme}-general.png` });
 
+      const c = page.getByTestId("composer");
+      await c.fill("**markdown** works: _italic_, ~~gone~~, `code`, [docs](https://ex.org/d)");
+      await c.press("Shift+Enter");
+      for (const l of ["- first item", "- second, with **bold**", "> a quoted line", "```", "cargo test -p rainshadow-tui", "```"]) {
+        await c.pressSequentially(l);
+        await c.press("Shift+Enter");
+      }
+      await c.press("Backspace");
+      await c.press("Enter");
+      await page.waitForTimeout(200);
+      await page.screenshot({ path: `${DIR}/${theme}-markdown.png` });
+
       await page.getByTestId("thread-link").first().click();
       await expect(page.getByTestId("thread-panel")).toBeVisible();
       await page.waitForTimeout(200);
@@ -29,9 +41,11 @@ test.describe("screens", () => {
       await page.keyboard.press("Escape");
 
       await page.keyboard.press("Meta+k");
-      await page.getByTestId("switcher-input").fill("wat");
       await page.waitForTimeout(150);
       await page.screenshot({ path: `${DIR}/${theme}-switcher.png` });
+      await page.getByTestId("switcher-input").fill("/net");
+      await page.waitForTimeout(150);
+      await page.screenshot({ path: `${DIR}/${theme}-palette-commands.png` });
       await page.keyboard.press("Escape");
 
       await page.goto("/?fresh&empty");

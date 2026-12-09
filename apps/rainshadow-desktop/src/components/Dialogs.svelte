@@ -27,7 +27,7 @@
     {:else if d.kind === "settings"}
       <SettingsDialog />
     {:else if d.kind === "switcher"}
-      <QuickSwitcher />
+      <QuickSwitcher initial={d.value ?? ""} />
     {:else if d.kind === "search"}
       <SearchDialog initial={d.value ?? ""} />
     {:else}

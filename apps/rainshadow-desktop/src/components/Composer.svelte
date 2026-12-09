@@ -50,11 +50,15 @@
     void app.backend.commandHelp().then((h) => (help = h)).catch(() => {});
   });
 
-  // Main composer: focus on buffer switch; consume composer requests.
+  // Main composer: focus on buffer switch; consume composer requests. Never take focus from
+  // an open dialog: buffer state refreshing behind the ⌘K palette (it loads members and the
+  // directory) would otherwise move typing out of it.
   $effect(() => {
     if (!main) return;
     void bufferKey(buffer);
-    queueMicrotask(() => ta?.focus());
+    queueMicrotask(() => {
+      if (!app.dialog) ta?.focus();
+    });
   });
   $effect(() => {
     const r = app.composerRequest;

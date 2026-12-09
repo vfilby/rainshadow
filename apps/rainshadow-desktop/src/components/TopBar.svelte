@@ -3,6 +3,7 @@
   import { bufferKey } from "../lib/api";
   import { errText } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
+  import Markdown from "./Markdown.svelte";
 
   const app = useApp();
   const v = $derived(app.current);
@@ -68,7 +69,7 @@
           </form>
         {:else}
           <button class="topic as-btn" title="Click to change the topic" onclick={startEdit} data-testid="topic">
-            {#if v?.dto.topic}{v.dto.topic}{:else}<span class="faint">set a topic…</span>{/if}
+            {#if v?.dto.topic}<Markdown text={v.dto.topic} inline />{:else}<span class="faint">set a topic…</span>{/if}
           </button>
         {/if}
       {:else}

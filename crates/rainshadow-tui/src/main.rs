@@ -11,6 +11,7 @@ mod config;
 mod fake;
 mod format;
 mod help;
+mod palette;
 mod ui;
 
 use std::io::Write;
@@ -137,7 +138,13 @@ async fn run(
                     }
                 }
                 Some(Ok(TermEvent::Paste(text))) => app.on_paste(&text),
-                Some(Ok(TermEvent::Mouse(m))) => app.on_mouse(m),
+                Some(Ok(TermEvent::Mouse(m))) => {
+                    app.on_mouse(m);
+                    if let Some(line) = app.take_queued_line() {
+                        app.submit(&line).await;
+                        if app.drain(rx) { app.reload().await; }
+                    }
+                }
                 Some(Ok(_)) => {}
                 Some(Err(e)) => return Err(e.into()),
                 None => break,

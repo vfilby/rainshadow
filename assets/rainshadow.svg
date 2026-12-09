@@ -28,26 +28,28 @@
     </g>
 
     <!-- windward side: rain falling out of the cloud onto the slope -->
-    <g stroke="#8d97c4" stroke-width="14" stroke-linecap="round">
-      <path d="M 165 425 l -20 70"/>
-      <path d="M 230 440 l -20 70"/>
-      <path d="M 295 425 l -20 70"/>
-      <path d="M 360 440 l -20 70"/>
-      <path d="M 195 535 l -16 56"/>
-      <path d="M 262 552 l -16 56"/>
-      <path d="M 328 540 l -16 56"/>
+    <g stroke="#8d97c4" stroke-width="13" stroke-linecap="round">
+      <path d="M 147 417 l -15 53"/>
+      <path d="M 196 428 l -15 53"/>
+      <path d="M 246 417 l -15 53"/>
+      <path d="M 295 428 l -15 53"/>
+      <path d="M 170 500 l -12 43"/>
+      <path d="M 221 513 l -12 43"/>
+      <path d="M 271 504 l -12 43"/>
     </g>
 
     <!-- cloud bank caught on the windward slope -->
     <path fill="#c9cfe6" d="
-      M 40 410
-      C 40 355, 95 325, 150 338
-      C 168 282, 240 262, 288 292
-      C 322 244, 410 246, 436 300
-      C 490 290, 525 334, 510 380
-      C 535 392, 530 418, 505 420
-      L 40 420 Z"/>
+      M 52 405
+      C 52 363, 94 341, 136 350
+      C 149 308, 204 293, 240 316
+      C 266 279, 333 281, 353 322
+      C 394 314, 421 347, 409 382
+      C 428 392, 424 411, 405 413
+      L 52 413 Z"/>
 
+    <!-- moonlit rim on the skyline, so the range reads against the night sky -->
+    <path fill="none" stroke="#a3acd6" stroke-width="40" stroke-linejoin="miter" stroke-miterlimit="8" d="M 40 720 L 170 630 L 250 670 L 370 520 L 430 560 L 520 360 L 610 500 L 670 455 L 790 600 L 850 575 L 990 690"/>
     <!-- the range: one bold main peak, a shoulder to each side -->
     <path fill="#07080c" d="
       M 40 960

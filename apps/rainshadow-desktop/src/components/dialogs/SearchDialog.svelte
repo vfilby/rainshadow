@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import { bufferKey, type BufferRef, type ChatLineDto } from "../../lib/api";
   import { hhmm, nickColorVar, snippet } from "../../lib/format";
+  import { mdPlain } from "../../lib/markdown";
   import { errText, threadRoot } from "../../lib/state/app.svelte";
   import { useApp } from "../../lib/state/context";
   import Dialog from "../Dialog.svelte";
@@ -83,7 +84,7 @@
           <li>
             <button onclick={() => open(l)}>
               <span class="where dim">{titleOf(l.buffer)} · {new Date(l.ts_ms).toLocaleDateString()} {hhmm(l.ts_ms)}</span>
-              <span><b style:color={nickColorVar(l.nick)}>{l.nick}</b> {snippet(l.text, 140)}</span>
+              <span><b style:color={nickColorVar(l.nick)}>{l.nick}</b> {snippet(mdPlain(l.text), 140)}</span>
             </button>
           </li>
         {/each}

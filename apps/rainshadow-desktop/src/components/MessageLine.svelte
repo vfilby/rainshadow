@@ -6,9 +6,11 @@
 <script lang="ts">
   import { copyText, shortId, type BufferRef } from "../lib/api";
   import { toggleReaction } from "../lib/dispatch";
-  import { hhmm, lineMentionsMe, linkParts, nickColorVar, snippet } from "../lib/format";
+  import { hhmm, lineMentionsMe, nickColorVar, snippet } from "../lib/format";
+  import { mdPlain } from "../lib/markdown";
   import { errText, type UiLine } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
+  import Markdown from "./Markdown.svelte";
   import ReactionPicker from "./ReactionPicker.svelte";
 
   let {
@@ -95,9 +97,12 @@
   }
 </script>
 
-{#snippet text(t: string)}
-  {#each linkParts(t) as p, i (i)}{#if p.url}<span class="url" title="links are not opened or fetched">{p.text}</span>{:else}{p.text}{/if}{/each}
-{/snippet}
+{#snippet queued()}{#if line.state === "pending"}<span
+      class="queued"
+      title="Queued: sent automatically when the server is back"
+      aria-label="queued, not sent yet"
+      data-testid="line-pending">◷</span
+    >{/if}{/snippet}
 
 <div
   class="line {line.kind}"
@@ -117,7 +122,7 @@
     <button class="quote" onclick={() => line.reply_to && onjump?.(line.reply_to)} title="Jump to the original message">
       <span aria-hidden="true">↳</span>
       {#if parent}
-        <b style:color={nickColorVar(parent.nick)}>{parent.nick}:</b> {snippet(parent.text, 90)}
+        <b style:color={nickColorVar(parent.nick)}>{parent.nick}:</b> {snippet(mdPlain(parent.text), 90)}
       {:else}
         <span class="dim">reply to {shortId(line.reply_to)}</span>
       {/if}
@@ -132,7 +137,7 @@
       <span class="text notice-text">{line.text}</span>
     {:else if line.kind === "action"}
       <span class="nick marker">*</span>
-      <span class="text action-text"><b style:color={nickColorVar(line.nick)}>{line.nick}</b> {@render text(line.text)}{#if line.state === "pending"}<span class="queued" title="Queued: sent automatically when the server is back" aria-label="queued, not sent yet" data-testid="line-pending">◷</span>{/if}</span>
+      <div class="text action-text"><Markdown text={line.text}>{#snippet lead()}<b style:color={nickColorVar(line.nick)}>{line.nick}</b>{" "}{/snippet}{#snippet tail()}{@render queued()}{/snippet}</Markdown></div>
     {:else}
       <span class="nick" style:color={nickColorVar(line.nick)} title={line.nick}>{line.nick}</span>
       {#if editing}
@@ -154,18 +159,15 @@
           </div>
         </form>
       {:else}
-        <span class="text"
-          >{#if line.reply_to && !inThread && !quote}<button
-              class="reply-mark"
-              title="reply in the same thread"
-              aria-label="reply, jump to the original message"
-              onclick={() => line.reply_to && onjump?.(line.reply_to)}>↳</button
-            >{/if}{@render text(line.text)}{#if line.edited}<span class="edited"> (edited)</span>{/if}{#if line.state === "pending"}<span
-              class="queued"
-              title="Queued: sent automatically when the server is back"
-              aria-label="queued, not sent yet"
-              data-testid="line-pending">◷</span
-            >{/if}</span
+        <div class="text"
+          ><Markdown text={line.text}
+            >{#snippet lead()}{#if line.reply_to && !inThread && !quote}<button
+                  class="reply-mark"
+                  title="reply in the same thread"
+                  aria-label="reply, jump to the original message"
+                  onclick={() => line.reply_to && onjump?.(line.reply_to)}>↳</button
+                >{/if}{/snippet}{#snippet tail()}{#if line.edited}<span class="edited"> (edited)</span>{/if}{@render queued()}{/snippet}</Markdown
+          ></div
         >
       {/if}
     {/if}
@@ -331,10 +333,6 @@
   .edited {
     color: var(--fg-faint);
     font-size: 11px;
-  }
-  .url {
-    color: var(--accent);
-    text-decoration: underline dotted;
   }
   .id {
     font-size: 10.5px;

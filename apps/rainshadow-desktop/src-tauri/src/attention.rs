@@ -60,9 +60,11 @@ pub fn notification_for(line: &ChatLine, view: &ViewState, s: &SettingsDto) -> O
         _ => line.nick.clone(),
     };
     let body = (s.notification_detail == NotificationDetail::NameAndText).then(|| {
+        // Notifications are plain text: drop the markdown markup.
+        let plain = rainshadow_commands::markdown::plain(&line.text);
         let text = match line.kind {
-            LineKind::Action => format!("* {} {}", line.nick, line.text),
-            _ => line.text.clone(),
+            LineKind::Action => format!("* {} {plain}", line.nick),
+            _ => plain,
         };
         if text.chars().count() > BODY_MAX {
             format!("{}…", text.chars().take(BODY_MAX).collect::<String>())
@@ -201,6 +203,10 @@ mod tests {
 
         let long = line(chan(), &format!("alice {}", "x".repeat(500)), true);
         assert!(notification_for(&long, &away, &s).unwrap().body.unwrap().chars().count() <= BODY_MAX + 1);
+
+        // markdown is shown as plain text
+        let md = line(chan(), "alice: **look** at `this`", true);
+        assert_eq!(notification_for(&md, &away, &s).unwrap().body.as_deref(), Some("alice: look at this"));
     }
 
     #[test]

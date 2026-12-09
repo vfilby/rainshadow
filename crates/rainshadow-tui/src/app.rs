@@ -17,6 +17,7 @@ use crate::banner;
 use crate::command::{self, Command};
 use crate::config::{self, Store, TuiConfig};
 use crate::help;
+use crate::palette::{self, Palette};
 
 /// How long `/network leave` waits for the confirming second `/network leave`.
 const LEAVE_CONFIRM_MS: u64 = 30_000;
@@ -133,6 +134,8 @@ pub struct PaneHit {
 #[derive(Clone, Debug, Default)]
 pub struct HitMap {
     pub buflist: Rect,
+    /// The buffer each visible buffer-list row stands for (`None`: a divider).
+    pub buflist_rows: Vec<Option<usize>>,
     pub chat: Rect,
     pub nicklist: Option<Rect>,
     /// One per visible chat row, top to bottom.
@@ -145,6 +148,8 @@ pub struct HitMap {
     pub at_top: bool,
     /// The thread pane, when a thread is open.
     pub thread: Option<PaneHit>,
+    /// The palette's list rows and the index of the first item shown.
+    pub palette: Option<(Rect, usize)>,
     /// The thread pane sits beside the channel (wide terminal) rather than replacing it.
     pub split: bool,
     /// `(y, x0, x1)` of the clickable `[N users]` indicator in the status bar.
@@ -210,6 +215,12 @@ pub struct App {
     pub online_flash: Option<(u64, String)>,
     /// Open this thread on the next `sync` (clicks and keys can't await).
     need_thread: Option<(BufferId, MsgId)>,
+    /// The command palette, while open (Ctrl-K).
+    pub palette: Option<Palette>,
+    /// Load every network's members for the palette on the next `sync`.
+    need_people: bool,
+    /// A line chosen with the mouse, for the loop to submit.
+    queued_line: Option<String>,
 }
 
 pub fn now_ms() -> u64 {
@@ -365,6 +376,9 @@ impl App {
             queued: BTreeMap::new(),
             online_flash: None,
             need_thread: None,
+            palette: None,
+            need_people: false,
+            queued_line: None,
         };
         app.reload().await;
         // Already offline at launch? Banner from the first frame, not the first event.
@@ -863,7 +877,7 @@ impl App {
             }
             if self.cfg.bell.visual() {
                 let title = self.bufs[i].info.title.clone();
-                let text: String = l.text.chars().take(80).collect();
+                let text: String = rainshadow_commands::markdown::plain(&l.text).replace('\n', " ").chars().take(80).collect();
                 self.flash = Some((now_ms(), format!("{} in {title}: {text}", l.nick)));
             }
         }
@@ -955,6 +969,28 @@ impl App {
                 v
             };
         }
+        if std::mem::take(&mut self.need_people) && self.palette.is_some() {
+            let mut people = Vec::new();
+            let mut listed = Vec::new();
+            for n in self.nets.clone() {
+                for c in self.backend.list_channels(n.id).await.unwrap_or_default() {
+                    if !c.invite_only {
+                        listed.push(palette::Listed { network: n.id, net_name: n.name.clone(), name: c.name, topic: c.topic });
+                    }
+                }
+                for m in self.backend.names(&BufferId::Network(n.id)).await.unwrap_or_default() {
+                    if !m.is_me {
+                        people.push(palette::Person { network: n.id, net_name: n.name.clone(), nick: m.nick });
+                    }
+                }
+            }
+            if let Some(p) = self.palette.as_mut() {
+                p.people = people;
+                p.listed = listed;
+            }
+        }
+        // Buffers come and go (and unread counts change) while it's open.
+        self.refresh_palette();
         if std::mem::take(&mut self.state_dirty) && !self.bufs.is_empty() {
             self.store.save_last_buffer(&buf_key(&self.current_id()));
         }
@@ -1200,6 +1236,26 @@ impl App {
     /// `[N users]` indicator to show members; the wheel scrolls the pane under it.
     pub fn on_mouse(&mut self, m: MouseEvent) {
         let (x, y) = (m.column, m.row);
+        if self.palette.is_some() {
+            // Click an item to choose it; anywhere else closes the palette.
+            if m.kind == MouseEventKind::Down(MouseButton::Left) {
+                let hit = self.hit.palette.filter(|(r, _)| in_rect(*r, x, y));
+                let chosen = hit.and_then(|(r, first)| {
+                    self.palette.as_ref().and_then(|p| p.items.get(first + (y - r.y) as usize)).cloned()
+                });
+                self.palette = None;
+                if let Some(it) = chosen {
+                    self.queued_line = self.palette_choose(it.target);
+                }
+            } else if let Some(p) = self.palette.as_mut() {
+                match m.kind {
+                    MouseEventKind::ScrollUp => p.move_sel(false),
+                    MouseEventKind::ScrollDown => p.move_sel(true),
+                    _ => {}
+                }
+            }
+            return;
+        }
         let in_thread = self.hit.thread.as_ref().is_some_and(|p| in_rect(p.area, x, y));
         match m.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if in_thread || in_rect(self.hit.chat, x, y) => {
@@ -1223,8 +1279,8 @@ impl App {
                 {
                     self.toggle_nicks();
                 } else if in_rect(self.hit.buflist, x, y) {
-                    let i = (y - self.hit.buflist.y) as usize;
-                    if i < self.bufs.len() {
+                    let row = (y - self.hit.buflist.y) as usize;
+                    if let Some(Some(i)) = self.hit.buflist_rows.get(row).copied() {
                         self.switch_to(i);
                     }
                 } else if let Some(p) = self.hit.thread.clone()
@@ -1308,9 +1364,17 @@ impl App {
         if k.kind == KeyEventKind::Release {
             return None;
         }
+        if self.palette.is_some() {
+            return self.palette_key(k);
+        }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
+        let at_end = self.cursor >= self.input.chars().count();
         match k.code {
+            // Ctrl-K kills to the end of the line; at the end there's nothing to kill, so it
+            // opens the palette instead. Ctrl-G always does.
+            KeyCode::Char('k') if ctrl && at_end => self.open_palette(""),
+            KeyCode::Char('g') if ctrl => self.open_palette(""),
             KeyCode::Char('c') | KeyCode::Char('d') if ctrl => self.quit = true,
             KeyCode::Char('n') if ctrl => self.switch_to((self.cur + 1) % self.bufs.len()),
             KeyCode::Char('p') if ctrl => {
@@ -1458,6 +1522,103 @@ impl App {
             self.cursor = self.input[..start + repl.len()].chars().count();
         }
         true
+    }
+
+    // ------------------------------------------------------------------ palette
+
+    /// Open the command palette (Ctrl-K), optionally with a query typed in.
+    pub fn open_palette(&mut self, query: &str) {
+        let mut p = Palette::new(query);
+        if let Some(old) = self.palette.take() {
+            p.people = old.people;
+            p.listed = old.listed;
+        }
+        self.palette = Some(p);
+        self.need_people = true;
+        self.refresh_palette();
+    }
+
+    fn refresh_palette(&mut self) {
+        let Some(mut p) = self.palette.take() else { return };
+        let nets = &self.nets;
+        let name = |n: NetworkId| nets.iter().find(|x| x.id == n).map(|x| x.name.clone()).unwrap_or_default();
+        p.items = palette::items(&self.bufs, &p.people, &p.listed, name, &p.query);
+        p.sel = p.sel.min(p.items.len().saturating_sub(1));
+        self.palette = Some(p);
+    }
+
+    /// Keys while the palette is open. Returns a line to submit, like [`App::on_key`].
+    fn palette_key(&mut self, k: KeyEvent) -> Option<String> {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let p = self.palette.as_mut()?;
+        match k.code {
+            KeyCode::Char('c') if ctrl => self.quit = true,
+            KeyCode::Esc => self.palette = None,
+            KeyCode::Char('k') | KeyCode::Char('g') if ctrl => self.palette = None,
+            KeyCode::Enter => {
+                let it = p.selected().cloned();
+                self.palette = None;
+                return it.and_then(|it| self.palette_choose(it.target));
+            }
+            KeyCode::Up => p.move_sel(false),
+            KeyCode::Char('p') if ctrl => p.move_sel(false),
+            KeyCode::Down | KeyCode::Tab => p.move_sel(true),
+            KeyCode::Char('n') if ctrl => p.move_sel(true),
+            KeyCode::BackTab => p.move_sel(false),
+            KeyCode::Char('u') if ctrl => {
+                p.query.clear();
+                p.sel = 0;
+                self.refresh_palette();
+            }
+            KeyCode::Backspace if p.query.is_empty() => self.palette = None,
+            KeyCode::Backspace => {
+                p.query.pop();
+                p.sel = 0;
+                self.refresh_palette();
+            }
+            KeyCode::Char(c) if !ctrl => {
+                p.query.push(c);
+                p.sel = 0;
+                self.refresh_palette();
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// Act on a palette choice. Returns a line to submit, if it runs a command.
+    fn palette_choose(&mut self, t: palette::Target) -> Option<String> {
+        match t {
+            palette::Target::Buffer(id) => {
+                if let Some(i) = self.idx_of(&id) {
+                    self.switch_to(i);
+                }
+                None
+            }
+            palette::Target::Person { network, nick } => {
+                // `/query` opens it on the current network: go to that one first.
+                let i = self.view_for(&BufferId::Network(network));
+                self.switch_to(i);
+                Some(format!("/query {nick}"))
+            }
+            palette::Target::Join { network, name } => {
+                let i = self.view_for(&BufferId::Network(network));
+                self.switch_to(i);
+                Some(format!("/join {name}"))
+            }
+            palette::Target::Command { line, run: true } => Some(line),
+            palette::Target::Command { line, run: false } => {
+                self.input = line;
+                self.cursor = self.input.chars().count();
+                self.hist_pos = None;
+                None
+            }
+        }
+    }
+
+    /// A line chosen with the mouse (clicks can't return one): the loop submits it.
+    pub fn take_queued_line(&mut self) -> Option<String> {
+        self.queued_line.take()
     }
 
     // ------------------------------------------------------------------ commands
