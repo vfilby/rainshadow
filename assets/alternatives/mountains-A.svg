@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>rainshadow: layered ridgelines receding into mist under a moon</title>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#232b4d"/>
+      <stop offset="1" stop-color="#0c1022"/>
+    </linearGradient>
+    <clipPath id="tile">
+      <rect x="100" y="100" width="824" height="824" rx="185"/>
+    </clipPath>
+  </defs>
+
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#sky)"/>
+
+  <g clip-path="url(#tile)">
+    <circle cx="660" cy="330" r="110" fill="#ece6d3"/>
+    <!-- far ridge, misty -->
+    <path fill="#5a6390" d="M 60 600 L 200 470 L 300 540 L 420 420 L 540 520 L 640 450 L 760 540 L 880 470 L 980 540 L 980 940 L 60 940 Z"/>
+    <!-- middle ridge -->
+    <path fill="#2e3560" d="M 60 690 L 170 600 L 280 660 L 400 560 L 520 650 L 620 590 L 740 670 L 860 600 L 980 660 L 980 940 L 60 940 Z"/>
+    <!-- near ridge -->
+    <path fill="#07080c" d="M 60 800 L 180 720 L 300 770 L 440 680 L 580 780 L 700 720 L 840 790 L 980 740 L 980 940 L 60 940 Z"/>
+  </g>
+</svg>

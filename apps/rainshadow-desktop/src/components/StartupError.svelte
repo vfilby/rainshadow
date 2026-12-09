@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
   import { useApp } from "../lib/state/context";
-  import Raven from "./Raven.svelte";
+  import Mountains from "./Mountains.svelte";
 
   let { message, fatal = false }: { message: string; fatal?: boolean } = $props();
   const app = useApp();
@@ -20,7 +20,7 @@
 </script>
 
 <div class="blocked" role="alertdialog" tabindex="-1" aria-labelledby="startup-title" aria-describedby="startup-msg" data-testid="startup-error" data-tauri-drag-region>
-  <Raven size={120} />
+  <Mountains size={120} />
   <h1 id="startup-title">{fatal ? "rainshadow couldn't start" : "rainshadow is already open elsewhere"}</h1>
   <p id="startup-msg" class="msg">{message}</p>
   {#if !fatal}

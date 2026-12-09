@@ -25,6 +25,7 @@ import type {
   ChannelDto,
   ChatLineDto,
   Command,
+  ConnectivityDto,
   ErrorDto,
   EventDto,
   HistoryPageDto,
@@ -32,12 +33,16 @@ import type {
   LineKindDto,
   MemberDto,
   NetworkDto,
+  PendingDto,
   PendingJoinDto,
   ServerDto,
   SettingsDto,
 } from "./bindings";
 
 const SERVER = "http://127.0.0.1:7878";
+const SERVER_HOST = "127.0.0.1:7878";
+/** Mock reconnect backoff while offline (core probes on its own schedule). */
+const RETRY_MS = 8000;
 const BOT_LINES = [
   "caw.",
   "nevermore.",
@@ -128,6 +133,7 @@ const NO_CORE = new Set([
   "setViewState",
   "emitApp",
   "setReachable",
+  "failPending",
 ]);
 
 export class MockBackend implements Backend {
@@ -146,6 +152,13 @@ export class MockBackend implements Backend {
   private persist: boolean;
   private now = Date.now() - 3_600_000;
   private startupError: string | null;
+  /** Offline simulation: sends queue here until the server is reachable again. */
+  private online = true;
+  private offlineSince = Date.now();
+  private nextRetry: number | null = null;
+  private queue: PendingDto[] = [];
+  /** "Retry now" brings the server back (dev control and tests flip it). */
+  reachableOnRetry = false;
   /** Last buffer the UI said it's showing (tests read it). */
   viewing: BufferRef | null = null;
 
@@ -158,8 +171,13 @@ export class MockBackend implements Backend {
     this.openBuffer({ kind: "status" }, "status", null, false);
     if (!opts.empty) this.seed();
     if (opts.offline) {
+      this.online = false;
+      this.nextRetry = Date.now() + RETRY_MS;
       setTimeout(() => {
-        if (this.servers_.length > 0) this.emit({ type: "server_status", url: SERVER, reachable: false, last_ok_ms: null });
+        if (this.servers_.length > 0) {
+          this.emit({ type: "server_status", url: SERVER, reachable: false, last_ok_ms: null });
+          this.emitConnectivity();
+        }
       }, 0);
     }
     // While startup failed, every core call rejects with kind "startup".
@@ -197,9 +215,52 @@ export class MockBackend implements Backend {
     for (const l of this.appListeners) l(e);
   }
 
-  /** Test hook: flip the server's reachability. */
+  /** Test/dev hook: flip the server's reachability. Coming back flushes the outbox. */
   setReachable(reachable: boolean) {
+    if (reachable === this.online) return;
+    this.online = reachable;
+    this.offlineSince = Date.now();
+    this.nextRetry = reachable ? null : Date.now() + RETRY_MS;
     this.emit({ type: "server_status", url: SERVER, reachable, last_ok_ms: reachable ? Date.now() : Date.now() - 60_000 });
+    if (reachable) this.flush();
+    this.emitConnectivity();
+  }
+
+  /** Test hook: give up on a queued message (core's Failed state). */
+  failPending(id: string, reason: string) {
+    const i = this.queue.findIndex((q) => q.id === id);
+    if (i < 0) return;
+    const [q] = this.queue.splice(i, 1);
+    this.setState(q!.buffer, id, "failed", reason);
+    this.emitConnectivity();
+  }
+
+  get isOnline(): boolean {
+    return this.online;
+  }
+
+  private emitConnectivity() {
+    this.emit({ type: "connectivity", server_url: SERVER, online: this.online, since_ms: this.offlineSince, queued: this.queue.length });
+  }
+
+  private setState(buffer: BufferRef, id: string, state: "sent" | "pending" | "failed", failure: string | null) {
+    const l = this.lines.get(bufferKey(buffer))?.find((x) => x.id === id);
+    if (!l) return;
+    l.state = state;
+    l.failure = failure;
+    this.emit({ type: "line_updated", line: { ...l } });
+  }
+
+  /** Deliver everything queued, FIFO (core flushes per buffer in order). */
+  private flush() {
+    const q = this.queue;
+    this.queue = [];
+    for (const p of q) this.setState(p.buffer, p.id, "sent", null);
+  }
+
+  /** Server-bound actions fail fast while offline (core's ClientError::Offline). */
+  private needOnline(what: string) {
+    if (!this.online) throw err("offline", `${SERVER_HOST} is offline; ${what} needs the server, try again when it's back`);
   }
 
   // ----- world building -----
@@ -278,8 +339,14 @@ export class MockBackend implements Backend {
       mine,
       mentions_me: mentionsMe,
       seq: ls.length,
+      state: mine && !this.online ? "pending" : "sent",
+      failure: null,
     };
     ls.push(line);
+    if (line.state === "pending") {
+      this.queue.push({ id: line.id!, buffer, preview: kind === "action" ? `/me ${text}` : text, created_ms: Date.now(), attempts: 0, last_error: null });
+      queueMicrotask(() => this.emitConnectivity());
+    }
     const b = this.bufs.get(k)!;
     if (!mine && kind !== "notice") {
       b.unread++;
@@ -371,6 +438,7 @@ export class MockBackend implements Backend {
     return x;
   }
   private botReply(buffer: BufferRef, text: string, mine: ChatLineDto) {
+    if (!this.online) return;
     if (buffer.kind === "status") return;
     const net = this.net(buffer.network);
     const bots = net.members.filter((m) => !m.is_me);
@@ -433,6 +501,80 @@ export class MockBackend implements Backend {
 
   async pollNow(): Promise<void> {}
 
+  async outbox(): Promise<PendingDto[]> {
+    return this.queue.map((q) => ({ ...q }));
+  }
+
+  async connectivity(): Promise<ConnectivityDto[]> {
+    if (this.servers_.length === 0) return [];
+    if (!this.online && this.nextRetry !== null && this.nextRetry < Date.now()) this.nextRetry = Date.now() + RETRY_MS;
+    return [
+      {
+        url: SERVER,
+        online: this.online,
+        since_ms: this.offlineSince,
+        last_ok_ms: this.online ? Date.now() : null,
+        queued: this.queue.length,
+        next_retry_ms: this.online ? null : this.nextRetry,
+      },
+    ];
+  }
+
+  async retryNow(): Promise<void> {
+    if (this.online) return;
+    if (this.reachableOnRetry) {
+      this.setReachable(true);
+      return;
+    }
+    this.queue.forEach((q) => {
+      q.attempts++;
+      q.last_error = "connection refused";
+    });
+    this.nextRetry = Date.now() + RETRY_MS;
+    this.emitConnectivity();
+  }
+
+  async discardPending(id: string): Promise<void> {
+    // Like core: queued or failed, the message is dropped and its line removed for good.
+    const i = this.queue.findIndex((q) => q.id === id);
+    let buffer: BufferRef | null = null;
+    if (i >= 0) buffer = this.queue.splice(i, 1)[0]!.buffer;
+    else {
+      for (const ls of this.lines.values()) {
+        const l = ls.find((x) => x.id === id && x.state === "failed");
+        if (l) buffer = l.buffer;
+      }
+    }
+    if (!buffer) throw err("no_such_msgid", `nothing queued or failed with id ${id.slice(0, 6)}`);
+    const ls = this.lines.get(bufferKey(buffer)) ?? [];
+    const gone = ls.find((x) => x.id === id);
+    this.lines.set(bufferKey(buffer), ls.filter((x) => x.id !== id));
+    this.emit({ type: "line_removed", buffer, id });
+    const parent = gone?.reply_to ? ls.find((x) => x.id === gone.reply_to) : undefined;
+    if (parent && parent.reply_count > 0) {
+      parent.reply_count--;
+      this.emit({ type: "line_updated", line: { ...parent } });
+    }
+    this.emitConnectivity();
+  }
+
+  async retryPending(id: string): Promise<void> {
+    let line: ChatLineDto | undefined;
+    for (const ls of this.lines.values()) line ??= ls.find((x) => x.id === id && x.state === "failed");
+    if (!line) throw err("invalid", "that message didn't fail");
+    this.queue.push({
+      id,
+      buffer: line.buffer,
+      preview: line.kind === "action" ? `/me ${line.text}` : line.text,
+      created_ms: line.ts_ms,
+      attempts: 0,
+      last_error: null,
+    });
+    this.setState(line.buffer, id, "pending", null);
+    if (this.online) this.flush();
+    this.emitConnectivity();
+  }
+
   async getSettings(): Promise<SettingsDto> {
     return { ...this.settings };
   }
@@ -479,6 +621,7 @@ export class MockBackend implements Backend {
   }
 
   async createNetwork(_serverUrl: string | null, name: string, nick: string): Promise<string> {
+    this.needOnline("creating a network");
     if (this.servers_.length === 0) throw err("no_server", "no server configured; use /server add <url> <token>");
     if (!name.trim()) throw err("invalid", "invalid input: network name required");
     if (!nick.trim()) throw err("invalid", "invalid input: nick required");
@@ -488,6 +631,7 @@ export class MockBackend implements Backend {
   }
 
   async createInvite(network: string): Promise<string> {
+    this.needOnline("creating an invite");
     const n = this.net(network);
     if (!n.dto.i_am_op) throw err("not_permitted", "not permitted: only ops can invite to the network");
     const link = `rainshadow://127.0.0.1:7878/join?v=1&tls=0&tok=${hex(32)}&s=${b64(43)}&fp=${b64(22)}`;
@@ -496,6 +640,7 @@ export class MockBackend implements Backend {
   }
 
   async joinNetwork(link: string, nick: string): Promise<void> {
+    this.needOnline("joining");
     const at = link.indexOf("rainshadow://");
     const clean = (at >= 0 ? link.slice(at) : link).replace(/[\s─-╿]/g, "");
     if (!clean.startsWith("rainshadow://")) throw err("protocol", "protocol: not rainshadow://");
@@ -534,6 +679,7 @@ export class MockBackend implements Backend {
   }
 
   async leaveNetwork(network: string): Promise<void> {
+    this.needOnline("leaving");
     const n = this.net(network);
     for (const [k, b] of [...this.bufs.entries()]) {
       if (b.id.kind !== "status" && b.id.network === network) {
@@ -570,6 +716,7 @@ export class MockBackend implements Backend {
   }
 
   async setNick(network: string, nick: string) {
+    this.needOnline("/nick");
     const n = this.net(network);
     if (n.members.some((m) => m.nick === nick && !m.is_me)) throw err("invalid", `invalid input: nick ${nick} is taken`);
     const old = n.dto.my_nick;
@@ -581,6 +728,7 @@ export class MockBackend implements Backend {
   }
 
   async setOp(network: string, nick: string, grant: boolean) {
+    this.needOnline("/op");
     const n = this.net(network);
     if (!n.dto.i_am_op) throw err("not_permitted", "not permitted: you are not an op");
     const m = n.members.find((x) => x.nick === nick);
@@ -598,6 +746,7 @@ export class MockBackend implements Backend {
   }
 
   async createChannel(network: string, name: string, inviteOnly: boolean): Promise<BufferRef> {
+    this.needOnline("/join");
     const n = this.net(network);
     const chan = name.startsWith("#") ? name.toLowerCase() : `#${name.toLowerCase()}`;
     if (!/^#[\p{L}\p{N}_-]{1,32}$/u.test(chan)) throw err("invalid", `invalid input: bad channel name ${chan}`);
@@ -611,6 +760,7 @@ export class MockBackend implements Backend {
   }
 
   async joinChannel(network: string, name: string): Promise<BufferRef> {
+    this.needOnline("/join");
     const n = this.net(network);
     const chan = name.startsWith("#") ? name.toLowerCase() : `#${name.toLowerCase()}`;
     const c = n.channels.find((x) => x.name === chan && !x.invite_only);
@@ -624,6 +774,7 @@ export class MockBackend implements Backend {
   }
 
   async invite(channel: BufferRef, nick: string) {
+    this.needOnline("/invite");
     if (channel.kind !== "channel") throw err("invalid", "invalid input: /invite needs a channel");
     const n = this.net(channel.network);
     if (!n.members.some((m) => m.nick === nick)) throw err("no_such_nick", `no such nick ${nick}`);
@@ -634,6 +785,7 @@ export class MockBackend implements Backend {
   }
 
   async kick(channel: BufferRef, nick: string, reason: string | null): Promise<void> {
+    this.needOnline("/kick");
     if (channel.kind !== "channel") throw err("invalid", "invalid input: /kick works in channels");
     const n = this.net(channel.network);
     const created = n.channels.find((x) => x.name === channel.name)?.i_created ?? false;
@@ -650,6 +802,7 @@ export class MockBackend implements Backend {
   }
 
   async part(buffer: BufferRef, reason: string | null) {
+    this.needOnline("/part");
     if (buffer.kind !== "channel" && buffer.kind !== "query")
       throw err("invalid", "invalid input: can only /part channels and queries");
     if (buffer.kind === "channel") {
@@ -680,6 +833,7 @@ export class MockBackend implements Backend {
     if (!m) throw err("no_such_nick", `no such nick ${nick}`);
     if (m.is_me) throw err("invalid", "invalid input: that's you");
     const id: BufferRef = { kind: "query", network, peer: m.id };
+    if (!this.bufs.has(bufferKey(id))) this.needOnline("opening a new query");
     this.openBuffer(id, m.nick, null, false);
     return id;
   }

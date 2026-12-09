@@ -2,14 +2,14 @@
 //! folding are synchronous, anything that talks to the backend is `async` and awaited by
 //! the loop.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use rainshadow_core::{
-    BufferId, BufferInfo, ChatLine, ClientError, Event, LineKind, Member, MsgId, NetworkId,
-    NetworkInfo,
+    BufferId, BufferInfo, ChatLine, ClientError, Event, LineKind, LineState, Member, MsgId,
+    NetworkId, NetworkInfo,
 };
 
 use crate::backend::Backend;
@@ -27,6 +27,12 @@ const WHEEL_ROWS: usize = 3;
 /// Search results shown at most.
 const SEARCH_LIMIT: usize = 200;
 
+/// How long the "back online" banner stays up.
+pub const ONLINE_FLASH_MS: u64 = 3_000;
+/// A terminal at least this wide shows the thread panel beside the channel; narrower ones
+/// give the thread the whole chat area.
+pub const THREAD_SPLIT_MIN_W: u16 = 90;
+
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub line: ChatLine,
@@ -39,9 +45,33 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn backend(line: ChatLine) -> Entry {
+    pub fn backend(line: ChatLine) -> Entry {
         Entry { line, error: false, raw: false, local: false }
     }
+}
+
+/// Which pane the input line types into while a thread is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    Chat,
+    Thread,
+}
+
+/// Is this error "the server can't be reached right now" (queue and retry), as opposed
+/// to "the server said no" (show it)?
+pub fn is_offline_err(e: &ClientError) -> bool {
+    use rainshadow_core::transport::TransportError;
+    match e {
+        ClientError::Offline(_) | ClientError::Transport(TransportError::Network(_)) => true,
+        ClientError::Transport(TransportError::Server { status, .. }) => matches!(status, 502..=504),
+        _ => false,
+    }
+}
+
+/// `mini.l.filby.co:7878` from `http://mini.l.filby.co:7878/`.
+pub fn host_of(url: &str) -> String {
+    let s = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    s.trim_end_matches('/').to_string()
 }
 
 #[derive(Debug)]
@@ -64,6 +94,8 @@ pub struct ThreadView {
     pub root: MsgId,
     pub ids: HashSet<MsgId>,
     pub lines: Vec<ChatLine>,
+    /// Rendered rows scrolled up from the bottom of the thread pane.
+    pub scroll: usize,
 }
 
 #[derive(Debug)]
@@ -81,6 +113,20 @@ pub struct RowHit {
     pub id: Option<MsgId>,
     pub nick: Option<String>,
     pub buffer: Option<BufferId>,
+    /// Clicking this row opens the thread rooted here (it has replies).
+    pub thread_root: Option<MsgId>,
+}
+
+/// One message pane of the last frame (channel or thread).
+#[derive(Clone, Debug, Default)]
+pub struct PaneHit {
+    pub area: Rect,
+    /// One per visible row, top to bottom.
+    pub rows: Vec<RowHit>,
+    /// First x of the msgid column, when it's shown.
+    pub id_col_x: Option<u16>,
+    /// x range of the nick column.
+    pub nick_cols: (u16, u16),
 }
 
 /// Geometry of the last frame (filled by `ui::draw`), so clicks can be mapped back.
@@ -97,6 +143,12 @@ pub struct HitMap {
     pub nick_cols: (u16, u16),
     /// The chat view is scrolled to the top of what's loaded.
     pub at_top: bool,
+    /// The thread pane, when a thread is open.
+    pub thread: Option<PaneHit>,
+    /// The thread pane sits beside the channel (wide terminal) rather than replacing it.
+    pub split: bool,
+    /// `(y, x0, x1)` of the clickable `[N users]` indicator in the status bar.
+    pub users_btn: Option<(u16, u16, u16)>,
 }
 
 pub struct App {
@@ -144,6 +196,20 @@ pub struct App {
     /// `/network join` is pending: switch to the network once it completes.
     awaiting_join: bool,
     leave_armed: Option<(NetworkId, u64)>,
+    /// The member panel is open (F3, `/names`, or the `[N users]` indicator).
+    pub show_nicks: bool,
+    /// Which pane the input types into while a thread is open.
+    pub focus: Focus,
+    /// Selected message (Alt-↑/↓): Enter on an empty input opens its thread.
+    pub sel: Option<MsgId>,
+    /// Thread roots with replies I haven't looked at.
+    pub thread_new: HashSet<MsgId>,
+    /// Outbox messages queued per server (from `Connectivity` events).
+    pub queued: BTreeMap<String, usize>,
+    /// "Back online" banner: (since ms, text).
+    pub online_flash: Option<(u64, String)>,
+    /// Open this thread on the next `sync` (clicks and keys can't await).
+    need_thread: Option<(BufferId, MsgId)>,
 }
 
 pub fn now_ms() -> u64 {
@@ -169,6 +235,7 @@ fn local_line(buffer: BufferId, marker: &str, text: &str) -> ChatLine {
         mine: false,
         mentions_me: false,
         seq: 0,
+        state: Default::default(),
     }
 }
 
@@ -291,8 +358,24 @@ impl App {
             state_dirty: false,
             awaiting_join: false,
             leave_armed: None,
+            show_nicks: false,
+            focus: Focus::Chat,
+            sel: None,
+            thread_new: HashSet::new(),
+            queued: BTreeMap::new(),
+            online_flash: None,
+            need_thread: None,
         };
         app.reload().await;
+        // Already offline at launch? Banner from the first frame, not the first event.
+        for c in app.backend.connectivity().await {
+            if c.queued > 0 {
+                app.queued.insert(c.url.clone(), c.queued);
+            }
+            if !c.online {
+                app.server_lost(&c.url);
+            }
+        }
         for w in warnings {
             app.push_local(Some(BufferId::Status), "!!", &w, true);
         }
@@ -419,6 +502,56 @@ impl App {
         self.flash.as_ref().filter(|(t, _)| now_ms().saturating_sub(*t) < FLASH_MS).map(|(_, s)| s.as_str())
     }
 
+    /// The full-width banner above the title bar, if any: `(text, offline?)`.
+    pub fn banner(&self) -> Option<(String, bool)> {
+        if !self.offline.is_empty() {
+            let hosts: Vec<String> = self.offline.iter().map(|u| host_of(u)).collect();
+            let n = self.queued_total();
+            let queued = match n {
+                0 => String::new(),
+                1 => " · 1 message queued".into(),
+                n => format!(" · {n} messages queued"),
+            };
+            return Some((format!(" ⚠ offline: {} · retrying…{queued}", hosts.join(", ")), true));
+        }
+        self.online_flash
+            .as_ref()
+            .filter(|(t, _)| now_ms().saturating_sub(*t) < ONLINE_FLASH_MS)
+            .map(|(_, s)| (s.clone(), false))
+    }
+
+    /// Messages queued in the outbox: the core's per-server counts, or (before the first
+    /// `Connectivity` event) my pending lines in loaded views.
+    pub fn queued_total(&self) -> usize {
+        let n: usize = self.queued.values().sum();
+        if n > 0 { n } else { self.undelivered().0 }
+    }
+
+    /// Input goes to the open thread (it has focus, or it's the only pane shown).
+    pub fn thread_focused(&self) -> bool {
+        self.thread.is_some() && (self.focus == Focus::Thread || !self.hit.split)
+    }
+
+    /// Server URL a buffer's messages go to.
+    fn server_of(&self, b: &BufferId) -> Option<String> {
+        b.network().and_then(|n| self.net_info(n)).map(|n| n.server_url.clone())
+    }
+
+    /// Root of the thread `id` belongs to, walking `reply_to` through what's loaded in
+    /// buffer `i`. `None` if the chain leaves what's loaded.
+    pub fn thread_root_in(&self, i: usize, id: MsgId) -> Option<MsgId> {
+        let lines = &self.bufs.get(i)?.lines;
+        let mut cur = id;
+        for _ in 0..64 {
+            let e = lines.iter().find(|e| e.line.id == Some(cur))?;
+            match e.line.reply_to {
+                Some(p) => cur = p,
+                None => return Some(cur),
+            }
+        }
+        None
+    }
+
     /// Ring the terminal bell? (Consumes the request.)
     pub fn take_bell(&mut self) -> bool {
         std::mem::take(&mut self.bell)
@@ -495,6 +628,8 @@ impl App {
             b.scroll = 0;
             self.thread = None;
             self.search = None;
+            self.focus = Focus::Chat;
+            self.sel = None;
             self.nick_dirty = true;
             self.read_dirty = true;
             self.state_dirty = true;
@@ -627,18 +762,65 @@ impl App {
             }
             Event::ServerStatus { url, reachable, .. } => {
                 if reachable {
-                    if self.offline.remove(&url) {
-                        self.push_local(Some(BufferId::Status), "--", &format!("{url} is reachable again"), false);
-                    }
-                } else if self.offline.insert(url.clone()) {
-                    self.push_local(
-                        Some(BufferId::Status),
-                        "!!",
-                        &format!("can't reach {url}; messages wait in the drop and I'll keep trying"),
-                        true,
-                    );
+                    self.server_back(&url);
+                } else {
+                    self.server_lost(&url);
                 }
             }
+            Event::Connectivity { server_url, online, queued, .. } => {
+                // Count first, so "back online · sending N" reports the right number.
+                if queued > 0 || !online {
+                    self.queued.insert(server_url.clone(), queued);
+                }
+                if online {
+                    self.server_back(&server_url);
+                    if queued == 0 {
+                        self.queued.remove(&server_url);
+                    }
+                } else {
+                    self.server_lost(&server_url);
+                }
+            }
+            // A discarded message is gone for good; parents' reply counts arrive as
+            // LineUpdated.
+            Event::LineRemoved { buffer, id } => {
+                if let Some(i) = self.idx_of(&buffer) {
+                    self.bufs[i].lines.retain(|e| e.line.id != Some(id));
+                }
+                if let Some(t) = self.thread.as_mut()
+                    && t.buffer == buffer
+                {
+                    t.lines.retain(|l| l.id != Some(id));
+                    t.ids.remove(&id);
+                }
+            }
+        }
+    }
+
+    /// A server stopped answering: banner up, one quiet line in the status buffer.
+    fn server_lost(&mut self, url: &str) {
+        if self.offline.insert(url.to_string()) {
+            self.online_flash = None;
+            self.push_local(
+                Some(BufferId::Status),
+                "--",
+                &format!("lost {}; messages you send are queued and go out when it's back", host_of(url)),
+                false,
+            );
+        }
+    }
+
+    /// A server answers again: banner flips to "back online" briefly, the outbox flushes.
+    fn server_back(&mut self, url: &str) {
+        if self.offline.remove(url) {
+            let n = self.queued.get(url).copied().unwrap_or(0);
+            let sending = match n {
+                0 => String::new(),
+                1 => " · sending 1 queued message".into(),
+                n => format!(" · sending {n} queued messages"),
+            };
+            self.online_flash = Some((now_ms(), format!(" ✓ back online: {}{sending}", host_of(url))));
+            self.push_local(Some(BufferId::Status), "--", &format!("{} is reachable again", host_of(url)), false);
         }
     }
 
@@ -700,11 +882,28 @@ impl App {
                 b.scroll += 1;
             }
         }
+        let (id, reply, mine) = (l.id, l.reply_to.is_some(), l.mine);
         b.lines.push(Entry::backend(l));
+        // A reply I haven't seen: flag its thread's root (`[N replies ▸ new]`).
+        if reply
+            && !mine
+            && let Some(id) = id
+            && let Some(root) = self.thread_root_in(i, id)
+        {
+            let watching = self.thread.as_ref().is_some_and(|t| t.root == root || t.ids.contains(&id));
+            if !watching {
+                self.thread_new.insert(root);
+            }
+        }
     }
 
     /// Follow-up work requested by events and keys (backend reads). Call once per loop turn.
     pub async fn sync(&mut self) {
+        if let Some((b, root)) = self.need_thread.take()
+            && let Err(e) = self.open_thread(b, root).await
+        {
+            self.report(&e);
+        }
         if self.nets_dirty {
             self.nets_dirty = false;
             self.nets = self.backend.networks().await;
@@ -761,6 +960,94 @@ impl App {
         }
     }
 
+    /// Open the thread rooted at `root` in the thread panel, with the input on it.
+    async fn open_thread(&mut self, b: BufferId, root: MsgId) -> Result<(), ClientError> {
+        let lines = self.backend.thread(&b, root).await?;
+        let ids = lines.iter().filter_map(|l| l.id).collect();
+        self.search = None;
+        self.thread_new.remove(&root);
+        self.thread = Some(ThreadView { buffer: b, root, ids, lines, scroll: 0 });
+        self.focus = Focus::Thread;
+        Ok(())
+    }
+
+    /// Show a command error: one friendly line when it's just "the server is unreachable".
+    fn report(&mut self, e: &ClientError) {
+        if is_offline_err(e) {
+            let id = self.target_buffer();
+            let url = self.server_of(&id).or_else(|| self.offline.iter().next().cloned());
+            if let Some(u) = &url {
+                self.server_lost(u);
+            }
+            let host = url.as_deref().map(host_of).unwrap_or_else(|| "the server".into());
+            let text = match e {
+                ClientError::Offline(msg) => msg.clone(),
+                _ => format!("offline: can't reach {host} right now; try again once it's back (the banner goes away)"),
+            };
+            let dup = self.bufs[self.cur].lines.last().is_some_and(|e| e.error && e.line.text == text);
+            if !dup {
+                self.error(&text);
+            }
+        } else {
+            self.error(&err_text(e));
+        }
+    }
+
+    /// My queued (`Pending`) and failed lines in loaded views: `(pending, failed)`.
+    pub fn undelivered(&self) -> (usize, usize) {
+        let mut p = 0;
+        let mut f = 0;
+        for b in &self.bufs {
+            for e in &b.lines {
+                match e.line.state {
+                    LineState::Pending => p += 1,
+                    LineState::Failed(_) => f += 1,
+                    LineState::Sent => {}
+                }
+            }
+        }
+        (p, f)
+    }
+
+    /// `/retry [msgid]`: probe offline servers now (the core flushes its outbox when they
+    /// answer) and put failed messages back in the outbox, keeping their ids and places.
+    async fn retry(&mut self, only: Option<MsgId>) -> Result<usize, ClientError> {
+        let failed: Vec<MsgId> = match only {
+            Some(id) => vec![id],
+            None => self
+                .bufs
+                .iter()
+                .flat_map(|b| b.lines.iter())
+                .filter(|e| e.line.mine && matches!(e.line.state, LineState::Failed(_)))
+                .filter_map(|e| e.line.id)
+                .collect(),
+        };
+        for id in &failed {
+            self.backend.retry_pending(*id).await?;
+        }
+        self.backend.retry_now().await;
+        Ok(failed.len())
+    }
+
+    /// `/discard [all]`: drop failed messages for good; with `all`, also everything still
+    /// queued. The core removes the lines (`Event::LineRemoved`).
+    async fn discard(&mut self, all: bool) -> Result<usize, ClientError> {
+        let mut ids: Vec<MsgId> = self
+            .bufs
+            .iter()
+            .flat_map(|b| b.lines.iter())
+            .filter(|e| e.line.mine && matches!(e.line.state, LineState::Failed(_)))
+            .filter_map(|e| e.line.id)
+            .collect();
+        if all {
+            ids.extend(self.backend.outbox().await.into_iter().map(|p| p.id));
+        }
+        for id in &ids {
+            self.backend.discard_pending(*id).await?;
+        }
+        Ok(ids.len())
+    }
+
     /// Page older history into `id` (PgUp / wheel at the top).
     async fn load_older(&mut self, id: &BufferId) {
         let Some(i) = self.idx_of(id) else { return };
@@ -815,7 +1102,13 @@ impl App {
     }
 
     fn scroll_up(&mut self, rows: usize) {
-        if self.thread.is_some() || self.search.is_some() {
+        if self.search.is_some() {
+            return;
+        }
+        if self.thread_focused() {
+            if let Some(t) = self.thread.as_mut() {
+                t.scroll += rows;
+            }
             return;
         }
         if self.hit.at_top {
@@ -825,24 +1118,137 @@ impl App {
     }
 
     fn scroll_down(&mut self, rows: usize) {
+        if self.thread_focused() {
+            if let Some(t) = self.thread.as_mut() {
+                t.scroll = t.scroll.saturating_sub(rows);
+            }
+            return;
+        }
         let b = &mut self.bufs[self.cur];
         b.scroll = b.scroll.saturating_sub(rows);
     }
 
-    /// Mouse: click a buffer to switch, a msgid to start a reply, a nick to insert it,
-    /// a search result to jump to its buffer; the wheel scrolls.
+    /// Open (or close) the member panel.
+    pub fn toggle_nicks(&mut self) {
+        self.show_nicks = !self.show_nicks;
+        self.nick_dirty = true;
+    }
+
+    /// Move the input between the channel and the open thread.
+    pub fn toggle_focus(&mut self) {
+        if self.thread.is_some() {
+            self.focus = if self.focus == Focus::Thread { Focus::Chat } else { Focus::Thread };
+        }
+    }
+
+    /// Ask for the thread rooted at `root` (in the current buffer) to open.
+    pub fn request_thread(&mut self, root: MsgId) {
+        self.need_thread = Some((self.current_id(), root));
+    }
+
+    /// Message lines of the channel pane that can be selected, top to bottom.
+    fn selectable(&self) -> Vec<MsgId> {
+        let i = self.cur;
+        self.bufs[i]
+            .lines
+            .iter()
+            .filter(|e| !e.raw && e.line.kind != LineKind::Notice && !self.hidden_reply(i, &e.line))
+            .filter_map(|e| e.line.id)
+            .collect()
+    }
+
+    /// In panel mode a reply whose thread root is loaded lives in the thread panel only.
+    pub fn hidden_reply(&self, i: usize, l: &ChatLine) -> bool {
+        if self.cfg.threads != crate::config::Threads::Panel || l.reply_to.is_none() {
+            return false;
+        }
+        if matches!(l.state, LineState::Failed(_)) {
+            // Keep failures visible where the user will see them.
+            return false;
+        }
+        match (l.id, l.reply_to) {
+            (Some(id), _) => self.thread_root_in(i, id).is_some_and(|r| r != id),
+            // A queued reply has no id yet: hide it if its parent's thread is loaded.
+            (None, Some(p)) => self.thread_root_in(i, p).is_some(),
+            _ => false,
+        }
+    }
+
+    /// Alt-↑ / Alt-↓: move the selection through the channel's messages.
+    fn move_sel(&mut self, up: bool) {
+        let ids = self.selectable();
+        if ids.is_empty() {
+            return;
+        }
+        let pos = self.sel.and_then(|s| ids.iter().position(|x| *x == s));
+        let next = match (pos, up) {
+            (None, true) => ids.len() - 1,
+            (None, false) => return,
+            (Some(0), true) => 0,
+            (Some(p), true) => p - 1,
+            (Some(p), false) if p + 1 < ids.len() => p + 1,
+            (Some(_), false) => {
+                self.sel = None;
+                return;
+            }
+        };
+        self.sel = Some(ids[next]);
+    }
+
+    /// Mouse: click a buffer to switch, a msgid to start a reply, a nick to insert it, a
+    /// thread root to open its thread, a search result to jump to its buffer, the
+    /// `[N users]` indicator to show members; the wheel scrolls the pane under it.
     pub fn on_mouse(&mut self, m: MouseEvent) {
         let (x, y) = (m.column, m.row);
+        let in_thread = self.hit.thread.as_ref().is_some_and(|p| in_rect(p.area, x, y));
         match m.kind {
-            MouseEventKind::ScrollUp if in_rect(self.hit.chat, x, y) => self.scroll_up(WHEEL_ROWS),
-            MouseEventKind::ScrollDown if in_rect(self.hit.chat, x, y) => self.scroll_down(WHEEL_ROWS),
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if in_thread || in_rect(self.hit.chat, x, y) => {
+                // The wheel scrolls the pane it's over, whichever has the input.
+                let keep = self.focus;
+                if self.thread.is_some() {
+                    self.focus = if in_thread { Focus::Thread } else { Focus::Chat };
+                }
+                if m.kind == MouseEventKind::ScrollUp {
+                    self.scroll_up(WHEEL_ROWS);
+                } else {
+                    self.scroll_down(WHEEL_ROWS);
+                }
+                self.focus = keep;
+            }
             MouseEventKind::Down(MouseButton::Left) => {
-                if in_rect(self.hit.buflist, x, y) {
+                if let Some((by, x0, x1)) = self.hit.users_btn
+                    && y == by
+                    && x >= x0
+                    && x < x1
+                {
+                    self.toggle_nicks();
+                } else if in_rect(self.hit.buflist, x, y) {
                     let i = (y - self.hit.buflist.y) as usize;
                     if i < self.bufs.len() {
                         self.switch_to(i);
                     }
+                } else if let Some(p) = self.hit.thread.clone()
+                    && in_rect(p.area, x, y)
+                {
+                    self.focus = Focus::Thread;
+                    let row = (y - p.area.y) as usize;
+                    let Some(h) = p.rows.get(row).cloned() else { return };
+                    if let (Some(id), Some(ix)) = (h.id, p.id_col_x)
+                        && x >= ix
+                    {
+                        // In the thread, a reply goes to the thread anyway: quote it.
+                        self.input = format!("/reply {} ", &id.to_hex()[..crate::format::ID_CHARS]);
+                        self.cursor = self.input.chars().count();
+                    } else if let Some(nick) = h.nick
+                        && x >= p.nick_cols.0
+                        && x < p.nick_cols.1
+                    {
+                        self.insert_nick(&nick);
+                    }
                 } else if in_rect(self.hit.chat, x, y) {
+                    if self.thread.is_some() {
+                        self.focus = Focus::Chat;
+                    }
                     let row = (y - self.hit.chat.y) as usize;
                     let Some(h) = self.hit.chat_rows.get(row).cloned() else { return };
                     if self.search.is_some() {
@@ -856,11 +1262,16 @@ impl App {
                     {
                         self.input = format!("/reply {} ", &id.to_hex()[..crate::format::ID_CHARS]);
                         self.cursor = self.input.chars().count();
-                    } else if let Some(nick) = h.nick
+                    } else if let Some(nick) = h.nick.clone()
                         && x >= self.hit.nick_cols.0
                         && x < self.hit.nick_cols.1
                     {
                         self.insert_nick(&nick);
+                    } else if let Some(root) = h.thread_root {
+                        self.sel = Some(root);
+                        self.request_thread(root);
+                    } else if let Some(id) = h.id {
+                        self.sel = Some(id);
                     }
                 } else if let Some(r) = self.hit.nicklist
                     && in_rect(r, x, y)
@@ -869,7 +1280,12 @@ impl App {
                     if row >= 1
                         && let Some(n) = self.nicklist.get(row - 1).map(|m| m.nick.clone())
                     {
-                        self.insert_nick(&n);
+                        if self.input.is_empty() {
+                            // Start a query; Enter sends it.
+                            self.insert(&format!("/query {n}"));
+                        } else {
+                            self.insert_nick(&n);
+                        }
                     }
                 }
             }
@@ -900,6 +1316,8 @@ impl App {
             KeyCode::Char('p') if ctrl => {
                 self.switch_to((self.cur + self.bufs.len() - 1) % self.bufs.len())
             }
+            KeyCode::Up if alt => self.move_sel(true),
+            KeyCode::Down if alt => self.move_sel(false),
             KeyCode::Right if alt => self.switch_to((self.cur + 1) % self.bufs.len()),
             KeyCode::Left if alt => self.switch_to((self.cur + self.bufs.len() - 1) % self.bufs.len()),
             KeyCode::Char(c) if alt && c.is_ascii_digit() => {
@@ -955,11 +1373,31 @@ impl App {
             KeyCode::PageUp => self.scroll_up(self.chat_height.saturating_sub(2).max(1)),
             KeyCode::PageDown => self.scroll_down(self.chat_height.saturating_sub(2).max(1)),
             KeyCode::F(2) => self.show_ids = !self.show_ids,
+            KeyCode::F(3) => self.toggle_nicks(),
+            KeyCode::F(4) => self.toggle_focus(),
+            // Close the innermost thing open: member panel, thread, search, selection.
             KeyCode::Esc => {
-                self.thread = None;
-                self.search = None;
+                if self.show_nicks {
+                    self.show_nicks = false;
+                } else if self.thread.is_some() {
+                    self.thread = None;
+                    self.focus = Focus::Chat;
+                } else if self.search.is_some() {
+                    self.search = None;
+                } else {
+                    self.sel = None;
+                }
             }
-            KeyCode::Tab => self.complete_nick(),
+            KeyCode::Tab => {
+                if !self.complete_nick() {
+                    self.toggle_focus();
+                }
+            }
+            KeyCode::Enter if self.input.trim().is_empty() && self.sel.is_some() => {
+                let root = self.sel.expect("checked");
+                let root = self.thread_root_in(self.cur, root).unwrap_or(root);
+                self.request_thread(root);
+            }
             KeyCode::Enter => {
                 let line = std::mem::take(&mut self.input);
                 self.cursor = 0;
@@ -1003,13 +1441,15 @@ impl App {
         self.cursor = self.input.chars().count();
     }
 
-    fn complete_nick(&mut self) {
+    /// Tab: complete the nick before the cursor. False if there's no word to complete
+    /// (then Tab moves the input between channel and thread instead).
+    fn complete_nick(&mut self) -> bool {
         let at = self.byte_at(self.cursor);
         let before = &self.input[..at];
         let start = before.rfind(' ').map(|i| i + 1).unwrap_or(0);
         let prefix = before[start..].to_lowercase();
         if prefix.is_empty() {
-            return;
+            return false;
         }
         if let Some(m) = self.nicklist.iter().find(|m| !m.is_me && m.nick.to_lowercase().starts_with(&prefix)) {
             let suffix = if start == 0 { ": " } else { " " };
@@ -1017,6 +1457,7 @@ impl App {
             self.input.replace_range(start..at, &repl);
             self.cursor = self.input[..start + repl.len()].chars().count();
         }
+        true
     }
 
     // ------------------------------------------------------------------ commands
@@ -1028,10 +1469,78 @@ impl App {
             self.set(args.trim());
             return;
         }
+        let word = |name: &str| {
+            input
+                .strip_prefix(name)
+                .filter(|r| r.is_empty() || r.starts_with(' '))
+                .map(|r| r.trim().to_string())
+        };
+        if let Some(args) = word("/retry") {
+            let only = if args.is_empty() {
+                None
+            } else if args.chars().all(|c| c.is_ascii_hexdigit()) {
+                let r = match self.need_chat() {
+                    Ok(b) => self.backend.resolve_msgid(&b, &args).await,
+                    Err(e) => Err(e),
+                };
+                match r {
+                    Ok(id) => Some(id),
+                    Err(e) => return self.report(&e),
+                }
+            } else {
+                return self.error("usage: /retry [msgid]   (resend failed messages, and try offline servers now)");
+            };
+            match self.retry(only).await {
+                Ok(0) => self.info("nothing failed; checking offline servers now"),
+                Ok(n) => self.info(&format!("sending {n} failed message(s) again")),
+                Err(e) => self.report(&e),
+            }
+            return;
+        }
+        if let Some(args) = word("/discard") {
+            let all = match args.as_str() {
+                "" => false,
+                "all" => true,
+                prefix if prefix.chars().all(|c| c.is_ascii_hexdigit()) => {
+                    // One queued message by msgid prefix.
+                    let r = match self.need_chat() {
+                        Ok(b) => match self.backend.resolve_msgid(&b, prefix).await {
+                            Ok(id) => self.backend.discard_pending(id).await,
+                            Err(e) => Err(e),
+                        },
+                        Err(e) => Err(e),
+                    };
+                    match r {
+                        Ok(()) => self.info(&format!("discarded {prefix}")),
+                        Err(e) => self.report(&e),
+                    }
+                    return;
+                }
+                _ => {
+                    return self.error("usage: /discard [all | <msgid>]   (drop failed messages; all = queued ones too)");
+                }
+            };
+            match self.discard(all).await {
+                Ok(n) => self.info(&format!("discarded {n} message(s)")),
+                Err(e) => self.report(&e),
+            }
+            return;
+        }
+        if let Some(args) = word("/fake") {
+            let on = match args.as_str() {
+                "offline" => true,
+                "online" => false,
+                _ => return self.error("usage: /fake offline | online"),
+            };
+            if !self.backend.simulate_offline(on) {
+                self.error("/fake only works with rainshadow --fake");
+            }
+            return;
+        }
         match command::parse(input) {
             Ok(cmd) => {
                 if let Err(e) = self.exec(cmd).await {
-                    self.error(&err_text(&e));
+                    self.report(&e);
                 }
             }
             Err(msg) if msg.is_empty() => {}
@@ -1091,6 +1600,11 @@ impl App {
         self.thread.as_ref().map(|t| t.buffer.clone()).unwrap_or_else(|| self.current_id())
     }
 
+    /// Typing replies to the open thread when it has the input.
+    fn thread_reply_to(&self) -> Option<MsgId> {
+        if self.thread_focused() { self.thread.as_ref().map(|t| t.root) } else { None }
+    }
+
     fn need_chat(&self) -> Result<BufferId, ClientError> {
         match self.target_buffer() {
             BufferId::Status => Err(ClientError::Invalid(
@@ -1120,12 +1634,12 @@ impl App {
                     ));
                 }
                 let b = self.need_chat()?;
-                let reply_to = self.thread.as_ref().map(|t| t.root);
+                let reply_to = self.thread_reply_to();
                 be.send(&b, &text, reply_to).await?;
             }
             Command::Me(text) => {
                 let b = self.need_chat()?;
-                let reply_to = self.thread.as_ref().map(|t| t.root);
+                let reply_to = self.thread_reply_to();
                 be.send_action(&b, &text, reply_to).await?;
             }
             Command::ServerAdd { url, token } => {
@@ -1313,9 +1827,11 @@ impl App {
                 }
             }
             Command::Close => {
-                if self.thread.is_some() || self.search.is_some() {
+                if self.thread.is_some() || self.search.is_some() || self.show_nicks {
                     self.thread = None;
                     self.search = None;
+                    self.show_nicks = false;
+                    self.focus = Focus::Chat;
                 } else {
                     let b = self.current_id();
                     match b {
@@ -1366,6 +1882,8 @@ impl App {
                 let list: Vec<String> =
                     ms.iter().map(|m| format!("[{}{}]", if m.op { "@" } else { "" }, m.nick)).collect();
                 self.info(&format!("{} members: {}", ms.len(), list.join(" ")));
+                self.show_nicks = true;
+                self.nick_dirty = true;
             }
             Command::Whois(nick) => {
                 let net = self.need_net()?;
@@ -1396,10 +1914,7 @@ impl App {
             Command::Thread(prefix) => {
                 let b = self.need_chat()?;
                 let root = be.resolve_msgid(&b, &prefix).await?;
-                let lines = be.thread(&b, root).await?;
-                let ids = lines.iter().filter_map(|l| l.id).collect();
-                self.search = None;
-                self.thread = Some(ThreadView { buffer: b, root, ids, lines });
+                self.open_thread(b, root).await?;
             }
             Command::Edit { prefix, text } => {
                 let b = self.need_chat()?;

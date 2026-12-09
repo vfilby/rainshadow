@@ -3,7 +3,8 @@
   by add_server), network name, nick. Used by the first-run screen and the dialog.
 -->
 <script lang="ts">
-  import { errText } from "../../lib/state/app.svelte";
+  import { errDetail, errText } from "../../lib/state/app.svelte";
+  import ErrorText from "../ErrorText.svelte";
   import { useApp } from "../../lib/state/context";
 
   let { oncreated, submitLabel = "Create network" }: { oncreated: (id: string) => void; submitLabel?: string } = $props();
@@ -16,6 +17,7 @@
   let name = $state("");
   let nick = $state(app.networks[0]?.my_nick ?? "");
   let error = $state<string | null>(null);
+  let errorDetail = $state<string | null>(null);
   let busy = $state(false);
 
   const adding = $derived(server === ADD || app.servers.length === 0);
@@ -23,6 +25,7 @@
   async function create(e: SubmitEvent) {
     e.preventDefault();
     error = null;
+    errorDetail = null;
     if (!name.trim()) return (error = "give the network a name");
     if (!nick.trim()) return (error = "pick a nick");
     busy = true;
@@ -38,6 +41,7 @@
       oncreated(id);
     } catch (err) {
       error = errText(err);
+      errorDetail = errDetail(err);
     } finally {
       busy = false;
     }
@@ -84,7 +88,7 @@
     <span>Your nick</span>
     <input class="input" bind:value={nick} placeholder="huginn" autocomplete="off" data-testid="network-nick" />
   </label>
-  {#if error}<p class="error-text" role="alert">{error}</p>{/if}
+  {#if error}<ErrorText text={error} detail={errorDetail} testid="create-error" />{/if}
   <div class="submit">
     <button class="btn primary" type="submit" disabled={busy} data-testid="create-network-submit">{busy ? "Creating…" : submitLabel}</button>
   </div>

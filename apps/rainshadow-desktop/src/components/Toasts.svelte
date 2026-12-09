@@ -5,7 +5,7 @@
 
 <div class="toasts" aria-live="polite" role="status">
   {#each app.toasts as t (t.id)}
-    <div class="toast" data-testid="toast">{t.text}</div>
+    <div class="toast" data-testid="toast">{t.text}{#if (t.count ?? 1) > 1}<span class="n"> ×{t.count}</span>{/if}</div>
   {/each}
 </div>
 
@@ -31,6 +31,10 @@
     font-weight: 500;
     box-shadow: var(--shadow);
     animation: up 0.18s ease-out;
+  }
+  .n {
+    opacity: 0.7;
+    font-variant-numeric: tabular-nums;
   }
   @keyframes up {
     from {

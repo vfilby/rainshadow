@@ -2,7 +2,8 @@
 
 An end-to-end encrypted, metadata-minimizing chat system with IRC-style naming
 (networks, `#channels`, queries, nicks, ops). Two equal clients on one core: a
-weechat-style terminal client and a macOS desktop app. A rainshadow is a raven colony.
+weechat-style terminal client and a macOS desktop app. A rain shadow is the dry lee side of a mountain range, where the clouds have already dropped
+their rain; the mountain range is the project mark.
 
 * **MLS** (OpenMLS) with the post-quantum hybrid **X-Wing** ciphersuite (X25519 + ML-KEM-768).
 * **Dead-drop server:** clients post sealed blobs to rotating, derived 32-byte mailbox IDs
@@ -106,17 +107,32 @@ Both clients take the same slash commands (the app's composer uses the shared pa
 | `/invite <nick> [#chan]` | add a network member to a channel you're in |
 | `/part [reason]` · `/close` | leave a channel / close a query |
 | `/topic [text]` | show or set the channel topic |
-| `/names` · `/whois <nick>` | members (`@` = op) · nick details incl. key fingerprint |
+| `/names` · `/whois <nick>` | member panel (TUI: also F3 or click `[N users ▸]`; `@` = op) · nick details incl. key fingerprint |
 | `/query <nick>` · `/msg <nick\|#chan> <text>` | DM (its own 2-member MLS group) · one-off message |
 | `/me <text>` | action |
 | `/reply <msgid> <text>` | threaded reply (msgid prefix from the right-hand column; `/ids` or F2 toggles it) |
-| `/thread <msgid>` | open the thread view (typing replies in-thread; Esc closes) |
+| `/thread <msgid>` | open the thread panel (TUI: also click `[N replies ▸]` or Enter on a selected message; typing replies in-thread, Tab/F4 switches pane, Esc closes; `/set threads inline` for inline replies) |
 | `/edit <msgid> <text>` · `/react <msgid> <emoji>` | edit your own message · toggle a reaction |
 | `/op <nick>` · `/deop <nick>` | grant/revoke network op |
 | `/kick <nick> [#chan] [reason]` | remove someone from a channel (ops, or the channel's creator) |
 | `/search <text>` · `/unread <msgid>` | search local history · mark unread from a message |
+| `/retry [msgid]` · `/discard [all \| <msgid>]` | resend failed messages (same message, same place) and probe offline servers now · drop failed (or, with `all`, queued) messages for good |
 | `/buffer <n>` · Alt-1..9 · Ctrl-N/P | switch buffers (TUI; the app uses ⌘1..9, ⌘K) |
 | `/poll` · `/help [cmd]` · `/quit` | poll now · help · exit |
+
+### When the server is unreachable
+
+Both clients keep working. A banner across the top says which server is offline and how many
+messages are queued; it clears by itself when the server answers again.
+
+- Messages, `/me`, replies, edits, reactions and topics are queued (shown dimmed with ⏳ / a
+  clock) and go out in order when the server is back, even after a restart. They're stored
+  as plaintext intents in the data dir (0600) and encrypted at send time.
+- Commands that need the server (create/join/invite/kick/leave, …) say so plainly instead of
+  showing a network error.
+- A message the server refuses for good (e.g. you were removed meanwhile) shows as failed
+  (✗ / red) with the reason: `/retry` or Retry puts the same message back in the queue,
+  `/discard` or Discard drops it for good.
 
 TUI keys: PgUp/PgDn scroll (PgUp at the top loads older history), Up/Down input history,
 Tab completes nicks, Ctrl-A/E/U/K/W edit the line; the mouse selects buffers and msgids.

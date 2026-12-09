@@ -1,7 +1,7 @@
 # rainshadow: POC specification (protocol v1)
 
 rainshadow is an end-to-end encrypted, metadata-minimizing chat system with IRC-style naming and
-a weechat-style terminal client. A rainshadow is a raven colony; the raven is the project mark.
+a weechat-style terminal client. A rain shadow is the dry lee side of a mountain range; the range is the project mark.
 
 This document is the contract between the three POC builders (server, core, TUI). Byte-level
 formats are implemented once in `crates/rainshadow-proto`, and **the code in that crate is
@@ -416,8 +416,8 @@ The layout follows weechat: buffer list on the left, chat in the centre, nick li
 * **Remote strings are sanitized at render time:** control characters, bidi overrides and
   isolates, zero-width characters, BOM and tag characters are dropped from nicks, text,
   topics, reactions, buffer titles and network names (ZWJ is kept for emoji sequences).
-* **Startup banner:** an ASCII-art raven and the version, shown in the status buffer on start.
-* **App icon:** the raven mark goes in `assets/` (e.g. `assets/rainshadow-icon.svg` plus PNG sizes)
+* **Startup banner:** braille art of the mountain range and the version, shown in the status buffer on start.
+* **App icon:** the mountain-range mark is `assets/rainshadow.svg` (PNG sizes are generated from it)
   for a future macOS app. The TUI builder creates both the banner and the icon.
 
 Each line shows `HH:MM  nick │ text`. The first 6 hex characters of the msgid appear dimmed on

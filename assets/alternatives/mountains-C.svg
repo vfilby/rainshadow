@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>rainshadow: a mountain range under a moon, a raven gliding over the peaks</title>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#232b4d"/>
+      <stop offset="1" stop-color="#0c1022"/>
+    </linearGradient>
+    <clipPath id="tile">
+      <rect x="100" y="100" width="824" height="824" rx="185"/>
+    </clipPath>
+  </defs>
+
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#sky)"/>
+
+  <g clip-path="url(#tile)">
+    <circle cx="512" cy="420" r="210" fill="#ece6d3"/>
+    <path fill="#2e3560" d="M 60 700 L 220 560 L 330 640 L 470 500 L 600 620 L 720 540 L 860 650 L 980 590 L 980 940 L 60 940 Z"/>
+    <path fill="#07080c" d="
+      M 60 940 L 60 760 L 200 660 L 300 720 L 430 580 L 520 660 L 600 610 L 740 730 L 840 680 L 980 780 L 980 940 Z"/>
+    <path fill="#ece6d3" d="M 430 580 L 470 623 L 452 616 L 437 634 L 420 614 L 404 624 Z"/>
+    <!-- raven gliding across the moon -->
+    <path fill="#07080c" d="
+      M 512 360
+      C 470 330, 420 320, 370 335
+      C 420 340, 460 360, 490 385
+      L 500 395 L 470 410 L 512 404 L 554 410 L 524 395 L 534 385
+      C 564 360, 604 340, 654 335
+      C 604 320, 554 330, 512 360 Z"/>
+  </g>
+</svg>

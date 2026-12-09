@@ -589,6 +589,41 @@ pub async fn mark_unread(state: State<'_, AppState>, buffer: BufferRef, from: St
     Ok(())
 }
 
+// ----- offline handling -----
+
+/// Messages queued while their server is unreachable, oldest first.
+#[tauri::command]
+pub async fn outbox(state: State<'_, AppState>) -> R<Vec<PendingDto>> {
+    Ok(state.client().await?.outbox().await.iter().map(Into::into).collect())
+}
+
+/// Reachability of every configured server (offline banner: retry timing, queued counts).
+#[tauri::command]
+pub async fn connectivity(state: State<'_, AppState>) -> R<Vec<ConnectivityDto>> {
+    Ok(state.client().await?.connectivity().await.iter().map(Into::into).collect())
+}
+
+/// "Retry now": probe offline servers immediately and flush the outbox if they're back.
+#[tauri::command]
+pub async fn retry_now(state: State<'_, AppState>) -> R<()> {
+    state.client().await?.retry_now().await;
+    Ok(())
+}
+
+/// Drop a queued or failed message for good (`line_removed` follows).
+#[tauri::command]
+pub async fn discard_pending(state: State<'_, AppState>, id: String) -> R<()> {
+    state.client().await?.discard_pending(msgid_from_str(&id)?).await?;
+    Ok(())
+}
+
+/// Put a failed message back in the outbox: same id and place, pending again.
+#[tauri::command]
+pub async fn retry_pending(state: State<'_, AppState>, id: String) -> R<()> {
+    state.client().await?.retry_pending(msgid_from_str(&id)?).await?;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn names(state: State<'_, AppState>, buffer: BufferRef) -> R<Vec<MemberDto>> {
     Ok(state.client().await?.names(&buf(&buffer)?).await?.iter().map(Into::into).collect())
@@ -706,6 +741,11 @@ macro_rules! bridge_handlers {
             $crate::bridge::buffers,
             $crate::bridge::mark_read,
             $crate::bridge::mark_unread,
+            $crate::bridge::outbox,
+            $crate::bridge::connectivity,
+            $crate::bridge::retry_now,
+            $crate::bridge::discard_pending,
+            $crate::bridge::retry_pending,
             $crate::bridge::names,
             $crate::bridge::whois,
             $crate::bridge::history,

@@ -134,6 +134,12 @@ pub struct LineCtx<'a> {
     pub no_quote: bool,
     /// Tag shown before the text (search results: the buffer the line is in).
     pub tag: Option<&'a str>,
+    /// My message, queued while the server is unreachable: dimmed, `⏳`.
+    pub pending: bool,
+    /// My message that couldn't be sent, and why: red, with `/retry` · `/discard`.
+    pub failed: Option<&'a str>,
+    /// The thread under this root has replies I haven't seen.
+    pub thread_new: bool,
 }
 
 impl Default for LineCtx<'_> {
@@ -147,6 +153,9 @@ impl Default for LineCtx<'_> {
             error: false,
             no_quote: false,
             tag: None,
+            pending: false,
+            failed: None,
+            thread_new: false,
         }
     }
 }
@@ -251,6 +260,28 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
     if let Some(tag) = ctx.tag {
         body.insert(0, Span::styled(format!("[{}] ", clean(tag)), Style::default().fg(Color::Cyan)));
     }
+    let (nick_span, body) = if ctx.pending || ctx.failed.is_some() {
+        // Not on the server yet: the whole line is muted (pending) or red (failed).
+        let st = if ctx.failed.is_some() {
+            Style::default().fg(Color::Red)
+        } else {
+            Style::default().fg(Color::DarkGray).add_modifier(Modifier::ITALIC)
+        };
+        let mark = if ctx.failed.is_some() { "✗ " } else { "⏳ " };
+        let mut b: Vec<Span<'static>> = vec![Span::styled(mark, st)];
+        b.extend(body.into_iter().map(|s| Span::styled(s.content, st)));
+        match ctx.failed {
+            Some(why) => b.push(Span::styled(
+                format!("  (not sent: {} · /retry or /discard)", clean(why)),
+                Style::default().fg(Color::Red),
+            )),
+            None => b.push(Span::styled("  (queued)", dim)),
+        }
+        (Span::styled(nick_span.content, st), b)
+    } else {
+        (nick_span, body)
+    };
+    let mut body = body;
     if l.edited {
         body.push(Span::styled(" (edited)", dim));
     }
@@ -262,10 +293,16 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
     }
     if l.reply_count > 0 {
         let s = if l.reply_count == 1 { "reply" } else { "replies" };
-        body.push(Span::styled(
-            format!("  [{} {s}]", l.reply_count),
-            Style::default().fg(Color::Yellow),
-        ));
+        // Non-breaking spaces: the marker is one click target, so it never wraps apart.
+        let (text, st) = if ctx.thread_new {
+            (
+                format!("  [{}\u{a0}{s}\u{a0}▸\u{a0}new]", l.reply_count),
+                Style::default().fg(Color::LightMagenta).add_modifier(Modifier::BOLD),
+            )
+        } else {
+            (format!("  [{}\u{a0}{s}\u{a0}▸]", l.reply_count), Style::default().fg(Color::Yellow))
+        };
+        body.push(Span::styled(text, st));
     }
     for (i, chunk) in wrap_spans(body, text_w).into_iter().enumerate() {
         let mut spans = if i == 0 {
@@ -383,6 +420,7 @@ mod tests {
             mine: false,
             mentions_me: false,
             seq: 0,
+            state: Default::default(),
         }
     }
 
@@ -431,7 +469,23 @@ mod tests {
         let out = format_line(&l, &ctx, 80);
         assert_eq!(out.len(), 2);
         assert_eq!(plain(&out[0]).trim_end(), "                   │ ↳ alice: is the slot stale?");
-        assert_eq!(plain(&out[1]), "14:02          bob │ yes (edited) [+1 2]  [2 replies]");
+        assert_eq!(plain(&out[1]), "14:02          bob │ yes (edited) [+1 2]  [2\u{a0}replies\u{a0}▸]");
+        // Unseen replies, and the marker stays whole when it would wrap.
+        let ctx = LineCtx { thread_new: true, no_quote: true, ..Default::default() };
+        let out = format_line(&l, &ctx, ctx.prefix_w() + 24);
+        let p: Vec<String> = out.iter().map(plain).collect();
+        assert_eq!(p[1].trim(), "│ [2\u{a0}replies\u{a0}▸\u{a0}new]", "{p:?}");
+    }
+
+    #[test]
+    fn pending_and_failed_lines() {
+        let l = line("alice", "hello", LineKind::Privmsg);
+        let out = format_line(&l, &LineCtx { pending: true, ..Default::default() }, 80);
+        assert_eq!(plain(&out[0]), "14:02        alice │ ⏳ hello  (queued)");
+        assert_eq!(out[0].spans[3].style.fg, Some(Color::DarkGray));
+        let out = format_line(&l, &LineCtx { failed: Some("server refused"), ..Default::default() }, 80);
+        assert_eq!(plain(&out[0]), "14:02        alice │ ✗ hello  (not sent: server refused · /retry or /discard)");
+        assert_eq!(out[0].spans[3].style.fg, Some(Color::Red));
     }
 
     #[test]

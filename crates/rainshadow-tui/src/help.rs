@@ -30,7 +30,7 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
             e("query", "/query <nick> · /msg <nick|#chan> <text>", "private conversation (2-member group)", "/query bob"),
             e("part", "/part [reason] · /close", "leave the channel or close the query", "/part flying south"),
             e("topic", "/topic [text]", "show or set the channel topic", "/topic nevermore"),
-            e("names", "/names · /whois <nick>", "members; fingerprints for safety-number checks", "/whois bob"),
+            e("names", "/names · /whois <nick>", "member panel (also F3, or click [N users ▸]); fingerprints", "/whois bob"),
         ],
     ),
     (
@@ -38,10 +38,12 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
         &[
             e("me", "/me <text>", "action line", "/me caws"),
             e("reply", "/reply <msgid> <text>", "reply in a thread (msgids are the dim hex at the right; click one)", "/reply 3fa9 agreed"),
-            e("thread", "/thread <msgid>", "open a thread view (Esc closes; typing there replies)", "/thread 3fa9"),
+            e("thread", "/thread <msgid>", "open a thread in its panel (or click [N replies ▸]; Tab switches the input; Esc closes)", "/thread 3fa9"),
             e("edit", "/edit <msgid> <text>", "edit your own message", "/edit 77b0 fixed typo"),
             e("react", "/react <msgid> <emoji>", "toggle a reaction", "/react 3fa9 🪶"),
             e("search", "/search <text> · /search -here <text>", "search local history (all buffers, or this one)", "/search groupinfo"),
+            e("retry", "/retry [msgid]", "send failed messages again (same message, same place); try offline servers now", "/retry"),
+            e("discard", "/discard [all | <msgid>]", "drop failed messages for good (all: queued ones too; or one msgid)", "/discard all"),
         ],
     ),
     (
@@ -72,11 +74,12 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
 pub const KEYS: &[(&str, &str)] = &[
     ("Alt-1..9 · Ctrl-N/P · Alt-←/→", "switch buffer"),
     ("PgUp/PgDn · mouse wheel", "scroll; PgUp at the top loads older history"),
-    ("Tab", "complete a nick"),
+    ("Tab", "complete a nick; with nothing to complete, move the input channel ↔ thread"),
     ("Up/Down", "input history"),
-    ("F2", "toggle msgids"),
-    ("Esc", "close the thread or search view"),
-    ("click", "buffer: switch · msgid: start a reply · nick: insert it"),
+    ("Alt-↑/↓ then Enter", "select a message, open its thread"),
+    ("F2 · F3 · F4", "msgids · member panel · input channel ↔ thread"),
+    ("Esc", "close the member panel, then the thread, then search"),
+    ("click", "buffer: switch · msgid: reply · nick: insert · [N replies ▸]: open thread · [N users ▸]: members"),
     ("Shift-drag (Option in iTerm2)", "select text while the mouse is on; /set mouse off to disable"),
 ];
 

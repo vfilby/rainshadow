@@ -251,6 +251,37 @@ pub struct State {
     pub servers: Vec<ServerRec>,
     pub networks: Vec<NetworkRec>,
     pub pending_joins: Vec<PendingJoin>,
+    /// Messages queued while their server was unreachable, oldest first. Plaintext
+    /// intents (encrypted at send time, so epoch changes while offline are fine); this
+    /// file is 0600 like the rest of local state.
+    #[serde(default)]
+    pub outbox: Vec<OutboxEntry>,
+    /// Outbox entries given up on (permanent failure), newest last, kept so
+    /// `retry_pending` can re-queue them. Capped.
+    #[serde(default)]
+    pub failed: Vec<OutboxEntry>,
+}
+
+/// Which group an outbox entry is for (serde-friendly `GroupRef`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutboxTarget {
+    Network(NetworkIdS),
+    Channel(NetworkIdS, String),
+    Query(NetworkIdS, MemberId),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OutboxEntry {
+    /// Message id (fixed at queue time: it depends only on the group id, sender and the
+    /// encoded message, none of which change when the epoch does).
+    pub id: MsgId,
+    pub target: OutboxTarget,
+    pub msg: rainshadow_proto::app::AppMessage,
+    pub created_ms: u64,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub last_error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,6 +304,30 @@ pub struct StoredLine {
     pub edited: bool,
     pub reactions: Vec<(String, Vec<MemberId>)>,
     pub mine: bool,
+    /// Delivery state of my own lines (absent in older history = sent).
+    #[serde(default, skip_serializing_if = "StoredState::is_sent")]
+    pub state: StoredState,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StoredState {
+    #[default]
+    Sent,
+    Pending,
+    Failed(String),
+    /// Discarded by the user: kept in storage (so `seq` positions stay stable) but never
+    /// returned by any read API.
+    Discarded,
+}
+
+impl StoredState {
+    pub fn is_sent(&self) -> bool {
+        *self == StoredState::Sent
+    }
+
+    pub fn is_discarded(&self) -> bool {
+        *self == StoredState::Discarded
+    }
 }
 
 #[derive(Default)]

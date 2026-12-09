@@ -3,7 +3,7 @@
   import { copyText, type NotificationDetail, type ThemeDto } from "../../lib/api";
   import { useApp } from "../../lib/state/context";
   import Dialog from "../Dialog.svelte";
-  import Raven from "../Raven.svelte";
+  import Mountains from "../Mountains.svelte";
 
   const app = useApp();
   // svelte-ignore state_referenced_locally
@@ -136,7 +136,7 @@
   </section>
 
   <section class="about" data-testid="about">
-    <Raven size={64} />
+    <Mountains size={64} />
     <div>
       <div class="brand">rainshadow</div>
       <div class="dim">version {app.version} · {app.backend.kind === "mock" ? "mock backend (no server, no crypto)" : "rainshadow-core"}</div>

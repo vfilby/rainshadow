@@ -44,4 +44,33 @@ test.describe("screens", () => {
       await page.screenshot({ path: `${DIR}/${theme}-locked.png` });
     });
   }
+
+  for (const theme of ["dark", "light"] as const) {
+    test(`offline states (${theme})`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.goto("/?fresh&botdelay=50&offline");
+      await expect(page.getByTestId("offline-banner")).toBeVisible();
+      for (const t of ["on the train, no signal", "will this go through?"]) {
+        await page.getByTestId("composer").fill(t);
+        await page.getByTestId("composer").press("Enter");
+      }
+      await page.evaluate(async () => {
+        const m = (globalThis as unknown as { __rainshadowMock: { outbox: () => Promise<Array<{ id: string }>>; failPending: (id: string, r: string) => void } }).__rainshadowMock;
+        const q = await m.outbox();
+        m.failPending(q[1]!.id, "server rejected it (payload too large)");
+      });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${DIR}/${theme}-offline-queued.png` });
+
+      await page.getByTestId("composer").fill("/join #brand-new");
+      await page.getByTestId("composer").press("Enter");
+      await expect(page.getByTestId("composer-error")).toBeVisible();
+      await page.screenshot({ path: `${DIR}/${theme}-offline-action.png` });
+
+      await page.getByTestId("dev-toggle-offline").click();
+      await expect(page.getByTestId("offline-banner")).toBeHidden();
+      await page.waitForTimeout(150);
+      await page.screenshot({ path: `${DIR}/${theme}-back-online.png` });
+    });
+  }
 });

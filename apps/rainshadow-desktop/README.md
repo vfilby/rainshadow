@@ -41,7 +41,7 @@ pnpm tauri build --bundles app,dmg          # release .app + .dmg under target/r
 ```
 
 (`target/` is the workspace target dir at the repo root.) Icons come from
-`assets/raven.svg`; regenerate them with `pnpm icons`.
+`assets/rainshadow.svg`; regenerate them with `pnpm icons`.
 
 ### Signing for local use
 

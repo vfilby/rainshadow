@@ -1,11 +1,13 @@
 //! Weechat-style layout:
 //!
 //! ```text
-//! ┌ title / topic ─────────────────────────────────────────────┐
-//! │ buffers  │ chat                                   │ nicks   │
-//! ├ status bar ────────────────────────────────────────────────┤
-//! │ [nick] input                                               │
+//! ┌ ⚠ offline banner (only while a server is unreachable) ───────────────────┐
+//! ┌ title / topic ────────────────────────────────────────────────────────────┐
+//! │ buffers  │ chat                          │ thread (when open)  │ members* │
+//! ├ status bar  [N users ▸] ──────────────────────────────────────────────────┤
+//! │ [nick] input            ([nick → thread] while the thread has the input)  │
 //! ```
+//! `*` the member panel opens with F3, `/names` or a click on `[N users ▸]`.
 
 use std::collections::HashMap;
 
@@ -13,49 +15,103 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
-use rainshadow_core::{BufferId, ChatLine, MsgId};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use rainshadow_core::{BufferId, ChatLine, LineState, MsgId};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Entry, HitMap, RowHit};
+use crate::app::{App, Entry, HitMap, PaneHit, RowHit, THREAD_SPLIT_MIN_W};
 use crate::format::{self, LineCtx, nick_color};
 
 pub const BUFLIST_W: u16 = 22;
-pub const NICKLIST_W: u16 = 18;
+pub const NICKLIST_W: u16 = 20;
 
 const BAR_BG: Color = Color::Indexed(236);
 const TITLE_BG: Color = Color::Indexed(24);
 const FLASH_BG: Color = Color::Indexed(125);
-const RAVEN: Color = Color::Indexed(105);
+const SEL_BG: Color = Color::Indexed(237);
+const OFFLINE_BG: Color = Color::Indexed(88);
+const ONLINE_BG: Color = Color::Indexed(22);
+const ACCENT: Color = Color::Indexed(105);
 const MENTION: Color = Color::LightMagenta;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(3), Constraint::Length(1), Constraint::Length(1)])
-        .split(area);
+    let banner = app.banner();
+    let mut cons = vec![];
+    if banner.is_some() {
+        cons.push(Constraint::Length(1));
+    }
+    cons.extend([Constraint::Length(1), Constraint::Min(3), Constraint::Length(1), Constraint::Length(1)]);
+    let rows = Layout::default().direction(Direction::Vertical).constraints(cons).split(area);
+    let off = banner.is_some() as usize;
+    if let Some((text, offline)) = &banner {
+        draw_banner(f, text, *offline, rows[0]);
+    }
+    let (title_r, main_r, status_r, input_r) = (rows[off], rows[off + 1], rows[off + 2], rows[off + 3]);
 
-    let show_nicks = !app.nicklist.is_empty() && area.width > BUFLIST_W + NICKLIST_W + 30;
+    let show_nicks = app.show_nicks && app.current().info.id != BufferId::Status;
+    let nick_col = show_nicks && main_r.width > BUFLIST_W + NICKLIST_W + 40;
     let mut cols = vec![Constraint::Length(BUFLIST_W), Constraint::Min(20)];
-    if show_nicks {
+    if nick_col {
         cols.push(Constraint::Length(NICKLIST_W));
     }
-    let main = Layout::default().direction(Direction::Horizontal).constraints(cols).split(rows[1]);
+    let main = Layout::default().direction(Direction::Horizontal).constraints(cols).split(main_r);
 
-    let mut hit = HitMap { buflist: main[0], chat: main[1], nicklist: show_nicks.then(|| main[2]), ..Default::default() };
-    draw_title(f, app, rows[0]);
+    // The thread pane sits beside the channel on a wide terminal, else replaces it.
+    let center = main[1];
+    let (chat_r, thread_r, split) = if app.thread.is_some() && app.search.is_none() {
+        if center.width >= THREAD_SPLIT_MIN_W {
+            let p = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Min(40), Constraint::Percentage(45)])
+                .split(center);
+            (Some(p[0]), Some(p[1]), true)
+        } else {
+            (None, Some(center), false)
+        }
+    } else {
+        (Some(center), None, false)
+    };
+
+    let mut hit = HitMap { buflist: main[0], split, ..Default::default() };
+    draw_title(f, app, title_r, split);
     draw_buflist(f, app, main[0]);
-    draw_chat(f, app, main[1], &mut hit);
-    if show_nicks {
-        draw_nicklist(f, app, main[2]);
+    if let Some(r) = chat_r {
+        hit.chat = r;
+        draw_chat(f, app, r, &mut hit);
     }
-    draw_status(f, app, rows[2]);
-    draw_input(f, app, rows[3]);
+    if let Some(r) = thread_r {
+        draw_thread(f, app, r, split, &mut hit);
+    }
+    if show_nicks {
+        let r = if nick_col {
+            main[2]
+        } else {
+            // Narrow terminal: float over the right edge of the chat.
+            let w = NICKLIST_W.min(center.width);
+            Rect { x: center.x + center.width - w, y: center.y, width: w, height: center.height }
+        };
+        if !nick_col {
+            f.render_widget(Clear, r);
+        }
+        draw_nicklist(f, app, r);
+        hit.nicklist = Some(r);
+    }
+    draw_status(f, app, status_r, &mut hit);
+    draw_input(f, app, input_r);
     app.hit = hit;
 }
 
-fn draw_title(f: &mut Frame, app: &App, area: Rect) {
+fn draw_banner(f: &mut Frame, text: &str, offline: bool, area: Rect) {
+    let bg = if offline { OFFLINE_BG } else { ONLINE_BG };
+    let t = format::truncate(&format::clean(text), area.width as usize);
+    let pad = (area.width as usize).saturating_sub(t.width());
+    let p = Paragraph::new(format!("{t}{}", " ".repeat(pad)))
+        .style(Style::default().bg(bg).fg(Color::White).add_modifier(Modifier::BOLD));
+    f.render_widget(p, area);
+}
+
+fn draw_title(f: &mut Frame, app: &App, area: Rect, split: bool) {
     if let Some(flash) = app.flash_text() {
         let text = format!(" ◆ mention · {flash}");
         let p = Paragraph::new(format::truncate(&format::clean(&text), area.width as usize))
@@ -69,7 +125,8 @@ fn draw_title(f: &mut Frame, app: &App, area: Rect) {
         let n = s.results.len();
         let m = if n == 1 { "match" } else { "matches" };
         format!(" search {:?} in {scope} · {n} {m}, newest first · click one to go there · Esc to close", s.query)
-    } else if let Some(t) = &app.thread {
+    } else if let (Some(t), false) = (&app.thread, split) {
+        // The thread has the whole chat area: say where it lives.
         let root_nick = t.lines.first().map(|l| l.nick.as_str()).unwrap_or("?");
         format!(
             " thread in {} · started by {} · {} replies · Esc to close",
@@ -105,7 +162,7 @@ fn draw_buflist(f: &mut Frame, app: &App, area: Rect) {
         let num = format!("{:>2}.", i + 1);
         let mut name_style = match b.info.id {
             BufferId::Network(_) => Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
-            BufferId::Status => Style::default().fg(RAVEN),
+            BufferId::Status => Style::default().fg(ACCENT),
             BufferId::Query { .. } => Style::default().fg(Color::LightCyan),
             BufferId::Channel { .. } => Style::default().fg(Color::Gray),
         };
@@ -150,13 +207,13 @@ fn line_ctx<'a>(app: &'a App, parent: Option<(&'a str, &'a str)>, error: bool, n
         parent,
         error,
         no_quote,
-        tag: None,
+        ..LineCtx::default()
     }
 }
 
-/// Render `entries` into rows, each with what a click on it means.
-fn render_entries(
-    entries: &[Entry],
+/// Render `lines` into rows, each with what a click on it means.
+fn render_entries<'e>(
+    entries: impl Iterator<Item = &'e Entry>,
     lookup: &HashMap<MsgId, (String, String)>,
     app: &App,
     width: usize,
@@ -165,17 +222,35 @@ fn render_entries(
     let mut out = Vec::new();
     for e in entries {
         if e.raw {
-            out.push((Line::styled(e.line.text.clone(), Style::default().fg(RAVEN)), RowHit::default()));
+            out.push((Line::styled(e.line.text.clone(), Style::default().fg(ACCENT)), RowHit::default()));
             continue;
         }
         let parent = e.line.reply_to.and_then(|p| lookup.get(&p)).map(|(n, t)| (n.as_str(), t.as_str()));
-        let ctx = line_ctx(app, parent, e.error, no_quote);
+        let failed = match &e.line.state {
+            LineState::Failed(why) => Some(why.as_str()),
+            _ => None,
+        };
+        let ctx = LineCtx {
+            pending: e.line.state == LineState::Pending,
+            failed,
+            thread_new: e.line.id.is_some_and(|id| app.thread_new.contains(&id)),
+            ..line_ctx(app, parent, e.error, no_quote)
+        };
         let hit = RowHit {
             id: e.line.id,
             nick: (e.line.from.is_some()).then(|| e.line.nick.clone()),
             buffer: Some(e.line.buffer.clone()),
+            thread_root: e.line.id.filter(|_| e.line.reply_count > 0),
         };
-        out.extend(format::format_line(&e.line, &ctx, width).into_iter().map(|l| (l, hit.clone())));
+        let selected = e.line.id.is_some() && e.line.id == app.sel;
+        for mut l in format::format_line(&e.line, &ctx, width) {
+            if selected {
+                for sp in l.spans.iter_mut() {
+                    sp.style = sp.style.bg(SEL_BG);
+                }
+            }
+            out.push((l, hit.clone()));
+        }
     }
     out
 }
@@ -188,56 +263,14 @@ fn dim_rule(text: &str, width: usize) -> Line<'static> {
     Line::styled(format!("{text:─<width$}"), Style::default().fg(Color::DarkGray))
 }
 
-fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, hit: &mut HitMap) {
-    let width = area.width as usize;
-    let height = area.height as usize;
-    app.chat_height = height;
-    let b = app.current();
-
-    let rows: Vec<(Line<'static>, RowHit)> = if let Some(s) = &app.search {
-        let mut rows = Vec::new();
-        for l in &s.results {
-            let title = app.title_of(&l.buffer);
-            let ctx = LineCtx { tag: Some(&title), no_quote: true, ..line_ctx(app, None, false, true) };
-            let h = RowHit { id: l.id, nick: None, buffer: Some(l.buffer.clone()) };
-            rows.extend(format::format_line(l, &ctx, width).into_iter().map(|x| (x, h.clone())));
-        }
-        // Newest first reads top-down, so no bottom anchoring games: show from the top.
-        rows.truncate(height);
-        rows
-    } else if let Some(t) = &app.thread {
-        let entries: Vec<Entry> = t
-            .lines
-            .iter()
-            .map(|l| Entry { line: l.clone(), error: false, raw: false, local: false })
-            .collect();
-        let lookup = lookup_of(t.lines.iter());
-        let mut rows = render_entries(&entries[..1.min(entries.len())], &lookup, app, width, true);
-        rows.push((dim_rule("── replies ", width), RowHit::default()));
-        if entries.len() > 1 {
-            rows.extend(render_entries(&entries[1..], &lookup, app, width, true));
-        }
-        rows
-    } else {
-        let lookup = lookup_of(b.lines.iter().map(|e| &e.line));
-        let mut rows = render_entries(&b.lines, &lookup, app, width, false);
-        if b.info.id != BufferId::Status && !b.lines.is_empty() {
-            let marker = if b.exhausted { "── start of history " } else { "── PgUp for older history " };
-            rows.insert(0, (dim_rule(marker, width), RowHit::default()));
-        }
-        rows
-    };
-
-    let overlay = app.thread.is_some() || app.search.is_some();
-    let scroll = if overlay { 0 } else { b.scroll };
+/// Bottom-anchored window of `rows` (scrolled `scroll` rows up), with a "more below" bar.
+fn window(rows: Vec<(Line<'static>, RowHit)>, height: usize, scroll: usize, top_down: bool) -> (Vec<(Line<'static>, RowHit)>, usize, bool) {
     let max_scroll = rows.len().saturating_sub(height);
     let scroll = scroll.min(max_scroll);
     let end = rows.len() - scroll;
     let start = end.saturating_sub(height);
     let mut visible: Vec<(Line<'static>, RowHit)> = rows[start..end].to_vec();
-    hit.at_top = !overlay && start == 0;
-    // Anchor to the bottom like an IRC client (search results read top-down instead).
-    if visible.len() < height && app.search.is_none() {
+    if visible.len() < height && !top_down {
         let mut pad = vec![(Line::raw(""), RowHit::default()); height - visible.len()];
         pad.append(&mut visible);
         visible = pad;
@@ -253,6 +286,42 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, hit: &mut HitMap) {
             RowHit::default(),
         );
     }
+    (visible, scroll, start == 0)
+}
+
+fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, hit: &mut HitMap) {
+    let width = area.width as usize;
+    let height = area.height as usize;
+    app.chat_height = height;
+    let b = app.current();
+
+    let rows: Vec<(Line<'static>, RowHit)> = if let Some(s) = &app.search {
+        let mut rows = Vec::new();
+        for l in &s.results {
+            let title = app.title_of(&l.buffer);
+            let ctx = LineCtx { tag: Some(&title), no_quote: true, ..line_ctx(app, None, false, true) };
+            let h = RowHit { id: l.id, nick: None, buffer: Some(l.buffer.clone()), thread_root: None };
+            rows.extend(format::format_line(l, &ctx, width).into_iter().map(|x| (x, h.clone())));
+        }
+        // Newest first reads top-down, so no bottom anchoring games: show from the top.
+        rows.truncate(height);
+        rows
+    } else {
+        let lookup = lookup_of(b.lines.iter().map(|e| &e.line));
+        // Panel mode: replies live in their thread, the root shows `[N replies ▸]`.
+        let shown = b.lines.iter().filter(|e| !app.hidden_reply(app.cur, &e.line));
+        let mut rows = render_entries(shown, &lookup, app, width, false);
+        if b.info.id != BufferId::Status && !b.lines.is_empty() {
+            let marker = if b.exhausted { "── start of history " } else { "── PgUp for older history " };
+            rows.insert(0, (dim_rule(marker, width), RowHit::default()));
+        }
+        rows
+    };
+
+    let searching = app.search.is_some();
+    let scroll = if searching { 0 } else { b.scroll };
+    let (visible, scroll, at_top) = window(rows, height, scroll, searching);
+    hit.at_top = !searching && at_top;
     let ctx = line_ctx(app, None, false, false);
     let time_w = ctx.time_w() as u16;
     hit.nick_cols = (area.x + time_w, area.x + time_w + app.cfg.nick_width as u16);
@@ -264,10 +333,82 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, hit: &mut HitMap) {
     app.bufs[app.cur].scroll = scroll;
 }
 
+/// The open thread: its root, then every reply, with its own scroll and input focus.
+fn draw_thread(f: &mut Frame, app: &mut App, area: Rect, split: bool, hit: &mut HitMap) {
+    let Some(t) = app.thread.as_ref() else { return };
+    let focused = app.focus == crate::app::Focus::Thread || !split;
+    // Beside the channel: a left border separates the panes.
+    let inner = if split {
+        let block = Block::default()
+            .borders(Borders::LEFT)
+            .border_style(Style::default().fg(if focused { ACCENT } else { Color::DarkGray }));
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+        inner
+    } else {
+        area
+    };
+    if inner.height < 2 || inner.width < 10 {
+        return;
+    }
+    let width = inner.width as usize;
+    let n = t.lines.len().saturating_sub(1);
+    let s = if n == 1 { "reply" } else { "replies" };
+    let hint = if !split {
+        "Esc closes".to_string()
+    } else if focused {
+        "typing here · Tab ⇄ · Esc".to_string()
+    } else {
+        "Tab to type here · Esc".to_string()
+    };
+    let head_st = if focused {
+        Style::default().fg(Color::Black).bg(ACCENT).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::White).bg(BAR_BG)
+    };
+    let head = format::truncate(&format!(" thread · {n} {s} · {hint}"), width);
+    let pad = width.saturating_sub(head.width());
+    f.render_widget(
+        Paragraph::new(format!("{head}{}", " ".repeat(pad))).style(head_st),
+        Rect { height: 1, ..inner },
+    );
+    let body = Rect { y: inner.y + 1, height: inner.height - 1, ..inner };
+
+    let entries: Vec<Entry> = t.lines.iter().map(|l| Entry::backend(l.clone())).collect();
+    let lookup = lookup_of(t.lines.iter());
+    let mut rows = render_entries(entries[..1.min(entries.len())].iter(), &lookup, app, width, true);
+    rows.push((dim_rule("── replies ", width), RowHit::default()));
+    if entries.len() > 1 {
+        rows.extend(render_entries(entries[1..].iter(), &lookup, app, width, true));
+    } else {
+        rows.push((
+            Line::styled("   no replies yet: type to start the thread", Style::default().fg(Color::DarkGray)),
+            RowHit::default(),
+        ));
+    }
+    let scroll = t.scroll;
+    let (visible, scroll, _) = window(rows, body.height as usize, scroll, false);
+    let ctx = line_ctx(app, None, false, false);
+    let time_w = ctx.time_w() as u16;
+    hit.thread = Some(PaneHit {
+        area: body,
+        rows: visible.iter().map(|(_, h)| h.clone()).collect(),
+        id_col_x: (app.show_ids && width >= ctx.prefix_w() + 30)
+            .then(|| body.x + body.width.saturating_sub(format::ID_CHARS as u16)),
+        nick_cols: (body.x + time_w, body.x + time_w + app.cfg.nick_width as u16),
+    });
+    let lines: Vec<Line<'static>> = visible.into_iter().map(|(l, _)| l).collect();
+    f.render_widget(Paragraph::new(lines), body);
+    if let Some(t) = app.thread.as_mut() {
+        t.scroll = scroll;
+    }
+}
+
 fn draw_nicklist(f: &mut Frame, app: &App, area: Rect) {
     let inner_w = area.width.saturating_sub(1) as usize;
+    let ops = app.nicklist.iter().filter(|m| m.op).count();
     let mut lines = vec![Line::styled(
-        format!("{} nicks", app.nicklist.len()),
+        format::truncate(&format!("{} users, {ops} ops", app.nicklist.len()), inner_w),
         Style::default().fg(Color::DarkGray),
     )];
     for m in &app.nicklist {
@@ -301,7 +442,7 @@ pub fn hotlist(app: &App) -> Vec<(usize, String, usize, usize)> {
     v
 }
 
-fn draw_status(f: &mut Frame, app: &App, area: Rect) {
+fn draw_status(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
     let dim = Style::default().fg(Color::Gray).bg(BAR_BG);
     let br = Style::default().fg(Color::Cyan).bg(BAR_BG);
     let b = app.current();
@@ -325,12 +466,25 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         Style::default().fg(Color::White).bg(BAR_BG),
     ));
     spans.push(Span::styled("] ", br));
-    if !app.offline.is_empty() {
-        let s = if app.offline.len() == 1 { "server" } else { "servers" };
+    // Clickable member count: opens the member panel (F3 / /names do too).
+    if b.info.id != BufferId::Status && !app.nicklist.is_empty() {
+        let n = app.nicklist.len();
+        let s = if n == 1 { "user" } else { "users" };
+        let arrow = if app.show_nicks { "◂" } else { "▸" };
+        let text = format!("[{n} {s} {arrow}]");
+        let x0 = area.x + spans.iter().map(|s| s.content.width()).sum::<usize>() as u16;
+        hit.users_btn = Some((area.y, x0, x0 + text.width() as u16));
+        spans.push(Span::styled(text, Style::default().fg(Color::LightGreen).bg(BAR_BG).add_modifier(Modifier::UNDERLINED)));
+        spans.push(Span::styled(" ", dim));
+    }
+    let (pending, failed) = app.undelivered();
+    if failed > 0 {
         spans.push(Span::styled(
-            format!("[offline: {} {s}] ", app.offline.len()),
+            format!("[{failed} not sent: /retry] "),
             Style::default().fg(Color::White).bg(Color::Red).add_modifier(Modifier::BOLD),
         ));
+    } else if pending > 0 && app.offline.is_empty() {
+        spans.push(Span::styled(format!("[sending {pending}…] "), Style::default().fg(Color::Yellow).bg(BAR_BG)));
     }
     let act = hotlist(app);
     if !act.is_empty() {
@@ -370,7 +524,8 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect) {
         .my_nick(app.current().info.id.network())
         .map(str::to_string)
         .unwrap_or_else(|| "rainshadow".into());
-    let prompt = format!("[{nick}] ");
+    // Say where Enter goes when a thread is open.
+    let prompt = if app.thread_focused() { format!("[{nick} → thread] ") } else { format!("[{nick}] ") };
     let pw = prompt.width();
     let before: String = app.input.chars().take(app.cursor).collect();
     let cur_x = pw + before.width();
@@ -474,7 +629,7 @@ mod tests {
         let (mut app, mut term, _rx, _f) = setup().await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "r a i n s h a d o w"), "{}", s.join("\n"));
-        assert!(find(&s, "⣿⣿⣭⣿⣿"), "raven's eye row: {}", s.join("\n"));
+        assert!(find(&s, "⣾⣿⣿⣿⣿⣿⣿⡄"), "banner moon row: {}", s.join("\n"));
         assert!(find(&s, " 1. status"));
         assert!(find(&s, "corvidae"));
         assert!(find(&s, "  #nest +i"));
@@ -503,16 +658,16 @@ mod tests {
         let all = s.join("\n");
         // title/topic bar
         assert!(s[0].contains("#general: Nevermore"), "{all}");
-        // nick list with ops
-        assert!(find(&s, "@huginn") && find(&s, "@muninn") && find(&s, " corvus"), "{all}");
-        // reply quote, thread marker, action, notice, reaction, ids
-        assert!(find(&s, "↳ muninn: has anyone seen"), "{all}");
-        assert!(find(&s, "[2 replies]"), "{all}");
+        // no member column until asked for; the status bar offers it
+        assert!(!find(&s, "@muninn"), "{all}");
+        assert!(find(&s, "[5 users ▸]"), "{all}");
+        // thread marker on the root; its replies live in the thread panel
+        assert!(find(&s, "[2\u{a0}replies\u{a0}▸]"), "{all}");
+        assert!(!find(&s, "↳ muninn: has anyone seen"), "{all}");
+        assert!(!find(&s, "quoth the server"), "{all}");
         assert!(find(&s, "* │ lenore caws approvingly"), "{all}");
         assert!(find(&s, "--> │ huginn joined #general"), "{all}");
         assert!(find(&s, "start of history"), "{all}");
-        // (wide glyphs occupy two cells in the test buffer)
-        assert!(find(&s, "[🪶") && find(&s, " 2]"), "{all}");
         let root = app.current().lines.iter().find(|e| e.line.text.starts_with("has anyone")).unwrap().line.id.unwrap();
         assert!(find(&s, &format!(" {}", &root.to_hex()[..6])), "{all}");
         // status bar and prompt
@@ -520,6 +675,58 @@ mod tests {
         assert!(s[29].starts_with("[huginn] "), "{all}");
         // the mention was cleared by viewing it
         assert!(find(&s, "  #general  ") || find(&s, "  #general │"), "{all}");
+
+        // /set threads inline: replies come back inline under a quote
+        app.submit("/set threads inline").await;
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "↳ muninn: has anyone seen"), "{all}");
+        assert!(find(&s, "quoth the server: 409"), "{all}");
+        // (wide glyphs occupy two cells in the test buffer)
+        assert!(find(&s, "[🪶") && find(&s, " 2]"), "{all}");
+    }
+
+    #[tokio::test]
+    async fn member_panel_toggles() {
+        let (mut app, mut term, _rx, _f) = setup().await;
+        app.switch_to(pos(&app, "#general"));
+        let s = render(&mut app, &mut term).await;
+        assert!(!find(&s, "users, 2 ops"), "{}", s.join("\n"));
+        // F3 opens it
+        app.on_key(KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE));
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "5 users, 2 ops"), "{all}");
+        assert!(find(&s, "@huginn") && find(&s, "@muninn") && find(&s, " corvus"), "{all}");
+        assert!(find(&s, "[5 users ◂]"), "{all}");
+        // Esc closes it
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        let s = render(&mut app, &mut term).await;
+        assert!(!find(&s, "@muninn"), "{}", s.join("\n"));
+        // clicking the [N users] indicator opens it
+        let y = row_of(&s, "[5 users ▸]").unwrap();
+        let x = s[y as usize].find("[5 users").unwrap();
+        click(&mut app, s[y as usize][..x].chars().count() as u16 + 2, y);
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "@muninn"), "{}", s.join("\n"));
+        // clicking a member with an empty input starts a query command
+        let ny = row_of(&s, " corvus").unwrap();
+        let nx = s[ny as usize].find(" corvus").unwrap();
+        click(&mut app, s[ny as usize][..nx].chars().count() as u16 + 2, ny);
+        assert_eq!(app.input, "/query corvus");
+        // ... and with text typed, inserts the nick
+        app.input = "hi".into();
+        app.cursor = 2;
+        click(&mut app, s[ny as usize][..nx].chars().count() as u16 + 2, ny);
+        assert_eq!(app.input, "hi corvus ");
+        // /names lists them and opens the panel; a narrow terminal floats it over the chat
+        app.show_nicks = false;
+        app.submit("/names").await;
+        assert!(app.show_nicks);
+        let mut narrow = Terminal::new(TestBackend::new(70, 20)).unwrap();
+        let s = render(&mut app, &mut narrow).await;
+        assert!(find(&s, "@huginn"), "{}", s.join("\n"));
+        assert!(app.current().lines.iter().any(|e| e.line.text.starts_with("5 members: [@huginn] [@muninn]")));
     }
 
     #[tokio::test]
@@ -533,22 +740,35 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "huginn │ hello flock"), "{}", s.join("\n"));
 
-        // reply by msgid prefix, then open the thread
+        // reply by msgid prefix: it goes to the thread, the root's count goes up
         let root = app.current().lines.iter().find(|e| e.line.text.starts_with("has anyone")).unwrap().line.id.unwrap();
         let p = &root.to_hex()[..6];
         app.submit(&format!("/reply {p} checking now")).await;
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "[3 replies]"), "{}", s.join("\n"));
+        assert!(find(&s, "[3\u{a0}replies\u{a0}▸]"), "{}", s.join("\n"));
+        assert!(!find(&s, "checking now"), "replies stay in the thread: {}", s.join("\n"));
         app.submit(&format!("/thread {p}")).await;
         let s = render(&mut app, &mut term).await;
-        assert!(s[0].contains("thread in #general"), "{}", s.join("\n"));
-        assert!(find(&s, "── replies"));
-        assert!(find(&s, "checking now"));
+        let all = s.join("\n");
+        // wide terminal: the thread sits beside the channel, with the input on it
+        assert!(find(&s, "thread · 3 replies · typing here"), "{all}");
+        assert!(find(&s, "── replies"), "{all}");
+        assert!(find(&s, "checking now"), "{all}");
+        assert!(find(&s, "[huginn → thread] "), "{all}");
         // typing in a thread replies to its root
         app.submit("in thread").await;
         app.drain(&mut rx);
         assert_eq!(app.thread.as_ref().unwrap().lines.len(), 5);
+        // Tab (nothing to complete) gives the input back to the channel
+        app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "[huginn] "), "{}", s.join("\n"));
+        app.submit("back in the channel").await;
+        app.drain(&mut rx);
+        assert_eq!(app.thread.as_ref().unwrap().lines.len(), 5);
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "huginn │ back in the channel"), "{}", s.join("\n"));
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.thread.is_none());
 
@@ -565,6 +785,52 @@ mod tests {
         assert_eq!(app.bufs[q].mentions, 1);
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "muninn(1@)"), "{}", s.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn thread_panel_opens_by_click_and_enter() {
+        let (mut app, mut term, mut rx, fake) = setup().await;
+        app.switch_to(pos(&app, "#general"));
+        let s = render(&mut app, &mut term).await;
+        // click the [N replies ▸] marker
+        let y = row_of(&s, "[2\u{a0}replies\u{a0}▸]").unwrap();
+        let x = s[y as usize].find("[2\u{a0}replies").unwrap();
+        click(&mut app, s[y as usize][..x].chars().count() as u16 + 1, y);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(app.thread.is_some(), "{all}");
+        assert!(find(&s, "thread · 2 replies"), "{all}");
+        assert!(find(&s, "quoth the server: 409"), "{all}");
+        // a new reply lands in the open thread, not as "new"
+        let root = app.thread.as_ref().unwrap().root;
+        let gid = app.current_id();
+        fake.inject_reply(&gid, "corvus", "one more thing", root);
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "one more thing"), "{}", s.join("\n"));
+        assert!(!app.thread_new.contains(&root));
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        // with the thread closed, a new reply marks the root "new" and bumps the count
+        fake.inject_reply(&gid, "poe", "and another", root);
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "[4\u{a0}replies\u{a0}▸\u{a0}new]"), "{}", s.join("\n"));
+        // keyboard: Alt-↑ selects messages, Enter opens the selected one's thread
+        for _ in 0..3 {
+            app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        }
+        assert_eq!(app.sel, Some(root));
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "thread · 4 replies"), "{}", s.join("\n"));
+        assert!(!app.thread_new.contains(&root), "opening it clears 'new'");
+        // a narrow terminal gives the thread the whole chat area
+        let mut narrow = Terminal::new(TestBackend::new(90, 24)).unwrap();
+        let s = render(&mut app, &mut narrow).await;
+        let all = s.join("\n");
+        assert!(s[0].contains("thread in #general"), "{all}");
+        assert!(!find(&s, "lenore caws"), "{all}");
+        assert!(find(&s, "[huginn → thread] "), "{all}");
     }
 
     #[tokio::test]
@@ -696,13 +962,13 @@ mod tests {
         let col = s[y as usize][..x].chars().count() as u16;
         click(&mut app, col + 1, y);
         assert_eq!(app.input, format!("/reply {hex6} "));
-        // click a nick in the nick list inserts it
+        // click a nick in the chat inserts it
         app.input.clear();
         app.cursor = 0;
-        let ny = row_of(&s, "@muninn").unwrap();
-        let nx = s[ny as usize].find("@muninn").unwrap();
-        click(&mut app, s[ny as usize][..nx].chars().count() as u16 + 2, ny);
-        assert_eq!(app.input, "muninn: ");
+        let ny = row_of(&s, "corvus │ mailboxes").unwrap();
+        let nx = s[ny as usize].find("corvus").unwrap();
+        click(&mut app, s[ny as usize][..nx].chars().count() as u16 + 1, ny);
+        assert_eq!(app.input, "corvus: ");
     }
 
     #[tokio::test]
@@ -812,20 +1078,111 @@ mod tests {
     #[tokio::test]
     async fn new_events_update_the_view() {
         let (mut app, mut term, _rx, _f) = setup().await;
-        app.on_event(rainshadow_core::Event::ServerStatus { url: "http://127.0.0.1:7878".into(), reachable: false, last_ok_ms: None });
+        let url = "http://127.0.0.1:7878".to_string();
+        app.on_event(rainshadow_core::Event::Connectivity { server_url: url.clone(), online: false, since_ms: 1, queued: 3 });
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "[offline: 1 server]"), "{}", s.join("\n"));
-        assert!(find(&s, "can't reach http://127.0.0.1:7878"), "{}", s.join("\n"));
-        app.on_event(rainshadow_core::Event::ServerStatus { url: "http://127.0.0.1:7878".into(), reachable: true, last_ok_ms: Some(1) });
+        let all = s.join("\n");
+        // full-width banner above the title bar
+        assert!(s[0].starts_with(" ⚠ offline: 127.0.0.1:7878 · retrying… · 3 messages queued"), "{all}");
+        assert!(s[1].contains("rainshadow v"), "{all}");
+        // the legacy event for the same server doesn't add a second line
+        app.on_event(rainshadow_core::Event::ServerStatus { url: url.clone(), reachable: false, last_ok_ms: None });
+        let lost = app.bufs[0].lines.iter().filter(|e| e.line.text.starts_with("lost 127.0.0.1")).count();
+        assert_eq!(lost, 1);
+        app.on_event(rainshadow_core::Event::Connectivity { server_url: url.clone(), online: true, since_ms: 2, queued: 3 });
         let s = render(&mut app, &mut term).await;
-        assert!(!find(&s, "[offline"), "{}", s.join("\n"));
+        assert!(s[0].starts_with(" ✓ back online: 127.0.0.1:7878 · sending 3 queued messages"), "{}", s.join("\n"));
         assert!(find(&s, "is reachable again"));
+        // the flash goes away by itself
+        app.online_flash = Some((1, "old".into()));
+        let s = render(&mut app, &mut term).await;
+        assert!(s[0].contains("rainshadow v"), "{}", s.join("\n"));
         // NetworkUpdated renames the network buffer
         let mut info = app.nets.iter().find(|n| n.name == "night-watch").unwrap().clone();
         info.name = "night-shift".into();
         app.on_event(rainshadow_core::Event::NetworkUpdated(info));
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "night-shift"), "{}", s.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn offline_queues_and_flushes() {
+        let (mut app, mut term, mut rx, f) = setup().await;
+        app.switch_to(pos(&app, "#general"));
+        app.submit("/fake offline").await;
+        app.drain(&mut rx);
+        app.submit("anyone there?").await;
+        app.submit("/me waits").await;
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(s[0].contains("⚠ offline: 127.0.0.1:7878 · retrying… · 2 messages queued"), "{all}");
+        assert!(find(&s, "huginn │ ⏳  anyone there?  (queued)"), "{all}");
+        assert!(find(&s, "⏳  huginn waits  (queued)"), "{all}");
+        // commands that need the server say so once, plainly
+        app.submit("/join #elsewhere").await;
+        app.submit("/join #elsewhere").await;
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "127.0.0.1:7878 is offline; /join needs the server"), "{all}");
+        assert_eq!(app.current().lines.iter().filter(|e| e.line.text.contains("/join needs the server")).count(), 1);
+        assert!(!find(&s, "transport:"), "{all}");
+        // the server refuses one for good: it shows as failed, with what to do
+        let q = app.current().lines.iter().find(|e| e.line.text == "waits").unwrap().line.id.unwrap();
+        f.fail_pending(q, "kicked");
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "✗ huginn waits  (not sent: kicked · /retry or /discard)"), "{all}");
+        assert!(find(&s, "[1 not sent: /retry]"), "{all}");
+        // back online: banner flips, queued line is sent
+        app.submit("/fake online").await;
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(s[0].contains("✓ back online: 127.0.0.1:7878"), "{all}");
+        assert!(find(&s, "huginn │ anyone there?"), "{all}");
+        assert!(!find(&s, "⏳"), "{all}");
+        // /retry puts the failed one back in the outbox: same message, now sent
+        app.submit("/retry").await;
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "sending 1 failed message(s) again"), "{all}");
+        assert!(find(&s, "* │ huginn waits"), "{all}");
+        assert!(!find(&s, "not sent"), "{all}");
+        assert_eq!(app.current().lines.iter().filter(|e| e.line.text == "waits").count(), 1);
+        assert!(app.current().lines.iter().any(|e| e.line.id == Some(q)), "retry keeps the message id");
+        // /discard drops a failed message for good
+        app.submit("/fake offline").await;
+        app.submit("doomed").await;
+        app.drain(&mut rx);
+        let d = app.current().lines.iter().find(|e| e.line.text == "doomed").unwrap().line.id.unwrap();
+        f.fail_pending(d, "kicked");
+        app.drain(&mut rx);
+        app.submit(&format!("/discard {}", &d.to_hex()[..6])).await;
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        assert!(!find(&s, "doomed"), "{}", s.join("\n"));
+        app.submit("/fake online").await;
+        app.drain(&mut rx);
+        // /discard all drops queued ones too
+        app.submit("/fake offline").await;
+        app.submit("lost to the void").await;
+        app.drain(&mut rx);
+        app.submit("/discard all").await;
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        assert!(!find(&s, "lost to the void"), "{}", s.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn offline_at_launch_shows_banner_immediately() {
+        let fake = FakeBackend::new(T0, false);
+        crate::backend::Backend::simulate_offline(&fake, true);
+        let (mut app, mut term, _rx, _f) = setup_with(fake, Store::new(None)).await;
+        let s = render(&mut app, &mut term).await;
+        assert!(s[0].contains("⚠ offline: 127.0.0.1:7878"), "{}", s.join("\n"));
     }
 
     /// `cargo test -p rainshadow-tui dump -- --ignored --nocapture` prints the screens.

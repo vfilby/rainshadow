@@ -10,7 +10,7 @@ export default defineConfig({
   clearScreen: false,
   resolve: {
     alias: {
-      // Repo-level assets (the raven icon lives in /assets).
+      // Repo-level assets (the app mark lives in /assets).
       $assets: fileURLToPath(new URL("../../assets", import.meta.url)),
     },
   },

@@ -10,7 +10,7 @@
   import type { BufView, UiLine } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
   import MessageLine from "./MessageLine.svelte";
-  import Raven from "./Raven.svelte";
+  import Mountains from "./Mountains.svelte";
 
   let { view }: { view: BufView } = $props();
 
@@ -102,14 +102,19 @@
 <div class="pane scroll" bind:this={scroller} {onscroll} data-testid="messages" role="region" aria-label="Messages in {view.dto.title}">
   {#if view.banner}
     <div class="banner" role="alert">
-      <span>{view.banner}</span>
-      <button class="icon-btn" aria-label="Dismiss" onclick={() => (view.banner = null)}>✕</button>
+      <span>
+        {view.banner}
+        {#if view.bannerDetail}
+          <details class="banner-detail"><summary>Details</summary><code>{view.bannerDetail}</code></details>
+        {/if}
+      </span>
+      <button class="icon-btn" aria-label="Dismiss" onclick={() => { view.banner = null; view.bannerDetail = null; }}>✕</button>
     </div>
   {/if}
 
   {#if view.dto.id.kind === "status"}
     <div class="status-hero">
-      <Raven size={112} />
+      <Mountains size={112} />
       <h2>r a i n s h a d o w</h2>
       <p class="dim">dead drops for the flock · MLS + X-Wing (post-quantum) · no IDs on the server</p>
       <p class="dim">Global notices and errors land here. <kbd>⌘K</kbd> jumps anywhere, <kbd>/help</kbd> lists commands.</p>
@@ -173,6 +178,18 @@
     min-height: 0;
     padding: 8px 0 6px;
     background: var(--bg-chat);
+  }
+  .banner-detail {
+    font-size: 11.5px;
+    opacity: 0.85;
+  }
+  .banner-detail summary {
+    cursor: pointer;
+  }
+  .banner-detail code {
+    display: block;
+    white-space: pre-wrap;
+    word-break: break-word;
   }
   .banner {
     position: sticky;

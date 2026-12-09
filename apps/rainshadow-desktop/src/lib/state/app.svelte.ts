@@ -15,6 +15,7 @@ import type {
 } from "../api";
 import { bufferKey, DEFAULT_SETTINGS, sameBuffer } from "../api";
 import { applySettings } from "./settings";
+import { errInfo } from "../errors";
 
 export const PAGE = 200;
 /** Most lines one view keeps in memory; older ones are dropped and re-paged on demand. */
@@ -39,6 +40,8 @@ export interface BufView {
   dividerKey: string | null;
   /** Background error for this buffer (dismissible). */
   banner: string | null;
+  /** Raw text behind `banner`, for a Details disclosure. */
+  bannerDetail?: string | null;
 }
 
 export interface ThreadView {
@@ -77,17 +80,26 @@ export interface DialogState {
 export interface ServerStatus {
   reachable: boolean;
   last_ok_ms: number | null;
+  /** When core will try again (ms since epoch), if it said. */
+  next_retry_ms?: number | null;
 }
 
 export interface Toast {
   id: number;
   text: string;
+  /** How many times this text was raised while visible (shown as ×n when > 1). */
+  count?: number;
 }
 
-/** Normalise a rejection (ErrorDto, Error, string) to display text. */
+/** Normalise a rejection (ErrorDto, Error, string) to friendly display text (never raw
+ *  transport errors; see lib/errors.ts). Use `errDetail` for the raw text. */
 export function errText(e: unknown): string {
-  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
-  return String(e);
+  return errInfo(e).text;
+}
+
+/** The raw error behind `errText`, when it differs (for a "Details" disclosure). */
+export function errDetail(e: unknown): string | null {
+  return errInfo(e).detail;
 }
 
 export function errKind(e: unknown): string | null {
@@ -152,6 +164,11 @@ export class AppState {
   members = $state<Record<string, MemberDto[]>>({});
   pending = $state<PendingJoinDto[]>([]);
   serverStatus = $state<Record<string, ServerStatus>>({});
+  /** Messages waiting in core's outbox (sent when the server is back). */
+  queued = $state(0);
+  private queuedBy: Record<string, number> = {};
+  /** Raw text of the most recent connectivity error (offline banner's Details). */
+  lastNetworkError = $state<string | null>(null);
   dialog = $state<DialogState | null>(null);
   toasts = $state<Toast[]>([]);
   settings = $state<SettingsDto>({ ...DEFAULT_SETTINGS });
@@ -164,6 +181,7 @@ export class AppState {
   private pendingSwitch: string | null = null;
   private offs: Array<() => void> = [];
   private toastSeq = 0;
+  private toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
   private readTimer: ReturnType<typeof setTimeout> | null = null;
   /** The current buffer got lines while on screen; core still counts them unread. */
   private pendingRead = false;
@@ -300,6 +318,7 @@ export class AppState {
 
   private async start(): Promise<void> {
     await this.reload();
+    await this.refreshConnectivity();
     this.ready = true;
     const first = this.order.find((b) => b.dto.id.kind === "channel") ?? this.order[0];
     await this.switchTo(first ? bufferKey(first.dto.id) : "status");
@@ -405,6 +424,9 @@ export class AppState {
       case "line_updated":
         this.updateLine(keyed({ ...e.line }));
         break;
+      case "line_removed":
+        this.removeLine(e.buffer, e.id);
+        break;
       case "buffer_opened": {
         const k = bufferKey(e.buffer.id);
         const v = this.view(k);
@@ -478,17 +500,31 @@ export class AppState {
       case "directory_changed":
         break;
       case "server_status":
-        this.serverStatus[e.url] = { reachable: e.reachable, last_ok_ms: e.last_ok_ms };
+        this.setServerStatus(e.url, { reachable: e.reachable, last_ok_ms: e.last_ok_ms });
+        break;
+      case "connectivity":
+        this.onConnectivity(e.server_url, e.online, e.queued);
         break;
       case "status":
         this.info(e.text, bufferKey(e.buffer));
         if (e.buffer.kind === "status") void this.refreshPending();
         break;
       case "error": {
+        const info = errInfo(e.text);
+        if (info.offline) {
+          // Connectivity is the offline banner's job; keep the raw text for its Details.
+          this.lastNetworkError = e.text;
+          break;
+        }
         const k = e.buffer ? bufferKey(e.buffer) : "status";
         const v = this.view(k) ?? this.view("status");
-        if (v) v.banner = e.text;
-        this.info(`error: ${e.text}`, k);
+        // The same error on every poll pass is shown once, not as a wall of lines.
+        if (v && v.banner === info.text) break;
+        if (v) {
+          v.banner = info.text;
+          v.bannerDetail = info.detail;
+        }
+        this.info(`error: ${info.text}`, k);
         break;
       }
       case "resync":
@@ -580,18 +616,125 @@ export class AppState {
       mine: false,
       mentions_me: false,
       seq: -1,
+      state: "sent",
+      failure: null,
       _k: lk,
       local: true,
     });
     capView(v);
   }
 
-  toast(text: string): void {
+  /** Short-lived notice. The same text never stacks: a repeat bumps the visible toast's
+   *  count and keeps it up a little longer instead of adding another. */
+  toast(text: string, ms: number = 2600): void {
+    const same = this.toasts.find((t) => t.text === text);
+    if (same) {
+      same.count = (same.count ?? 1) + 1;
+      clearTimeout(this.toastTimers.get(same.id));
+      this.toastTimers.set(same.id, setTimeout(() => this.dropToast(same.id), ms));
+      return;
+    }
     const id = ++this.toastSeq;
-    this.toasts.push({ id, text });
-    setTimeout(() => {
-      this.toasts = this.toasts.filter((t) => t.id !== id);
-    }, 2600);
+    this.toasts.push({ id, text, count: 1 });
+    this.toastTimers.set(id, setTimeout(() => this.dropToast(id), ms));
+  }
+
+  private dropToast(id: number) {
+    this.toastTimers.delete(id);
+    this.toasts = this.toasts.filter((t) => t.id !== id);
+  }
+
+  // ----- connectivity -----
+
+  /** Servers core currently can't reach (offline banner, sidebar dots). */
+  get offlineServers(): string[] {
+    return Object.entries(this.serverStatus)
+      .filter(([, s]) => !s.reachable)
+      .map(([u]) => u);
+  }
+
+  /** Is this network's server unreachable right now? */
+  networkOffline(network: string | null | undefined): boolean {
+    const url = this.net(network)?.server_url;
+    return !!url && this.serverStatus[url]?.reachable === false;
+  }
+
+  /** Core's Connectivity event: online/offline and the queued count for one server. Retry
+   *  timing isn't in the event, so ask `connectivity()` while offline. */
+  onConnectivity(url: string, online: boolean, queued: number): void {
+    this.queuedBy[url] = queued;
+    this.queued = Object.values(this.queuedBy).reduce((a, b) => a + b, 0);
+    this.setServerStatus(url, { reachable: online, last_ok_ms: this.serverStatus[url]?.last_ok_ms ?? null });
+    if (!online) void this.refreshConnectivity();
+  }
+
+  /** Re-read retry timing and queued counts for every server. */
+  async refreshConnectivity(): Promise<void> {
+    try {
+      const cs = await this.backend.connectivity();
+      for (const c of cs) {
+        this.queuedBy[c.url] = c.queued;
+        this.setServerStatus(c.url, { reachable: c.online, last_ok_ms: c.last_ok_ms, next_retry_ms: c.next_retry_ms });
+      }
+      this.queued = Object.values(this.queuedBy).reduce((a, b) => a + b, 0);
+    } catch {
+      // startup error etc.
+    }
+  }
+
+  setServerStatus(url: string, s: ServerStatus): void {
+    const prev = this.serverStatus[url];
+    this.serverStatus[url] = { ...prev, ...s };
+    if (s.reachable) {
+      if (prev && !prev.reachable && this.offlineServers.length === 0) {
+        this.lastNetworkError = null;
+        this.toast("Back online");
+      }
+    }
+  }
+
+  /** "Retry now" on the offline banner: poll immediately (core retries queued sends). */
+  async retryNow(): Promise<void> {
+    try {
+      await this.backend.retryNow();
+    } catch {
+      // still offline: the banner stays
+    }
+    await this.refreshConnectivity();
+  }
+
+  /** Discard a queued or failed send for good (core removes it; `line_removed` follows). */
+  async discardPending(line: UiLine): Promise<void> {
+    if (!line.id) return;
+    try {
+      await this.backend.discardPending(line.id);
+    } catch (e) {
+      this.toast(errText(e));
+    }
+  }
+
+  /** A failed send: back into core's outbox, same message and place (pending again). */
+  async retryFailed(line: UiLine): Promise<void> {
+    if (!line.id) return;
+    try {
+      await this.backend.retryPending(line.id);
+      await this.backend.retryNow();
+    } catch (e) {
+      this.toast(errText(e));
+    }
+  }
+
+  /** Drop a line from its view and the thread panel (core's `line_removed`). */
+  private removeLine(buffer: BufferRef, id: string): void {
+    const v = this.view(bufferKey(buffer));
+    if (v) {
+      const gone = v.lines.filter((l) => l.id === id);
+      v.lines = v.lines.filter((l) => l.id !== id);
+      for (const l of gone) v.keys.delete(l._k);
+    }
+    if (this.thread && bufferKey(this.thread.buffer) === bufferKey(buffer)) {
+      this.thread.lines = this.thread.lines.filter((l) => l.id !== id);
+    }
   }
 
   // ----- navigation -----
@@ -699,7 +842,10 @@ export class AppState {
     try {
       const page = await this.backend.historyBefore(v.dto.id, null, PAGE);
       const local = v.lines.filter((l) => l.local);
-      const merged = mergeLines(page.lines.map((l) => keyed(l)), [...v.pending, ...local]);
+      const merged = mergeLines(
+        page.lines.map((l) => keyed(l)),
+        [...v.pending, ...local],
+      );
       v.lines = merged.lines;
       v.keys = merged.keys;
       v.before = page.before;
@@ -707,6 +853,7 @@ export class AppState {
       v.loaded = true;
     } catch (e) {
       v.banner = errText(e);
+      v.bannerDetail = errDetail(e);
       v.loaded = true;
     } finally {
       v.pending = [];
@@ -728,6 +875,7 @@ export class AppState {
       return older.length;
     } catch (e) {
       v.banner = errText(e);
+      v.bannerDetail = errDetail(e);
       return 0;
     } finally {
       v.loading = false;

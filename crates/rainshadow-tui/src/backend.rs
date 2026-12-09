@@ -4,7 +4,8 @@
 use async_trait::async_trait;
 use rainshadow_core::{
     BufferId, BufferInfo, ChannelInfo, ChatLine, Client, Event, HistoryPage, InviteInfo, Member,
-    MsgId, NetworkId, NetworkInfo, PendingJoinInfo, Result, ServerEntry,
+    MsgId, NetworkId, NetworkInfo, PendingInfo, PendingJoinInfo, Result, ServerConnectivity,
+    ServerEntry,
 };
 use tokio::sync::broadcast;
 
@@ -62,6 +63,23 @@ pub trait Backend: Send + Sync {
     async fn invites(&self, network: NetworkId) -> Result<Vec<InviteInfo>>;
     async fn revoke_invite(&self, network: NetworkId, id: &str) -> Result<()>;
     async fn mark_unread(&self, buffer: &BufferId, from: MsgId) -> Result<()>;
+
+    /// Messages queued while their server is unreachable, oldest first.
+    async fn outbox(&self) -> Vec<PendingInfo>;
+    /// Probe offline servers now and flush the outbox if they answer (results as events).
+    async fn retry_now(&self);
+    /// Drop a queued or failed message for good: its line is removed
+    /// (`Event::LineRemoved`, plus `LineUpdated` for parents whose reply count changed).
+    async fn discard_pending(&self, id: MsgId) -> Result<()>;
+    /// Put a failed message back in the outbox: same id, same place in history; it turns
+    /// Pending and goes out as soon as its server answers.
+    async fn retry_pending(&self, id: MsgId) -> Result<()>;
+    /// Per-server reachability, so the offline banner is right from the first frame.
+    async fn connectivity(&self) -> Vec<ServerConnectivity>;
+    /// `/fake offline|online`: simulate the server going away. False = not supported.
+    fn simulate_offline(&self, _offline: bool) -> bool {
+        false
+    }
 }
 
 #[async_trait]
@@ -205,5 +223,20 @@ impl Backend for Client {
     }
     async fn mark_unread(&self, buffer: &BufferId, from: MsgId) -> Result<()> {
         Client::mark_unread(self, buffer, from).await
+    }
+    async fn outbox(&self) -> Vec<PendingInfo> {
+        Client::outbox(self).await
+    }
+    async fn retry_now(&self) {
+        Client::retry_now(self).await
+    }
+    async fn discard_pending(&self, id: MsgId) -> Result<()> {
+        Client::discard_pending(self, id).await
+    }
+    async fn retry_pending(&self, id: MsgId) -> Result<()> {
+        Client::retry_pending(self, id).await
+    }
+    async fn connectivity(&self) -> Vec<ServerConnectivity> {
+        Client::connectivity(self).await
     }
 }

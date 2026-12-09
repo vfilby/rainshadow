@@ -6,7 +6,8 @@
 -->
 <script lang="ts">
   import { cleanLink, inviteFingerprint, inviteServer } from "../../lib/format";
-  import { errText } from "../../lib/state/app.svelte";
+  import { errDetail, errText } from "../../lib/state/app.svelte";
+  import ErrorText from "../ErrorText.svelte";
   import { useApp } from "../../lib/state/context";
 
   let { initialLink = "", initialNick = "" }: { initialLink?: string; initialNick?: string } = $props();
@@ -17,6 +18,7 @@
   // svelte-ignore state_referenced_locally
   let nick = $state(initialNick || app.networks[0]?.my_nick || "");
   let error = $state<string | null>(null);
+  let errorDetail = $state<string | null>(null);
   let busy = $state(false);
   let waiting = $state(false);
   let since = $state(0);
@@ -43,6 +45,7 @@
   async function join(e: SubmitEvent) {
     e.preventDefault();
     error = null;
+    errorDetail = null;
     if (!clean.startsWith("rainshadow://")) return (error = "paste the rainshadow:// invite link you were sent");
     if (!nick.trim()) return (error = "pick a nick");
     busy = true;
@@ -55,6 +58,7 @@
       await app.refreshPending();
     } catch (err) {
       error = errText(err);
+      errorDetail = errDetail(err);
     } finally {
       busy = false;
     }
@@ -116,7 +120,7 @@
       <span>Your nick</span>
       <input class="input" bind:value={nick} placeholder="muninn" autocomplete="off" data-testid="join-nick" />
     </label>
-    {#if error}<p class="error-text" role="alert" data-testid="join-error">{error}</p>{/if}
+    {#if error}<ErrorText text={error} detail={errorDetail} testid="join-error" />{/if}
     <div class="submit">
       <button class="btn primary" type="submit" disabled={busy} data-testid="join-submit">{busy ? "Joining…" : "Join network"}</button>
     </div>

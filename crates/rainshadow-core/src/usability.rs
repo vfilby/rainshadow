@@ -55,6 +55,9 @@ impl Engine {
             .map(|p| (p.server_url.clone(), p.cursor.mailbox, p.cursor.cursor))
             .collect();
         for (url, mailbox, after) in pjs {
+            if self.is_offline(&url) {
+                continue;
+            }
             if let Ok(t) = self.transport_for(&url) {
                 jobs.push(FetchJob { t, url, mailbox, after });
             }
@@ -62,6 +65,9 @@ impl Engine {
         let now = now_ms();
         let nets: Vec<NetworkId> = self.state.networks.iter().map(|n| n.id.into()).collect();
         for net in nets {
+            if self.net(net).is_ok_and(|r| self.is_offline(&r.server_url)) {
+                continue;
+            }
             let Ok(t) = self.transport_for_net(net) else { continue };
             let Ok(n) = self.net(net) else { continue };
             let url = n.server_url.clone();
@@ -105,20 +111,13 @@ impl Engine {
             let e = seen.entry(url).or_default();
             match &r {
                 Ok(_) => e.0 = true,
-                Err(TransportError::Network(_)) => e.1 = true,
+                Err(t) if super::outbox::is_unavailable(t) => e.1 = true,
                 Err(_) => {}
             }
             self.prefetch.insert((mailbox, after), r);
         }
-        for (url, (any_ok, any_net_err)) in seen {
-            let reachable = any_ok || !any_net_err;
-            let prev = self.server_up.get(&url).copied().unwrap_or((true, None));
-            let last_ok = if any_ok { Some(now) } else { prev.1 };
-            self.server_up.insert(url.clone(), (reachable, last_ok));
-            if prev.0 != reachable {
-                self.emit(Event::ServerStatus { url, reachable, last_ok_ms: last_ok });
-            }
-        }
+        let _ = now;
+        self.apply_reachability(seen);
     }
 
     /// A poll-path fetch: use the page the poller prefetched without the lock if there is
@@ -172,6 +171,7 @@ impl Engine {
         let lines = h.lines[start..end]
             .iter()
             .enumerate()
+            .filter(|(_, l)| !l.state.is_discarded())
             .map(|(i, l)| self.render(buffer, start + i, l, &counts))
             .collect();
         Ok(HistoryPage {
@@ -200,7 +200,10 @@ impl Engine {
             let h = &self.hist[&b];
             let counts = Self::reply_counts(&h.lines);
             for (i, l) in h.lines.iter().enumerate() {
-                if l.kind != Kind::Notice && l.text.to_lowercase().contains(&q) {
+                if l.kind != Kind::Notice
+                    && !l.state.is_discarded()
+                    && l.text.to_lowercase().contains(&q)
+                {
                     hits.push(self.render(&b, i, l, &counts));
                 }
             }
@@ -253,6 +256,7 @@ impl Engine {
     }
 
     pub async fn leave_network(&mut self, net: NetworkId) -> Result<()> {
+        self.require_online_net(net, "/network leave")?;
         let n = self.net(net)?;
         let chans: Vec<String> = n.channels.iter().map(|c| c.name.clone()).collect();
         let peers: Vec<MemberId> = n.queries.iter().map(|q| q.peer).collect();
@@ -329,6 +333,7 @@ impl Engine {
             return Err(ClientError::Invalid("/kick works in channels".into()));
         };
         let net = *net;
+        self.require_online_net(net, "/kick")?;
         self.channel(net, name).ok_or(ClientError::NoSuchBuffer)?;
         let target = self.member_by_nick(net, nick)?;
         if target == self.my_member(net)? {

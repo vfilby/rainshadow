@@ -33,7 +33,7 @@ use crate::policy::{self, Binding, Bound, CommitSummary, Committer, LeafId, Prop
 use crate::provider::RProvider;
 use crate::store::{
     ChannelRec, GroupRec, Hist, InviteRec, Kind, MailboxCursor, NetworkRec, Paths, PendingJoin,
-    QueryRec, ServerRec, State, StoredLine, now_ms,
+    QueryRec, ServerRec, State, StoredLine, StoredState, now_ms,
 };
 use crate::transport::{AppendOutcome, FetchPage, FetchedEntry, HttpTransport, Transport, TransportError};
 
@@ -285,8 +285,14 @@ pub(crate) struct Engine {
     /// (mailbox, after). Poll-path fetches consume these instead of doing I/O under the
     /// lock; cleared at the end of every poll pass.
     prefetch: HashMap<(MailboxId, u64), std::result::Result<FetchPage, TransportError>>,
-    /// C11: last known reachability per server URL (absent = assumed reachable).
-    server_up: HashMap<String, (bool, Option<u64>)>,
+    /// Reachability per server URL (absent = assumed reachable). See `outbox.rs`.
+    pub(crate) conn: HashMap<String, outbox::ConnState>,
+    /// URL of the server most recently used for I/O, so a command's network failure can
+    /// be attributed to it (`offline_map`).
+    pub(crate) last_url: Option<String>,
+    /// Own message ids being applied right now as queued (outbox): their line is stored
+    /// as Pending instead of Sent. See `queue_app`.
+    pub(crate) queue_mark: HashSet<MsgId>,
     /// C5: exclusive lock on `<data_dir>/lock`, held for the engine's lifetime.
     _lock: std::fs::File,
     /// Test hook (adversarial tests): skip the StateSnapshot after the next network add.
@@ -320,7 +326,9 @@ impl Engine {
             cur_errors: HashSet::new(),
             net_synced: HashMap::new(),
             prefetch: HashMap::new(),
-            server_up: HashMap::new(),
+            conn: HashMap::new(),
+            last_url: None,
+            queue_mark: HashSet::new(),
             _lock: lock,
             #[cfg(test)]
             t_skip_snapshot: false,
@@ -367,8 +375,23 @@ impl Engine {
     }
 
     fn report(&mut self, buffer: Option<BufferId>, e: &ClientError) {
+        // Unreachable servers are reported once, as Event::Connectivity, not per mailbox.
+        if outbox::is_unavailable_err(e) {
+            if let Some(u) = self.last_url.clone() {
+                self.mark_offline(&u);
+            }
+            return;
+        }
         let text = e.to_string();
-        let key = format!("{buffer:?}|{text}");
+        // Server-level errors (bad write token, …) are the same for every buffer on that
+        // server: report them once, not once per buffer.
+        let (buffer, key) = match e {
+            ClientError::Transport(_) => (
+                None,
+                format!("{}|{text}", self.last_url.as_deref().unwrap_or("")),
+            ),
+            _ => (buffer.clone(), format!("{buffer:?}|{text}")),
+        };
         if !self.prev_errors.contains(&key) && !self.cur_errors.contains(&key) {
             self.emit(Event::Error { buffer, text });
         }
@@ -439,6 +462,7 @@ impl Engine {
     }
 
     fn transport_for(&mut self, url: &str) -> Result<Arc<dyn Transport>> {
+        self.last_url = Some(url.to_string());
         if let Some(t) = self.transports.get(url) {
             return Ok(t.clone());
         }
@@ -597,7 +621,7 @@ impl Engine {
             .filter_map(|l| l.id.map(|id| (id, l.reply_to)))
             .collect();
         let mut counts = HashMap::new();
-        for l in lines {
+        for l in lines.iter().filter(|l| !l.state.is_discarded()) {
             let mut cur = l.reply_to;
             let mut depth = 0;
             while let Some(p) = cur {
@@ -654,6 +678,12 @@ impl Engine {
             mine: l.mine,
             mentions_me: self.mentions_me(b, l),
             seq: seq as u64,
+            state: match &l.state {
+                StoredState::Sent => crate::api::LineState::Sent,
+                StoredState::Pending => crate::api::LineState::Pending,
+                StoredState::Failed(r) => crate::api::LineState::Failed(r.clone()),
+                StoredState::Discarded => crate::api::LineState::Failed("discarded".into()),
+            },
         }
     }
 
@@ -662,11 +692,19 @@ impl Engine {
         let h = self.hist.get(b)?;
         let counts = Self::reply_counts(&h.lines);
         let (seq, l) = h.lines.iter().enumerate().find(|(_, l)| l.id.as_ref() == Some(id))?;
+        if l.state.is_discarded() {
+            return None;
+        }
         Some(self.render(b, seq, l, &counts))
     }
 
     fn push_line(&mut self, b: &BufferId, line: StoredLine) {
         self.ensure_hist(b);
+        if let Some(id) = line.id
+            && self.hist[b].lines.iter().rev().take(2000).any(|l| l.id == Some(id))
+        {
+            return;
+        }
         let reply_to = line.reply_to;
         let id = line.id;
         let mine = line.mine;
@@ -722,6 +760,7 @@ impl Engine {
                 edited: false,
                 reactions: vec![],
                 mine: true, // notices never count as unread
+                state: StoredState::Sent,
             },
         );
     }
@@ -853,29 +892,9 @@ impl Engine {
 
     /// Encrypt + append an application message. Does not echo locally.
     async fn send_app(&mut self, g: &GroupRef, body: AppBody) -> Result<(MsgId, AppMessage)> {
-        self.sync_group(g).await?;
-        let net = g.net();
-        let t = self.transport_for_net(net)?;
-        let signer = self.signer(net)?;
-        let me = self.my_member(net)?;
-        let rec = self.grec(g)?.clone();
-        let mut group = self.load_group(&rec.group_id.0)?;
         let msg = AppMessage::new(body);
-        let (bytes, id) = msg.encode_with_id(&rec.group_id.0, &me);
-        let out = group
-            .create_message(&self.provider, &signer, &bytes)
-            .map_err(mls)?;
-        let sealed = seal::seal(&rec.cur.seal, &rec.cur.mailbox, &Payload::Mls(to_bytes(&out)?))?;
-        match t.append(&rec.cur.mailbox, sealed, false).await? {
-            AppendOutcome::Appended { seq, .. } => {
-                self.grec_mut(g)?.cur.my_seqs.insert(seq);
-                self.dirty = true;
-                Ok((id, msg))
-            }
-            AppendOutcome::CommitConflict { .. } => {
-                Err(ClientError::Mls("server rejected app message as commit".into()))
-            }
-        }
+        let id = self.send_msg(g, &msg).await?;
+        Ok((id, msg))
     }
 
     /// SPEC §8.4: build a commit, check it against our own policy (a commit honest peers
@@ -1569,6 +1588,11 @@ impl Engine {
                 if text.len() > names::MAX_TEXT_LEN {
                     return;
                 }
+                let state = if mine && self.queue_mark.remove(&id) {
+                    StoredState::Pending
+                } else {
+                    StoredState::Sent
+                };
                 self.push_line(
                     &b,
                     StoredLine {
@@ -1582,6 +1606,7 @@ impl Engine {
                         edited: false,
                         reactions: vec![],
                         mine,
+                        state,
                     },
                 );
             }
@@ -1822,14 +1847,27 @@ impl Engine {
             .map(|p| p.invite_secret)
             .collect();
         for s in pjs {
+            let offline = self
+                .state
+                .pending_joins
+                .iter()
+                .find(|p| p.invite_secret == s)
+                .is_some_and(|p| self.is_offline(&p.server_url));
+            if offline {
+                continue;
+            }
             if let Err(e) = self.poll_pending_join(&s).await {
                 self.report(Some(BufferId::Status), &e);
             }
         }
         let nets: Vec<NetworkId> = self.state.networks.iter().map(|n| n.id.into()).collect();
         for n in nets {
+            if self.net(n).is_ok_and(|r| self.is_offline(&r.server_url)) {
+                continue;
+            }
             self.poll_network(n).await;
         }
+        self.flush_outbox().await;
         self.after_pass_commits().await;
         self.prefetch.clear();
         self.prev_errors = std::mem::take(&mut self.cur_errors);
@@ -1873,6 +1911,9 @@ impl Engine {
     /// Commit pending proposals: only self-removes from /part are ever stored (SPEC §8.4a).
     async fn after_pass_commits(&mut self) {
         for g in self.all_grefs() {
+            if self.net(g.net()).is_ok_and(|r| self.is_offline(&r.server_url)) {
+                continue;
+            }
             let has = match self.load_gref(&g) {
                 Ok(grp) => grp.has_pending_proposals(),
                 Err(_) => false,
@@ -2372,6 +2413,7 @@ impl Engine {
             }),
         }
         self.dirty = true;
+        self.mark_online(&url);
         self.emit(Event::Status {
             buffer: BufferId::Status,
             text: format!("server {url} added (retention {} days)", info.ttl_secs / 86400),
@@ -2422,6 +2464,7 @@ impl Engine {
         names::validate_network_name(name)?;
         names::validate_nick(nick)?;
         let server = self.pick_server(server_url)?;
+        self.require_online(&server, "/network create")?;
         let me = MemberId::random();
         let signer = SignatureKeyPair::new(SignatureScheme::ED25519).map_err(mls)?;
         signer.store(self.provider.storage()).map_err(mls)?;
@@ -2507,6 +2550,7 @@ impl Engine {
     pub async fn join_network(&mut self, link: &str, nick: &str) -> Result<()> {
         names::validate_nick(nick)?;
         let link = InviteLink::parse(link)?;
+        self.require_online(&link.server_url(), "joining a network")?;
         if let Some((name, inviter)) = self.network_with_inviter(&link.inviter_fp) {
             return Err(ClientError::Invalid(format!(
                 "you're already on {name} (this invite is from {inviter})"
@@ -2602,6 +2646,7 @@ impl Engine {
 
     pub async fn set_nick(&mut self, net: NetworkId, nick: &str) -> Result<()> {
         names::validate_nick(nick)?;
+        self.require_online_net(net, "/nick")?;
         let body = AppBody::Nick {
             nick: nick.to_string(),
         };
@@ -2613,6 +2658,7 @@ impl Engine {
     }
 
     pub async fn set_op(&mut self, net: NetworkId, nick: &str, grant: bool) -> Result<()> {
+        self.require_online_net(net, "/op")?;
         let n = self.net(net)?;
         if !n.ops.contains(&n.my_member) {
             return Err(ClientError::NotPermitted("you are not an op".into()));
@@ -2682,6 +2728,7 @@ impl Engine {
         if self.channel(net, &name).is_some() {
             return Err(ClientError::Invalid(format!("you are already in {name}")));
         }
+        self.require_online_net(net, "creating a channel")?;
         if self.net(net)?.directory.iter().any(|c| c.name == name) {
             return Err(ClientError::Invalid(format!(
                 "{name} already exists in the directory; use /join {name}"
@@ -2737,6 +2784,7 @@ impl Engine {
         if self.channel(net, &name).is_some() {
             return Ok(b);
         }
+        self.require_online_net(net, "/join")?;
         // Refresh the directory first.
         self.sync_group(&GroupRef::Network(net)).await?;
         let ann = self
@@ -2936,6 +2984,7 @@ impl Engine {
             return Err(ClientError::Invalid("/invite works in channels".into()));
         };
         let net = *net;
+        self.require_online_net(net, "/invite")?;
         let ch = self
             .channel(net, name)
             .cloned()
@@ -2989,6 +3038,7 @@ impl Engine {
         if self.net(net)?.queries.iter().any(|q| q.peer == target) {
             return Ok(b);
         }
+        self.require_online_net(net, "opening a new query")?;
         let kp = self.claim_kp(net, target).await?;
         let grec = self.new_group(net)?;
         self.net_mut(net)?.queries.push(QueryRec {
@@ -3037,6 +3087,7 @@ impl Engine {
 
     pub async fn part(&mut self, buffer: &BufferId, reason: Option<&str>) -> Result<()> {
         let g = GroupRef::from_buffer(buffer)?;
+        self.require_online_net(g.net(), "/part")?;
         match &g {
             GroupRef::Network(_) => Err(ClientError::Invalid(
                 "leaving a whole network is not supported in the POC".into(),
@@ -3093,7 +3144,7 @@ impl Engine {
         let body = AppBody::Topic {
             topic: topic.to_string(),
         };
-        let (id, msg) = self.send_app(&g, body.clone()).await?;
+        let (id, msg, _) = self.post_app(&g, body.clone()).await?;
         let me = self.my_member(g.net())?;
         self.apply_body(&g, me, id, msg.ts_ms, body, true);
         // Open channels carry their topic in the network directory so later joiners (who
@@ -3110,7 +3161,7 @@ impl Engine {
                 ann.topic = topic.to_string();
                 let ng = GroupRef::Network(*net);
                 let body = AppBody::ChannelAnnounce(ann);
-                let (id, msg) = self.send_app(&ng, body.clone()).await?;
+                let (id, msg, _) = self.post_app(&ng, body.clone()).await?;
                 self.apply_body(&ng, me, id, msg.ts_ms, body, true);
             }
         }
@@ -3145,9 +3196,13 @@ impl Engine {
                 reply_to,
             }
         };
-        let (id, msg) = self.send_app(&g, body.clone()).await?;
+        let (id, msg, queued) = self.post_app(&g, body.clone()).await?;
         let me = self.my_member(g.net())?;
+        if queued {
+            self.queue_mark.insert(id);
+        }
         self.apply_body(&g, me, id, msg.ts_ms, body, true);
+        self.queue_mark.remove(&id);
         Ok(id)
     }
 
@@ -3168,7 +3223,7 @@ impl Engine {
             target,
             text: text.to_string(),
         };
-        let (id, msg) = self.send_app(&g, body.clone()).await?;
+        let (id, msg, _) = self.post_app(&g, body.clone()).await?;
         let me = self.my_member(g.net())?;
         self.apply_body(&g, me, id, msg.ts_ms, body, true);
         Ok(())
@@ -3194,7 +3249,7 @@ impl Engine {
             emoji: emoji.to_string(),
             remove,
         };
-        let (id, msg) = self.send_app(&g, body.clone()).await?;
+        let (id, msg, _) = self.post_app(&g, body.clone()).await?;
         let me = self.my_member(g.net())?;
         self.apply_body(&g, me, id, msg.ts_ms, body, true);
         Ok(())
@@ -3319,12 +3374,17 @@ impl Engine {
         self.ensure_hist(buffer);
         let h = &self.hist[buffer];
         let counts = Self::reply_counts(&h.lines);
-        let start = h.lines.len().saturating_sub(limit);
-        Ok(h.lines[start..]
+        let mut out: Vec<ChatLine> = h
+            .lines
             .iter()
             .enumerate()
-            .map(|(i, l)| self.render(buffer, start + i, l, &counts))
-            .collect())
+            .rev()
+            .filter(|(_, l)| !l.state.is_discarded())
+            .take(limit)
+            .map(|(i, l)| self.render(buffer, i, l, &counts))
+            .collect();
+        out.reverse();
+        Ok(out)
     }
 
     pub fn thread(&mut self, buffer: &BufferId, root: MsgId) -> Result<Vec<ChatLine>> {
@@ -3360,7 +3420,7 @@ impl Engine {
         Ok(h.lines
             .iter()
             .enumerate()
-            .filter(|(_, l)| in_thread(l))
+            .filter(|(_, l)| in_thread(l) && !l.state.is_discarded())
             .map(|(i, l)| self.render(buffer, i, l, &counts))
             .collect())
     }
@@ -3376,6 +3436,7 @@ impl Engine {
         let mut hits: Vec<MsgId> = self.hist[buffer]
             .lines
             .iter()
+            .filter(|l| !l.state.is_discarded())
             .filter_map(|l| l.id)
             .filter(|id| id.matches_prefix(&prefix))
             .collect();
@@ -3391,6 +3452,9 @@ impl Engine {
 
 #[path = "usability.rs"]
 pub(crate) mod usability;
+
+#[path = "outbox.rs"]
+pub(crate) mod outbox;
 
 #[cfg(test)]
 #[path = "adversarial_tests.rs"]

@@ -12,11 +12,13 @@ import type {
   ChannelDto,
   ChatLineDto,
   Command,
+  ConnectivityDto,
   EventDto,
   HistoryPageDto,
   InviteDto,
   MemberDto,
   NetworkDto,
+  PendingDto,
   PendingJoinDto,
   ServerDto,
   SettingsDto,
@@ -43,6 +45,11 @@ export class TauriBackend implements Backend {
   parseCommand = (input: string) => invoke<Command>("parse_command", { input });
   commandHelp = () => invoke<Array<[string, string]>>("command_help");
   pollNow = () => invoke<void>("poll_now");
+  outbox = () => invoke<PendingDto[]>("outbox");
+  connectivity = () => invoke<ConnectivityDto[]>("connectivity");
+  retryNow = () => invoke<void>("retry_now");
+  discardPending = (id: string) => invoke<void>("discard_pending", { id });
+  retryPending = (id: string) => invoke<void>("retry_pending", { id });
   getSettings = () => invoke<SettingsDto>("get_settings");
   setSettings = (settings: SettingsDto) => invoke<SettingsDto>("set_settings", { settings });
   setViewState = (focusedBuffer: BufferRef | null) => invoke<void>("set_view_state", { focusedBuffer });

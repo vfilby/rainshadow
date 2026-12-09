@@ -102,6 +102,8 @@ impl HttpTransport {
             write_token: write_token.to_string(),
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
+                // Fail fast when the server is down, so the client goes "offline" promptly.
+                .connect_timeout(std::time::Duration::from_secs(5))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
         }
@@ -422,6 +424,8 @@ struct MemState {
 #[derive(Default)]
 pub struct MemTransport {
     state: Mutex<MemState>,
+    /// Test fault injection: while set, every call fails with a network error.
+    offline: std::sync::atomic::AtomicBool,
 }
 
 impl MemTransport {
@@ -449,6 +453,21 @@ impl MemTransport {
         out
     }
 
+    /// Simulate the server going down (`true`) or coming back (`false`).
+    pub fn set_offline(&self, offline: bool) {
+        self.offline.store(offline, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn check_up(&self) -> Result<(), TransportError> {
+        if self.offline.load(std::sync::atomic::Ordering::SeqCst) {
+            Err(TransportError::Network(
+                "tcp connect error: Connection refused (os error 61) [MemTransport offline]".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Number of distinct (mailbox, slot, kp store) objects.
     pub fn object_count(&self) -> usize {
         let s = self.state.lock().unwrap();
@@ -468,6 +487,7 @@ fn check_len(sealed: &[u8]) -> Result<(), TransportError> {
 impl Transport for MemTransport {
     async fn info(&self) -> Result<ServerInfo, TransportError> {
         tokio::task::yield_now().await;
+        self.check_up()?;
         Ok(ServerInfo {
             software: "rainshadow".into(),
             protocol: rainshadow_proto::PROTOCOL_VERSION.into(),
@@ -483,6 +503,7 @@ impl Transport for MemTransport {
         commit: bool,
     ) -> Result<AppendOutcome, TransportError> {
         tokio::task::yield_now().await;
+        self.check_up()?;
         check_len(&sealed)?;
         let mut s = self.state.lock().unwrap();
         let log = s.logs.entry(*mailbox).or_default();
@@ -518,6 +539,7 @@ impl Transport for MemTransport {
         limit: u32,
     ) -> Result<FetchPage, TransportError> {
         tokio::task::yield_now().await;
+        self.check_up()?;
         let limit = limit.clamp(1, api::MAX_FETCH_LIMIT) as usize;
         let s = self.state.lock().unwrap();
         let Some(log) = s.logs.get(mailbox) else {
@@ -541,6 +563,7 @@ impl Transport for MemTransport {
 
     async fn put_slot(&self, slot: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError> {
         tokio::task::yield_now().await;
+        self.check_up()?;
         check_len(&sealed)?;
         self.state.lock().unwrap().slots.insert(*slot, sealed);
         Ok(())
@@ -548,6 +571,7 @@ impl Transport for MemTransport {
 
     async fn get_slot(&self, slot: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
         tokio::task::yield_now().await;
+        self.check_up()?;
         Ok(self.state.lock().unwrap().slots.get(slot).cloned())
     }
 
@@ -557,6 +581,7 @@ impl Transport for MemTransport {
         sealed: Vec<Vec<u8>>,
     ) -> Result<u64, TransportError> {
         tokio::task::yield_now().await;
+        self.check_up()?;
         if sealed.len() > api::MAX_KP_PER_DEPOSIT {
             return Err(TransportError::Server {
                 status: 400,
@@ -574,6 +599,7 @@ impl Transport for MemTransport {
 
     async fn kp_claim(&self, store: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
         tokio::task::yield_now().await;
+        self.check_up()?;
         let mut s = self.state.lock().unwrap();
         Ok(s.kps.get_mut(store).and_then(|v| {
             if v.is_empty() {
@@ -586,6 +612,7 @@ impl Transport for MemTransport {
 
     async fn kp_count(&self, store: &MailboxId) -> Result<u64, TransportError> {
         tokio::task::yield_now().await;
+        self.check_up()?;
         let s = self.state.lock().unwrap();
         Ok(s.kps.get(store).map(|v| v.len() as u64).unwrap_or(0))
     }

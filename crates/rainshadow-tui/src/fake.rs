@@ -9,8 +9,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rainshadow_core::{
     BufferId, BufferInfo, ChannelInfo, ChatLine, ClientError, Event, Fingerprint, HistoryPage,
-    InviteInfo, LineKind, Member, MemberId, MsgId, NetworkId, NetworkInfo, PendingJoinInfo,
-    Reaction, Result, ServerEntry,
+    InviteInfo, LineKind, LineState, Member, MemberId, MsgId, NetworkId, NetworkInfo, PendingInfo,
+    PendingJoinInfo, Reaction, Result, ServerConnectivity, ServerEntry,
 };
 use tokio::sync::broadcast;
 
@@ -68,6 +68,10 @@ struct State {
     now_ms: u64,
     /// Interactive (`--fake`): new lines use wall-clock time. Tests keep a fixed clock.
     live: bool,
+    /// `/fake offline`: the server is "unreachable"; messages queue like the core's outbox.
+    offline: bool,
+    /// Queued messages (pending line ids), oldest first.
+    outbox: Vec<(MsgId, BufferId)>,
 }
 
 /// Canned backend. Cheap to clone.
@@ -225,6 +229,7 @@ impl State {
             mine: false,
             mentions_me: false,
             seq: 0,
+            state: Default::default(),
         })
     }
 
@@ -255,6 +260,7 @@ impl State {
             mine: from.is_me,
             mentions_me,
             seq: 0,
+            state: Default::default(),
         });
         let mut updated = Vec::new();
         let mut cur = reply_to;
@@ -295,6 +301,8 @@ impl FakeBackend {
             counter: 0,
             now_ms: start_ms,
             live: false,
+            offline: false,
+            outbox: vec![],
         };
         st.open_buffer(BufferId::Status, None, false);
 
@@ -467,6 +475,8 @@ impl FakeBackend {
             counter: 0,
             now_ms: start_ms,
             live: bots,
+            offline: false,
+            outbox: vec![],
         };
         st.open_buffer(BufferId::Status, None, false);
         FakeBackend { st: Arc::new(Mutex::new(st)), tx, bots }
@@ -474,6 +484,62 @@ impl FakeBackend {
 
     fn emit(&self, e: Event) {
         let _ = self.tx.send(e);
+    }
+
+    fn server_url(&self) -> String {
+        self.lock().servers.first().map(|s| s.url.clone()).unwrap_or_else(|| "http://127.0.0.1:7878".into())
+    }
+
+    fn emit_connectivity(&self, online: bool, queued: usize) {
+        let url = self.server_url();
+        let since = self.lock().now_ms;
+        self.emit(Event::Connectivity { server_url: url, online, since_ms: since, queued });
+    }
+
+    /// Commands that need the server fail fast while it's "offline", like the core's.
+    fn need_server(&self, what: &str) -> Result<()> {
+        if self.lock().offline {
+            let host = crate::app::host_of(&self.server_url());
+            return Err(ClientError::Offline(format!(
+                "{host} is offline; {what} needs the server, try again when it's back"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Deliver everything queued (the server came back).
+    fn flush(&self) {
+        let sent: Vec<ChatLine> = {
+            let mut st = self.lock();
+            let q = std::mem::take(&mut st.outbox);
+            q.into_iter()
+                .filter_map(|(id, b)| {
+                    let l = st.find_line_mut(&b, id).ok()?;
+                    l.state = LineState::Sent;
+                    Some(l.clone())
+                })
+                .collect()
+        };
+        for l in sent {
+            self.emit(Event::LineUpdated(l));
+        }
+        self.emit_connectivity(true, 0);
+    }
+
+    /// Test hook: the server permanently refused a queued message (e.g. kicked meanwhile).
+    #[cfg(test)]
+    pub fn fail_pending(&self, id: MsgId, why: &str) {
+        let (l, n, offline) = {
+            let mut st = self.lock();
+            let Some(pos) = st.outbox.iter().position(|(x, _)| *x == id) else { return };
+            let (_, b) = st.outbox.remove(pos);
+            let Ok(l) = st.find_line_mut(&b, id) else { return };
+            l.state = LineState::Failed(why.into());
+            let l = l.clone();
+            (l, st.outbox.len(), st.offline)
+        };
+        self.emit(Event::LineUpdated(l));
+        self.emit_connectivity(!offline, n);
     }
 
     /// Someone else says `text` in `buffer`.
@@ -493,24 +559,61 @@ impl FakeBackend {
         }
     }
 
+    /// Someone else replies to `parent` in `buffer` (bumps reply counts up the thread).
+    #[cfg(test)]
+    pub fn inject_reply(&self, buffer: &BufferId, nick: &str, text: &str, parent: MsgId) {
+        let Some(net) = buffer.network() else { return };
+        let (line, ups, info) = {
+            let mut st = self.lock();
+            let Ok(from) = st.member_by_nick(net, nick) else { return };
+            let (line, ups) = st.message(buffer, &from, LineKind::Privmsg, text, Some(parent));
+            let info = st.bump(&line);
+            (line, ups, info)
+        };
+        self.emit(Event::Line(line));
+        for u in ups {
+            self.emit(Event::LineUpdated(u));
+        }
+        if let Some(i) = info {
+            self.emit(Event::BufferUpdated(i));
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.st.lock().expect("fake state")
     }
 
     fn post(&self, buffer: &BufferId, text: &str, reply_to: Option<MsgId>, kind: LineKind) -> Result<MsgId> {
         let net = buffer.network().ok_or_else(|| ClientError::Invalid("can't send to status".into()))?;
-        let (line, ups) = {
+        let (line, ups, queued) = {
             let mut st = self.lock();
             let me = st.me(net)?;
             if !st.buffers.iter().any(|b| &b.id == buffer) {
                 return Err(ClientError::NoSuchBuffer);
             }
-            st.message(buffer, &me, kind, text, reply_to)
+            let (mut line, ups) = st.message(buffer, &me, kind, text, reply_to);
+            let queued = if st.offline {
+                // Like the core: the line exists locally as Pending until the server is back.
+                line.state = LineState::Pending;
+                let id = line.id.expect("id");
+                if let Ok(l) = st.find_line_mut(buffer, id) {
+                    l.state = LineState::Pending;
+                }
+                st.outbox.push((id, buffer.clone()));
+                Some(st.outbox.len())
+            } else {
+                None
+            };
+            (line, ups, queued)
         };
         let id = line.id.expect("id");
         self.emit(Event::Line(line));
         for u in ups {
             self.emit(Event::LineUpdated(u));
+        }
+        if let Some(n) = queued {
+            self.emit_connectivity(false, n);
+            return Ok(id);
         }
         if self.bots && kind == LineKind::Privmsg {
             self.spawn_bot_reply(buffer.clone(), net, text.to_string(), id);
@@ -623,6 +726,7 @@ impl Backend for FakeBackend {
     }
 
     async fn create_invite(&self, network: NetworkId) -> Result<String> {
+        self.need_server("/network invite")?;
         let mut st = self.lock();
         if !st.net(network)?.info.i_am_op {
             return Err(ClientError::NotPermitted("only ops can invite to the network".into()));
@@ -674,6 +778,7 @@ impl Backend for FakeBackend {
     }
 
     async fn set_nick(&self, network: NetworkId, nick: &str) -> Result<()> {
+        self.need_server("/nick")?;
         let note = {
             let mut st = self.lock();
             if st.net(network)?.members.iter().any(|m| !m.is_me && m.nick.eq_ignore_ascii_case(nick)) {
@@ -693,6 +798,7 @@ impl Backend for FakeBackend {
     }
 
     async fn set_op(&self, network: NetworkId, nick: &str, grant: bool) -> Result<()> {
+        self.need_server("/op")?;
         let note = {
             let mut st = self.lock();
             if !st.net(network)?.info.i_am_op {
@@ -724,6 +830,7 @@ impl Backend for FakeBackend {
     }
 
     async fn create_channel(&self, network: NetworkId, name: &str, invite_only: bool) -> Result<BufferId> {
+        self.need_server("/join")?;
         let (b, buf, note) = {
             let mut st = self.lock();
             let me = st.me(network)?;
@@ -758,6 +865,7 @@ impl Backend for FakeBackend {
     }
 
     async fn join_channel(&self, network: NetworkId, name: &str) -> Result<BufferId> {
+        self.need_server("/join")?;
         let (b, buf, note) = {
             let mut st = self.lock();
             let me = st.me(network)?;
@@ -784,6 +892,7 @@ impl Backend for FakeBackend {
     }
 
     async fn invite(&self, channel: &BufferId, nick: &str) -> Result<()> {
+        self.need_server("/invite")?;
         let BufferId::Channel { network, name } = channel else {
             return Err(ClientError::Invalid("/invite needs a channel".into()));
         };
@@ -810,6 +919,7 @@ impl Backend for FakeBackend {
     }
 
     async fn part(&self, buffer: &BufferId, _reason: Option<&str>) -> Result<()> {
+        self.need_server("/part")?;
         {
             let mut st = self.lock();
             match buffer {
@@ -1017,6 +1127,7 @@ impl Backend for FakeBackend {
     }
 
     async fn leave_network(&self, network: NetworkId) -> Result<()> {
+        self.need_server("/network leave")?;
         let closed = {
             let mut st = self.lock();
             st.net(network)?;
@@ -1038,6 +1149,7 @@ impl Backend for FakeBackend {
     }
 
     async fn kick(&self, channel: &BufferId, nick: &str, reason: Option<&str>) -> Result<()> {
+        self.need_server("/kick")?;
         let BufferId::Channel { network, name } = channel else {
             return Err(ClientError::Invalid("/kick needs a channel".into()));
         };
@@ -1106,6 +1218,114 @@ impl Backend for FakeBackend {
         }
         v.remove(i);
         Ok(())
+    }
+
+    async fn outbox(&self) -> Vec<PendingInfo> {
+        let mut st = self.lock();
+        let q = st.outbox.clone();
+        q.into_iter()
+            .filter_map(|(id, b)| {
+                let l = st.find_line_mut(&b, id).ok()?.clone();
+                Some(PendingInfo {
+                    id,
+                    buffer: b,
+                    preview: l.text.chars().take(40).collect(),
+                    created_ms: l.ts_ms,
+                    attempts: 0,
+                    last_error: None,
+                })
+            })
+            .collect()
+    }
+
+    async fn retry_now(&self) {
+        let offline = self.lock().offline;
+        if !offline {
+            self.flush();
+        }
+    }
+
+    async fn discard_pending(&self, id: MsgId) -> Result<()> {
+        // Like the core: queued or failed, the message is dropped and its line removed.
+        let (buffer, n) = {
+            let mut st = self.lock();
+            let queued = st.outbox.iter().position(|(x, _)| *x == id);
+            let buffer = match queued {
+                Some(pos) => st.outbox.remove(pos).1,
+                None => {
+                    let b = st
+                        .lines
+                        .iter()
+                        .find(|(_, v)| v.iter().any(|l| l.id == Some(id) && matches!(l.state, LineState::Failed(_))))
+                        .map(|(b, _)| b.clone());
+                    b.ok_or_else(|| ClientError::Invalid("that message isn't queued or failed".into()))?
+                }
+            };
+            if let Some(v) = st.lines.get_mut(&buffer) {
+                v.retain(|l| l.id != Some(id));
+            }
+            (buffer, st.outbox.len())
+        };
+        self.emit(Event::LineRemoved { buffer, id });
+        let offline = self.lock().offline;
+        self.emit_connectivity(!offline, n);
+        Ok(())
+    }
+
+    async fn retry_pending(&self, id: MsgId) -> Result<()> {
+        let (l, n, offline) = {
+            let mut st = self.lock();
+            let b = st
+                .lines
+                .iter()
+                .find(|(_, v)| v.iter().any(|l| l.id == Some(id) && matches!(l.state, LineState::Failed(_))))
+                .map(|(b, _)| b.clone())
+                .ok_or_else(|| ClientError::Invalid("that message didn't fail".into()))?;
+            let l = st.find_line_mut(&b, id)?;
+            l.state = LineState::Pending;
+            let l = l.clone();
+            st.outbox.push((id, b));
+            (l, st.outbox.len(), st.offline)
+        };
+        self.emit(Event::LineUpdated(l));
+        self.emit_connectivity(!offline, n);
+        if !offline {
+            self.flush();
+        }
+        Ok(())
+    }
+
+    async fn connectivity(&self) -> Vec<ServerConnectivity> {
+        let st = self.lock();
+        vec![ServerConnectivity {
+            url: st.servers.first().map(|s| s.url.clone()).unwrap_or_else(|| "http://127.0.0.1:7878".into()),
+            online: !st.offline,
+            since_ms: st.now_ms,
+            last_ok_ms: None,
+            queued: st.outbox.len(),
+            next_retry_ms: None,
+        }]
+    }
+
+    fn simulate_offline(&self, offline: bool) -> bool {
+        let (changed, n) = {
+            let mut st = self.lock();
+            let changed = st.offline != offline;
+            st.offline = offline;
+            (changed, st.outbox.len())
+        };
+        if changed {
+            let url = self.server_url();
+            self.emit(Event::ServerStatus { url, reachable: !offline, last_ok_ms: None });
+            if offline {
+                self.emit_connectivity(false, n);
+            } else {
+                // Connectivity first (so the UI can say how many go out), then the flush.
+                self.emit_connectivity(true, n);
+                self.flush();
+            }
+        }
+        true
     }
 
     async fn mark_unread(&self, buffer: &BufferId, from: MsgId) -> Result<()> {

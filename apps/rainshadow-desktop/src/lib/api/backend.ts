@@ -16,11 +16,13 @@ import type {
   ChannelDto,
   ChatLineDto,
   Command,
+  ConnectivityDto,
   EventDto,
   HistoryPageDto,
   InviteDto,
   MemberDto,
   NetworkDto,
+  PendingDto,
   PendingJoinDto,
   ServerDto,
   SettingsDto,
@@ -57,6 +59,18 @@ export interface Backend {
   setSettings(settings: SettingsDto): Promise<SettingsDto>;
   /** The buffer on screen (null while a dialog covers it): no notifications for it. */
   setViewState(focusedBuffer: BufferRef | null): Promise<void>;
+
+  // offline handling: sends to an unreachable server queue in core's outbox
+  /** Queued messages, oldest first. */
+  outbox(): Promise<PendingDto[]>;
+  /** Reachability of every configured server (retry timing, queued counts). */
+  connectivity(): Promise<ConnectivityDto[]>;
+  /** Probe offline servers now and flush the outbox if they're back (results via events). */
+  retryNow(): Promise<void>;
+  /** Drop a queued or failed message for good (full msgid); a `line_removed` event follows. */
+  discardPending(id: string): Promise<void>;
+  /** Put a failed message back in the outbox: same id and place, pending again. */
+  retryPending(id: string): Promise<void>;
 
   // servers
   servers(): Promise<ServerDto[]>;

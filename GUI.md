@@ -111,7 +111,7 @@ count. Network buffers show the network name plus my nick and fingerprint.
 All dialogs are in-window sheets (not OS windows). Each one names the equivalent slash command in
 its footer ("or type `/network join <link> <nick>`").
 
-1. **First run** (no servers): a full-window welcome with the raven, then two choices:
+1. **First run** (no servers): a full-window welcome with the mountain mark, then two choices:
    *Create a network* / *Join with an invite link*. Create asks for server URL + write token
    (`add_server`, verified by `GET /v1/info`; errors inline), network name, nick. Join
    needs only the link + nick (the link carries server and token).
@@ -161,14 +161,14 @@ its footer ("or type `/network join <link> <nick>`").
 
 ## 6. Visual design
 
-- Palette from the icon (`assets/raven.svg`): night sky `#232b4d → #0c1022`, moon
-  `#ece6d3`, raven ink `#07080c`, sheen `#2a3150`. Tokens in `src/app.css`: dark is the
+- Palette from the icon (`assets/rainshadow.svg`): night sky `#232b4d → #0c1022`, moon
+  `#ece6d3`, mountain ink `#07080c`, cloud `#c9cfe6`, rain `#8d97c4`. Tokens in `src/app.css`: dark is the
   default; light uses moon-paper backgrounds with ink text. "System" follows macOS.
 - Accent: muted periwinkle (`--accent`). Mentions: warm amber (`--mention`). Nick colors: 12
   hues tuned for both themes, picked by the same hash as the TUI.
 - Typography: SF Pro for UI, SF Mono for timestamps, msgids and optionally messages. 13px base.
-- The raven appears in: the app icon, the first-run screen (large, on the moon), the empty
-  status buffer, and the About box. No raven clutter in the chat itself.
+- The mountain mark appears in: the app icon, the first-run screen, the empty
+  status buffer, and the About box. No artwork clutter in the chat itself.
 - Translucent sidebar (vibrancy) is optional and nice-to-have.
 
 ## 7. Bridge contract
@@ -252,3 +252,16 @@ private pasteboard).
 Known gaps: others leaving a network or channel without a kick are silent apart from the
 member list; unread/mention counts reset on restart; local state is plaintext (0600 files);
 top-bar icons could be clearer.
+
+## 11. Offline handling (polish phase)
+
+- Core keeps a persistent outbox of plaintext intents (say, /me, reply, edit, react, topic),
+  encrypted at send time; lines carry `state: sent | pending | failed` and change via
+  `line_updated`. `connectivity` events (and `connectivity()` at startup) drive the offline
+  banner; commands that need the server fail fast with error kind `offline`.
+- Failed sends: **Retry** calls `retry_pending(id)` (same message id and place, pending
+  again) then `retry_now`; **Discard** calls `discard_pending(id)`, and core removes the line
+  for good (`line_removed`, plus `line_updated` for the parent's reply count).
+- Verified against the real `.app` (debug stdin driver) with a TUI peer: banner on outage,
+  queued send shown pending, friendly offline error, banner gone and line sent after the
+  server returns, peer receives it.

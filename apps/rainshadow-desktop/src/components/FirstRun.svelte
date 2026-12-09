@@ -3,7 +3,7 @@
   import { useApp } from "../lib/state/context";
   import CreateNetworkForm from "./dialogs/CreateNetworkForm.svelte";
   import JoinNetworkForm from "./dialogs/JoinNetworkForm.svelte";
-  import Raven from "./Raven.svelte";
+  import Mountains from "./Mountains.svelte";
 
   const app = useApp();
   let mode = $state<"choose" | "create" | "join">("choose");
@@ -11,7 +11,7 @@
 
 <main class="first" data-testid="first-run" data-tauri-drag-region>
   <div class="hero">
-    <Raven size={176} />
+    <Mountains size={176} />
     <h1>r a i n s h a d o w</h1>
     <p class="tag">dead drops for the flock</p>
   </div>

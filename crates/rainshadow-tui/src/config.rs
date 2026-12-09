@@ -7,6 +7,31 @@ use std::path::{Path, PathBuf};
 pub const CONF_FILE: &str = "tui.conf";
 pub const STATE_FILE: &str = "tui-state";
 
+/// Where thread replies show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Threads {
+    /// Replies live in the thread panel; the channel shows `[N replies ▸]` on the root.
+    Panel,
+    /// Replies also show inline in the channel, under a `↳` quote of their parent.
+    Inline,
+}
+
+impl Threads {
+    fn parse(s: &str) -> Option<Threads> {
+        Some(match s {
+            "panel" | "split" => Threads::Panel,
+            "inline" => Threads::Inline,
+            _ => return None,
+        })
+    }
+    fn as_str(self) -> &'static str {
+        match self {
+            Threads::Panel => "panel",
+            Threads::Inline => "inline",
+        }
+    }
+}
+
 /// What to do when a line mentions me.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bell {
@@ -56,6 +81,7 @@ pub struct TuiConfig {
     pub ids: bool,
     /// Lines loaded per buffer at startup; older ones page in with PgUp at the top.
     pub history: usize,
+    pub threads: Threads,
 }
 
 impl Default for TuiConfig {
@@ -67,6 +93,7 @@ impl Default for TuiConfig {
             bell: Bell::Both,
             ids: true,
             history: 500,
+            threads: Threads::Panel,
         }
     }
 }
@@ -79,6 +106,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("bell", "both | audible | visual | off, on mentions"),
     ("ids", "on | off, the msgid column"),
     ("history", "lines loaded per buffer at startup, 50..=5000"),
+    ("threads", "panel | inline: replies only in the thread panel, or also inline"),
 ];
 
 fn parse_bool(v: &str) -> Option<bool> {
@@ -119,6 +147,7 @@ impl TuiConfig {
                 Ok(n) if (50..=5000).contains(&n) => self.history = n,
                 _ => return Err(bad()),
             },
+            "threads" => self.threads = Threads::parse(v).ok_or_else(bad)?,
             _ => return Err(format!("unknown setting {key:?}; /set lists them")),
         }
         Ok(self.get(key).unwrap_or_default())
@@ -133,6 +162,7 @@ impl TuiConfig {
             "bell" => self.bell.as_str().into(),
             "ids" => onoff(self.ids),
             "history" => self.history.to_string(),
+            "threads" => self.threads.as_str().into(),
             _ => return None,
         })
     }

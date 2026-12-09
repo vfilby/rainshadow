@@ -438,6 +438,8 @@ async fn server_status_events_on_change() {
     assert_eq!(status(&c.poll_once().await.unwrap()), vec![false]);
     assert!(status(&c.poll_once().await.unwrap()).is_empty(), "only on change");
     flaky.down.store(false, Ordering::SeqCst);
+    // Offline servers are re-probed on a backoff; skip it.
+    c.retry_now().await;
     assert_eq!(status(&c.poll_once().await.unwrap()), vec![true]);
 }
 

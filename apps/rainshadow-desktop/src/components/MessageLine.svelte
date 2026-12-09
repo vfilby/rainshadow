@@ -104,11 +104,14 @@
   class:mention
   class:mine={line.mine}
   class:local={line.local}
+  class:pending={line.state === "pending"}
+  class:failed={line.state === "failed"}
   class:editing
   id={line.id ? `msg-${line.id}` : undefined}
   data-testid="line"
   data-kind={line.kind}
   data-msgid={line.id ?? ""}
+  data-state={line.state}
 >
   {#if line.reply_to && !inThread && quote}
     <button class="quote" onclick={() => line.reply_to && onjump?.(line.reply_to)} title="Jump to the original message">
@@ -129,7 +132,7 @@
       <span class="text notice-text">{line.text}</span>
     {:else if line.kind === "action"}
       <span class="nick marker">*</span>
-      <span class="text action-text"><b style:color={nickColorVar(line.nick)}>{line.nick}</b> {@render text(line.text)}</span>
+      <span class="text action-text"><b style:color={nickColorVar(line.nick)}>{line.nick}</b> {@render text(line.text)}{#if line.state === "pending"}<span class="queued" title="Queued: sent automatically when the server is back" aria-label="queued, not sent yet" data-testid="line-pending">◷</span>{/if}</span>
     {:else}
       <span class="nick" style:color={nickColorVar(line.nick)} title={line.nick}>{line.nick}</span>
       {#if editing}
@@ -157,7 +160,12 @@
               title="reply in the same thread"
               aria-label="reply, jump to the original message"
               onclick={() => line.reply_to && onjump?.(line.reply_to)}>↳</button
-            >{/if}{@render text(line.text)}{#if line.edited}<span class="edited"> (edited)</span>{/if}</span
+            >{/if}{@render text(line.text)}{#if line.edited}<span class="edited"> (edited)</span>{/if}{#if line.state === "pending"}<span
+              class="queued"
+              title="Queued: sent automatically when the server is back"
+              aria-label="queued, not sent yet"
+              data-testid="line-pending">◷</span
+            >{/if}</span
         >
       {/if}
     {/if}
@@ -166,6 +174,14 @@
       <span class="id mono" title={line.id}>{shortId(line.id)}</span>
     {/if}
   </div>
+
+  {#if line.state === "failed"}
+    <div class="below failed-row" role="alert" data-testid="line-failed">
+      <span class="why">Not sent{line.failure ? `: ${line.failure}` : ""}</span>
+      <button class="link-btn" onclick={() => app.retryFailed(line)} data-testid="line-retry">Retry</button>
+      <button class="link-btn" onclick={() => app.discardPending(line)} data-testid="line-dismiss">Discard</button>
+    </div>
+  {/if}
 
   {#if line.reactions.length > 0 || (line.reply_count > 0 && !inThread)}
     <div class="below">
@@ -202,6 +218,9 @@
       {#if !line.mine}
         <button class="icon-btn" aria-label="Mark unread from here" title="Mark unread from here" onclick={markUnread}>◔</button>
       {/if}
+      {#if line.state === "pending"}
+        <button class="icon-btn" aria-label="Discard queued message" title="Discard (don't send)" onclick={() => app.discardPending(line)} data-testid="act-discard">✕</button>
+      {/if}
       <button class="icon-btn idbtn mono" aria-label="Copy message id" title="Copy message id" onclick={copyId}>#{shortId(line.id)}</button>
     </div>
   {/if}
@@ -223,6 +242,32 @@
   .line.mention {
     background: var(--mention-soft);
     border-left-color: var(--mention);
+  }
+  .line.pending .text,
+  .line.pending .nick {
+    opacity: 0.55;
+  }
+  .queued {
+    margin-left: 6px;
+    color: var(--fg-faint);
+    font-size: 0.9em;
+  }
+  .line.failed .text {
+    color: var(--danger);
+  }
+  .below.failed-row {
+    font-size: 12px;
+    color: var(--danger);
+    gap: 10px;
+  }
+  .link-btn {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--accent);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
   }
   .line.local .text,
   .line.local .nick {

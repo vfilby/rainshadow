@@ -2,7 +2,8 @@
 // Force the mock in the app with `?mock` (or VITE_RAINSHADOW_MOCK=1) for UI work.
 //
 // Mock URL parameters (dev and Playwright): `?empty` first run, `?locked` data dir held by
-// another client, `?offline` server unreachable, `?botdelay=ms`, `?joindelay=ms`.
+// another client, `?offline` server unreachable (sends queue; with a dev control to bring
+// it back), `?dev` the dev control only, `?botdelay=ms`, `?joindelay=ms`.
 
 import type { Backend } from "./backend";
 import { MockBackend } from "./mock";

@@ -10,7 +10,8 @@
 
 use rainshadow_core::{
     BufferId, BufferInfo, ChannelInfo, ChatLine, ClientError, Event, HistoryPage, InviteInfo,
-    LineKind, Member, NetworkId, NetworkInfo, PendingJoinInfo, Reaction, ServerEntry,
+    LineKind, LineState, Member, NetworkId, NetworkInfo, PendingInfo, PendingJoinInfo, Reaction,
+    ServerConnectivity, ServerEntry,
 };
 use rainshadow_proto::ids::{MemberId, MsgId};
 use serde::{Deserialize, Serialize};
@@ -286,6 +287,20 @@ pub struct ChatLineDto {
     /// Position in the buffer's local history (0 = oldest). Stable: use it to dedupe lines
     /// and as the `before` cursor for `history_before`.
     pub seq: u64,
+    /// Delivery of my own lines: `pending` while queued in the outbox (server offline),
+    /// `failed` when given up (see `failure`). Always `sent` for others' lines and notices.
+    /// Changes arrive as `line_updated`.
+    pub state: LineStateDto,
+    /// Why delivery failed (display-ready); set only when `state` is `failed`.
+    pub failure: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum LineStateDto {
+    Sent,
+    Pending,
+    Failed,
 }
 
 impl From<&ChatLine> for ChatLineDto {
@@ -305,6 +320,73 @@ impl From<&ChatLine> for ChatLineDto {
             mine: l.mine,
             mentions_me: l.mentions_me,
             seq: l.seq,
+            state: match l.state {
+                LineState::Sent => LineStateDto::Sent,
+                LineState::Pending => LineStateDto::Pending,
+                LineState::Failed(_) => LineStateDto::Failed,
+            },
+            failure: match &l.state {
+                LineState::Failed(why) => Some(clean(why)),
+                _ => None,
+            },
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Offline handling: outbox and connectivity
+// ---------------------------------------------------------------------------------------
+
+/// A message queued in core's outbox while its server is unreachable (`outbox`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct PendingDto {
+    /// Message id (64 hex). For a say/action, the pending line's id: pass to `discard_pending`.
+    pub id: String,
+    pub buffer: BufferRef,
+    /// Short display text ("hello", "/me waves", "edit: …", "react 👍").
+    pub preview: String,
+    pub created_ms: u64,
+    pub attempts: u32,
+    /// Last transient error (display-ready), if an attempt failed.
+    pub last_error: Option<String>,
+}
+
+impl From<&PendingInfo> for PendingDto {
+    fn from(p: &PendingInfo) -> Self {
+        PendingDto {
+            id: p.id.to_hex(),
+            buffer: (&p.buffer).into(),
+            preview: clean(&p.preview),
+            created_ms: p.created_ms,
+            attempts: p.attempts,
+            last_error: p.last_error.as_deref().map(clean),
+        }
+    }
+}
+
+/// Reachability of one configured server (`connectivity`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ConnectivityDto {
+    pub url: String,
+    pub online: bool,
+    /// When the current online/offline state began (ms since epoch).
+    pub since_ms: u64,
+    pub last_ok_ms: Option<u64>,
+    /// Outbox messages waiting for this server.
+    pub queued: usize,
+    /// While offline: when core probes again (ms since epoch).
+    pub next_retry_ms: Option<u64>,
+}
+
+impl From<&ServerConnectivity> for ConnectivityDto {
+    fn from(c: &ServerConnectivity) -> Self {
+        ConnectivityDto {
+            url: c.url.clone(),
+            online: c.online,
+            since_ms: c.since_ms,
+            last_ok_ms: c.last_ok_ms,
+            queued: c.queued,
+            next_retry_ms: c.next_retry_ms,
         }
     }
 }
@@ -394,8 +476,15 @@ pub enum EventDto {
     NetworkUpdated { network: NetworkDto },
     /// I left (or was removed from) a network. Its `buffer_closed` events come first.
     NetworkLeft { network: String },
-    /// A server's reachability changed (only sent on change).
+    /// A server's reachability changed (only sent on change). Superseded by `connectivity`.
     ServerStatus { url: String, reachable: bool, last_ok_ms: Option<u64> },
+    /// A server went offline or came back, or its queued-message count changed. Show the
+    /// offline banner while any server is `online: false`; call `connectivity` for retry
+    /// timing.
+    Connectivity { server_url: String, online: bool, since_ms: u64, queued: usize },
+    /// A discarded queued/failed message is gone for good: drop it from the view. Parents
+    /// whose reply count changed arrive as `line_updated`.
+    LineRemoved { buffer: BufferRef, id: String },
     /// The event stream lagged and dropped events: re-query everything.
     Resync,
 }
@@ -428,6 +517,15 @@ impl From<&Event> for EventDto {
                 reachable: *reachable,
                 last_ok_ms: *last_ok_ms,
             },
+            Event::Connectivity { server_url, online, since_ms, queued } => EventDto::Connectivity {
+                server_url: server_url.clone(),
+                online: *online,
+                since_ms: *since_ms,
+                queued: *queued,
+            },
+            Event::LineRemoved { buffer, id } => {
+                EventDto::LineRemoved { buffer: buffer.into(), id: id.to_hex() }
+            }
         }
     }
 }
@@ -469,6 +567,7 @@ impl From<ClientError> for ErrorDto {
             ClientError::Mls(_) => "mls",
             ClientError::Storage(_) => "storage",
             ClientError::Locked(_) => "locked",
+            ClientError::Offline(_) => "offline",
         };
         ErrorDto { kind: kind.into(), message: e.to_string() }
     }
@@ -577,10 +676,13 @@ pub fn bindings() -> String {
         MemberDto::decl(&cfg),
         LineKindDto::decl(&cfg),
         ReactionDto::decl(&cfg),
+        LineStateDto::decl(&cfg),
         ChatLineDto::decl(&cfg),
         HistoryPageDto::decl(&cfg),
         PendingJoinDto::decl(&cfg),
         InviteDto::decl(&cfg),
+        PendingDto::decl(&cfg),
+        ConnectivityDto::decl(&cfg),
         EventDto::decl(&cfg),
         ErrorDto::decl(&cfg),
         AppInfoDto::decl(&cfg),
@@ -678,6 +780,7 @@ mod tests {
             mine: false,
             mentions_me: true,
             seq: 42,
+            state: Default::default(),
         }
     }
 
@@ -795,6 +898,11 @@ mod tests {
                 Event::ServerStatus { url: "http://x".into(), reachable: false, last_ok_ms: Some(1) },
                 "server_status",
             ),
+            (Event::LineRemoved { buffer: chan(), id: MsgId([7; 32]) }, "line_removed"),
+            (
+                Event::Connectivity { server_url: "http://x".into(), online: false, since_ms: 1, queued: 2 },
+                "connectivity",
+            ),
         ];
         for (ev, want) in cases {
             assert_eq!(tag(&EventDto::from(&ev)), want, "{ev:?}");
@@ -826,6 +934,41 @@ mod tests {
         let n = NetworkDto::from(&net());
         assert_eq!(n.my_fingerprint, rainshadow_core::Fingerprint([0xab; 16]).grouped());
         assert_eq!(n.id, "07".repeat(16));
+    }
+
+    #[test]
+    fn offline_shapes_map() {
+        let mut l = line();
+        l.mine = true;
+        l.state = LineState::Pending;
+        let d = ChatLineDto::from(&l);
+        assert_eq!((d.state, d.failure.as_deref()), (LineStateDto::Pending, None));
+        l.state = LineState::Failed("server rejected it\u{202e}".into());
+        let d = ChatLineDto::from(&l);
+        assert_eq!((d.state, d.failure.as_deref()), (LineStateDto::Failed, Some("server rejected it")));
+        assert_eq!(ChatLineDto::from(&line()).state, LineStateDto::Sent);
+
+        let p = PendingDto::from(&PendingInfo {
+            id: MsgId([9; 32]),
+            buffer: chan(),
+            preview: "hello".into(),
+            created_ms: 3,
+            attempts: 2,
+            last_error: Some("timed out".into()),
+        });
+        assert_eq!((p.id, p.preview.as_str(), p.attempts), ("09".repeat(32), "hello", 2));
+        assert_eq!(p.buffer, BufferRef::Channel { network: "07".repeat(16), name: "#general".into() });
+
+        let c = ConnectivityDto::from(&ServerConnectivity {
+            url: "http://mini:7878".into(),
+            online: false,
+            since_ms: 10,
+            last_ok_ms: Some(5),
+            queued: 3,
+            next_retry_ms: Some(18),
+        });
+        assert_eq!((c.online, c.queued, c.next_retry_ms), (false, 3, Some(18)));
+        assert_eq!(ErrorDto::from(ClientError::Offline("mini is offline".into())).kind, "offline");
     }
 
     #[test]

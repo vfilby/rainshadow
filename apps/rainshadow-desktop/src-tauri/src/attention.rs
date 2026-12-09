@@ -136,6 +136,7 @@ mod tests {
             mine: false,
             mentions_me,
             seq: 0,
+            state: Default::default(),
         }
     }
 

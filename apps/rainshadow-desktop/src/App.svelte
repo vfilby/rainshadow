@@ -6,9 +6,11 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Composer from "./components/Composer.svelte";
+  import DevOffline from "./components/DevOffline.svelte";
   import Dialogs from "./components/Dialogs.svelte";
   import FirstRun from "./components/FirstRun.svelte";
   import MessageList from "./components/MessageList.svelte";
+  import OfflineBanner from "./components/OfflineBanner.svelte";
   import NickList from "./components/NickList.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import StartupError from "./components/StartupError.svelte";
@@ -26,6 +28,13 @@
   provideApp(app);
   // svelte-ignore state_referenced_locally
   const native = isTauri() && backend.kind === "tauri";
+  /** Mock-only offline simulator, in dev with `?offline` or `?dev`. */
+  // svelte-ignore state_referenced_locally
+  const devOffline =
+    backend.kind === "mock" &&
+    import.meta.env.DEV &&
+    typeof location !== "undefined" &&
+    /[?&](offline|dev)\b/.test(location.search);
   if (typeof document !== "undefined" && isTauri()) document.documentElement.classList.add("tauri");
 
   const cur = $derived(app.current);
@@ -35,8 +44,9 @@
     const id = cur?.dto.id;
     if (!id || id.kind === "status") return "/help for commands · ⌘K to jump";
     if (id.kind === "network") return `${cur?.dto.title}: commands here (/join #chan, /nick, /network invite)`;
-    if (id.kind === "query") return `message ${cur?.dto.title}`;
-    return `message ${cur?.dto.title} · / for commands`;
+    const queued = app.networkOffline(id.network) ? " · offline: sends are queued" : "";
+    if (id.kind === "query") return `message ${cur?.dto.title}${queued}`;
+    return `message ${cur?.dto.title}${queued || " · / for commands"}`;
   }
 
   /** One place for menu actions (native menu) and their browser-shortcut equivalents. */
@@ -157,6 +167,8 @@
 {:else if app.firstRun}
   <FirstRun />
 {:else}
+  <div class="window">
+  <OfflineBanner />
   <div class="shell" data-testid="shell" data-backend={backend.kind}>
     <Sidebar />
     <section class="center">
@@ -174,14 +186,21 @@
       <NickList buffer={cur.dto.id} />
     {/if}
   </div>
+  </div>
 {/if}
 
 <Dialogs />
 <Toasts />
+{#if devOffline && app.ready}<DevOffline />{/if}
 
 <style>
-  .shell {
+  .window {
     height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  .shell {
+    flex: 1;
     display: flex;
     min-height: 0;
   }

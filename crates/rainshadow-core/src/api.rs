@@ -242,6 +242,49 @@ pub struct ChatLine {
     /// Position in the buffer's local history (0 = oldest). Stable; use it to dedupe and
     /// as the `before` cursor for [`Client::history_before`].
     pub seq: u64,
+    /// Delivery state of my own messages: `Pending` while queued in the outbox (server
+    /// offline), `Failed` if delivery was given up. Always `Sent` for others' lines and
+    /// notices. A change arrives as [`Event::LineUpdated`].
+    pub state: LineState,
+}
+
+/// Delivery state of a line (see [`ChatLine::state`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LineState {
+    #[default]
+    Sent,
+    /// Queued in the outbox; sent automatically when the server is reachable again.
+    Pending,
+    /// Not delivered and not retried; the reason is display-ready.
+    Failed(String),
+}
+
+/// A message waiting in the outbox ([`Client::outbox`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingInfo {
+    /// Message id of the queued message. For a say/action this is the pending line's id.
+    pub id: MsgId,
+    pub buffer: BufferId,
+    /// Short display text ("hello", "/me waves", "edit: …", "react 👍", "topic: …").
+    pub preview: String,
+    pub created_ms: u64,
+    pub attempts: u32,
+    /// Last transient error (display-ready), if any attempt failed.
+    pub last_error: Option<String>,
+}
+
+/// Reachability of one configured server ([`Client::connectivity`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerConnectivity {
+    pub url: String,
+    pub online: bool,
+    /// When the current online/offline state began (ms since Unix epoch).
+    pub since_ms: u64,
+    pub last_ok_ms: Option<u64>,
+    /// Outbox entries waiting for this server.
+    pub queued: usize,
+    /// While offline: when the next reconnect probe is due (ms since Unix epoch).
+    pub next_retry_ms: Option<u64>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -277,7 +320,14 @@ pub enum Event {
     /// I left (or was removed from) a network; its buffers were closed first.
     NetworkLeft(NetworkId),
     /// Reachability of a server changed (emitted on change only, from the poller).
+    /// Superseded by [`Event::Connectivity`], which UIs should prefer; still emitted.
     ServerStatus { url: String, reachable: bool, last_ok_ms: Option<u64> },
+    /// A server went offline or came back, or the number of queued outbox messages for it
+    /// changed. Drives the "offline" banner: show it while any server is `online: false`.
+    Connectivity { server_url: String, online: bool, since_ms: u64, queued: usize },
+    /// A line was removed from local history for good ([`Client::discard_pending`]).
+    /// Drop it from the view; it will not appear in any history, search or thread again.
+    LineRemoved { buffer: BufferId, id: MsgId },
 }
 
 // ---------------------------------------------------------------------------------------
@@ -317,6 +367,10 @@ pub enum ClientError {
     /// Another rainshadow client has this data dir open.
     #[error("{0}")]
     Locked(String),
+    /// The server this needs is unreachable. Display-ready ("mini.example:7878 is offline;
+    /// /join needs the server, try again when it's back"). Messages are queued instead.
+    #[error("{0}")]
+    Offline(String),
 }
 
 pub type Result<T> = std::result::Result<T, ClientError>;
@@ -332,6 +386,8 @@ pub(crate) struct Inner {
     poll_ms: std::sync::atomic::AtomicU64,
     started: std::sync::atomic::AtomicBool,
     stop: tokio::sync::Notify,
+    /// Wakes the poller early ([`Client::retry_now`]).
+    wake: tokio::sync::Notify,
     stopped: std::sync::atomic::AtomicBool,
 }
 
@@ -339,6 +395,25 @@ pub(crate) struct Inner {
 #[derive(Clone)]
 pub struct Client {
     pub(crate) inner: Arc<Inner>,
+}
+
+/// Like `with_engine!`, for commands that need a live round trip: a network failure
+/// becomes a friendly [`ClientError::Offline`] and marks that server offline.
+macro_rules! with_engine_net {
+    ($self:ident, |$e:ident| $body:expr) => {{
+        let (out, events) = {
+            let mut guard = $self.inner.engine.lock().await;
+            let $e = &mut *guard;
+            let out = $body;
+            let out = guard.offline_map(out);
+            guard.save_or_report();
+            (out, guard.take_events())
+        };
+        for ev in events {
+            let _ = $self.inner.tx.send(ev);
+        }
+        out
+    }};
 }
 
 /// Lock the engine, run one async engine method, persist, broadcast its events.
@@ -373,6 +448,7 @@ impl Client {
                 poll_ms: std::sync::atomic::AtomicU64::new(poll_ms),
                 started: std::sync::atomic::AtomicBool::new(false),
                 stop: tokio::sync::Notify::new(),
+                wake: tokio::sync::Notify::new(),
                 stopped: std::sync::atomic::AtomicBool::new(false),
             }),
         })
@@ -405,6 +481,7 @@ impl Client {
                 let interval = Duration::from_millis(inner.poll_ms.load(Ordering::SeqCst));
                 tokio::select! {
                     _ = tokio::time::sleep(interval) => {}
+                    _ = inner.wake.notified() => {}
                     _ = inner.stop.notified() => break,
                 }
             }
@@ -417,7 +494,24 @@ impl Client {
         // C1: fetch every mailbox's first page with the engine lock released, so commands
         // and queries never wait on the network for a poll. The pass itself then runs from
         // those pages and only does I/O under the lock when there is something to act on.
-        let jobs = self.inner.engine.lock().await.fetch_plan();
+        // Offline servers: probe `GET /v1/info` (on their backoff) before planning fetches,
+        // so a server that came back is polled and its outbox flushed in this same pass.
+        let probes = self.inner.engine.lock().await.probe_plan();
+        let mut probe_set = tokio::task::JoinSet::new();
+        for (url, t) in probes {
+            probe_set.spawn(async move { (url, t.info().await) });
+        }
+        let mut probe_results = Vec::new();
+        while let Some(r) = probe_set.join_next().await {
+            if let Ok(r) = r {
+                probe_results.push(r);
+            }
+        }
+        let jobs = {
+            let mut e = self.inner.engine.lock().await;
+            e.apply_probes(probe_results);
+            e.fetch_plan()
+        };
         let mut set = tokio::task::JoinSet::new();
         for j in jobs {
             set.spawn(async move {
@@ -454,9 +548,11 @@ impl Client {
 
     // ----- servers (/server) -----
 
-    /// `/server add <url> <token>`: verify via `GET /v1/info` and remember.
+    /// `/server add <url> <token>`: verify via `GET /v1/info` and remember. Adding a URL
+    /// that is already configured replaces its write token (e.g. after a server reset).
+    /// Fails with [`ClientError::Offline`] if the server can't be reached.
     pub async fn add_server(&self, url: &str, write_token: &str) -> Result<ServerEntry> {
-        with_engine!(self, |e| e.add_server(url, write_token).await)
+        with_engine_net!(self, |e| e.add_server(url, write_token).await)
     }
 
     pub async fn servers(&self) -> Vec<ServerEntry> {
@@ -473,7 +569,7 @@ impl Client {
         name: &str,
         nick: &str,
     ) -> Result<NetworkId> {
-        with_engine!(self, |e| e.create_network(server_url, name, nick).await)
+        with_engine_net!(self, |e| e.create_network(server_url, name, nick).await)
     }
 
     /// `/network invite`: create a single-use invite and return the `rainshadow://` link.
@@ -485,7 +581,7 @@ impl Client {
     /// `/network join <link> <nick>`: post a JoinRequest. Completes asynchronously:
     /// [`Event::NetworkJoined`] fires once the inviter's Welcome arrives.
     pub async fn join_network(&self, link: &str, nick: &str) -> Result<()> {
-        with_engine!(self, |e| e.join_network(link, nick).await)
+        with_engine_net!(self, |e| e.join_network(link, nick).await)
     }
 
     pub async fn networks(&self) -> Vec<NetworkInfo> {
@@ -494,12 +590,12 @@ impl Client {
 
     /// `/nick <nick>` in a network.
     pub async fn set_nick(&self, network: NetworkId, nick: &str) -> Result<()> {
-        with_engine!(self, |e| e.set_nick(network, nick).await)
+        with_engine_net!(self, |e| e.set_nick(network, nick).await)
     }
 
     /// `/op <nick>` / `/deop <nick>`. Ops only.
     pub async fn set_op(&self, network: NetworkId, nick: &str, grant: bool) -> Result<()> {
-        with_engine!(self, |e| e.set_op(network, nick, grant).await)
+        with_engine_net!(self, |e| e.set_op(network, nick, grant).await)
     }
 
     // ----- channels -----
@@ -518,25 +614,25 @@ impl Client {
         name: &str,
         invite_only: bool,
     ) -> Result<BufferId> {
-        with_engine!(self, |e| e.create_channel(network, name, invite_only).await)
+        with_engine_net!(self, |e| e.create_channel(network, name, invite_only).await)
     }
 
     /// Join an existing open channel from the directory (MLS external commit).
     /// Errors with `NoSuchChannel` if it's not in the directory. (The TUI's `/join`
     /// calls `create_channel` in that case.)
     pub async fn join_channel(&self, network: NetworkId, name: &str) -> Result<BufferId> {
-        with_engine!(self, |e| e.join_channel(network, name).await)
+        with_engine_net!(self, |e| e.join_channel(network, name).await)
     }
 
     /// `/invite <nick> [#chan]`: add a network member to a channel I'm in (claims one of
     /// their key packages, commits an Add, delivers the Welcome to their inbox).
     pub async fn invite(&self, channel: &BufferId, nick: &str) -> Result<()> {
-        with_engine!(self, |e| e.invite(channel, nick).await)
+        with_engine_net!(self, |e| e.invite(channel, nick).await)
     }
 
     /// `/part [reason]`: leave a channel or close a query.
     pub async fn part(&self, buffer: &BufferId, reason: Option<&str>) -> Result<()> {
-        with_engine!(self, |e| e.part(buffer, reason).await)
+        with_engine_net!(self, |e| e.part(buffer, reason).await)
     }
 
     /// `/topic <text>`.
@@ -548,7 +644,7 @@ impl Client {
 
     /// `/query <nick>`: open (or return the existing) DM buffer with a network member.
     pub async fn open_query(&self, network: NetworkId, nick: &str) -> Result<BufferId> {
-        with_engine!(self, |e| e.open_query(network, nick).await)
+        with_engine_net!(self, |e| e.open_query(network, nick).await)
     }
 
     // ----- messages -----
@@ -653,13 +749,13 @@ impl Client {
     /// self-remove for each group, then drops all local state for the network and emits
     /// `BufferClosed` for its buffers and finally [`Event::NetworkLeft`].
     pub async fn leave_network(&self, network: NetworkId) -> Result<()> {
-        with_engine!(self, |e| e.leave_network(network).await)
+        with_engine_net!(self, |e| e.leave_network(network).await)
     }
 
     /// C8 `/kick <nick> [#chan] [reason]`: remove a member from a channel. Network ops or
     /// the channel's creator only (SPEC §8.4a).
     pub async fn kick(&self, channel: &BufferId, nick: &str, reason: Option<&str>) -> Result<()> {
-        with_engine!(self, |e| e.kick(channel, nick, reason).await)
+        with_engine_net!(self, |e| e.kick(channel, nick, reason).await)
     }
 
     /// C9: network joins still waiting for the inviter (`/network pending`).
@@ -686,6 +782,40 @@ impl Client {
     /// C12: mark `from` and every later line in the buffer unread again.
     pub async fn mark_unread(&self, buffer: &BufferId, from: MsgId) -> Result<()> {
         with_engine!(self, |e| e.mark_unread(buffer, from))
+    }
+
+    // ----- offline handling -----
+
+    /// Messages queued while a server is unreachable, oldest first.
+    pub async fn outbox(&self) -> Vec<PendingInfo> {
+        self.inner.engine.lock().await.outbox()
+    }
+
+    /// Reachability of every configured server.
+    pub async fn connectivity(&self) -> Vec<ServerConnectivity> {
+        self.inner.engine.lock().await.connectivity()
+    }
+
+    /// Probe offline servers now (skipping the backoff) and flush the outbox if they're
+    /// back. Returns immediately; results arrive as events.
+    pub async fn retry_now(&self) {
+        self.inner.engine.lock().await.retry_now();
+        self.inner.wake.notify_one();
+    }
+
+    /// Forget a queued (Pending) or given-up (Failed) message for good: it leaves the
+    /// outbox and its line is removed from local history ([`Event::LineRemoved`]; no read
+    /// API returns it again). Errors with `NoSuchMsgId` if `id` is neither.
+    pub async fn discard_pending(&self, id: MsgId) -> Result<()> {
+        with_engine!(self, |e| e.discard_pending(id))
+    }
+
+    /// Re-queue a `Failed` message: it goes back into the outbox, its line (same id, same
+    /// place in history) becomes `Pending` again ([`Event::LineUpdated`]), and if the server
+    /// is reachable it is sent right away. Errors with `NoSuchMsgId` if `id` isn't a
+    /// failed message.
+    pub async fn retry_pending(&self, id: MsgId) -> Result<()> {
+        with_engine!(self, |e| e.retry_pending(id).await)
     }
 
     /// C13: change the background poll interval; takes effect after the current sleep.

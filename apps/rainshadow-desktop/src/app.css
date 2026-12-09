@@ -1,4 +1,4 @@
-/* Theme tokens (GUI.md §6). Palette from assets/raven.svg: night sky, moon, raven ink.
+/* Theme tokens (GUI.md §6). Palette from assets/rainshadow.svg: night sky, moon, mountain ink.
    Dark is the default; light is moon paper with ink. `data-theme` absent = follow macOS. */
 :root {
   --sky-top: #232b4d;
@@ -38,6 +38,8 @@
   --mention-soft: rgba(224, 169, 109, 0.12);
   --danger: #e57373;
   --danger-soft: rgba(229, 115, 115, 0.14);
+  --warn: #e5a84b;
+  --warn-soft: rgba(229, 168, 75, 0.14);
   --ok: #7fc8a0;
   --border: #232a45;
   --border-strong: #343d63;
@@ -80,6 +82,8 @@
     --mention-soft: rgba(196, 120, 40, 0.12);
     --danger: #b3261e;
     --danger-soft: rgba(179, 38, 30, 0.1);
+    --warn: #a86a00;
+    --warn-soft: rgba(201, 135, 20, 0.14);
     --ok: #2e7d4f;
     --border: #d9d2bd;
     --border-strong: #c4bba0;
@@ -120,6 +124,8 @@
   --mention-soft: rgba(196, 120, 40, 0.12);
   --danger: #b3261e;
   --danger-soft: rgba(179, 38, 30, 0.1);
+  --warn: #a86a00;
+  --warn-soft: rgba(201, 135, 20, 0.14);
   --ok: #2e7d4f;
   --border: #d9d2bd;
   --border-strong: #c4bba0;

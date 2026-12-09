@@ -45,6 +45,8 @@ export type LineKindDto = "privmsg" | "action" | "notice";
 
 export type ReactionDto = { emoji: string, nicks: Array<string>, };
 
+export type LineStateDto = "sent" | "pending" | "failed";
+
 export type ChatLineDto = { 
 /**
  * 64 hex chars; None for notices.
@@ -68,7 +70,17 @@ mentions_me: boolean,
  * Position in the buffer's local history (0 = oldest). Stable: use it to dedupe lines
  * and as the `before` cursor for `history_before`.
  */
-seq: number, };
+seq: number, 
+/**
+ * Delivery of my own lines: `pending` while queued in the outbox (server offline),
+ * `failed` when given up (see `failure`). Always `sent` for others' lines and notices.
+ * Changes arrive as `line_updated`.
+ */
+state: LineStateDto, 
+/**
+ * Why delivery failed (display-ready); set only when `state` is `failed`.
+ */
+failure: string | null, };
 
 export type HistoryPageDto = { lines: Array<ChatLineDto>, 
 /**
@@ -104,7 +116,35 @@ created_ms: number,
  */
 used: boolean, };
 
-export type EventDto = { "type": "line", line: ChatLineDto, } | { "type": "line_updated", line: ChatLineDto, } | { "type": "buffer_opened", buffer: BufferDto, } | { "type": "buffer_closed", buffer: BufferRef, } | { "type": "topic", buffer: BufferRef, topic: string, by: string | null, } | { "type": "members_changed", buffer: BufferRef, } | { "type": "network_joined", network: NetworkDto, } | { "type": "directory_changed", network: string, } | { "type": "status", buffer: BufferRef, text: string, } | { "type": "error", buffer: BufferRef | null, text: string, } | { "type": "buffer_updated", buffer: BufferDto, } | { "type": "network_updated", network: NetworkDto, } | { "type": "network_left", network: string, } | { "type": "server_status", url: string, reachable: boolean, last_ok_ms: number | null, } | { "type": "resync" };
+export type PendingDto = { 
+/**
+ * Message id (64 hex). For a say/action, the pending line's id: pass to `discard_pending`.
+ */
+id: string, buffer: BufferRef, 
+/**
+ * Short display text ("hello", "/me waves", "edit: …", "react 👍").
+ */
+preview: string, created_ms: number, attempts: number, 
+/**
+ * Last transient error (display-ready), if an attempt failed.
+ */
+last_error: string | null, };
+
+export type ConnectivityDto = { url: string, online: boolean, 
+/**
+ * When the current online/offline state began (ms since epoch).
+ */
+since_ms: number, last_ok_ms: number | null, 
+/**
+ * Outbox messages waiting for this server.
+ */
+queued: number, 
+/**
+ * While offline: when core probes again (ms since epoch).
+ */
+next_retry_ms: number | null, };
+
+export type EventDto = { "type": "line", line: ChatLineDto, } | { "type": "line_updated", line: ChatLineDto, } | { "type": "buffer_opened", buffer: BufferDto, } | { "type": "buffer_closed", buffer: BufferRef, } | { "type": "topic", buffer: BufferRef, topic: string, by: string | null, } | { "type": "members_changed", buffer: BufferRef, } | { "type": "network_joined", network: NetworkDto, } | { "type": "directory_changed", network: string, } | { "type": "status", buffer: BufferRef, text: string, } | { "type": "error", buffer: BufferRef | null, text: string, } | { "type": "buffer_updated", buffer: BufferDto, } | { "type": "network_updated", network: NetworkDto, } | { "type": "network_left", network: string, } | { "type": "server_status", url: string, reachable: boolean, last_ok_ms: number | null, } | { "type": "connectivity", server_url: string, online: boolean, since_ms: number, queued: number, } | { "type": "line_removed", buffer: BufferRef, id: string, } | { "type": "resync" };
 
 export type ErrorDto = { 
 /**

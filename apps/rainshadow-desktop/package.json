@@ -11,7 +11,7 @@
     "test": "vitest run",
     "e2e": "playwright test",
     "tauri": "tauri",
-    "icons": "rsvg-convert -w 1024 -h 1024 ../../assets/raven.svg -o src-tauri/icons/source.png && tauri icon src-tauri/icons/source.png -o src-tauri/icons && rm -rf src-tauri/icons/android src-tauri/icons/ios src-tauri/icons/Square*Logo.png src-tauri/icons/StoreLogo.png"
+    "icons": "rsvg-convert -w 1024 -h 1024 ../../assets/rainshadow.svg -o src-tauri/icons/source.png && tauri icon src-tauri/icons/source.png -o src-tauri/icons && rm -rf src-tauri/icons/android src-tauri/icons/ios src-tauri/icons/Square*Logo.png src-tauri/icons/StoreLogo.png"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
