@@ -94,6 +94,26 @@ says so and offers Retry, or a different data dir. `RAINSHADOW_DATA_DIR=<dir>` p
 For development, `cd apps/rainshadow-desktop && pnpm dev` runs the UI in a browser against a
 mock backend (no server, no crypto).
 
+### Encryption at rest (optional)
+
+By default the data dir is plaintext, readable only by your user (0700/0600). Encrypt it with a
+passcode and everything private in it (MLS keys, server tokens, network secrets, nicks,
+channel names, history, the offline queue) is encrypted with a random key that only the
+passcode, or Touch ID in a signed app, unlocks. Both clients then ask for it before starting.
+
+```sh
+rainshadow --encrypt                 # asks for a new passcode twice, encrypts the data dir, exits
+rainshadow                           # asks for the passcode (no echo), then starts
+rainshadow --passcode-cmd "op read op://Private/rainshadow/password"   # or from a password manager
+rainshadow --change-passcode         # rewraps the key; nothing else is rewritten
+rainshadow --decrypt                 # back to plaintext files
+```
+
+In the app: Settings → Encryption (encrypt, change passcode, Touch ID, decrypt); the unlock
+screen comes up at every start. **A forgotten passcode can't be recovered.** Copies of the
+plaintext files from before you turned it on can survive in Time Machine backups and APFS
+snapshots. Details and limits: `SPEC.md` §9.1.
+
 ### Command cheat sheet
 
 Both clients take the same slash commands (the app's composer uses the shared parser).
@@ -138,7 +158,8 @@ messages are queued; it clears by itself when the server answers again.
 
 - Messages, `/me`, replies, edits, reactions and topics are queued (shown dimmed with ⏳ / a
   clock) and go out in order when the server is back, even after a restart. They're stored
-  as plaintext intents in the data dir (0600) and encrypted at send time.
+  as intents in the data dir (0600; encrypted there only if the data dir is, see below) and
+  MLS-encrypted at send time.
 - Commands that need the server (create/join/invite/kick/leave, …) say so plainly instead of
   showing a network error.
 - A message the server refuses for good (e.g. you were removed meanwhile) shows as failed

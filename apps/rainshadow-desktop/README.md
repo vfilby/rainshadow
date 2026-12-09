@@ -68,6 +68,35 @@ set `bundle.macOS.signingIdentity` in `src-tauri/tauri.conf.json` (or `APPLE_SIG
 then `APPLE_ID` / `APPLE_PASSWORD` (app-specific) / `APPLE_TEAM_ID` for `tauri build` to
 notarize and staple. Out of scope for the prototype.
 
+### Touch ID unlock (needs real signing; untested)
+
+Encryption at rest (Settings → Encryption, SPEC §9.1) works in every build with the passcode.
+"Unlock with Touch ID" keeps a wrapping key in the **data-protection Keychain**
+(`kSecUseDataProtectionKeychain`) behind `kSecAccessControlBiometryCurrentSet`. macOS only
+allows that for an app signed with a keychain access group, which is a restricted
+entitlement, so ad-hoc and unsigned builds (and `cargo test`) get `errSecMissingEntitlement`
+(-34018); the app catches it and Settings says Touch ID needs a signed build. To enable it:
+
+1. An Apple Developer account; register an explicit App ID `com.eff3.rainshadow` and make a
+   **macOS provisioning profile** for it (Development for local builds, Developer ID for
+   distribution).
+2. An entitlements file, e.g. `src-tauri/rainshadow.entitlements`:
+   ```xml
+   <key>com.apple.application-identifier</key><string>TEAMID.com.eff3.rainshadow</string>
+   <key>com.apple.developer.team-identifier</key><string>TEAMID</string>
+   <key>keychain-access-groups</key><array><string>TEAMID.com.eff3.rainshadow</string></array>
+   ```
+3. In `tauri.conf.json` → `bundle.macOS`: `"signingIdentity"` (Apple Development or Developer
+   ID Application), `"entitlements": "rainshadow.entitlements"`, and embed the profile with
+   `"files": { "embedded.provisionprofile": "<path to .provisionprofile>" }`. Hardened runtime
+   is on by default in Tauri's signing.
+4. Check: `codesign -d --entitlements - rainshadow.app` lists the access group, and Settings →
+   Encryption no longer shows the "needs a signed build" note.
+
+Nothing here has been tried with a real certificate: only the unsigned fallback is verified.
+The passcode always keeps working, and removing Touch ID (or changing fingerprints, which
+invalidates the item) never locks you out.
+
 ## Native integration
 
 | | |

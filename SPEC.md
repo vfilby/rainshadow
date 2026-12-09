@@ -465,18 +465,103 @@ group state. Others commit the proposal. Closing a query is local only in the PO
 
 ```
 rainshadow/
-  openmls.json        # MemoryStorage::save_to_file snapshot (all MLS state + signature keys)
+  openmls.json        # MemoryStorage snapshot (all MLS state + signature keys)
   state.json          # servers (+tokens), networks, groups, cursors, nick/op/dir tables, invites,
-                      # "protocol": 2 (other versions holding networks are refused at open)
+                      # outbox; "protocol": 2 (other versions holding networks are refused at open)
   history/<buffer>.jsonl   # chat lines (buffer key = stable hash of BufferId)
+  tui-state           # TUI: last open buffer
+  tui.conf            # TUI display settings (never private; stays plaintext)
+  vault.json          # only when encrypted (§9.1)
+  lock                # flock + holder pid
 ```
 
 Writes go to `*.tmp` and are then renamed (atomic) after every state-changing operation and
 after every poll pass that changed anything. The data and history directories are **0700**
 and every file is created **0600** before anything is written to it. A custom provider pairs
 `openmls_libcrux_crypto::CryptoProvider` (crypto + rand) with
-`openmls_memory_storage::MemoryStorage` (save/load via its `persistence` feature).
-**POC: plaintext at rest** (§12).
+`openmls_memory_storage::MemoryStorage`; the store is serialized in memory and written like
+any other private file. Without §9.1 the files are plaintext (owner-only).
+
+### 9.1 Encryption at rest (optional)
+
+Off by default; turned on per data dir (TUI `--encrypt`, app Settings → Encryption). Code:
+`rainshadow_core::atrest` (formats, vault, migration) and `engine/encryption.rs`.
+
+* **Data key (DEK):** 32 random bytes (OS RNG), made when encryption is turned on, never
+  written anywhere unwrapped, zeroized on drop. From it, HKDF-SHA256 (`expand` only) derives
+  the file key (`rainshadow/v1/at-rest/file`), the history-name key
+  (`…/history-name`) and a public key ID (`…/key-id`, 16 bytes, in the vault).
+* **Private files** (`state.json`, `openmls.json`, `history/*.jsonl`, `tui-state`), each:
+  `"RSAR" ‖ 0x01 (version) ‖ nonce (24 random bytes) ‖ XChaCha20-Poly1305 ciphertext+tag`.
+  AAD = `"rainshadow/v1/at-rest/file\0" ‖ header (29 bytes) ‖ relative path` (e.g.
+  `history/<hex>.jsonl`), so a file can't be moved over another one, nor its header edited.
+  Every write is a whole new file: tmp (already ciphertext) + rename. In an encrypted dir a
+  plaintext file is an error, not a fallback.
+* **History file names** are `SHA-256(buffer id)[..16]`, recomputable by anyone who knows the
+  network group ID and a channel name or peer member ID, i.e. any network member. Encrypted,
+  the name is `AES-256(history-name key, those 16 bytes)` in hex: deterministic (a buffer keeps
+  its file), reversible with the key (decrypting renames them back), meaningless without it.
+  The number of history files (buffers) and their sizes and mtimes stay visible.
+* **`vault.json`** (plaintext JSON, nothing secret in it):
+  `{"v":1, "id":<16 random bytes>, "key_id":<16>, "keys":[…]}`, each entry one wrapping of the
+  DEK with XChaCha20-Poly1305, AAD `"rainshadow/v1/at-rest/wrap\0" ‖ id ‖ kind`:
+  * `{"kind":"passcode","kdf":{"alg":"argon2id","m_kib":65536,"t":3,"p":1,"salt":<16 random>},"nonce","wrapped"}`:
+    key = Argon2id v1.3 (passcode, salt), 32 bytes. Defaults 64 MiB / 3 passes / 1 lane (RFC
+    9106's second recommendation, single lane; measured ≈0.1 s CPU per unlock on Apple
+    silicon). Parameters are stored per
+    wrapping, so they can be raised later; on load they're bounds-checked (8 KiB–4 GiB,
+    t 1–64, p 1–16) before anything is allocated.
+  * `{"kind":"keychain","account":<hex>,"nonce","wrapped"}`: key = 32 random bytes kept in the
+    macOS Keychain (service `rainshadow data key`) behind Touch ID (desktop; see "Touch ID"
+    below).
+  Passcodes are at least 8 characters. Wrong passcode → `ClientError::WrongPasscode` (the
+  AEAD fails); a DEK whose key ID doesn't match the vault is refused. Changing the passcode or
+  adding/removing Touch ID **rewraps only** (vault rewritten atomically, files untouched).
+  **There is no recovery:** forget the passcode and lose Touch ID, and the data is gone.
+* **Opening:** `atrest::inspect(dir)` says plaintext or encrypted (and whether Touch ID is set
+  up); `atrest::unlock(dir, passcode)` / `unlock_with_keychain_key` give the DEK for
+  `ClientConfig::data_key`. `Client::open` on an encrypted dir without the right key fails with
+  `ClientError::Encrypted`; with a key on a plaintext dir it fails too. Nothing starts or polls
+  before that: both clients unlock first.
+* **Turning it on/off** (`Client::enable_encryption` / `disable_encryption`, under the engine
+  lock): save everything, then (1) write the new version of every private file (and the new
+  vault) as `<name>.migrating`, fsync, (2) write `migration.json` (list of renames and
+  deletions) atomically: **the commit point**, (3) rename the `.migrating` files over their
+  targets, delete old-named files (history names change) and, when decrypting, the vault, then
+  delete `migration.json`. Every open (and `inspect`) first recovers: `migration.json` present
+  → finish step 3 (idempotent); absent → delete stray `.migrating` files (the old files are
+  intact). Leftover `*.tmp` files (possibly plaintext from before) are deleted too. Plaintext
+  originals are unlinked once the commit is done.
+* **Residue the app can't remove:** unlinking doesn't erase. Plaintext from before encryption
+  was turned on can survive in APFS snapshots (local Time Machine snapshots, `tmutil
+  listlocalsnapshots /`), Time Machine backups, other backups/sync of the data dir, and
+  unallocated SSD blocks until reused (APFS on a FileVault disk keeps those encrypted with the
+  volume key). Both clients say so when encrypting. Not in scope either: swap/hibernation and
+  core dumps (keys and plaintext are in RAM while unlocked; `Zeroizing` buffers cover the DEK,
+  derived keys, passcodes in Rust and serialized state, not every copy serde or the webview
+  makes), and macOS's own notification database (notification text, §GUI).
+* **Not protected:** file sizes, counts and mtimes; rollback (an attacker with write access can
+  put back an *older* encrypted file, or delete the vault and plant a plaintext dir, which then
+  opens as a plaintext dir). The goal is confidentiality against someone who gets the disk or a
+  backup, not integrity against someone who can write to your home directory.
+* **Clients.** TUI: a no-echo prompt on `/dev/tty` at start (3 tries), or `--passcode-cmd
+  "<cmd>"` (run with `sh -c`; stdout minus one trailing newline is the passcode, e.g. `op read
+  …`, `security find-generic-password -w …`). Maintenance runs that exit afterwards:
+  `--encrypt`, `--change-passcode`, `--decrypt` (new passcode typed twice, or
+  `--new-passcode-cmd`). Passcodes never come from argv or the environment. Desktop: an unlock
+  screen (a real password form, so password managers can fill it) before the core starts, and
+  Settings → Encryption (encrypt, change passcode, Touch ID, decrypt). The app's own files
+  (`com.eff3.rainshadow/settings.json`: theme, fonts, poll interval, data dir path; window
+  geometry) hold nothing private and stay plaintext.
+* **Touch ID** (desktop only, optional): Settings adds a `keychain` wrapping whose key is a
+  generic-password item in the **data-protection Keychain** with access control
+  `kSecAccessControlBiometryCurrentSet` and `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly`
+  (never synced or migrated to another Mac; unusable once fingerprints are added or removed,
+  or the Mac's login password is removed).
+  Reading it shows the Touch ID prompt. The passcode wrapping always stays, so the passcode is
+  the fallback. The data-protection Keychain needs a properly signed app with a keychain
+  access group (see the app README); unsigned and ad-hoc builds get `errSecMissingEntitlement`
+  (-34018), and the app then shows why Touch ID isn't available instead of offering it.
 
 ## 10. TUI (`rainshadow`)
 
@@ -520,8 +605,9 @@ thread root shows `[n replies]`.
 | `/poll` | poll now |
 | `/help`, `/quit` | |
 
-Flags: `--data-dir <path>`, `--poll-ms <n>`. Running two clients on one machine for testing means
-two data dirs.
+Flags: `--data-dir <path>`, `--poll-ms <n>`, `--passcode-cmd <cmd>`, and the encryption
+maintenance runs `--encrypt`, `--change-passcode`, `--decrypt` (`--new-passcode-cmd <cmd>`),
+§9.1. Running two clients on one machine for testing means two data dirs.
 
 ## 11. Polling and retention
 
@@ -541,7 +627,7 @@ loses those entries. If its epoch mailbox has expired it cannot catch up. The PO
 | Join slot key: all network members can read an open channel's GroupInfo and current epoch mailbox ID (open channels are network-public anyway) | same, but rotate `join_secret` when a member leaves the network |
 | Network invites need the op online; auto-accept | Offline invites via an external commit to the network, plus op approval UI |
 | Removing a member from the network doesn't remove them from its channels | Cascade removes |
-| Plaintext local state (`openmls.json`, history) | Keychain-wrapped key + encrypted SQLite (SQLCipher) |
+| Encryption at rest is optional and off by default (§9.1); plaintext dirs are owner-only files. File sizes, counts and mtimes show; no rollback protection; whole-file rewrites | On by default with Touch ID; per-record encryption (e.g. SQLCipher) instead of rewriting whole files; a monotonic counter against rollback |
 | Single device per identity | Per-device leaves + device linking |
 | Topics settable by any channel member, any member may announce channels | Channel ops / modes (`+t`, `+o`) |
 | Query creation race resolved by member-ID order (§8.3) | Deterministic query group ID derived from both member IDs |
@@ -621,3 +707,4 @@ Still open, by design or because the fix is a redesign:
 | L7 | The `commit` flag plus size buckets let the server tell KPs, Welcomes, GroupInfo, commits and chat apart. | Uniform bucket for control traffic; drop the plaintext flag (needs server-verifiable commits). |
 | H2-residual | First-valid-commit-wins stops a *single* junk commit, but anyone holding the write token and an epoch mailbox ID (any member of the group; any network member for open channels) can fill the 16-commit cap with junk and block membership changes for that epoch. They can also block **external joins**: a joiner can't decrypt other commits, so a plausible-looking junk commit (right group ID and epoch in the clear header) makes it back off. Members can still invite via Welcome. | Server-verifiable commits: mailbox ID = H(epoch-derived verification key); the server accepts only commits signed by the matching key (insiders can still spam, but outsiders and ex-members can't), plus rate-limited anonymous tokens. |
 | Ghost member | If a joiner backs off because of a plausible junk commit but members accepted its join, members see a leaf the joiner doesn't have. The joiner's next join resyncs (replaces its old leaf), but until then the ghost holds a leaf. | Same as H2-residual; or peer confirmation of external joins. |
+| At rest | Encryption at rest (§9.1) is optional; when on, an attacker who can *write* the data dir can roll a file back to an older encrypted version, or remove the vault and plant a plaintext dir; plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. | Remember "this dir is encrypted" outside the dir (Keychain) and refuse plaintext; a monotonic counter in the vault, bound into each file's AAD; encryption on from first run. |

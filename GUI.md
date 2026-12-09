@@ -149,7 +149,14 @@ its footer ("or type `/network join <link> <nick>`").
 9. **Settings** (⌘,): theme (system/light/dark), message font (proportional/monospace),
    show msgids always, notifications (mentions+queries / all / none), poll interval
    (restart required until core supports changing it live), data directory (read-only
-   display + "Reveal in Finder"), About (version, core version, licence).
+   display + "Reveal in Finder"), **Encryption** (SPEC §9.1: encrypt with a passcode, change
+   it, "Unlock with Touch ID", decrypt; password fields with `new-password` /
+   `current-password` autocomplete), About (version, core version, licence).
+11. **Unlock** (encrypted data dir): a full-window screen before anything else; the core
+   isn't opened (no polling) until it's unlocked. A real `<form>` with a hidden username
+   ("rainshadow (<data dir>)") and a `current-password` field, so password managers offer to
+   fill and save it; "Unlock with Touch ID" when it's set up and the build supports it.
+   Wrong passcode → inline error, field cleared. No recovery; the screen says so.
 10. **Errors**: background `error` events → a dismissible banner in the affected buffer
    (or the status buffer); command errors → inline at the source (dialog field or composer).
 
@@ -174,6 +181,11 @@ its footer ("or type `/network join <link> <nick>`").
   dialog, ⌘F find in buffer (client-side over loaded lines until core search, gap C7).
 - **Single instance**: a second launch focuses the existing window. The TUI and the
   desktop app must not open the same data dir at once (gap C10).
+- **Touch ID unlock** (`keychain.rs`, SPEC §9.1): a random wrapping key in the
+  data-protection Keychain behind `BiometryCurrentSet`; core keeps the data key wrapped under
+  it in `vault.json` next to the passcode wrapping. Needs a signed build with a keychain access
+  group (app README); elsewhere Settings shows why it's unavailable and the passcode works as
+  always. Only the unsigned path has been tested.
 
 ## 6. Visual design
 
@@ -266,8 +278,8 @@ the debug log shows calls succeed), clipboard clearing after 2 minutes (unit-tes
 private pasteboard).
 
 Known gaps: others leaving a network or channel without a kick are silent apart from the
-member list; unread/mention counts reset on restart; local state is plaintext (0600 files);
-top-bar icons could be clearer.
+member list; unread/mention counts reset on restart; local state is plaintext (0600 files)
+unless encrypted at rest (SPEC §9.1, optional); top-bar icons could be clearer.
 
 ## 11. Offline handling (polish phase)
 
@@ -281,3 +293,17 @@ top-bar icons could be clearer.
 - Verified against the real `.app` (debug stdin driver) with a TUI peer: banner on outage,
   queued send shown pending, friendly offline error, banner gone and line sent after the
   server returns, peer receives it.
+
+## 12. Encryption at rest (SPEC §9.1)
+
+- `app_info.locked` → the unlock screen; the core isn't opened until `unlock(passcode)` /
+  `unlock_touch_id()` succeeds (error kind `wrong_passcode` otherwise). Settings →
+  Encryption: `encryption_status`, `enable_encryption`, `change_passcode`,
+  `disable_encryption`, `set_touch_id`. Passcodes go in once and never come back out; the
+  bridge zeroizes its copies (the webview's strings can't be).
+- Verified against the real `.app` (debug build, stdin driver) with a real server: encrypt
+  from Settings (files become ciphertext, history file names change, a scan of the data dir
+  finds no names, message text or token), restart → unlock screen with no connection to the
+  server, wrong passcode → inline error, right passcode → the closed channel and its history
+  are back; change passcode in Settings (the TUI then accepts only the new one). Touch ID:
+  only the unsigned path (Settings shows why it's unavailable); the signed path is untested.
