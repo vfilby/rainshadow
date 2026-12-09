@@ -132,7 +132,85 @@ impl HttpTransport {
 }
 
 fn net_err(e: reqwest::Error) -> TransportError {
-    TransportError::Network(e.to_string())
+    let lan = e.url().and_then(|u| u.host_str()).is_some_and(is_lan_host);
+    TransportError::Network(describe_net_err(&e, lan))
+}
+
+/// The full error chain ("error sending request … : client error (Connect): No route to
+/// host (os error 65)"), not just reqwest's top-level message, plus a hint for the macOS
+/// Local Network permission, which shows up as a refused route to a LAN address.
+fn describe_net_err(e: &(dyn std::error::Error + 'static), lan: bool) -> String {
+    let mut msg = e.to_string();
+    let mut src = e.source();
+    while let Some(s) = src {
+        let s_msg = s.to_string();
+        if !msg.contains(&s_msg) {
+            msg.push_str(": ");
+            msg.push_str(&s_msg);
+        }
+        src = s.source();
+    }
+    let blocked = msg.contains("os error 65") || msg.contains("No route to host");
+    if cfg!(target_os = "macos") && lan && blocked {
+        msg.push_str(
+            " (macOS may be blocking local network access for this app: System Settings → \
+             Privacy & Security → Local Network, allow your terminal or rainshadow.app, then \
+             restart it)",
+        );
+    }
+    msg
+}
+
+/// Private, link-local or `.local` hosts: the ones macOS's Local Network permission guards.
+fn is_lan_host(host: &str) -> bool {
+    if host.ends_with(".local") {
+        return true;
+    }
+    match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_private() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => (ip.segments()[0] & 0xfe00) == 0xfc00,
+        Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod net_err_tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct E(&'static str, Option<Box<E>>);
+    impl std::fmt::Display for E {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+    impl std::error::Error for E {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.1.as_deref().map(|e| e as _)
+        }
+    }
+
+    #[test]
+    fn chain_is_included_and_lan_hint_added() {
+        let e = E(
+            "error sending request for url (http://10.0.1.199:7878/v1/info)",
+            Some(Box::new(E("client error (Connect)", Some(Box::new(E("No route to host (os error 65)", None)))))),
+        );
+        let m = describe_net_err(&e, true);
+        assert!(m.contains("client error (Connect): No route to host (os error 65)"), "{m}");
+        assert_eq!(m.contains("Local Network"), cfg!(target_os = "macos"), "{m}");
+        assert!(!describe_net_err(&e, false).contains("Local Network"));
+    }
+
+    #[test]
+    fn lan_hosts() {
+        for h in ["10.0.1.199", "192.168.1.2", "172.16.0.1", "169.254.1.1", "syl.local", "[fd00::1]"] {
+            assert!(is_lan_host(h), "{h}");
+        }
+        for h in ["127.0.0.1", "8.8.8.8", "mini.l.filby.co", "example.com"] {
+            assert!(!is_lan_host(h), "{h}");
+        }
+    }
 }
 
 fn proto_err(e: reqwest::Error) -> TransportError {
