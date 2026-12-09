@@ -1,0 +1,62 @@
+/* Theme tokens (GUI.md §6). Palette from assets/raven.svg: night sky, moon, raven ink. */
+:root {
+  --sky-top: #232b4d;
+  --sky-bottom: #0c1022;
+  --moon: #ece6d3;
+  --ink: #07080c;
+  --sheen: #2a3150;
+
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* dark (default) */
+  --bg: var(--sky-bottom);
+  --bg-raised: #141a33;
+  --bg-sidebar: #101528;
+  --fg: var(--moon);
+  --fg-dim: #9a97a8;
+  --accent: #8f9cf3;
+  --mention: #e0a96d;
+  --danger: #e57373;
+  --border: #232a45;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #f7f4ec;
+    --bg-raised: #ffffff;
+    --bg-sidebar: #ece6d3;
+    --fg: #14182b;
+    --fg-dim: #5d6075;
+    --accent: #3d4aa8;
+    --mention: #a0591c;
+    --danger: #b3261e;
+    --border: #d9d2bd;
+  }
+}
+
+:root[data-theme="light"] {
+  --bg: #f7f4ec;
+  --bg-raised: #ffffff;
+  --bg-sidebar: #ece6d3;
+  --fg: #14182b;
+  --fg-dim: #5d6075;
+  --accent: #3d4aa8;
+  --mention: #a0591c;
+  --danger: #b3261e;
+  --border: #d9d2bd;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: 13px;
+}
+
+#app {
+  height: 100%;
+}

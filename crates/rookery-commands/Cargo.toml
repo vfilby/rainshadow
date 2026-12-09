@@ -1,0 +1,15 @@
+[package]
+name = "rookery-commands"
+description = "IRC-style slash-command parsing shared by the rookery TUI and desktop clients"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# Derive ts_rs::TS so the desktop app can export TypeScript bindings for `Command`.
+ts = ["dep:ts-rs"]
+
+[dependencies]
+serde.workspace = true
+ts-rs = { version = "12", optional = true }

@@ -1,0 +1,232 @@
+# rookery desktop: GUI spec (phase G)
+
+The desktop app is a second client next to the TUI, not a replacement. Both are
+first-class, both run on `rookery-core`, and both parse input with `rookery-commands`.
+Anything a user can do in one should be doable in the other. Any new capability is designed in core
+first, then exposed in both clients (TEAM-GUI.md).
+
+## 1. Stack
+
+| Layer | Choice | Notes |
+|---|---|---|
+| Shell | Tauri 2.13 (`tauri-build` 2.8), macOS 13+ | real `.app`, WKWebView, signed later |
+| Backend | `apps/rookery-desktop/src-tauri` (`rookery-desktop` crate, lib `rookery_desktop_lib`) | runs `rookery_core::Client` in-process |
+| Frontend | Svelte 5 + Vite 8 + TypeScript 5.9, pnpm | `apps/rookery-desktop/src` |
+| Types | ts-rs 12 → `src/lib/api/bindings.ts` (generated) | `UPDATE_BINDINGS=1 cargo test -p rookery-desktop bindings` |
+| Plugins | `tauri-plugin-notification` 2.8, `tauri-plugin-clipboard-manager` 2.5 | no shell/fs/http plugins |
+| Tests | vitest (unit), Playwright against `pnpm dev` + MockBackend (e2e UI), `cargo test` (bridge) | |
+| Toolchain | rustc pinned to **1.92.0** (tauri 2.13 needs ≥ 1.92; openmls ≥ 1.91) | `@tauri-apps/cli` from npm: `pnpm tauri …` |
+
+Why not a browser web app: whoever serves the JS can swap it and read keys, which breaks
+the untrusted-server model. In Tauri the UI is bundled and signed with the app, and keys stay
+in Rust.
+
+## 2. Principles
+
+1. **Keys never touch JS.** The webview gets display DTOs only (`dto.rs`): no secrets,
+   key material, epoch state, mailbox IDs or write tokens. The server write token goes *in*
+   (`add_server`) and never comes back out.
+2. **IRC-flavored, Mac-friendly.** IRC vocabulary and density (nicks, `#channels`,
+   queries, `/commands`, compact lines), with Mac affordances on top (dialogs, menus, ⌘
+   shortcuts, notifications, drag-select-copy that works).
+3. **The command line is always available.** Every action has a dialog or button *and* a
+   slash command in the composer, parsed by the same `rookery-commands` as the TUI.
+4. **Render from events.** The UI re-queries on `buffer_opened/closed`, `members_changed`,
+   `directory_changed`, `resync`, and otherwise applies `line` / `line_updated` / `topic`
+   events incrementally. Same model as the TUI.
+5. **Honest security UI.** Fingerprints shown as grouped hex wherever identity matters
+   (whois, invite dialog, join confirmation). No "encrypted 🔒" theatre: everything is
+   E2EE, so the UI marks the exceptions (pending, failed, unverified) instead.
+
+## 3. Layout
+
+```
+┌──────────────┬──────────────────────────────────────────────┬────────────┐
+│ ● ● ●  🐦‍⬛    │ #general  — Nevermore · be kind to the flock │  5 members │  ← title/topic bar
+├──────────────┼──────────────────────────────────────────────┼────────────┤
+│ corvidae   @ │ 21:03  muninn   has anyone seen a stale…     │ @huginn    │
+│   #general 3 │        ↳ 2 replies                           │ @muninn    │
+│   #lore      │ 21:04  * lenore caws approvingly             │  corvus    │
+│ 🔒#nest      │ 21:05  muninn   huginn: can you look at…  ◀mention  lenore │
+│   muninn  2  │ 21:06  --> poe joined #general               │  poe       │
+│ night-watch  │                         [↩ reply][☺][✎][#id] │            │  ← hover actions
+│   #watch     │                                              │            │
+│              ├──────────────────────────────────────────────┤            │
+│ + network    │ [huginn] message #general — / for commands   │            │  ← composer
+└──────────────┴──────────────────────────────────────────────┴────────────┘
+```
+
+**Sidebar (left, ~200px, resizable).** Networks in creation order. Under each: joined
+`#channels` (alphabetical), then queries (by last activity). The network row opens its
+network buffer (network status, joins, nick changes). Markers:
+- `@` after the network name if I'm an op;
+- `+i` channels get a small lock glyph (it means "invite-only", not "more encrypted");
+- unread count badge (dim), mention count badge (accent `--mention`), bold title if unread.
+
+Hovering a network shows `+` (new channel) and `⋯` (invite, nick, list channels, leave).
+`+ network` at the bottom opens Create/Join. The status buffer is reachable from the window menu
+and ⌘0, not from the sidebar. It holds global notices and errors.
+
+**Message pane (center).** One line per message, IRC density, monospace optional
+(setting; default proportional UI font with a monospace timestamp/nick column):
+- `HH:MM  nick  text`. The nick color is stable per nick (same hash as the TUI's nick colors)
+  and right-aligned in a fixed-width column.
+- `/me` → `* nick text` in italics; notices (`-->`, `<--`, `--`) dimmed, full-width.
+- Replies: a one-line `↳ parent-nick: snippet` quote above the text (click → scroll to parent).
+- Thread roots: `↳ N replies` link → opens the thread panel.
+- `(edited)` suffix; reaction chips under the line (`🪶 2`), click to toggle mine.
+- Mentions of my nick: line gets a left accent bar and `--mention` tint.
+- Hover actions (right edge): Reply (opens thread panel focused on composer), React
+  (small picker: 👍 🪶 😂 👀 ❤️ + free text), Edit (own lines only, inline edit),
+  Copy msgid (6-hex prefix shown on hover; full id copied).
+- Day separators; "new messages" divider at the first unread line when opening a buffer.
+- Scrollback: loads the last 200 via `history`; "load older" once core supports paging
+  (gap C6).
+- Links are plain text in G2 (no auto-fetch, no previews: fetching leaks metadata). Clickable
+  `http(s)` links open in the default browser only after a confirmation (later).
+
+**Right panel.** Nicklist by default: ops first (`@nick`), then others, alphabetically,
+with my own nick bold. Click a nick to open a popover with whois (fingerprint, op, "Open query",
+op/deop if I'm op). The panel switches to the **thread panel** when a thread is open: root on
+top, replies below, its own composer (replies go to the root). Esc closes the thread and
+the nicklist comes back. Collapsible (⌘⇧L).
+
+**Title bar.** Buffer title, topic (click to edit if permitted → `set_topic`), member
+count. Network buffers show the network name plus my nick and fingerprint.
+
+**Composer (bottom).** Single line that grows to multi-line with ⇧↩; ↩ sends.
+- Prompt shows `[nick]` like the TUI.
+- Starts with `/` → autocomplete popup of commands from `command_help` (name + usage);
+  Tab completes nicks (from `names`) anywhere and `#channels` after `#`.
+- On ↩: `parse_command(input)` (the shared Rust parser), then the frontend dispatches the
+  `Command` to bridge calls, the same way the TUI's `App::submit` does. Usage errors show inline under
+  the composer, not as chat lines.
+- ↑ in an empty composer edits my last message (IRC-client convention); ↑/↓ otherwise walk
+  input history.
+- Paste of a `rookery://` link into a channel composer → inline hint "This is an invite
+  link. Join network?" with a button (never sends it to the channel by accident).
+
+## 4. Dialogs and flows
+
+All dialogs are in-window sheets (not OS windows). Each one names the equivalent slash command in
+its footer ("or type `/network join <link> <nick>`").
+
+1. **First run** (no servers): a full-window welcome with the raven, then two choices:
+   *Create a network* / *Join with an invite link*. Create asks for server URL + write token
+   (`add_server`, verified by `GET /v1/info`; errors inline), network name, nick. Join
+   needs only the link + nick (the link carries server and token).
+2. **Add server**: URL + write token. Shows TTL from the server on success.
+3. **Create network**: server (dropdown of servers, or "add server…"), name, nick.
+4. **Invite** (ops): calls `create_invite`, shows
+   - a big **Copy invite link** button (clipboard plugin; works over SSH too since the app
+     is local),
+   - the link in a selectable, wrapped monospace read-only field,
+   - my fingerprint (grouped) with "they should see this fingerprint when joining",
+   - "single-use · keep rookery open until they're admitted",
+   - QR code: later (nice-to-have).
+5. **Join network**: one paste field (tolerant: whitespace and box-drawing characters are stripped by
+   `clean_link` in the bridge), nick field. On submit, the dialog shows a waiting state with the inviter
+   fingerprint from the link and keeps waiting in the background until `network_joined`.
+   Duplicate joins show the core's "you're already on X" error inline.
+6. **New channel**: name (auto `#`), invite-only toggle with explanation ("not listed in
+   the directory; members are added with /invite"), then create. If an open channel with
+   that name exists → offer "Join it instead".
+7. **Channel directory** (`/list`): a sheet listing open channels with topic and member
+   count, plus Join buttons.
+8. **Invite to channel**: nick picker (network members not in the channel).
+9. **Settings** (⌘,): theme (system/light/dark), message font (proportional/monospace),
+   show msgids always, notifications (mentions+queries / all / none), poll interval
+   (restart required until core supports changing it live), data directory (read-only
+   display + "Reveal in Finder"), About (version, core version, licence).
+10. **Errors**: background `error` events → a dismissible banner in the affected buffer
+   (or the status buffer); command errors → inline at the source (dialog field or composer).
+
+## 5. macOS integration
+
+- **Notifications** (tauri-plugin-notification): on `line` events that mention me or
+  arrive in a query, when the window is unfocused or another buffer is current. Title
+  `nick in #chan` / `nick (query)`, body = text (setting to hide body). Click → focus the window,
+  switch buffer. Mention detection moves to core (gap C3) so the TUI's highlight and the
+  GUI's notifications agree.
+- **Dock badge**: total mentions + query unreads (not all unreads, IRC channels are noisy).
+  Set via `app.set_badge_count` / `set_badge_label` from the Rust side on unread changes.
+- **Menu bar**: rookery (About, Settings ⌘,, Quit), File (New network ⌘N, Join network ⌘J,
+  Invite ⌘I, New channel ⌘T), Edit (standard), View (Toggle nicklist ⌘⇧L, Show msgids,
+  Theme), Window (Status ⌘0, Quick switcher ⌘K).
+- **Keyboard**: ⌘K quick switcher (fuzzy over buffers, networks and nicks → query), ⌘1..9 buffer
+  N in sidebar order, ⌘[ / ⌘] previous/next buffer, ⌥↑/⌥↓ next unread, Esc closes thread or
+  dialog, ⌘F find in buffer (client-side over loaded lines until core search, gap C7).
+- **Single instance**: a second launch focuses the existing window. The TUI and the
+  desktop app must not open the same data dir at once (gap C10).
+
+## 6. Visual design
+
+- Palette from the icon (`assets/raven.svg`): night sky `#232b4d → #0c1022`, moon
+  `#ece6d3`, raven ink `#07080c`, sheen `#2a3150`. Tokens in `src/app.css`: dark is the
+  default; light uses moon-paper backgrounds with ink text. "System" follows macOS.
+- Accent: muted periwinkle (`--accent`). Mentions: warm amber (`--mention`). Nick colors: 12
+  hues tuned for both themes, picked by the same hash as the TUI.
+- Typography: SF Pro for UI, SF Mono for timestamps, msgids and optionally messages. 13px base.
+- The raven appears in: the app icon, the first-run screen (large, on the moon), the empty
+  status buffer, and the About box. No raven clutter in the chat itself.
+- Translucent sidebar (vibrancy) is optional and nice-to-have.
+
+## 7. Bridge contract
+
+Source of truth: `src-tauri/src/bridge.rs` (commands), `src-tauri/src/dto.rs` (types),
+generated `src/lib/api/bindings.ts`, and `src/lib/api/backend.ts` (the `Backend` interface).
+
+- **Commands** mirror `rookery_core::Client` 1:1 (snake_case in Rust, camelCase args in JS):
+  `app_info, parse_command, command_help, poll_now, servers, add_server, networks,
+  create_network, create_invite, join_network, set_nick, set_op, list_channels,
+  create_channel, join_channel, invite, part, set_topic, open_query, send, send_action,
+  edit, react, buffers, mark_read, names, whois, history, thread, resolve_msgid`.
+- **Events**: one channel, `rookery://event`, payload `EventDto` (tagged by `type`),
+  mirroring `rookery_core::Event`, plus `resync` when the forwarder lagged.
+- **IDs**: network = 32 hex (local handle), member = base64url, msgid = 64 hex. Buffers
+  are `BufferRef` (tagged by `kind`); `bufferKey()` gives a stable string.
+- **Errors**: `ErrorDto { kind, message }` with stable kinds (`no_such_channel`,
+  `not_permitted`, `invalid`, `usage`, `empty`, `transport`, …).
+- **Backends**: `TauriBackend` (invoke/listen) and `MockBackend` (canned world, bots);
+  `createBackend()` picks Tauri when `__TAURI_INTERNALS__` exists, unless `?mock`.
+  `?empty` starts the mock with no servers (first-run flow).
+- **Config** until settings exist: `ROOKERY_DATA_DIR`, `ROOKERY_POLL_MS` env vars.
+  Default data dir is shared with the TUI (same identity).
+
+Contract changes (new command, DTO field, event) go through the bridge owner and require:
+bridge.rs + dto.rs + regenerated bindings + `Backend` + `TauriBackend` + `MockBackend`.
+
+## 8. Core gaps (for the core-usability builder)
+
+Each item is designed in `rookery-core` (and `rookery-commands` if it has a slash form), then
+used by **both** clients. M = must-have for phase G2, N = nice-to-have.
+
+| # | Gap | Why | Both clients |
+|---|---|---|---|
+| C1 | **M · Don't hold the engine lock across network I/O.** `join_network`, `create_network`, `join_channel`, `invite`, `open_query`, `send` hold the engine mutex while doing HTTP, which stalls the poller and every query. Either release the lock around transport calls, or return early and finish via events. | GUI issues many concurrent calls; a slow server freezes the whole app (the TUI freezes its input loop too) | both |
+| C2 | **M · Buffer activity metadata.** `BufferInfo` gains `mentions: usize` and `last_activity_ms: u64`, plus `Event::BufferUpdated(BufferInfo)` when unread/mentions/topic/title change. | sidebar badges, dock badge, query ordering without polling `buffers()` | both |
+| C3 | **M · Mention detection in core.** `ChatLine.mentions_me: bool` (word-boundary match on my current nick in that network, case-insensitive; queries count as direct). | one definition for TUI highlights and GUI notifications | both (TUI drops its own matcher) |
+| C4 | **M · Leave a network.** `leave_network(network)` (self-remove proposal + local cleanup) and `/network leave`. | today a test network can't be removed | both |
+| C5 | **M · Data-dir lock.** `Client::open` takes an exclusive lock file; a second open fails with a clear error ("already open by another rookery client (pid N)"). | TUI and desktop default to the same data dir; concurrent writers corrupt state | both |
+| C6 | **M · History paging.** `history_before(buffer, before: Option<MsgId or ts>, limit)`. | scrollback beyond the last N lines | both (TUI PgUp at top loads more) |
+| C7 | N · Local search. `search(query, buffer: Option<BufferId>, limit)` over history files. | ⌘F / `/search` | both |
+| C8 | N · Kick. `kick(channel, nick, reason)` (ops / channel creator; uses the existing removal policy), `/kick`. | moderation | both |
+| C9 | N · Pending joins and invites. `pending_joins()` (with inviter fingerprint, age) + `cancel_join`; `invites(network)` (outstanding/used) + `revoke_invite`. | GUI shows "waiting for inviter…" and lets you cancel | both |
+| C10 | N · `Event::NetworkUpdated(NetworkInfo)` on nick/op/member-count/name changes. | avoids re-querying `networks()` on every `members_changed` | both |
+| C11 | N · Connectivity. `Event::ServerStatus { url, reachable, last_ok_ms }` from the poller. | offline indicator | both |
+| C12 | N · `mark_unread(buffer, from: MsgId)`. | "mark unread from here" | both |
+| C13 | N · Live poll interval. `set_poll_interval(Duration)`. | settings without restart | both |
+
+Not core: theme, fonts, notification preferences, window state. These are per-client
+settings stored by each client (the GUI uses its own settings file in the app config
+dir; the TUI keeps flags).
+
+## 9. Testing
+
+- `cargo test -p rookery-desktop`: DTO round-trips, the event tag format, and bindings freshness.
+- `pnpm test`: vitest for pure frontend logic (mock semantics, formatting, command
+  dispatch, nick colors).
+- `pnpm e2e`: Playwright drives `pnpm dev` (MockBackend) through first run, send/reply/thread,
+  react/edit, dialogs, keyboard shortcuts. No server or crypto needed.
+- Real-app smoke (integration phase): `rookery-server` + the built `.app` with a temp
+  `ROOKERY_DATA_DIR`, plus a TUI client in the same network; check that messages flow both ways.

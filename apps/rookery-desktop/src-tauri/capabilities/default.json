@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Main window: core events, notifications, clipboard write. No shell, fs or http access from JS.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "notification:default",
+    "clipboard-manager:allow-write-text"
+  ]
+}

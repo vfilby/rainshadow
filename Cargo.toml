@@ -6,12 +6,14 @@ members = [
     "crates/rookery-core",
     "crates/rookery-tui",
     "crates/rookery-e2e",
+    "crates/rookery-commands",
+    "apps/rookery-desktop/src-tauri",
 ]
 
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.92"
 license = "AGPL-3.0-or-later"
 
 # Shared versions. Builders: add deps to YOUR crate's Cargo.toml with explicit
@@ -19,6 +21,7 @@ license = "AGPL-3.0-or-later"
 [workspace.dependencies]
 rookery-proto = { path = "crates/rookery-proto" }
 rookery-core = { path = "crates/rookery-core" }
+rookery-commands = { path = "crates/rookery-commands" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 postcard = { version = "1", features = ["use-std"] }
