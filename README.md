@@ -45,11 +45,12 @@ target/release/rookery-server --listen 127.0.0.1:7878 --db rookery.db
 target/release/rookery --data-dir /tmp/rookery-alice
 #   /server add http://127.0.0.1:7878 <token>
 #   /network create ravenmoot alice
-#   /network invite                 → rookery://… link (also copied to the clipboard)
+#   /network invite                 → copies a rookery:// link to the clipboard; send it to bob
 
 # 3. second client (terminal 3)
 target/release/rookery --data-dir /tmp/rookery-bob
-#   /network join <link> bob        (alice's client must be running to admit bob)
+#   /network join <link> bob        (paste the link; or just `/network join bob` to read it
+#                                    from the clipboard. alice's client must be running to admit bob)
 ```
 
 `rookery --fake` runs the UI against canned data, with no server and no crypto.
@@ -60,8 +61,8 @@ target/release/rookery --data-dir /tmp/rookery-bob
 |---|---|
 | `/server add <url> <token>` · `/server list` | register a dead-drop server |
 | `/network create <name> [nick]` | new encrypted network; you're its first op (`@`) |
-| `/network invite` | single-use `rookery://` invite link (ops only; stay online until they join) |
-| `/network join <link> <nick>` | join a network from an invite link |
+| `/network invite` | single-use `rookery://` invite link, copied to the clipboard (ops only; stay online until they join) |
+| `/network join [<link>] <nick>` | join a network from an invite link (pasted, even if wrapped; omit it to read the clipboard) |
 | `/network list` | networks you're on |
 | `/nick <nick>` | change your nick on the current network |
 | `/list` | channel directory (open channels + `+i` channels you're in) |

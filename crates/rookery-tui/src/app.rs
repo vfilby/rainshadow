@@ -115,6 +115,15 @@ fn copy_to_clipboard(text: &str) -> bool {
     child.wait().is_ok_and(|st| st.success()) && wrote
 }
 
+/// Best effort: read the macOS clipboard via `pbpaste`. Never under `cargo test`.
+fn read_clipboard() -> Option<String> {
+    if cfg!(test) || !cfg!(target_os = "macos") {
+        return None;
+    }
+    let out = std::process::Command::new("pbpaste").output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 fn err_text(e: &ClientError) -> String {
     e.to_string()
 }
@@ -463,6 +472,20 @@ impl App {
 
     // ------------------------------------------------------------------ keys
 
+    /// Bracketed paste: insert at the cursor as one piece. Newlines become spaces so a
+    /// multi-line paste (e.g. a wrapped invite link) doesn't submit half a command.
+    pub fn on_paste(&mut self, text: &str) {
+        let text: String = text
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect();
+        let at = self.byte_at(self.cursor);
+        self.input.insert_str(at, &text);
+        self.cursor += text.chars().count();
+        self.hist_pos = None;
+    }
+
     /// Handle a key. Returns a submitted input line (Enter) for [`App::submit`].
     pub fn on_key(&mut self, k: KeyEvent) -> Option<String> {
         if k.kind == KeyEventKind::Release {
@@ -674,15 +697,35 @@ impl App {
             Command::NetworkInvite => {
                 let net = self.need_net()?;
                 let link = be.create_invite(net).await?;
-                self.info("single-use invite (keep this client online until they join):");
-                self.info(&link);
-                // The link usually wraps in the chat pane, so terminal copy/paste breaks it.
+                // The link wraps in the chat pane, so selecting it in the terminal picks up
+                // pane borders. The clipboard is the primary path; the printed copy is a fallback.
                 if copy_to_clipboard(&link) {
-                    self.info("(copied to the clipboard)");
+                    self.info("invite link copied to your clipboard (don't select it below; just paste it).");
+                    self.info("send it to them privately; they run:  /network join <paste> <nick>");
+                    self.info("  (on this Mac, /network join <nick> reads the link from the clipboard)");
+                } else {
+                    self.info("send this invite link to them privately; they run:  /network join <link> <nick>");
                 }
+                self.info("single-use; keep this client running until they're admitted.");
+                self.info(&link);
             }
             Command::NetworkJoin { link, nick } => {
-                be.join_network(&link, &nick).await?;
+                let link = match link {
+                    Some(l) => l,
+                    None => match read_clipboard().filter(|c| c.contains("rookery://")) {
+                        Some(c) => command::clean_link(&c),
+                        None => {
+                            return Err(ClientError::Invalid(
+                                "no rookery:// link on the clipboard; use /network join <link> <nick>".into(),
+                            ));
+                        }
+                    },
+                };
+                be.join_network(&link, &nick).await.map_err(|e| {
+                    ClientError::Invalid(format!(
+                        "{e} (the invite link looks incomplete or mangled; ask for it again and paste it whole: /network join <link> <nick>)"
+                    ))
+                })?;
                 self.awaiting_join = true;
                 self.info("join request left in the drop; waiting for an op's client to admit you…");
             }

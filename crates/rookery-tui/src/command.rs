@@ -8,7 +8,8 @@ pub enum Command {
     ServerList,
     NetworkCreate { name: String, nick: Option<String> },
     NetworkInvite,
-    NetworkJoin { link: String, nick: String },
+    /// `link: None` means "read it from the clipboard".
+    NetworkJoin { link: Option<String>, nick: String },
     NetworkList,
     Nick(String),
     Join { channel: String, invite_only: bool },
@@ -39,7 +40,7 @@ pub enum Command {
 /// Command name and usage, for `/help` and error messages.
 pub const HELP: &[(&str, &str)] = &[
     ("server", "/server add <url> <token> | /server list"),
-    ("network", "/network create <name> [nick] | invite | join <link> <nick> | list"),
+    ("network", "/network create <name> [nick] | invite | join [<link>] <nick> | list"),
     ("nick", "/nick <nick>"),
     ("join", "/join #chan [+i]"),
     ("invite", "/invite <nick> [#chan]"),
@@ -86,6 +87,16 @@ fn opt(s: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
+/// Recover an invite link from pasted text: start at `rookery://`, drop whitespace and
+/// box-drawing characters (pane borders picked up when copying a wrapped line).
+pub fn clean_link(s: &str) -> String {
+    let start = s.find("rookery://").unwrap_or(0);
+    s[start..]
+        .chars()
+        .filter(|c| !c.is_whitespace() && !('\u{2500}'..='\u{257F}').contains(c))
+        .collect()
+}
+
 /// Normalize a channel argument: add a leading `#` if missing, lowercase.
 pub fn chan_name(s: &str) -> String {
     let s = s.trim().to_lowercase();
@@ -127,12 +138,23 @@ pub fn parse(input: &str) -> Result<Command, String> {
                 },
             },
             ("invite", "") => Command::NetworkInvite,
-            ("join", a) => match word(a) {
-                (link, nick) if !link.is_empty() && !nick.is_empty() => {
-                    Command::NetworkJoin { link: link.into(), nick: word(nick).0.into() }
+            ("join", a) => {
+                // The nick is the last word. Everything before it is the link, which may have
+                // been pasted from a wrapped terminal line (spaces, newlines, pane borders).
+                let a = a.trim_end();
+                let (before, nick) = a.rsplit_once(char::is_whitespace).unwrap_or(("", a));
+                if nick.is_empty() || nick.contains("rookery://") {
+                    return bad();
                 }
-                _ => return bad(),
-            },
+                let link = if before.trim().is_empty() {
+                    None
+                } else if before.contains("rookery://") {
+                    Some(clean_link(before))
+                } else {
+                    return bad();
+                };
+                Command::NetworkJoin { link, nick: nick.into() }
+            }
             ("list", "") | ("", "") => Command::NetworkList,
             _ => return bad(),
         },
@@ -249,7 +271,7 @@ mod tests {
         assert_eq!(parse("/network invite"), Ok(Command::NetworkInvite));
         assert_eq!(
             parse("/network join rookery://h/x?y muninn"),
-            Ok(Command::NetworkJoin { link: "rookery://h/x?y".into(), nick: "muninn".into() })
+            Ok(Command::NetworkJoin { link: Some("rookery://h/x?y".into()), nick: "muninn".into() })
         );
         assert!(parse("/network join rookery://x").is_err());
     }
@@ -313,5 +335,27 @@ mod tests {
         let e = parse("/frobnicate").unwrap_err();
         assert!(e.contains("unknown command"), "{e}");
         assert!(parse("/nick").unwrap_err().starts_with("usage: /nick"));
+    }
+
+    #[test]
+    fn network_join_recovers_wrapped_link() {
+        // Exactly what a terminal copy of the wrapped invite line produces.
+        let pasted = "/network join rookery://127.0.0.1:7878/join?v=1&tls=0&tok=37c17752942e75d87fe4bb       \u{2502}\n                     \u{2502}                   \u{2502} d055bc45fe&s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oH       \u{2502}\n                     \u{2502}                   \u{2502} XKp4LPeECH2HAqDA bob";
+        assert_eq!(
+            parse(pasted),
+            Ok(Command::NetworkJoin {
+                link: Some(
+                    "rookery://127.0.0.1:7878/join?v=1&tls=0&tok=37c17752942e75d87fe4bbd055bc45fe&s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oHXKp4LPeECH2HAqDA".into()
+                ),
+                nick: "bob".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn network_join_without_link_uses_clipboard() {
+        assert_eq!(parse("/network join bob"), Ok(Command::NetworkJoin { link: None, nick: "bob".into() }));
+        assert!(parse("/network join").is_err());
+        assert!(parse("/network join notalink bob").is_err());
     }
 }

@@ -58,7 +58,11 @@ async fn main() -> anyhow::Result<()> {
     let mut app = App::new(backend.clone(), tz).await;
 
     let mut term = ratatui::init();
+    // Bracketed paste: a pasted invite link arrives as one event instead of keystrokes,
+    // so embedded newlines don't submit the line early.
+    crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste).ok();
     let res = run(&mut term, &mut app, &mut rx).await;
+    crossterm::execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste).ok();
     ratatui::restore();
     backend.shutdown().await.ok();
     res
@@ -83,6 +87,7 @@ async fn run(
                         if app.drain(rx) { app.reload().await; }
                     }
                 }
+                Some(Ok(TermEvent::Paste(text))) => app.on_paste(&text),
                 Some(Ok(_)) => {}
                 Some(Err(e)) => return Err(e.into()),
                 None => break,
