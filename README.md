@@ -1,13 +1,13 @@
-# rookery
+# rainshadow
 
 An end-to-end encrypted, metadata-minimizing chat system with IRC-style naming
 (networks, `#channels`, queries, nicks, ops). Two equal clients on one core: a
-weechat-style terminal client and a macOS desktop app. A rookery is a raven colony.
+weechat-style terminal client and a macOS desktop app. A rainshadow is a raven colony.
 
 * **MLS** (OpenMLS) with the post-quantum hybrid **X-Wing** ciphersuite (X25519 + ML-KEM-768).
 * **Dead-drop server:** clients post sealed blobs to rotating, derived 32-byte mailbox IDs
   and poll them. The server has no accounts, user IDs, group IDs or names.
-* Self-hosted or central: the same `rookery-server` binary.
+* Self-hosted or central: the same `rainshadow-server` binary.
 
 Status: prototype. See `SPEC.md` for the protocol, `GUI.md` for the desktop app, and
 `TEAM.md` / `TEAM-GUI.md` for how it was built.
@@ -16,13 +16,13 @@ Status: prototype. See `SPEC.md` for the protocol, `GUI.md` for the desktop app,
 
 | Path | What |
 |---|---|
-| `crates/rookery-proto` | wire formats, mailbox derivation, outer seal, invite links |
-| `crates/rookery-server` | `rookery-server` relay (axum + SQLite) |
-| `crates/rookery-core` | client engine (MLS, mailboxes, local state), shared by both clients |
-| `crates/rookery-commands` | slash-command parser, shared by both clients |
-| `crates/rookery-tui` | `rookery` terminal client |
-| `apps/rookery-desktop` | `rookery.app` desktop client (Tauri 2 + Svelte 5), see its README |
-| `crates/rookery-e2e` | end-to-end tests: real server over HTTP + clients + server-DB plaintext scan |
+| `crates/rainshadow-proto` | wire formats, mailbox derivation, outer seal, invite links |
+| `crates/rainshadow-server` | `rainshadow-server` relay (axum + SQLite) |
+| `crates/rainshadow-core` | client engine (MLS, mailboxes, local state), shared by both clients |
+| `crates/rainshadow-commands` | slash-command parser, shared by both clients |
+| `crates/rainshadow-tui` | `rainshadow` terminal client |
+| `apps/rainshadow-desktop` | `rainshadow.app` desktop client (Tauri 2 + Svelte 5), see its README |
+| `crates/rainshadow-e2e` | end-to-end tests: real server over HTTP + clients + server-DB plaintext scan |
 | `scripts/demo.sh` | local demo: starts a server, prints client commands |
 
 ## Build
@@ -32,8 +32,8 @@ cargo build --workspace     # the pinned toolchain (rust-toolchain.toml) is inst
 cargo test --workspace
 
 # desktop app (needs Node + pnpm)
-cd apps/rookery-desktop && pnpm install && pnpm tauri build --bundles app
-# → target/release/bundle/macos/rookery.app
+cd apps/rainshadow-desktop && pnpm install && pnpm tauri build --bundles app
+# → target/release/bundle/macos/rainshadow.app
 ```
 
 ## Quick start
@@ -44,7 +44,7 @@ Everyone on a network uses the same server. It only relays sealed, anonymous blo
 
 ```sh
 cargo build --release
-target/release/rookery-server --listen 127.0.0.1:7878 --db rookery.db
+target/release/rainshadow-server --listen 127.0.0.1:7878 --db rainshadow.db
 # prints a write token on first start; `--show-token` prints it again
 ```
 
@@ -54,30 +54,30 @@ commands below.
 ### Terminal client
 
 ```sh
-target/release/rookery --data-dir /tmp/rookery-alice
+target/release/rainshadow --data-dir /tmp/rainshadow-alice
 #   /server add http://127.0.0.1:7878 <token>
 #   /network create ravenmoot alice
-#   /network invite                 → copies a rookery:// link to the clipboard; send it to bob
+#   /network invite                 → copies a rainshadow:// link to the clipboard; send it to bob
 
-target/release/rookery --data-dir /tmp/rookery-bob          # another terminal
+target/release/rainshadow --data-dir /tmp/rainshadow-bob          # another terminal
 #   /network join <link> bob        (paste the link; or just `/network join bob` to read it
 #                                    from the clipboard. alice's client must be running to admit bob)
 ```
 
-`rookery --fake` runs the UI against canned data, with no server and no crypto.
+`rainshadow --fake` runs the UI against canned data, with no server and no crypto.
 `/help start` walks through first steps; `/set` shows the settings in `tui.conf`.
 
 ### Desktop app
 
-Open `rookery.app`. The first-run screen creates a network (server URL + write token) or
+Open `rainshadow.app`. The first-run screen creates a network (server URL + write token) or
 joins one with an invite link. **Invite…** in a network's menu makes a link; the copy is
 hidden from clipboard managers and cleared after two minutes.
 
-The app and the TUI default to the same data dir (`~/Library/Application Support/rookery`,
+The app and the TUI default to the same data dir (`~/Library/Application Support/rainshadow`,
 same identity), and only one client can open it at a time. If the TUI has it open, the app
-says so and offers Retry, or a different data dir. `ROOKERY_DATA_DIR=<dir>` pins it.
+says so and offers Retry, or a different data dir. `RAINSHADOW_DATA_DIR=<dir>` pins it.
 
-For development, `cd apps/rookery-desktop && pnpm dev` runs the UI in a browser against a
+For development, `cd apps/rainshadow-desktop && pnpm dev` runs the UI in a browser against a
 mock backend (no server, no crypto).
 
 ### Command cheat sheet
@@ -88,7 +88,7 @@ Both clients take the same slash commands (the app's composer uses the shared pa
 |---|---|
 | `/server add <url> <token>` · `/server list` | register a dead-drop server |
 | `/network create <name> [nick]` | new encrypted network; you're its first op (`@`) |
-| `/network invite` · `invites` · `revoke <id>` | single-use `rookery://` invite link (ops only; stay online until they join) · list · revoke |
+| `/network invite` · `invites` · `revoke <id>` | single-use `rainshadow://` invite link (ops only; stay online until they join) · list · revoke |
 | `/network join [<link>] <nick>` | join a network from an invite link (pasted, even if wrapped; omit it to read the clipboard) |
 | `/network pending` · `cancel <id>` | joins waiting for an inviter · cancel one |
 | `/network list` · `/network leave` | networks you're on · leave the current one |

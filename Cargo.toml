@@ -1,13 +1,13 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/rookery-proto",
-    "crates/rookery-server",
-    "crates/rookery-core",
-    "crates/rookery-tui",
-    "crates/rookery-e2e",
-    "crates/rookery-commands",
-    "apps/rookery-desktop/src-tauri",
+    "crates/rainshadow-proto",
+    "crates/rainshadow-server",
+    "crates/rainshadow-core",
+    "crates/rainshadow-tui",
+    "crates/rainshadow-e2e",
+    "crates/rainshadow-commands",
+    "apps/rainshadow-desktop/src-tauri",
 ]
 
 [workspace.package]
@@ -19,9 +19,9 @@ license = "AGPL-3.0-or-later"
 # Shared versions. Builders: add deps to YOUR crate's Cargo.toml with explicit
 # versions; do not edit this table (see TEAM.md).
 [workspace.dependencies]
-rookery-proto = { path = "crates/rookery-proto" }
-rookery-core = { path = "crates/rookery-core" }
-rookery-commands = { path = "crates/rookery-commands" }
+rainshadow-proto = { path = "crates/rainshadow-proto" }
+rainshadow-core = { path = "crates/rainshadow-core" }
+rainshadow-commands = { path = "crates/rainshadow-commands" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 postcard = { version = "1", features = ["use-std"] }

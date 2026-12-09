@@ -1,0 +1,79 @@
+//! rainshadow desktop: a Tauri 2 shell around `rainshadow-core` (GUI.md).
+//!
+//! The core runs in-process; keys and MLS state never leave Rust. The webview gets display
+//! DTOs through the commands in [`bridge`], core events on [`bridge::EVENT_CHANNEL`] and
+//! native UI events (menu, notification click-through) on [`bridge::APP_CHANNEL`].
+//!
+//! Configuration:
+//! * `RAINSHADOW_DATA_DIR` – local state directory (default `~/Library/Application Support/rainshadow`,
+//!   the same as the TUI, so both clients share one identity; core's data-dir lock stops
+//!   them running at once and the app shows that as a startup error with Retry).
+//! * `RAINSHADOW_POLL_MS` – poll interval override; otherwise Settings (default 2000).
+//! * GUI settings: `settings.json` in the app config dir (`~/Library/Application Support/com.eff3.rainshadow`).
+
+pub mod attention;
+pub mod bridge;
+pub mod dto;
+pub mod e2e;
+pub mod native;
+pub mod secret_clip;
+pub mod settings;
+
+use std::path::PathBuf;
+
+use rainshadow_core::ClientConfig;
+use tauri::{Manager, WindowEvent};
+
+pub fn run() {
+    let env_data_dir = std::env::var_os("RAINSHADOW_DATA_DIR").map(PathBuf::from);
+    let poll_override: Option<u64> = std::env::var("RAINSHADOW_POLL_MS").ok().and_then(|s| s.parse().ok());
+
+    let app = tauri::Builder::default()
+        // Must be first: a second launch focuses the running window and exits.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .menu(native::build_menu)
+        .on_menu_event(|app, ev| native::on_menu_event(app, ev.id().as_ref()))
+        .on_window_event(|window, ev| {
+            if let WindowEvent::Focused(f) = ev {
+                native::on_focus_changed(window.app_handle(), *f);
+            }
+        })
+        .setup(move |app| {
+            let config_dir = app
+                .path()
+                .app_config_dir()
+                .unwrap_or_else(|_| ClientConfig::default_data_dir().join("desktop"));
+            settings::tighten(&config_dir);
+            app.manage(bridge::AppState::new(env_data_dir.clone(), config_dir, poll_override));
+            let handle = app.handle().clone();
+            e2e::maybe_spawn_stdin_driver(&handle);
+            let state = app.state::<bridge::AppState>();
+            // A locked data dir (TUI running) is not fatal: the UI shows the error + Retry.
+            if let Err(e) = tauri::async_runtime::block_on(state.start(&handle)) {
+                eprintln!("rainshadow: core not started: {e}");
+            }
+            Ok(())
+        })
+        .invoke_handler(bridge_handlers!())
+        .build(tauri::generate_context!())
+        .expect("error while building rainshadow desktop");
+
+    app.run(|handle, event| {
+        if let tauri::RunEvent::Exit = event
+            && let Some(state) = handle.try_state::<bridge::AppState>()
+        {
+            tauri::async_runtime::block_on(state.shutdown());
+            // The window-state plugin has just written its file with default permissions.
+            settings::tighten(&state.config_dir);
+        }
+    });
+}

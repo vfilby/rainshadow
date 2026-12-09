@@ -1,0 +1,3397 @@
+//! The client engine: all protocol logic (SPEC §3–§11). `api::Client` is a thin async
+//! wrapper that serializes access through one `tokio::sync::Mutex<Engine>`.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use openmls::prelude::tls_codec::Deserialize as _;
+use openmls::prelude::{
+    BasicCredential, Ciphersuite, Credential, CredentialWithKey, GroupId, KeyPackage,
+    KeyPackageIn, LeafNodeIndex, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig,
+    MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessageContent, Proposal,
+    ProtocolVersion, PURE_CIPHERTEXT_WIRE_FORMAT_POLICY, Sender, StagedCommit,
+    StagedWelcome,
+};
+use openmls_basic_credential::SignatureKeyPair;
+use openmls_traits::OpenMlsProvider as _;
+use openmls_traits::types::SignatureScheme;
+use rainshadow_proto::app::{AppBody, AppMessage, ChannelAnnouncement, NetworkSnapshot};
+use rainshadow_proto::b64::B64;
+use rainshadow_proto::ids::{Fingerprint, MailboxId, MemberId, MsgId, Secret32};
+use rainshadow_proto::invite::InviteLink;
+use rainshadow_proto::kdf::{self, MailboxKeys};
+use rainshadow_proto::names;
+use rainshadow_proto::seal;
+use rainshadow_proto::wire::{GroupKind, Payload};
+
+use crate::api::{
+    BufferId, BufferInfo, ChannelInfo, ChatLine, ClientConfig, ClientError, Event, LineKind,
+    Member, NetworkId, NetworkInfo, Reaction, Result, ServerEntry,
+};
+use crate::policy::{self, Binding, Bound, CommitSummary, Committer, LeafId, Prop};
+use crate::provider::RProvider;
+use crate::store::{
+    ChannelRec, GroupRec, Hist, InviteRec, Kind, MailboxCursor, NetworkRec, Paths, PendingJoin,
+    QueryRec, ServerRec, State, StoredLine, now_ms,
+};
+use crate::transport::{AppendOutcome, FetchPage, FetchedEntry, HttpTransport, Transport, TransportError};
+
+pub(crate) const CS: Ciphersuite = Ciphersuite::MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519;
+const KP_TARGET: u64 = 8;
+const KP_LOW: u64 = 4;
+const PREV_WINDOW_MS: u64 = 60_000;
+const COMMIT_ATTEMPTS: usize = 5;
+pub(crate) const FETCH_LIMIT: u32 = 100;
+const KP_CHECK_MS: u64 = 30_000;
+/// Max pages fetched from one mailbox per sync (a malicious server can't spin us).
+const MAX_PAGES: usize = 50;
+/// A channel/query sync first refreshes its network (identity binding) unless the network
+/// was synced this recently.
+const NET_FRESH_MS: u64 = 500;
+/// Key packages tried per claim before giving up (skips planted/forged ones).
+const KP_CLAIM_TRIES: usize = 4;
+
+fn create_config() -> MlsGroupCreateConfig {
+    MlsGroupCreateConfig::builder()
+        .ciphersuite(CS)
+        .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
+        .use_ratchet_tree_extension(true)
+        .max_past_epochs(3)
+        .build()
+}
+
+fn join_config() -> MlsGroupJoinConfig {
+    MlsGroupJoinConfig::builder()
+        .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
+        .use_ratchet_tree_extension(true)
+        .max_past_epochs(3)
+        .build()
+}
+
+fn mls<E: std::fmt::Debug>(e: E) -> ClientError {
+    ClientError::Mls(format!("{e:?}"))
+}
+
+fn member_id_of(c: &Credential) -> Option<MemberId> {
+    BasicCredential::try_from(c.clone())
+        .ok()
+        .and_then(|b| MemberId::from_slice(b.identity()).ok())
+}
+
+fn member_ids(g: &MlsGroup) -> Vec<MemberId> {
+    g.members().filter_map(|m| member_id_of(&m.credential)).collect()
+}
+
+fn leaf_id(c: &Credential, sig: &[u8]) -> Option<LeafId> {
+    Some(LeafId {
+        member: member_id_of(c)?,
+        sig: sig.to_vec(),
+    })
+}
+
+/// All leaves; a leaf without a parseable member ID gets an all-zero placeholder so it still
+/// counts (and never matches a real member).
+fn leaves(g: &MlsGroup) -> Vec<LeafId> {
+    g.members()
+        .map(|m| {
+            leaf_id(&m.credential, &m.signature_key).unwrap_or(LeafId {
+                member: MemberId([0; 16]),
+                sig: m.signature_key.clone(),
+            })
+        })
+        .collect()
+}
+
+fn leaf_at(g: &MlsGroup, idx: LeafNodeIndex) -> Option<LeafId> {
+    let m = g.member_at(idx)?;
+    leaf_id(&m.credential, &m.signature_key)
+}
+
+fn prop_of(before: &MlsGroup, p: &Proposal, proposer: Option<LeafId>) -> Result<Prop> {
+    Ok(match p {
+        Proposal::Add(a) => {
+            let ln = a.key_package().leaf_node();
+            Prop::Add(
+                leaf_id(ln.credential(), ln.signature_key().as_slice())
+                    .ok_or_else(|| ClientError::Mls("added leaf has no member id".into()))?,
+            )
+        }
+        Proposal::Remove(r) => Prop::Remove {
+            removed: leaf_at(before, r.removed())
+                .ok_or_else(|| ClientError::Mls("remove of an unknown leaf".into()))?,
+            proposer,
+        },
+        Proposal::SelfRemove => Prop::SelfRemove,
+        Proposal::ExternalInit(_) => Prop::ExternalInit,
+        Proposal::Update(_) => Prop::Forbidden("Update"),
+        Proposal::PreSharedKey(_) => Prop::Forbidden("PSK"),
+        Proposal::ReInit(_) => Prop::Forbidden("ReInit"),
+        Proposal::GroupContextExtensions(_) => Prop::Forbidden("GroupContextExtensions"),
+        _ => Prop::Forbidden("a custom proposal"),
+    })
+}
+
+/// Summarize a staged commit for [`policy::check_commit`].
+fn summarize(before: &MlsGroup, sc: &StagedCommit, sender: &Sender) -> Result<CommitSummary> {
+    let path_leaf = sc
+        .update_path_leaf_node()
+        .map(|l| {
+            leaf_id(l.credential(), l.signature_key().as_slice())
+                .ok_or_else(|| ClientError::Mls("path leaf has no member id".into()))
+        })
+        .transpose()?;
+    let committer = match sender {
+        Sender::Member(i) => Committer::Member(
+            leaf_at(before, *i).ok_or_else(|| ClientError::Mls("unknown committer".into()))?,
+        ),
+        Sender::NewMemberCommit => Committer::External(
+            path_leaf
+                .clone()
+                .ok_or_else(|| ClientError::Mls("external commit without a path".into()))?,
+        ),
+        _ => return Err(ClientError::Mls("commit from an external sender".into())),
+    };
+    let mut props = Vec::new();
+    for qp in sc.queued_proposals() {
+        let proposer = match qp.sender() {
+            Sender::Member(i) => Some(
+                leaf_at(before, *i).ok_or_else(|| ClientError::Mls("unknown proposer".into()))?,
+            ),
+            Sender::NewMemberCommit => None,
+            _ => return Err(ClientError::Mls("proposal from an external sender".into())),
+        };
+        props.push(prop_of(before, qp.proposal(), proposer)?);
+    }
+    Ok(CommitSummary {
+        committer,
+        props,
+        path_leaf,
+        members_before: leaves(before),
+    })
+}
+
+/// (removed member, remover) for every Remove in a commit that someone other than the
+/// removed member proposed (or committed inline). Self-removes, committed by whoever came
+/// next, are left out: those members left on their own.
+fn removals_by_others(before: &MlsGroup, sc: &StagedCommit, sender: &Sender) -> Vec<(MemberId, MemberId)> {
+    let Ok(s) = summarize(before, sc, sender) else { return vec![] };
+    let committer = match &s.committer {
+        policy::Committer::Member(l) | policy::Committer::External(l) => l.member,
+    };
+    s.props
+        .iter()
+        .filter_map(|p| match p {
+            policy::Prop::Remove { removed, proposer } => {
+                let by = proposer.as_ref().map(|l| l.member).unwrap_or(committer);
+                (by != removed.member).then_some((removed.member, by))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+fn leaf_of(g: &MlsGroup, m: &MemberId) -> Option<LeafNodeIndex> {
+    g.members()
+        .find(|x| member_id_of(&x.credential).as_ref() == Some(m))
+        .map(|x| x.index)
+}
+
+fn epoch_keys(g: &MlsGroup, p: &RProvider) -> Result<MailboxKeys> {
+    let s = g
+        .export_secret(p.crypto(), kdf::EXPORTER_LABEL, b"", 32)
+        .map_err(mls)?;
+    let arr: [u8; 32] = s
+        .as_slice()
+        .try_into()
+        .map_err(|_| ClientError::Mls("exporter length".into()))?;
+    Ok(kdf::epoch_keys(&arr))
+}
+
+fn parse_msg(bytes: &[u8]) -> Result<MlsMessageIn> {
+    MlsMessageIn::tls_deserialize(&mut &bytes[..]).map_err(mls)
+}
+
+fn to_bytes(m: &MlsMessageOut) -> Result<Vec<u8>> {
+    m.to_bytes().map_err(mls)
+}
+
+fn short_hex(m: &MemberId) -> String {
+    m.to_hex()[..8].to_string()
+}
+
+/// Which MLS group a buffer maps to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GroupRef {
+    Network(NetworkId),
+    Channel(NetworkId, String),
+    Query(NetworkId, MemberId),
+}
+
+impl GroupRef {
+    fn net(&self) -> NetworkId {
+        match self {
+            GroupRef::Network(n) | GroupRef::Channel(n, _) | GroupRef::Query(n, _) => *n,
+        }
+    }
+    fn buffer(&self) -> BufferId {
+        match self {
+            GroupRef::Network(n) => BufferId::Network(*n),
+            GroupRef::Channel(n, c) => BufferId::Channel {
+                network: *n,
+                name: c.clone(),
+            },
+            GroupRef::Query(n, p) => BufferId::Query {
+                network: *n,
+                peer: *p,
+            },
+        }
+    }
+    fn from_buffer(b: &BufferId) -> Result<Self> {
+        Ok(match b {
+            BufferId::Status => return Err(ClientError::NoSuchBuffer),
+            BufferId::Network(n) => GroupRef::Network(*n),
+            BufferId::Channel { network, name } => GroupRef::Channel(*network, name.clone()),
+            BufferId::Query { network, peer } => GroupRef::Query(*network, *peer),
+        })
+    }
+}
+
+enum Outcome {
+    Normal,
+    Advanced(MailboxKeys),
+    Removed,
+    /// Undecryptable, malformed or unauthorized: ignored (SPEC §8.4a). Never an error
+    /// event, since anyone holding a mailbox's seal key can append junk.
+    Invalid(String),
+}
+
+pub(crate) struct Engine {
+    pub cfg: ClientConfig,
+    paths: Paths,
+    provider: RProvider,
+    state: State,
+    hist: HashMap<BufferId, Hist>,
+    transports: HashMap<String, Arc<dyn Transport>>,
+    events: Vec<Event>,
+    dirty: bool,
+    prev_errors: HashSet<String>,
+    cur_errors: HashSet<String>,
+    /// When each network group was last synced (ms), so channel syncs refresh the
+    /// identity binding first without refetching it for every channel.
+    net_synced: HashMap<NetworkId, u64>,
+    /// C1: first pages fetched by the poller *without* the engine lock, keyed by
+    /// (mailbox, after). Poll-path fetches consume these instead of doing I/O under the
+    /// lock; cleared at the end of every poll pass.
+    prefetch: HashMap<(MailboxId, u64), std::result::Result<FetchPage, TransportError>>,
+    /// C11: last known reachability per server URL (absent = assumed reachable).
+    server_up: HashMap<String, (bool, Option<u64>)>,
+    /// C5: exclusive lock on `<data_dir>/lock`, held for the engine's lifetime.
+    _lock: std::fs::File,
+    /// Test hook (adversarial tests): skip the StateSnapshot after the next network add.
+    #[cfg(test)]
+    pub(crate) t_skip_snapshot: bool,
+}
+
+impl Engine {
+    // ===================================================================================
+    // lifecycle / persistence
+    // ===================================================================================
+
+    pub fn open(cfg: ClientConfig) -> Result<Self> {
+        crate::store::ensure_private_dir(&cfg.data_dir)?;
+        let lock = crate::store::lock_data_dir(&cfg.data_dir)?;
+        let paths = Paths {
+            dir: cfg.data_dir.clone(),
+        };
+        let provider = RProvider::load(&paths.openmls())?;
+        let state = paths.load_state()?;
+        Ok(Self {
+            cfg,
+            paths,
+            provider,
+            state,
+            hist: HashMap::new(),
+            transports: HashMap::new(),
+            events: Vec::new(),
+            dirty: false,
+            prev_errors: HashSet::new(),
+            cur_errors: HashSet::new(),
+            net_synced: HashMap::new(),
+            prefetch: HashMap::new(),
+            server_up: HashMap::new(),
+            _lock: lock,
+            #[cfg(test)]
+            t_skip_snapshot: false,
+        })
+    }
+
+    pub fn save(&mut self) -> Result<()> {
+        if self.dirty {
+            self.paths.save_state(&self.state)?;
+            self.provider.save(&self.paths.openmls())?;
+            self.dirty = false;
+        }
+        self.paths.save_histories(&mut self.hist)
+    }
+
+    /// Save, reporting failures as events instead of returning them.
+    pub fn save_or_report(&mut self) {
+        if let Err(e) = self.save() {
+            self.events.push(Event::Error {
+                buffer: None,
+                text: format!("saving state: {e}"),
+            });
+        }
+    }
+
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    fn emit(&mut self, e: Event) {
+        // C2: a new line or topic changes the buffer's sidebar state; follow with
+        // BufferUpdated so UIs never have to re-query `buffers()`.
+        let follow = match &e {
+            Event::Line(l) => Some(l.buffer.clone()),
+            Event::Topic { buffer, .. } => Some(buffer.clone()),
+            _ => None,
+        };
+        self.events.push(e);
+        if let Some(b) = follow
+            && let Some(info) = self.buffer_info(&b)
+        {
+            self.events.push(Event::BufferUpdated(info));
+        }
+    }
+
+    fn report(&mut self, buffer: Option<BufferId>, e: &ClientError) {
+        let text = e.to_string();
+        let key = format!("{buffer:?}|{text}");
+        if !self.prev_errors.contains(&key) && !self.cur_errors.contains(&key) {
+            self.emit(Event::Error { buffer, text });
+        }
+        self.cur_errors.insert(key);
+    }
+
+    // ===================================================================================
+    // lookups
+    // ===================================================================================
+
+    fn net_idx(&self, id: NetworkId) -> Result<usize> {
+        self.state
+            .networks
+            .iter()
+            .position(|n| NetworkId::from(n.id) == id)
+            .ok_or(ClientError::NoSuchNetwork)
+    }
+
+    fn net(&self, id: NetworkId) -> Result<&NetworkRec> {
+        Ok(&self.state.networks[self.net_idx(id)?])
+    }
+
+    fn net_mut(&mut self, id: NetworkId) -> Result<&mut NetworkRec> {
+        let i = self.net_idx(id)?;
+        Ok(&mut self.state.networks[i])
+    }
+
+    fn grec(&self, g: &GroupRef) -> Result<&GroupRec> {
+        let n = self.net(g.net())?;
+        match g {
+            GroupRef::Network(_) => Ok(&n.group),
+            GroupRef::Channel(_, c) => n
+                .channels
+                .iter()
+                .find(|x| &x.name == c)
+                .map(|x| &x.group)
+                .ok_or(ClientError::NoSuchBuffer),
+            GroupRef::Query(_, p) => n
+                .queries
+                .iter()
+                .find(|x| &x.peer == p)
+                .map(|x| &x.group)
+                .ok_or(ClientError::NoSuchBuffer),
+        }
+    }
+
+    fn grec_mut(&mut self, g: &GroupRef) -> Result<&mut GroupRec> {
+        let n = self.net_mut(g.net())?;
+        match g {
+            GroupRef::Network(_) => Ok(&mut n.group),
+            GroupRef::Channel(_, c) => n
+                .channels
+                .iter_mut()
+                .find(|x| &x.name == c)
+                .map(|x| &mut x.group)
+                .ok_or(ClientError::NoSuchBuffer),
+            GroupRef::Query(_, p) => n
+                .queries
+                .iter_mut()
+                .find(|x| &x.peer == p)
+                .map(|x| &mut x.group)
+                .ok_or(ClientError::NoSuchBuffer),
+        }
+    }
+
+    fn channel(&self, net: NetworkId, name: &str) -> Option<&ChannelRec> {
+        self.net(net).ok()?.channels.iter().find(|c| c.name == name)
+    }
+
+    fn transport_for(&mut self, url: &str) -> Result<Arc<dyn Transport>> {
+        if let Some(t) = self.transports.get(url) {
+            return Ok(t.clone());
+        }
+        let token = self
+            .state
+            .servers
+            .iter()
+            .find(|s| s.url == url)
+            .map(|s| s.token.clone())
+            .ok_or(ClientError::NoServer)?;
+        let t = self.make_transport(url, &token);
+        self.transports.insert(url.to_string(), t.clone());
+        Ok(t)
+    }
+
+    fn make_transport(&self, url: &str, token: &str) -> Arc<dyn Transport> {
+        match &self.cfg.transport_factory {
+            Some(f) => f(url, token),
+            None => Arc::new(HttpTransport::new(url, token)),
+        }
+    }
+
+    fn transport_for_net(&mut self, net: NetworkId) -> Result<Arc<dyn Transport>> {
+        let url = self.net(net)?.server_url.clone();
+        self.transport_for(&url)
+    }
+
+    fn signer_for(&self, sig_pub: &[u8]) -> Result<SignatureKeyPair> {
+        SignatureKeyPair::read(self.provider.storage(), sig_pub, SignatureScheme::ED25519)
+            .ok_or_else(|| ClientError::Storage("signature key missing".into()))
+    }
+
+    fn signer(&self, net: NetworkId) -> Result<SignatureKeyPair> {
+        let n = self.net(net)?;
+        self.signer_for(&n.sig_pub.0)
+    }
+
+    fn cred(&self, net: NetworkId) -> Result<CredentialWithKey> {
+        let n = self.net(net)?;
+        Ok(CredentialWithKey {
+            credential: BasicCredential::new(n.my_member.0.to_vec()).into(),
+            signature_key: n.sig_pub.0.clone().into(),
+        })
+    }
+
+    fn load_group(&self, gid: &[u8]) -> Result<MlsGroup> {
+        MlsGroup::load(self.provider.storage(), &GroupId::from_slice(gid))
+            .map_err(mls)?
+            .ok_or_else(|| ClientError::Mls("group state missing".into()))
+    }
+
+    fn load_gref(&self, g: &GroupRef) -> Result<MlsGroup> {
+        let gid = self.grec(g)?.group_id.0.clone();
+        self.load_group(&gid)
+    }
+
+    fn network_members(&self, net: NetworkId) -> Result<Vec<MemberId>> {
+        Ok(member_ids(&self.load_gref(&GroupRef::Network(net))?))
+    }
+
+    fn my_member(&self, net: NetworkId) -> Result<MemberId> {
+        Ok(self.net(net)?.my_member)
+    }
+
+    fn display_nick_in(n: &NetworkRec, m: &MemberId) -> String {
+        match n.nicks.iter().position(|(x, _)| x == m) {
+            None => short_hex(m),
+            Some(i) => {
+                let nick = &n.nicks[i].1;
+                if n.nicks[..i]
+                    .iter()
+                    .any(|(_, o)| o.eq_ignore_ascii_case(nick))
+                {
+                    format!("{nick}~{}", &m.to_hex()[..4])
+                } else {
+                    nick.clone()
+                }
+            }
+        }
+    }
+
+    fn display_nick(&self, net: NetworkId, m: &MemberId) -> String {
+        match self.net(net) {
+            Ok(n) => Self::display_nick_in(n, m),
+            Err(_) => short_hex(m),
+        }
+    }
+
+    /// Resolve a nick (display form, case-insensitive) to a current network member.
+    fn member_by_nick(&self, net: NetworkId, nick: &str) -> Result<MemberId> {
+        let n = self.net(net)?;
+        let members = self.network_members(net)?;
+        let hits: Vec<MemberId> = members
+            .iter()
+            .filter(|m| Self::display_nick_in(n, m).eq_ignore_ascii_case(nick))
+            .copied()
+            .collect();
+        match hits.as_slice() {
+            [one] => Ok(*one),
+            _ => {
+                // Fall back to the raw nick if it is unique.
+                let raw: Vec<MemberId> = members
+                    .iter()
+                    .filter(|m| {
+                        n.nicks
+                            .iter()
+                            .any(|(x, k)| x == *m && k.eq_ignore_ascii_case(nick))
+                    })
+                    .copied()
+                    .collect();
+                match raw.as_slice() {
+                    [one] => Ok(*one),
+                    _ => Err(ClientError::NoSuchNick(nick.to_string())),
+                }
+            }
+        }
+    }
+
+    fn all_grefs(&self) -> Vec<GroupRef> {
+        let mut out = Vec::new();
+        for n in &self.state.networks {
+            let id: NetworkId = n.id.into();
+            out.push(GroupRef::Network(id));
+            for c in &n.channels {
+                out.push(GroupRef::Channel(id, c.name.clone()));
+            }
+            for q in &n.queries {
+                out.push(GroupRef::Query(id, q.peer));
+            }
+        }
+        out
+    }
+
+    // ===================================================================================
+    // history / lines
+    // ===================================================================================
+
+    fn ensure_hist(&mut self, b: &BufferId) {
+        if !self.hist.contains_key(b) {
+            let lines = self.paths.load_history(b).unwrap_or_default();
+            self.hist.insert(
+                b.clone(),
+                Hist {
+                    lines,
+                    unread: 0,
+                    mentions: 0,
+                    dirty: false,
+                },
+            );
+        }
+    }
+
+    fn reply_counts(lines: &[StoredLine]) -> HashMap<MsgId, usize> {
+        let parent: HashMap<MsgId, Option<MsgId>> = lines
+            .iter()
+            .filter_map(|l| l.id.map(|id| (id, l.reply_to)))
+            .collect();
+        let mut counts = HashMap::new();
+        for l in lines {
+            let mut cur = l.reply_to;
+            let mut depth = 0;
+            while let Some(p) = cur {
+                *counts.entry(p).or_insert(0) += 1;
+                depth += 1;
+                if depth > 64 {
+                    break;
+                }
+                cur = parent.get(&p).copied().flatten();
+            }
+        }
+        counts
+    }
+
+    fn render(
+        &self,
+        b: &BufferId,
+        seq: usize,
+        l: &StoredLine,
+        counts: &HashMap<MsgId, usize>,
+    ) -> ChatLine {
+        let net = b.network();
+        let nick_of = |m: &MemberId| match net {
+            Some(n) => self.display_nick(n, m),
+            None => short_hex(m),
+        };
+        ChatLine {
+            id: l.id,
+            buffer: b.clone(),
+            from: l.from,
+            nick: match (l.kind, &l.from) {
+                (Kind::Notice, _) | (_, None) => l.nick.clone(),
+                (_, Some(m)) => nick_of(m),
+            },
+            ts_ms: l.ts_ms,
+            kind: match l.kind {
+                Kind::Privmsg => LineKind::Privmsg,
+                Kind::Action => LineKind::Action,
+                Kind::Notice => LineKind::Notice,
+            },
+            text: l.text.clone(),
+            reply_to: l.reply_to,
+            reply_count: l.id.and_then(|id| counts.get(&id).copied()).unwrap_or(0),
+            edited: l.edited,
+            reactions: l
+                .reactions
+                .iter()
+                .filter(|(_, who)| !who.is_empty())
+                .map(|(emoji, who)| Reaction {
+                    emoji: emoji.clone(),
+                    nicks: who.iter().map(nick_of).collect(),
+                })
+                .collect(),
+            mine: l.mine,
+            mentions_me: self.mentions_me(b, l),
+            seq: seq as u64,
+        }
+    }
+
+    fn render_id(&mut self, b: &BufferId, id: &MsgId) -> Option<ChatLine> {
+        self.ensure_hist(b);
+        let h = self.hist.get(b)?;
+        let counts = Self::reply_counts(&h.lines);
+        let (seq, l) = h.lines.iter().enumerate().find(|(_, l)| l.id.as_ref() == Some(id))?;
+        Some(self.render(b, seq, l, &counts))
+    }
+
+    fn push_line(&mut self, b: &BufferId, line: StoredLine) {
+        self.ensure_hist(b);
+        let reply_to = line.reply_to;
+        let id = line.id;
+        let mine = line.mine;
+        let mention = self.mentions_me(b, &line);
+        {
+            let h = self.hist.get_mut(b).unwrap();
+            h.lines.push(line);
+            if !mine {
+                h.unread += 1;
+            }
+            if mention {
+                h.mentions += 1;
+            }
+            h.dirty = true;
+        }
+        let rendered = {
+            let h = &self.hist[b];
+            let counts = Self::reply_counts(&h.lines);
+            self.render(b, h.lines.len() - 1, h.lines.last().unwrap(), &counts)
+        };
+        self.emit(Event::Line(rendered));
+        // Thread ancestors' reply counts changed.
+        if id.is_some() {
+            let mut cur = reply_to;
+            let mut depth = 0;
+            while let Some(p) = cur {
+                depth += 1;
+                if depth > 64 {
+                    break;
+                }
+                match self.render_id(b, &p) {
+                    Some(cl) => {
+                        cur = cl.reply_to;
+                        self.emit(Event::LineUpdated(cl));
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+
+    fn notice(&mut self, b: &BufferId, marker: &str, text: String) {
+        self.push_line(
+            b,
+            StoredLine {
+                id: None,
+                from: None,
+                nick: marker.to_string(),
+                ts_ms: now_ms(),
+                kind: Kind::Notice,
+                text,
+                reply_to: None,
+                edited: false,
+                reactions: vec![],
+                mine: true, // notices never count as unread
+            },
+        );
+    }
+
+    fn where_name(&self, g: &GroupRef) -> String {
+        match g {
+            GroupRef::Network(n) => self
+                .net(*n)
+                .map(|x| x.name.clone())
+                .unwrap_or_else(|_| "the network".into()),
+            GroupRef::Channel(_, c) => c.clone(),
+            GroupRef::Query(n, p) => format!("query with {}", self.display_nick(*n, p)),
+        }
+    }
+
+    /// Display nick of every member with a known nick (collision suffixes included).
+    fn nick_map(&self, net: NetworkId) -> HashMap<MemberId, String> {
+        match self.net(net) {
+            Ok(n) => n
+                .nicks
+                .iter()
+                .map(|(m, _)| (*m, Self::display_nick_in(n, m)))
+                .collect(),
+            Err(_) => HashMap::new(),
+        }
+    }
+
+    /// After nicks changed, re-send recent lines whose sender or reactors now display
+    /// differently. Lines are rendered with the nick known at the time, so a line that
+    /// arrived before its sender's Nick showed a raw member ID until reload.
+    fn refresh_nicks(&mut self, net: NetworkId, before: &HashMap<MemberId, String>) {
+        const RECENT: usize = 500;
+        let after = self.nick_map(net);
+        let changed: std::collections::HashSet<MemberId> = after
+            .iter()
+            .filter(|(m, d)| before.get(m) != Some(d))
+            .map(|(m, _)| *m)
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        let touches = |l: &StoredLine| {
+            l.id.is_some()
+                && (l.from.is_some_and(|f| changed.contains(&f))
+                    || l.reactions.iter().any(|(_, who)| who.iter().any(|w| changed.contains(w))))
+        };
+        let mut out = Vec::new();
+        for (b, h) in &self.hist {
+            if b.network() != Some(net) {
+                continue;
+            }
+            let start = h.lines.len().saturating_sub(RECENT);
+            if !h.lines[start..].iter().any(touches) {
+                continue;
+            }
+            let counts = Self::reply_counts(&h.lines);
+            for (seq, l) in h.lines.iter().enumerate().skip(start) {
+                if touches(l) {
+                    out.push(self.render(b, seq, l, &counts));
+                }
+            }
+        }
+        for cl in out {
+            self.emit(Event::LineUpdated(cl));
+        }
+    }
+
+    fn members_changed_all(&mut self, net: NetworkId) {
+        let Ok(n) = self.net(net) else { return };
+        let mut bufs = vec![BufferId::Network(net)];
+        for c in &n.channels {
+            bufs.push(BufferId::Channel {
+                network: net,
+                name: c.name.clone(),
+            });
+        }
+        for q in &n.queries {
+            bufs.push(BufferId::Query {
+                network: net,
+                peer: q.peer,
+            });
+        }
+        for b in bufs {
+            if matches!(b, BufferId::Query { .. })
+                && let Some(info) = self.buffer_info(&b)
+            {
+                // The peer's nick (the query's title) may have changed.
+                self.emit(Event::BufferUpdated(info));
+            }
+            self.emit(Event::MembersChanged(b));
+        }
+        if let Ok(info) = self.network_info(net) {
+            self.emit(Event::NetworkUpdated(info));
+        }
+    }
+
+    // ===================================================================================
+    // MLS plumbing: groups, sending, committing, syncing
+    // ===================================================================================
+
+    fn new_group_with(
+        &self,
+        signer: &SignatureKeyPair,
+        cred: CredentialWithKey,
+    ) -> Result<GroupRec> {
+        let gid = MemberId::random().0.to_vec();
+        let group = MlsGroup::new_with_group_id(
+            &self.provider,
+            signer,
+            &create_config(),
+            GroupId::from_slice(&gid),
+            cred,
+        )
+        .map_err(mls)?;
+        let keys = epoch_keys(&group, &self.provider)?;
+        Ok(GroupRec {
+            group_id: B64(gid),
+            cur: MailboxCursor::new(keys),
+            prev: None,
+            prev_until_ms: 0,
+        })
+    }
+
+    fn new_group(&self, net: NetworkId) -> Result<GroupRec> {
+        let signer = self.signer(net)?;
+        let cred = self.cred(net)?;
+        self.new_group_with(&signer, cred)
+    }
+
+    /// Encrypt + append an application message. Does not echo locally.
+    async fn send_app(&mut self, g: &GroupRef, body: AppBody) -> Result<(MsgId, AppMessage)> {
+        self.sync_group(g).await?;
+        let net = g.net();
+        let t = self.transport_for_net(net)?;
+        let signer = self.signer(net)?;
+        let me = self.my_member(net)?;
+        let rec = self.grec(g)?.clone();
+        let mut group = self.load_group(&rec.group_id.0)?;
+        let msg = AppMessage::new(body);
+        let (bytes, id) = msg.encode_with_id(&rec.group_id.0, &me);
+        let out = group
+            .create_message(&self.provider, &signer, &bytes)
+            .map_err(mls)?;
+        let sealed = seal::seal(&rec.cur.seal, &rec.cur.mailbox, &Payload::Mls(to_bytes(&out)?))?;
+        match t.append(&rec.cur.mailbox, sealed, false).await? {
+            AppendOutcome::Appended { seq, .. } => {
+                self.grec_mut(g)?.cur.my_seqs.insert(seq);
+                self.dirty = true;
+                Ok((id, msg))
+            }
+            AppendOutcome::CommitConflict { .. } => {
+                Err(ClientError::Mls("server rejected app message as commit".into()))
+            }
+        }
+    }
+
+    /// SPEC §8.4: build a commit, check it against our own policy (a commit honest peers
+    /// reject would fork us off), append it to the epoch mailbox, and merge it unless an
+    /// earlier *valid* commit is already there. Returns `None` if `build` decided there was
+    /// nothing to do, else the Welcome (if any).
+    async fn commit_with<F>(
+        &mut self,
+        g: &GroupRef,
+        mut build: F,
+    ) -> Result<Option<Option<MlsMessageOut>>>
+    where
+        F: FnMut(
+                &mut MlsGroup,
+                &RProvider,
+                &SignatureKeyPair,
+            ) -> Result<Option<(MlsMessageOut, Option<MlsMessageOut>)>>
+            + Send,
+    {
+        let net = g.net();
+        let t = self.transport_for_net(net)?;
+        let signer = self.signer(net)?;
+        for attempt in 0..COMMIT_ATTEMPTS {
+            self.sync_group(g).await?;
+            let rec = self.grec(g)?.clone();
+            let mut group = self.load_group(&rec.group_id.0)?;
+            let before = member_ids(&group);
+            let Some((commit, welcome)) = build(&mut group, &self.provider, &signer)? else {
+                return Ok(None);
+            };
+            if let Some(sc) = group.pending_commit() {
+                let own = Sender::Member(group.own_leaf_index());
+                if let Err(e) = self.check_staged(g, &group, sc, &own) {
+                    group
+                        .clear_pending_commit(self.provider.storage())
+                        .map_err(mls)?;
+                    return Err(e);
+                }
+            }
+            let sealed =
+                seal::seal(&rec.cur.seal, &rec.cur.mailbox, &Payload::Mls(to_bytes(&commit)?))?;
+            match t.append(&rec.cur.mailbox, sealed, true).await? {
+                AppendOutcome::Appended {
+                    seq,
+                    first_commit_seq,
+                } => {
+                    if first_commit_seq.is_some_and(|f| f < seq) {
+                        // Earlier commits exist: the first valid one wins (SPEC §8.4).
+                        // Our pending commit stays in storage while we look.
+                        drop(group);
+                        if self.process_before(g, seq).await? {
+                            tokio::time::sleep(Duration::from_millis(20 * (1 << attempt))).await;
+                            continue;
+                        }
+                        group = self.load_group(&rec.group_id.0)?;
+                    }
+                    group.merge_pending_commit(&self.provider).map_err(mls)?;
+                    let after = member_ids(&group);
+                    let keys = epoch_keys(&group, &self.provider)?;
+                    {
+                        let gr = self.grec_mut(g)?;
+                        let mut old = gr.cur.clone();
+                        old.my_seqs.insert(seq);
+                        gr.prev = Some(old);
+                        gr.prev_until_ms = now_ms() + PREV_WINDOW_MS;
+                        gr.cur = MailboxCursor::new(keys);
+                    }
+                    self.dirty = true;
+                    self.membership_notices(g, &before, &after);
+                    if let GroupRef::Channel(..) = g
+                        && let Err(e) = self.publish_join_info(g).await
+                    {
+                        self.report(Some(g.buffer()), &e);
+                    }
+                    return Ok(Some(welcome));
+                }
+                AppendOutcome::CommitConflict { .. } => {
+                    // The mailbox is at its commit cap. Process what's there and retry.
+                    group
+                        .clear_pending_commit(self.provider.storage())
+                        .map_err(mls)?;
+                    tokio::time::sleep(Duration::from_millis(20 * (1 << attempt))).await;
+                }
+            }
+        }
+        Err(ClientError::Mls(format!(
+            "commit to {} failed after {COMMIT_ATTEMPTS} attempts (contention)",
+            self.where_name(g)
+        )))
+    }
+
+    /// Process the current mailbox's entries with seq < `stop` (the seq our own commit got).
+    /// Returns true if one of them was a valid commit: it won and the group advanced.
+    async fn process_before(&mut self, g: &GroupRef, stop: u64) -> Result<bool> {
+        let t = self.transport_for_net(g.net())?;
+        let mut cur = self.grec(g)?.cur.clone();
+        'pages: for _ in 0..MAX_PAGES {
+            let page = t.fetch(&cur.mailbox, cur.cursor, FETCH_LIMIT).await?;
+            let more = page.more && !page.entries.is_empty();
+            for e in page.entries {
+                if e.seq >= stop {
+                    break 'pages;
+                }
+                let mine = cur.my_seqs.contains(&e.seq);
+                cur.advance(e.seq);
+                self.dirty = true;
+                if mine {
+                    continue;
+                }
+                match self.process_entry(g, &cur, &e)? {
+                    Outcome::Normal => {}
+                    Outcome::Invalid(why) => self.ignored(g, &why),
+                    Outcome::Removed => return Ok(true),
+                    Outcome::Advanced(keys) => {
+                        let gr = self.grec_mut(g)?;
+                        gr.prev = Some(cur);
+                        gr.prev_until_ms = now_ms() + PREV_WINDOW_MS;
+                        gr.cur = MailboxCursor::new(keys);
+                        return Ok(true);
+                    }
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        self.grec_mut(g)?.cur = cur;
+        Ok(false)
+    }
+
+    fn ignored(&self, g: &GroupRef, why: &str) {
+        tracing::warn!(target: "rainshadow", "ignored an entry in {}: {why}", self.where_name(g));
+    }
+
+    /// Fetch and process everything new in a group's mailboxes. Channels and queries first
+    /// refresh their network, whose leaves are the identity binding every check uses.
+    async fn sync_group(&mut self, g: &GroupRef) -> Result<()> {
+        let net = g.net();
+        if !matches!(g, GroupRef::Network(_)) {
+            let fresh = self
+                .net_synced
+                .get(&net)
+                .is_some_and(|t| now_ms().saturating_sub(*t) < NET_FRESH_MS);
+            if !fresh {
+                self.sync_mailboxes(&GroupRef::Network(net)).await?;
+            }
+        }
+        self.sync_mailboxes(g).await
+    }
+
+    async fn sync_mailboxes(&mut self, g: &GroupRef) -> Result<()> {
+        let net = g.net();
+        if let GroupRef::Network(_) = g {
+            self.net_synced.insert(net, now_ms());
+            if self.net(net)?.network_secret.is_none() {
+                self.prescan_snapshot(net).await?;
+                if self.net(net)?.network_secret.is_none() {
+                    // Can't judge commits without the inviter's snapshot (ops); wait.
+                    return Ok(());
+                }
+            }
+        }
+        let t = self.transport_for_net(net)?;
+        loop {
+            let mut cur = self.grec(g)?.cur.clone();
+            let mut outcome = Outcome::Normal;
+            'pages: for _ in 0..MAX_PAGES {
+                let page = self.fetch_page(&t, &cur.mailbox, cur.cursor).await?;
+                let more = page.more && !page.entries.is_empty();
+                for e in page.entries {
+                    let mine = cur.my_seqs.contains(&e.seq);
+                    cur.advance(e.seq);
+                    self.dirty = true;
+                    if mine {
+                        continue;
+                    }
+                    match self.process_entry(g, &cur, &e)? {
+                        Outcome::Normal => {}
+                        Outcome::Invalid(why) => self.ignored(g, &why),
+                        o => {
+                            outcome = o;
+                            break 'pages;
+                        }
+                    }
+                }
+                if !more {
+                    break;
+                }
+            }
+            match outcome {
+                Outcome::Removed => return Ok(()),
+                Outcome::Advanced(keys) => {
+                    let gr = self.grec_mut(g)?;
+                    gr.prev = Some(cur);
+                    gr.prev_until_ms = now_ms() + PREV_WINDOW_MS;
+                    gr.cur = MailboxCursor::new(keys);
+                    continue;
+                }
+                _ => {
+                    self.grec_mut(g)?.cur = cur;
+                    break;
+                }
+            }
+        }
+        // Late application messages in the previous epoch's mailbox.
+        let rec = self.grec(g)?.clone();
+        if let Some(mut prev) = rec.prev {
+            if now_ms() > rec.prev_until_ms {
+                self.grec_mut(g)?.prev = None;
+                self.dirty = true;
+                return Ok(());
+            }
+            for _ in 0..MAX_PAGES {
+                let page = self.fetch_page(&t, &prev.mailbox, prev.cursor).await?;
+                let more = page.more && !page.entries.is_empty();
+                for e in page.entries {
+                    let mine = prev.my_seqs.contains(&e.seq);
+                    prev.advance(e.seq);
+                    self.dirty = true;
+                    if mine || e.commit {
+                        continue;
+                    }
+                    match self.process_entry(g, &prev, &e)? {
+                        Outcome::Removed => return Ok(()),
+                        Outcome::Invalid(why) => self.ignored(g, &why),
+                        _ => {}
+                    }
+                }
+                if !more {
+                    break;
+                }
+            }
+            if let Ok(gr) = self.grec_mut(g) {
+                gr.prev = Some(prev);
+            }
+        }
+        Ok(())
+    }
+
+    /// A joiner can't judge network commits before it has the inviter's `StateSnapshot`
+    /// (ops, directory). Process the current epoch's non-commit entries first, in log
+    /// order, and remember their seqs so the main pass skips them (SPEC §7.2). Everything in
+    /// one epoch mailbox is encrypted under that epoch, so taking app messages ahead of a
+    /// commit (to the next epoch) doesn't affect decryption.
+    async fn prescan_snapshot(&mut self, net: NetworkId) -> Result<()> {
+        let g = GroupRef::Network(net);
+        let t = self.transport_for_net(net)?;
+        let mut cur = self.grec(&g)?.cur.clone();
+        let mut after = cur.cursor;
+        for _ in 0..MAX_PAGES {
+            let page = t.fetch(&cur.mailbox, after, FETCH_LIMIT).await?;
+            let more = page.more && !page.entries.is_empty();
+            for e in page.entries {
+                after = e.seq;
+                if e.commit || cur.my_seqs.contains(&e.seq) {
+                    continue;
+                }
+                cur.my_seqs.insert(e.seq);
+                if let Outcome::Invalid(why) = self.process_entry(&g, &cur, &e)? {
+                    self.ignored(&g, &why);
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        self.grec_mut(&g)?.cur.my_seqs = cur.my_seqs;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Identity binding of a network: member ID → signature key of its current leaves.
+    fn binding(&self, net: NetworkId) -> Result<Binding> {
+        Ok(policy::binding_from(&leaves(
+            &self.load_gref(&GroupRef::Network(net))?,
+        )))
+    }
+
+    /// If an invite's inviter fingerprint belongs to a member of a network we're already on,
+    /// return (network name, inviter's nick). Lets us refuse a duplicate join locally; the
+    /// link deliberately carries no network ID.
+    fn network_with_inviter(&self, fp: &Fingerprint) -> Option<(String, String)> {
+        self.state.networks.iter().find_map(|n| {
+            let net: NetworkId = n.id.into();
+            let b = self.binding(net).ok()?;
+            let (m, _) = b.iter().find(|(_, k)| kdf::fingerprint(k) == *fp)?;
+            Some((n.name.clone(), Self::display_nick_in(n, m)))
+        })
+    }
+
+    fn leaf_bound(&self, net: NetworkId, l: &LeafId) -> Bound {
+        match self.binding(net) {
+            Ok(b) => policy::bound(&b, l),
+            Err(_) => Bound::Unknown,
+        }
+    }
+
+    fn require_bound(&self, net: NetworkId, l: &LeafId, what: &str) -> Result<()> {
+        match self.leaf_bound(net, l) {
+            Bound::Yes => Ok(()),
+            Bound::WrongKey => Err(ClientError::NotPermitted(format!(
+                "{what} uses a key that doesn't belong to that network member"
+            ))),
+            Bound::Unknown => Err(ClientError::NotPermitted(format!(
+                "{what} is not a network member"
+            ))),
+        }
+    }
+
+    /// Check a staged commit (received, or our own before sending) against SPEC §8.4a.
+    fn check_staged(
+        &self,
+        g: &GroupRef,
+        before: &MlsGroup,
+        sc: &StagedCommit,
+        sender: &Sender,
+    ) -> Result<()> {
+        let s = summarize(before, sc, sender)?;
+        let n = self.net(g.net())?;
+        let (kind, binding) = match g {
+            GroupRef::Network(_) => (policy::Kind::Network, None),
+            GroupRef::Channel(..) => (policy::Kind::Channel, Some(self.binding(g.net())?)),
+            GroupRef::Query(..) => (policy::Kind::Query, Some(self.binding(g.net())?)),
+        };
+        let channel_creator = match g {
+            GroupRef::Channel(_, name) => {
+                let gid = before.group_id().as_slice();
+                n.directory
+                    .iter()
+                    .find(|d| &d.name == name && d.group_id == gid)
+                    .map(|d| d.created_by)
+            }
+            _ => None,
+        };
+        let ctx = policy::Ctx {
+            kind,
+            ops: &n.ops,
+            channel_creator,
+            binding: binding.as_ref(),
+        };
+        policy::check_commit(&ctx, &s).map_err(|r| ClientError::NotPermitted(r.0))
+    }
+
+    fn process_entry(
+        &mut self,
+        g: &GroupRef,
+        mb: &MailboxCursor,
+        e: &FetchedEntry,
+    ) -> Result<Outcome> {
+        let payload = match seal::open(&mb.seal, &mb.mailbox, &e.sealed) {
+            Ok(p) => p,
+            Err(err) => return Ok(Outcome::Invalid(format!("seal: {err}"))),
+        };
+        let Payload::Mls(bytes) = payload else {
+            return Ok(Outcome::Invalid("not an MLS message".into()));
+        };
+        let pm = match parse_msg(&bytes).and_then(|m| m.try_into_protocol_message().map_err(mls)) {
+            Ok(pm) => pm,
+            Err(err) => return Ok(Outcome::Invalid(err.to_string())),
+        };
+        let gid = self.grec(g)?.group_id.0.clone();
+        let mut group = self.load_group(&gid)?;
+        let before = member_ids(&group);
+        let processed = match group.process_message(&self.provider, pm) {
+            Ok(p) => p,
+            Err(err) => return Ok(Outcome::Invalid(format!("{err:?}"))),
+        };
+        let sender = processed.sender().clone();
+        let sender_leaf = match &sender {
+            Sender::Member(i) => leaf_at(&group, *i),
+            _ => None,
+        };
+        match processed.into_content() {
+            ProcessedMessageContent::ApplicationMessage(am) => {
+                let Some(s) = sender_leaf else {
+                    return Ok(Outcome::Invalid("application message from a non-member".into()));
+                };
+                if !matches!(g, GroupRef::Network(_)) && self.leaf_bound(g.net(), &s) != Bound::Yes
+                {
+                    return Ok(Outcome::Invalid(
+                        "sender is not the network member it claims to be".into(),
+                    ));
+                }
+                let bytes = am.into_bytes();
+                self.apply_app(g, s.member, &gid, &bytes);
+                Ok(Outcome::Normal)
+            }
+            ProcessedMessageContent::ProposalMessage(qp) => {
+                let ok = match &sender_leaf {
+                    Some(s) => prop_of(&group, qp.proposal(), Some(s.clone()))
+                        .map(|p| policy::proposal_ok(&p, s))
+                        .unwrap_or(false),
+                    None => false,
+                };
+                if !ok {
+                    return Ok(Outcome::Invalid(
+                        "ignored a proposal other than a self-remove".into(),
+                    ));
+                }
+                group
+                    .store_pending_proposal(self.provider.storage(), *qp)
+                    .map_err(mls)?;
+                self.dirty = true;
+                Ok(Outcome::Normal)
+            }
+            ProcessedMessageContent::StagedCommitMessage(sc) => {
+                if let Err(why) = self.check_staged(g, &group, &sc, &sender) {
+                    return Ok(Outcome::Invalid(format!("rejected commit: {why}")));
+                }
+                let kicks = removals_by_others(&group, &sc, &sender);
+                let removed = sc.self_removed();
+                group.merge_staged_commit(&self.provider, *sc).map_err(mls)?;
+                self.dirty = true;
+                let net = g.net();
+                let me = self.my_member(net).ok();
+                if removed || !group.is_active() {
+                    let why = match kicks.iter().find(|(r, _)| Some(*r) == me) {
+                        Some((_, by)) => format!("you were removed by {}", self.display_nick(net, by)),
+                        None => "you were removed".to_string(),
+                    };
+                    self.drop_group_local(g, &why)?;
+                    return Ok(Outcome::Removed);
+                }
+                // Removals by someone else, as the verified commit states them (the commit's
+                // signer is the remover); not forgeable chat text.
+                let where_ = self.where_name(g);
+                for (r, by) in &kicks {
+                    let (who, by) = (self.display_nick(net, r), self.display_nick(net, by));
+                    self.notice(&g.buffer(), "<--", format!("{who} was removed from {where_} by {by}"));
+                }
+                let after = member_ids(&group);
+                self.membership_notices(g, &before, &after);
+                Ok(Outcome::Advanced(epoch_keys(&group, &self.provider)?))
+            }
+            _ => Ok(Outcome::Normal),
+        }
+    }
+
+    fn membership_notices(&mut self, g: &GroupRef, before: &[MemberId], after: &[MemberId]) {
+        let joined: Vec<MemberId> = after.iter().filter(|m| !before.contains(m)).copied().collect();
+        let left = before.iter().any(|m| !after.contains(m));
+        if joined.is_empty() && !left {
+            return;
+        }
+        let net = g.net();
+        let me = self.my_member(net).ok();
+        let b = g.buffer();
+        let where_ = self.where_name(g);
+        for m in &joined {
+            if Some(*m) == me {
+                continue;
+            }
+            // Opening a query adds the peer; "bob has joined query with bob" is noise.
+            if let GroupRef::Query(..) = g {
+                continue;
+            }
+            // A new network member has no nick yet; its `Nick` message announces the join.
+            if let GroupRef::Network(_) = g
+                && !self.has_nick(net, m)
+            {
+                continue;
+            }
+            let nick = self.display_nick(net, m);
+            self.notice(&b, "-->", format!("{nick} has joined {where_}"));
+        }
+        if let GroupRef::Network(_) = g {
+            self.members_changed_all(net);
+        } else {
+            self.emit(Event::MembersChanged(b));
+        }
+    }
+
+    fn has_nick(&self, net: NetworkId, m: &MemberId) -> bool {
+        self.net(net)
+            .map(|n| n.nicks.iter().any(|(x, _)| x == m))
+            .unwrap_or(false)
+    }
+
+    /// Forget a channel/query locally (removed, parted, or superseded).
+    fn drop_group_local(&mut self, g: &GroupRef, why: &str) -> Result<()> {
+        let gid = self.grec(g)?.group_id.0.clone();
+        if let Ok(mut grp) = self.load_group(&gid) {
+            let _ = grp.delete(self.provider.storage());
+        }
+        let b = g.buffer();
+        let where_ = self.where_name(g);
+        match g {
+            GroupRef::Network(n) => {
+                // Removed from the network: forget it (C4).
+                let name = self.where_name(g);
+                self.drop_network_local(*n, &format!("you are no longer on {name} ({why})"));
+                return Ok(());
+            }
+            GroupRef::Channel(n, c) => {
+                self.net_mut(*n)?.channels.retain(|x| &x.name != c);
+            }
+            GroupRef::Query(n, p) => {
+                self.net_mut(*n)?.queries.retain(|x| &x.peer != p);
+            }
+        }
+        self.dirty = true;
+        self.notice(&b, "<--", format!("left {where_} ({why})"));
+        self.emit(Event::BufferClosed(b));
+        // The channel's buffer just closed, so a removal would go unseen: say it where the
+        // user still looks.
+        if why.starts_with("you were removed") {
+            self.notice(&BufferId::Network(g.net()), "<--", format!("left {where_} ({why})"));
+        }
+        Ok(())
+    }
+
+    async fn publish_join_info(&mut self, g: &GroupRef) -> Result<()> {
+        let GroupRef::Channel(net, name) = g else {
+            return Ok(());
+        };
+        let Some(ch) = self.channel(*net, name).cloned() else {
+            return Ok(());
+        };
+        let Some(js) = ch.join_secret else {
+            return Ok(());
+        };
+        let t = self.transport_for_net(*net)?;
+        let signer = self.signer(*net)?;
+        let group = self.load_group(&ch.group.group_id.0)?;
+        let gi = group
+            .export_group_info(self.provider.crypto(), &signer, true)
+            .map_err(mls)?;
+        let p = Payload::JoinInfo {
+            group_info: to_bytes(&gi)?,
+            epoch: group.epoch().as_u64(),
+            epoch_mailbox: ch.group.cur.mailbox,
+            epoch_seal: ch.group.cur.seal,
+        };
+        let k = kdf::join_keys(&js);
+        t.put_slot(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?)
+            .await?;
+        Ok(())
+    }
+
+    // ----- key packages -----
+
+    fn make_kps(&self, net: NetworkId, n: u64) -> Result<Vec<Vec<u8>>> {
+        let signer = self.signer(net)?;
+        let cred = self.cred(net)?;
+        let mut out = Vec::new();
+        for _ in 0..n {
+            let b = KeyPackage::builder()
+                .build(CS, &self.provider, &signer, cred.clone())
+                .map_err(mls)?;
+            out.push(to_bytes(&MlsMessageOut::from(b.key_package().clone()))?);
+        }
+        Ok(out)
+    }
+
+    async fn deposit_kps(&mut self, net: NetworkId, n: u64) -> Result<u64> {
+        let rec = self.net(net)?;
+        let secret = rec.network_secret.ok_or(ClientError::Invalid("network not ready".into()))?;
+        let me = rec.my_member;
+        let k = kdf::kp_keys(&secret, &me);
+        let kps = self.make_kps(net, n)?;
+        let sealed = kps
+            .into_iter()
+            .map(|kp| seal::seal(&k.seal, &k.mailbox, &Payload::KeyPackage(kp)))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let t = self.transport_for_net(net)?;
+        let c = t.kp_deposit(&k.mailbox, sealed).await?;
+        self.dirty = true;
+        Ok(c)
+    }
+
+    fn parse_kp(&self, bytes: &[u8]) -> Result<KeyPackage> {
+        let kpin: KeyPackageIn = match parse_msg(bytes)?.extract() {
+            MlsMessageBodyIn::KeyPackage(k) => k,
+            _ => return Err(ClientError::Mls("expected a key package".into())),
+        };
+        let kp = kpin
+            .validate(self.provider.crypto(), ProtocolVersion::Mls10)
+            .map_err(mls)?;
+        if kp.ciphersuite() != CS {
+            return Err(ClientError::Mls("key package has wrong ciphersuite".into()));
+        }
+        Ok(kp)
+    }
+
+    async fn claim_kp(&mut self, net: NetworkId, target: MemberId) -> Result<KeyPackage> {
+        let secret = self
+            .net(net)?
+            .network_secret
+            .ok_or(ClientError::Invalid("network not ready".into()))?;
+        let k = kdf::kp_keys(&secret, &target);
+        let t = self.transport_for_net(net)?;
+        // Anyone holding the network secret can write to this store, so skip key packages
+        // that aren't signed by the target's network key (forged or junk), a few at most.
+        let mut last = ClientError::NoKeyPackages;
+        for _ in 0..KP_CLAIM_TRIES {
+            let Some(sealed) = t.kp_claim(&k.mailbox).await? else {
+                break;
+            };
+            let kp = match seal::open(&k.seal, &k.mailbox, &sealed) {
+                Ok(Payload::KeyPackage(bytes)) => self.parse_kp(&bytes),
+                Ok(_) => Err(ClientError::Mls("unexpected payload in key package store".into())),
+                Err(e) => Err(e.into()),
+            };
+            let kp = match kp {
+                Ok(kp) => kp,
+                Err(e) => {
+                    last = e;
+                    continue;
+                }
+            };
+            let ln = kp.leaf_node();
+            let ok = leaf_id(ln.credential(), ln.signature_key().as_slice())
+                .filter(|l| l.member == target)
+                .map(|l| self.require_bound(net, &l, "key package"));
+            match ok {
+                Some(Ok(())) => return Ok(kp),
+                Some(Err(e)) => last = e,
+                None => last = ClientError::Mls("key package identity mismatch".into()),
+            }
+        }
+        Err(last)
+    }
+
+    async fn deliver_welcome(
+        &mut self,
+        net: NetworkId,
+        target: MemberId,
+        welcome: &MlsMessageOut,
+        kind: GroupKind,
+    ) -> Result<()> {
+        let secret = self
+            .net(net)?
+            .network_secret
+            .ok_or(ClientError::Invalid("network not ready".into()))?;
+        let k = kdf::welcome_keys(&secret, &target);
+        let p = Payload::GroupWelcome {
+            welcome: to_bytes(welcome)?,
+            kind,
+        };
+        let t = self.transport_for_net(net)?;
+        t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false)
+            .await?;
+        Ok(())
+    }
+
+    fn snapshot(&self, net: NetworkId) -> Result<NetworkSnapshot> {
+        let n = self.net(net)?;
+        Ok(NetworkSnapshot {
+            network_name: n.name.clone(),
+            network_secret: n
+                .network_secret
+                .ok_or(ClientError::Invalid("network not ready".into()))?,
+            nicks: n.nicks.clone(),
+            ops: n.ops.clone(),
+            channels: n.directory.clone(),
+        })
+    }
+
+    // ===================================================================================
+    // applying application messages
+    // ===================================================================================
+
+    fn apply_app(&mut self, g: &GroupRef, sender: MemberId, gid: &[u8], bytes: &[u8]) {
+        let Ok(msg) = AppMessage::decode(bytes) else {
+            return;
+        };
+        let id = kdf::msg_id(gid, &sender, bytes);
+        self.apply_body(g, sender, id, msg.ts_ms, msg.body, false);
+    }
+
+    /// Apply an app message body from `sender` (also used for local echo with `mine`).
+    fn apply_body(
+        &mut self,
+        g: &GroupRef,
+        sender: MemberId,
+        id: MsgId,
+        ts_ms: u64,
+        body: AppBody,
+        mine: bool,
+    ) {
+        let b = g.buffer();
+        let net = g.net();
+        self.dirty = true;
+        match body {
+            body @ (AppBody::Privmsg { .. } | AppBody::Action { .. }) => {
+                let (kind, text, reply_to) = match body {
+                    AppBody::Action { text, reply_to } => (Kind::Action, text, reply_to),
+                    AppBody::Privmsg { text, reply_to } => (Kind::Privmsg, text, reply_to),
+                    _ => unreachable!(),
+                };
+                if text.len() > names::MAX_TEXT_LEN {
+                    return;
+                }
+                self.push_line(
+                    &b,
+                    StoredLine {
+                        id: Some(id),
+                        from: Some(sender),
+                        nick: short_hex(&sender),
+                        ts_ms,
+                        kind,
+                        text,
+                        reply_to,
+                        edited: false,
+                        reactions: vec![],
+                        mine,
+                    },
+                );
+            }
+            AppBody::Edit { target, text } => {
+                if text.len() > names::MAX_TEXT_LEN {
+                    return;
+                }
+                self.ensure_hist(&b);
+                let h = self.hist.get_mut(&b).unwrap();
+                if let Some(l) = h
+                    .lines
+                    .iter_mut()
+                    .find(|l| l.id == Some(target) && l.from == Some(sender))
+                {
+                    l.text = text;
+                    l.edited = true;
+                    h.dirty = true;
+                    if let Some(cl) = self.render_id(&b, &target) {
+                        self.emit(Event::LineUpdated(cl));
+                    }
+                }
+            }
+            AppBody::Reaction {
+                target,
+                emoji,
+                remove,
+            } => {
+                if emoji.is_empty() || emoji.len() > names::MAX_REACTION_LEN {
+                    return;
+                }
+                self.ensure_hist(&b);
+                let h = self.hist.get_mut(&b).unwrap();
+                if let Some(l) = h.lines.iter_mut().find(|l| l.id == Some(target)) {
+                    let full = l.reactions.len() >= names::MAX_REACTIONS_PER_LINE;
+                    match l.reactions.iter_mut().find(|(e, _)| *e == emoji) {
+                        Some((_, who)) => {
+                            who.retain(|m| *m != sender);
+                            if !remove {
+                                who.push(sender);
+                            }
+                        }
+                        None if !remove && !full => l.reactions.push((emoji, vec![sender])),
+                        None => {}
+                    }
+                    l.reactions.retain(|(_, w)| !w.is_empty());
+                    h.dirty = true;
+                    if let Some(cl) = self.render_id(&b, &target) {
+                        self.emit(Event::LineUpdated(cl));
+                    }
+                }
+            }
+            AppBody::Topic { topic } => {
+                if topic.len() > names::MAX_TOPIC_LEN {
+                    return;
+                }
+                let Ok(n) = self.net_mut(net) else { return };
+                match g {
+                    GroupRef::Channel(_, c) => {
+                        if let Some(ch) = n.channels.iter_mut().find(|x| &x.name == c) {
+                            ch.topic = topic.clone();
+                        }
+                    }
+                    GroupRef::Query(_, p) => {
+                        if let Some(q) = n.queries.iter_mut().find(|x| &x.peer == p) {
+                            q.topic = topic.clone();
+                        }
+                    }
+                    GroupRef::Network(_) => return,
+                }
+                let nick = self.display_nick(net, &sender);
+                self.notice(&b, "--", format!("{nick} has changed the topic to: {topic}"));
+                self.emit(Event::Topic {
+                    buffer: b,
+                    topic,
+                    by: Some(nick),
+                });
+            }
+            AppBody::Part { reason } => {
+                let reason = reason.filter(|r| r.len() <= names::MAX_REASON_LEN);
+                let nick = self.display_nick(net, &sender);
+                let where_ = self.where_name(g);
+                let r = reason.map(|r| format!(" ({r})")).unwrap_or_default();
+                self.notice(&b, "<--", format!("{nick} has left {where_}{r}"));
+            }
+            body => {
+                if let GroupRef::Network(_) = g {
+                    self.apply_network_body(net, sender, body);
+                }
+            }
+        }
+    }
+
+    fn apply_network_body(&mut self, net: NetworkId, sender: MemberId, body: AppBody) {
+        let b = BufferId::Network(net);
+        let Ok(n) = self.net(net) else { return };
+        let me = n.my_member;
+        match body {
+            AppBody::Nick { nick } => {
+                if names::validate_nick(&nick).is_err() {
+                    return;
+                }
+                let had = n.nicks.iter().any(|(m, _)| *m == sender);
+                let old = self.display_nick(net, &sender);
+                let before = self.nick_map(net);
+                {
+                    let n = self.net_mut(net).unwrap();
+                    n.nicks.retain(|(m, _)| *m != sender);
+                    n.nicks.push((sender, nick.clone()));
+                    if sender == me {
+                        n.my_nick = nick;
+                    }
+                }
+                let new = self.display_nick(net, &sender);
+                if !had && sender != me {
+                    let where_ = self.net(net).map(|n| n.name.clone()).unwrap_or_default();
+                    self.notice(&b, "-->", format!("{new} has joined {where_}"));
+                } else if had && old != new {
+                    self.notice(&b, "--", format!("{old} is now known as {new}"));
+                }
+                self.refresh_nicks(net, &before);
+                self.members_changed_all(net);
+            }
+            AppBody::ChannelAnnounce(a) => {
+                let name = names::normalize_channel(&a.name);
+                if names::validate_channel(&name).is_err()
+                    || name != a.name
+                    || a.created_by != sender
+                    || a.group_id.len() != 16
+                    || a.topic.len() > names::MAX_TOPIC_LEN
+                {
+                    return;
+                }
+                let n = self.net_mut(net).unwrap();
+                match n.directory.iter_mut().find(|c| c.name == a.name) {
+                    Some(existing) => {
+                        // Only the creator may update an entry, and only its topic.
+                        if existing.created_by == sender && existing.group_id == a.group_id {
+                            existing.topic = a.topic;
+                        } else {
+                            return;
+                        }
+                    }
+                    None => {
+                        n.directory.push(a);
+                        let nick = self.display_nick(net, &sender);
+                        self.notice(&b, "--", format!("{nick} created channel {name}"));
+                    }
+                }
+                self.emit(Event::DirectoryChanged(net));
+            }
+            AppBody::ChannelRetire { name } => {
+                if !n.ops.contains(&sender) {
+                    return;
+                }
+                self.net_mut(net).unwrap().directory.retain(|c| c.name != name);
+                self.emit(Event::DirectoryChanged(net));
+            }
+            AppBody::Op { member, grant } => {
+                if !n.ops.contains(&sender) {
+                    return;
+                }
+                {
+                    let n = self.net_mut(net).unwrap();
+                    n.ops.retain(|m| *m != member);
+                    if grant {
+                        n.ops.push(member);
+                    }
+                }
+                let by = self.display_nick(net, &sender);
+                let who = self.display_nick(net, &member);
+                let mode = if grant { "+o" } else { "-o" };
+                self.notice(&b, "--", format!("{by} sets mode {mode} {who}"));
+                self.members_changed_all(net);
+            }
+            AppBody::StateSnapshot(s) => {
+                // Only a joiner that hasn't bootstrapped yet, and only from the member whose
+                // Welcome matched the link's fingerprint (review H3).
+                if n.network_secret.is_some() || n.snapshot_from != Some(sender) {
+                    return;
+                }
+                let mut name = names::strip_unsafe(&s.network_name);
+                name.truncate(
+                    (0..=names::MAX_NETWORK_NAME_LEN.min(name.len()))
+                        .rev()
+                        .find(|i| name.is_char_boundary(*i))
+                        .unwrap_or(0),
+                );
+                if name.trim().is_empty() {
+                    name = "(unnamed network)".into();
+                }
+                let before = self.nick_map(net);
+                let n = self.net_mut(net).unwrap();
+                n.name = name;
+                n.network_secret = Some(s.network_secret);
+                let mine: Vec<(MemberId, String)> = std::mem::take(&mut n.nicks);
+                n.nicks = s.nicks;
+                for (m, k) in mine {
+                    if !n.nicks.iter().any(|(x, _)| *x == m) {
+                        n.nicks.push((m, k));
+                    }
+                }
+                n.ops = s.ops;
+                n.directory = s.channels;
+                self.emit(Event::DirectoryChanged(net));
+                self.refresh_nicks(net, &before);
+                self.members_changed_all(net);
+            }
+            _ => {}
+        }
+    }
+
+    // ===================================================================================
+    // polling
+    // ===================================================================================
+
+    pub async fn poll_pass(&mut self) {
+        self.cur_errors.clear();
+        // Drop pending joins for networks we're already on (made before the duplicate check
+        // existed, or the first join completed while a second was waiting).
+        let dups: Vec<(Secret32, String)> = self
+            .state
+            .pending_joins
+            .iter()
+            .filter_map(|p| Some((p.invite_secret, self.network_with_inviter(&p.inviter_fp)?.0)))
+            .collect();
+        for (secret, name) in dups {
+            self.state.pending_joins.retain(|p| p.invite_secret != secret);
+            self.dirty = true;
+            self.emit(Event::Status {
+                buffer: BufferId::Status,
+                text: format!("dropped a pending join: you're already on {name}"),
+            });
+        }
+        let pjs: Vec<Secret32> = self
+            .state
+            .pending_joins
+            .iter()
+            .map(|p| p.invite_secret)
+            .collect();
+        for s in pjs {
+            if let Err(e) = self.poll_pending_join(&s).await {
+                self.report(Some(BufferId::Status), &e);
+            }
+        }
+        let nets: Vec<NetworkId> = self.state.networks.iter().map(|n| n.id.into()).collect();
+        for n in nets {
+            self.poll_network(n).await;
+        }
+        self.after_pass_commits().await;
+        self.prefetch.clear();
+        self.prev_errors = std::mem::take(&mut self.cur_errors);
+        self.save_or_report();
+    }
+
+    async fn poll_network(&mut self, net: NetworkId) {
+        let nb = Some(BufferId::Network(net));
+        if let Err(e) = self.sync_group(&GroupRef::Network(net)).await {
+            self.report(nb.clone(), &e);
+        }
+        if self.net(net).is_err() {
+            return; // left or removed during the sync
+        }
+        if let Err(e) = self.maintain_network(net).await {
+            self.report(nb.clone(), &e);
+        }
+        if let Err(e) = self.poll_invites(net).await {
+            self.report(nb.clone(), &e);
+        }
+        if let Err(e) = self.poll_welcomes(net).await {
+            self.report(nb.clone(), &e);
+        }
+        let Ok(n) = self.net(net) else { return };
+        let mut groups: Vec<GroupRef> = n
+            .channels
+            .iter()
+            .map(|c| GroupRef::Channel(net, c.name.clone()))
+            .collect();
+        groups.extend(n.queries.iter().map(|q| GroupRef::Query(net, q.peer)));
+        for g in groups {
+            if self.grec(&g).is_err() {
+                continue;
+            }
+            if let Err(e) = self.sync_group(&g).await {
+                self.report(Some(g.buffer()), &e);
+            }
+        }
+    }
+
+    /// Commit pending proposals: only self-removes from /part are ever stored (SPEC §8.4a).
+    async fn after_pass_commits(&mut self) {
+        for g in self.all_grefs() {
+            let has = match self.load_gref(&g) {
+                Ok(grp) => grp.has_pending_proposals(),
+                Err(_) => false,
+            };
+            if !has {
+                continue;
+            }
+            let r = self
+                .commit_with(&g, |grp, p, s| {
+                    if !grp.has_pending_proposals() {
+                        return Ok(None);
+                    }
+                    let (c, w, _) = grp.commit_to_pending_proposals(p, s).map_err(mls)?;
+                    Ok(Some((c, w)))
+                })
+                .await;
+            if let Err(e) = r {
+                self.report(Some(g.buffer()), &e);
+            }
+        }
+    }
+
+    /// Bootstrap after joining (nick + KPs) and keep the KP store topped up.
+    async fn maintain_network(&mut self, net: NetworkId) -> Result<()> {
+        let n = self.net(net)?;
+        if n.network_secret.is_none() {
+            return Ok(());
+        }
+        if !n.bootstrapped {
+            let nick = n.my_nick.clone();
+            let joined = n.joined_via_invite;
+            let (id, _) = self
+                .send_app(&GroupRef::Network(net), AppBody::Nick { nick: nick.clone() })
+                .await?;
+            let me = self.my_member(net)?;
+            self.apply_body(
+                &GroupRef::Network(net),
+                me,
+                id,
+                now_ms(),
+                AppBody::Nick { nick },
+                true,
+            );
+            self.deposit_kps(net, KP_TARGET).await?;
+            {
+                let n = self.net_mut(net)?;
+                n.bootstrapped = true;
+                n.last_kp_check_ms = now_ms();
+            }
+            self.dirty = true;
+            if joined {
+                let bi = self.buffer_info(&BufferId::Network(net));
+                if let Some(bi) = bi {
+                    self.emit(Event::BufferOpened(bi));
+                }
+                let name = self.net(net)?.name.clone();
+                self.notice(
+                    &BufferId::Network(net),
+                    "--",
+                    format!("joined network {name}"),
+                );
+                let info = self.network_info(net)?;
+                self.emit(Event::NetworkJoined(info));
+            }
+            return Ok(());
+        }
+        if now_ms().saturating_sub(n.last_kp_check_ms) > KP_CHECK_MS {
+            let secret = n.network_secret.unwrap();
+            let k = kdf::kp_keys(&secret, &n.my_member);
+            let t = self.transport_for_net(net)?;
+            let count = t.kp_count(&k.mailbox).await?;
+            if count < KP_LOW {
+                self.deposit_kps(net, KP_TARGET - count).await?;
+            }
+            self.net_mut(net)?.last_kp_check_ms = now_ms();
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    async fn poll_invites(&mut self, net: NetworkId) -> Result<()> {
+        let invites: Vec<InviteRec> = self
+            .net(net)?
+            .invites
+            .iter()
+            .filter(|i| !i.used)
+            .cloned()
+            .collect();
+        if invites.is_empty() {
+            return Ok(());
+        }
+        let t = self.transport_for_net(net)?;
+        for inv in invites {
+            let mut cur = inv.cursor.clone();
+            let page = self.fetch_page(&t, &cur.mailbox, cur.cursor).await?;
+            let mut request = None;
+            for e in page.entries {
+                let mine = cur.my_seqs.contains(&e.seq);
+                cur.advance(e.seq);
+                if mine {
+                    continue;
+                }
+                if let Ok(Payload::JoinRequest { key_package, nick }) =
+                    seal::open(&cur.seal, &cur.mailbox, &e.sealed)
+                {
+                    request = Some((key_package, nick));
+                    break;
+                }
+            }
+            self.set_invite_cursor(net, &inv.secret, cur)?;
+            if let Some((kp, nick)) = request {
+                self.handle_join_request(net, &inv.secret, &kp, &nick).await?;
+            }
+        }
+        Ok(())
+    }
+
+    fn set_invite_cursor(&mut self, net: NetworkId, s: &Secret32, cur: MailboxCursor) -> Result<()> {
+        if let Some(i) = self.net_mut(net)?.invites.iter_mut().find(|i| &i.secret == s) {
+            i.cursor = cur;
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    async fn handle_join_request(
+        &mut self,
+        net: NetworkId,
+        secret: &Secret32,
+        kp_bytes: &[u8],
+        nick: &str,
+    ) -> Result<()> {
+        let kp = self.parse_kp(kp_bytes)?;
+        let w = self
+            .commit_with(&GroupRef::Network(net), |g, p, s| {
+                let (c, w, _) = g.add_members(p, s, std::slice::from_ref(&kp)).map_err(mls)?;
+                Ok(Some((c, Some(w))))
+            })
+            .await?;
+        let welcome = w.flatten().ok_or(ClientError::Mls("no welcome produced".into()))?;
+        // First app message of the new epoch: the snapshot (SPEC §7.2).
+        #[cfg(test)]
+        let skip = std::mem::take(&mut self.t_skip_snapshot);
+        #[cfg(not(test))]
+        let skip = false;
+        if !skip {
+            let snap = self.snapshot(net)?;
+            self.send_app(&GroupRef::Network(net), AppBody::StateSnapshot(snap))
+                .await?;
+        }
+        let k = kdf::invite_keys(secret);
+        let t = self.transport_for_net(net)?;
+        let p = Payload::JoinAccept {
+            welcome: to_bytes(&welcome)?,
+        };
+        let seq = match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await? {
+            AppendOutcome::Appended { seq, .. } => seq,
+            AppendOutcome::CommitConflict { .. } => 0,
+        };
+        if let Some(i) = self.net_mut(net)?.invites.iter_mut().find(|i| &i.secret == secret) {
+            i.used = true;
+            i.cursor.my_seqs.insert(seq);
+        }
+        self.dirty = true;
+        self.notice(
+            &BufferId::Network(net),
+            "--",
+            format!("invite accepted: {nick} is joining"),
+        );
+        Ok(())
+    }
+
+    async fn poll_pending_join(&mut self, secret: &Secret32) -> Result<()> {
+        let Some(pj) = self
+            .state
+            .pending_joins
+            .iter()
+            .find(|p| &p.invite_secret == secret)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let t = self.transport_for(&pj.server_url)?;
+        let mut cur = pj.cursor.clone();
+        for _ in 0..MAX_PAGES {
+            let page = self.fetch_page(&t, &cur.mailbox, cur.cursor).await?;
+            let more = page.more && !page.entries.is_empty();
+            for e in page.entries {
+                let mine = cur.my_seqs.contains(&e.seq);
+                cur.advance(e.seq);
+                if mine {
+                    continue;
+                }
+                if let Ok(Payload::JoinAccept { welcome }) =
+                    seal::open(&cur.seal, &cur.mailbox, &e.sealed)
+                    && self.try_accept_network_welcome(&pj, &welcome).await? {
+                        return Ok(());
+                    }
+            }
+            if !more {
+                break;
+            }
+        }
+        if let Some(p) = self
+            .state
+            .pending_joins
+            .iter_mut()
+            .find(|p| &p.invite_secret == secret)
+        {
+            p.cursor = cur;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    /// Returns true if the pending join is finished (joined or aborted).
+    async fn try_accept_network_welcome(&mut self, pj: &PendingJoin, bytes: &[u8]) -> Result<bool> {
+        let MlsMessageBodyIn::Welcome(w) = parse_msg(bytes)?.extract() else {
+            return Ok(false);
+        };
+        let staged = match StagedWelcome::new_from_welcome(&self.provider, &join_config(), w, None)
+        {
+            Ok(s) => s,
+            Err(_) => return Ok(false), // not for us (someone else used the link)
+        };
+        let sender = staged.welcome_sender().map_err(mls)?;
+        let fp = kdf::fingerprint(sender.signature_key().as_slice());
+        let inviter = member_id_of(sender.credential());
+        // Anyone holding the link can post a JoinAccept. Ignore ones that aren't from the
+        // inviter in the link and keep waiting (our KP is last-resort, so staging a bogus
+        // Welcome didn't consume it). SPEC §7.2, security review L1.
+        if fp != pj.inviter_fp || inviter.is_none() {
+            self.emit(Event::Status {
+                buffer: BufferId::Status,
+                text: "ignored a JoinAccept that was not from the inviter in the link \
+                       (fingerprint mismatch); still waiting"
+                    .into(),
+            });
+            return Ok(false);
+        }
+        if staged.group_context().ciphersuite() != CS {
+            return Ok(false);
+        }
+        self.state
+            .pending_joins
+            .retain(|p| p.invite_secret != pj.invite_secret);
+        self.dirty = true;
+        let group = staged.into_group(&self.provider).map_err(mls)?;
+        let gid = group.group_id().as_slice().to_vec();
+        let id = NetworkId(
+            gid.as_slice()
+                .try_into()
+                .map_err(|_| ClientError::Mls("network group id must be 16 bytes".into()))?,
+        );
+        if self.net_idx(id).is_ok() {
+            return Ok(true);
+        }
+        let keys = epoch_keys(&group, &self.provider)?;
+        self.state.networks.push(NetworkRec {
+            id: id.into(),
+            name: "(joining)".into(),
+            server_url: pj.server_url.clone(),
+            my_member: pj.member,
+            sig_pub: pj.sig_pub.clone(),
+            my_nick: pj.nick.clone(),
+            network_secret: None,
+            nicks: vec![],
+            ops: vec![],
+            directory: vec![],
+            group: GroupRec {
+                group_id: B64(gid),
+                cur: MailboxCursor::new(keys),
+                prev: None,
+                prev_until_ms: 0,
+            },
+            channels: vec![],
+            queries: vec![],
+            invites: vec![],
+            welcome_cursor: 0,
+            bootstrapped: false,
+            joined_via_invite: true,
+            last_kp_check_ms: 0,
+            snapshot_from: inviter,
+        });
+        self.dirty = true;
+        self.sync_group(&GroupRef::Network(id)).await?;
+        self.maintain_network(id).await?;
+        Ok(true)
+    }
+
+    async fn poll_welcomes(&mut self, net: NetworkId) -> Result<()> {
+        let n = self.net(net)?;
+        let Some(secret) = n.network_secret else {
+            return Ok(());
+        };
+        let k = kdf::welcome_keys(&secret, &n.my_member);
+        let mut cursor = n.welcome_cursor;
+        let t = self.transport_for_net(net)?;
+        for _ in 0..MAX_PAGES {
+            let page = self.fetch_page(&t, &k.mailbox, cursor).await?;
+            let more = page.more && !page.entries.is_empty();
+            for e in page.entries {
+                cursor = e.seq;
+                self.net_mut(net)?.welcome_cursor = cursor;
+                self.dirty = true;
+                if let Ok(Payload::GroupWelcome { welcome, kind }) = seal::open(&k.seal, &k.mailbox, &e.sealed)
+                    && let Err(err) = self.accept_group_welcome(net, &welcome, kind).await {
+                        self.report(Some(BufferId::Network(net)), &err);
+                    }
+            }
+            if !more {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    async fn accept_group_welcome(
+        &mut self,
+        net: NetworkId,
+        bytes: &[u8],
+        kind: GroupKind,
+    ) -> Result<()> {
+        let MlsMessageBodyIn::Welcome(w) = parse_msg(bytes)?.extract() else {
+            return Ok(());
+        };
+        let staged =
+            StagedWelcome::new_from_welcome(&self.provider, &join_config(), w, None).map_err(mls)?;
+        if staged.group_context().ciphersuite() != CS {
+            return Err(ClientError::NotPermitted(
+                "ignored a Welcome for a group without the X-Wing ciphersuite".into(),
+            ));
+        }
+        // The sender, and every leaf of the group, must be the network member it claims to
+        // be (member ID bound to that member's network signature key). SPEC §3, review C1.
+        let sl = staged.welcome_sender().map_err(mls)?;
+        let sender_leaf = leaf_id(sl.credential(), sl.signature_key().as_slice())
+            .ok_or(ClientError::Mls("welcome sender has no member id".into()))?;
+        self.require_bound(net, &sender_leaf, "the Welcome's sender")?;
+        let sender = sender_leaf.member;
+        let me = self.my_member(net)?;
+        let mut seen: Vec<MemberId> = Vec::new();
+        for m in staged.members() {
+            let l = leaf_id(&m.credential, &m.signature_key)
+                .ok_or(ClientError::Mls("group member has no member id".into()))?;
+            self.require_bound(net, &l, "a member of the offered group")?;
+            if seen.contains(&l.member) {
+                return Err(ClientError::NotPermitted(
+                    "ignored a Welcome to a group with a duplicated member".into(),
+                ));
+            }
+            seen.push(l.member);
+        }
+        if !seen.contains(&me) {
+            return Err(ClientError::Mls("welcome does not contain me".into()));
+        }
+        let gid = staged.group_context().group_id().as_slice().to_vec();
+        if self
+            .all_grefs()
+            .iter()
+            .any(|g| self.grec(g).map(|r| r.group_id.0 == gid).unwrap_or(false))
+        {
+            return Ok(());
+        }
+        let by = self.display_nick(net, &sender);
+        match kind {
+            GroupKind::Network => Ok(()),
+            GroupKind::Channel { name, invite_only } => {
+                let name = names::normalize_channel(&name);
+                names::validate_channel(&name)?;
+                if self.channel(net, &name).is_some() {
+                    return Err(ClientError::Invalid(format!(
+                        "{by} invited you to {name}, but you are already in a channel with that name"
+                    )));
+                }
+                // A name in the directory belongs to one MLS group; anything else claiming
+                // that name is fake. Open channels must be in the directory (review H4).
+                let dir = self
+                    .net(net)?
+                    .directory
+                    .iter()
+                    .find(|c| c.name == name)
+                    .cloned();
+                match &dir {
+                    Some(d) if invite_only || d.group_id != gid => {
+                        return Err(ClientError::NotPermitted(format!(
+                            "{by} invited you to a group posing as {name}; ignored"
+                        )));
+                    }
+                    None if !invite_only => {
+                        return Err(ClientError::NotPermitted(format!(
+                            "{by} invited you to {name}, which isn't in the directory; ignored"
+                        )));
+                    }
+                    _ => {}
+                }
+                let group = staged.into_group(&self.provider).map_err(mls)?;
+                let keys = epoch_keys(&group, &self.provider)?;
+                self.net_mut(net)?.channels.push(ChannelRec {
+                    name: name.clone(),
+                    group: GroupRec {
+                        group_id: B64(gid),
+                        cur: MailboxCursor::new(keys),
+                        prev: None,
+                        prev_until_ms: 0,
+                    },
+                    invite_only,
+                    topic: dir.as_ref().map(|d| d.topic.clone()).unwrap_or_default(),
+                    join_secret: dir.map(|d| d.join_secret),
+                });
+                self.dirty = true;
+                let b = BufferId::Channel {
+                    network: net,
+                    name: name.clone(),
+                };
+                if let Some(bi) = self.buffer_info(&b) {
+                    self.emit(Event::BufferOpened(bi));
+                }
+                self.notice(&b, "-->", format!("{by} invited you to {name}"));
+                self.sync_group(&GroupRef::Channel(net, name)).await?;
+                Ok(())
+            }
+            GroupKind::Query => {
+                if seen.len() != 2 || !seen.contains(&sender) || sender == me {
+                    return Err(ClientError::NotPermitted(
+                        "ignored a query Welcome that isn't exactly you and the sender".into(),
+                    ));
+                }
+                let existing = self
+                    .net(net)?
+                    .queries
+                    .iter()
+                    .find(|q| q.peer == sender)
+                    .cloned();
+                if let Some(ex) = &existing {
+                    // Never replace a query the peer created, and never because a Welcome
+                    // says so. Only a simultaneous open (both created one) is resolved:
+                    // the group created by the lower member ID wins, on both sides.
+                    if !ex.created_by_me || sender > me {
+                        return Ok(());
+                    }
+                    if let Ok(mut old) = self.load_group(&ex.group.group_id.0) {
+                        let _ = old.delete(self.provider.storage());
+                    }
+                    self.net_mut(net)?.queries.retain(|q| q.peer != sender);
+                }
+                let group = staged.into_group(&self.provider).map_err(mls)?;
+                let keys = epoch_keys(&group, &self.provider)?;
+                self.net_mut(net)?.queries.push(QueryRec {
+                    peer: sender,
+                    group: GroupRec {
+                        group_id: B64(gid),
+                        cur: MailboxCursor::new(keys),
+                        prev: None,
+                        prev_until_ms: 0,
+                    },
+                    topic: String::new(),
+                    created_by_me: false,
+                });
+                self.dirty = true;
+                let b = BufferId::Query {
+                    network: net,
+                    peer: sender,
+                };
+                if existing.is_none()
+                    && let Some(bi) = self.buffer_info(&b)
+                {
+                    self.emit(Event::BufferOpened(bi));
+                }
+                self.sync_group(&GroupRef::Query(net, sender)).await?;
+                Ok(())
+            }
+        }
+    }
+
+    // ===================================================================================
+    // public operations (called from api::Client)
+    // ===================================================================================
+
+    pub async fn add_server(&mut self, url: &str, token: &str) -> Result<ServerEntry> {
+        let url = url.trim().trim_end_matches('/').to_string();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err(ClientError::Invalid("server url must start with http(s)://".into()));
+        }
+        let t = self.make_transport(&url, token);
+        let info = t.info().await?;
+        self.transports.insert(url.clone(), t);
+        match self.state.servers.iter_mut().find(|s| s.url == url) {
+            Some(s) => {
+                s.token = token.to_string();
+                s.ttl_secs = info.ttl_secs;
+            }
+            None => self.state.servers.push(ServerRec {
+                url: url.clone(),
+                token: token.to_string(),
+                ttl_secs: info.ttl_secs,
+            }),
+        }
+        self.dirty = true;
+        self.emit(Event::Status {
+            buffer: BufferId::Status,
+            text: format!("server {url} added (retention {} days)", info.ttl_secs / 86400),
+        });
+        Ok(ServerEntry {
+            url,
+            ttl_secs: info.ttl_secs,
+        })
+    }
+
+    pub fn servers(&self) -> Vec<ServerEntry> {
+        self.state
+            .servers
+            .iter()
+            .map(|s| ServerEntry {
+                url: s.url.clone(),
+                ttl_secs: s.ttl_secs,
+            })
+            .collect()
+    }
+
+    fn pick_server(&self, url: Option<&str>) -> Result<String> {
+        match url {
+            Some(u) => {
+                let u = u.trim_end_matches('/');
+                self.state
+                    .servers
+                    .iter()
+                    .find(|s| s.url == u)
+                    .map(|s| s.url.clone())
+                    .ok_or(ClientError::NoServer)
+            }
+            None => self
+                .state
+                .servers
+                .first()
+                .map(|s| s.url.clone())
+                .ok_or(ClientError::NoServer),
+        }
+    }
+
+    pub async fn create_network(
+        &mut self,
+        server_url: Option<&str>,
+        name: &str,
+        nick: &str,
+    ) -> Result<NetworkId> {
+        names::validate_network_name(name)?;
+        names::validate_nick(nick)?;
+        let server = self.pick_server(server_url)?;
+        let me = MemberId::random();
+        let signer = SignatureKeyPair::new(SignatureScheme::ED25519).map_err(mls)?;
+        signer.store(self.provider.storage()).map_err(mls)?;
+        let cred = CredentialWithKey {
+            credential: BasicCredential::new(me.0.to_vec()).into(),
+            signature_key: signer.public().into(),
+        };
+        let grec = self.new_group_with(&signer, cred)?;
+        let id = NetworkId(grec.group_id.0.as_slice().try_into().unwrap());
+        self.state.networks.push(NetworkRec {
+            id: id.into(),
+            name: name.to_string(),
+            server_url: server,
+            my_member: me,
+            sig_pub: B64(signer.to_public_vec()),
+            my_nick: nick.to_string(),
+            network_secret: Some(Secret32::random()),
+            nicks: vec![(me, nick.to_string())],
+            ops: vec![me],
+            directory: vec![],
+            group: grec,
+            channels: vec![],
+            queries: vec![],
+            invites: vec![],
+            welcome_cursor: 0,
+            bootstrapped: false,
+            joined_via_invite: false,
+            last_kp_check_ms: 0,
+            snapshot_from: None,
+        });
+        self.dirty = true;
+        let g = GroupRef::Network(id);
+        self.send_app(&g, AppBody::Nick { nick: nick.to_string() })
+            .await?;
+        let snap = self.snapshot(id)?;
+        self.send_app(&g, AppBody::StateSnapshot(snap)).await?;
+        self.deposit_kps(id, KP_TARGET).await?;
+        {
+            let n = self.net_mut(id)?;
+            n.bootstrapped = true;
+            n.last_kp_check_ms = now_ms();
+        }
+        let b = BufferId::Network(id);
+        if let Some(bi) = self.buffer_info(&b) {
+            self.emit(Event::BufferOpened(bi));
+        }
+        self.notice(
+            &b,
+            "--",
+            format!("network {name} created; you are @{nick}. Invite people with /network invite"),
+        );
+        Ok(id)
+    }
+
+    pub fn create_invite(&mut self, net: NetworkId) -> Result<String> {
+        let n = self.net(net)?;
+        if !n.ops.contains(&n.my_member) {
+            return Err(ClientError::NotPermitted("only ops can invite to the network".into()));
+        }
+        if !n.bootstrapped {
+            return Err(ClientError::Invalid("network not ready yet".into()));
+        }
+        let token = self
+            .state
+            .servers
+            .iter()
+            .find(|s| s.url == n.server_url)
+            .map(|s| s.token.clone())
+            .ok_or(ClientError::NoServer)?;
+        let secret = Secret32::random();
+        let fp = kdf::fingerprint(&n.sig_pub.0);
+        let link = InviteLink::new(&n.server_url, &token, secret, fp)?;
+        self.net_mut(net)?.invites.push(InviteRec {
+            created_ms: now_ms(),
+            secret,
+            cursor: MailboxCursor::new(kdf::invite_keys(&secret)),
+            used: false,
+        });
+        self.dirty = true;
+        Ok(link.to_url())
+    }
+
+    pub async fn join_network(&mut self, link: &str, nick: &str) -> Result<()> {
+        names::validate_nick(nick)?;
+        let link = InviteLink::parse(link)?;
+        if let Some((name, inviter)) = self.network_with_inviter(&link.inviter_fp) {
+            return Err(ClientError::Invalid(format!(
+                "you're already on {name} (this invite is from {inviter})"
+            )));
+        }
+        if self.state.pending_joins.iter().any(|p| p.inviter_fp == link.inviter_fp) {
+            return Err(ClientError::Invalid(
+                "a join for this network is already waiting for the inviter to accept".into(),
+            ));
+        }
+        let url = link.server_url();
+        if !self.state.servers.iter().any(|s| s.url == url) {
+            self.add_server(&url, &link.write_token).await?;
+        }
+        let me = MemberId::random();
+        let signer = SignatureKeyPair::new(SignatureScheme::ED25519).map_err(mls)?;
+        signer.store(self.provider.storage()).map_err(mls)?;
+        let cred = CredentialWithKey {
+            credential: BasicCredential::new(me.0.to_vec()).into(),
+            signature_key: signer.public().into(),
+        };
+        // Last-resort, so staging a bogus Welcome (anyone with the link can post one)
+        // doesn't consume it (review L1). The leaf must advertise the extension.
+        let kp = KeyPackage::builder()
+            .mark_as_last_resort()
+            .leaf_node_capabilities(
+                openmls::prelude::Capabilities::builder()
+                    .extensions(vec![openmls::prelude::ExtensionType::LastResort])
+                    .build(),
+            )
+            .build(CS, &self.provider, &signer, cred)
+            .map_err(mls)?;
+        let kp_bytes = to_bytes(&MlsMessageOut::from(kp.key_package().clone()))?;
+        let k = kdf::invite_keys(&link.invite_secret);
+        let p = Payload::JoinRequest {
+            key_package: kp_bytes,
+            nick: nick.to_string(),
+        };
+        let t = self.transport_for(&url)?;
+        let mut cursor = MailboxCursor::new(k);
+        match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await? {
+            AppendOutcome::Appended { seq, .. } => {
+                cursor.my_seqs.insert(seq);
+            }
+            AppendOutcome::CommitConflict { .. } => {}
+        }
+        self.state.pending_joins.push(PendingJoin {
+            created_ms: now_ms(),
+            server_url: url,
+            invite_secret: link.invite_secret,
+            inviter_fp: link.inviter_fp,
+            member: me,
+            sig_pub: B64(signer.to_public_vec()),
+            nick: nick.to_string(),
+            cursor,
+        });
+        self.dirty = true;
+        self.emit(Event::Status {
+            buffer: BufferId::Status,
+            text: format!(
+                "join request sent; waiting for the inviter (fingerprint {}) to accept",
+                link.inviter_fp.grouped()
+            ),
+        });
+        Ok(())
+    }
+
+    fn network_info(&self, net: NetworkId) -> Result<NetworkInfo> {
+        let n = self.net(net)?;
+        let count = self
+            .load_group(&n.group.group_id.0)
+            .map(|g| g.members().count())
+            .unwrap_or(0);
+        Ok(NetworkInfo {
+            id: net,
+            name: n.name.clone(),
+            server_url: n.server_url.clone(),
+            my_member: n.my_member,
+            my_nick: Self::display_nick_in(n, &n.my_member),
+            my_fingerprint: kdf::fingerprint(&n.sig_pub.0),
+            i_am_op: n.ops.contains(&n.my_member),
+            member_count: count,
+        })
+    }
+
+    pub fn networks(&self) -> Vec<NetworkInfo> {
+        self.state
+            .networks
+            .iter()
+            .filter_map(|n| self.network_info(n.id.into()).ok())
+            .collect()
+    }
+
+    pub async fn set_nick(&mut self, net: NetworkId, nick: &str) -> Result<()> {
+        names::validate_nick(nick)?;
+        let body = AppBody::Nick {
+            nick: nick.to_string(),
+        };
+        let g = GroupRef::Network(net);
+        let (id, msg) = self.send_app(&g, body.clone()).await?;
+        let me = self.my_member(net)?;
+        self.apply_body(&g, me, id, msg.ts_ms, body, true);
+        Ok(())
+    }
+
+    pub async fn set_op(&mut self, net: NetworkId, nick: &str, grant: bool) -> Result<()> {
+        let n = self.net(net)?;
+        if !n.ops.contains(&n.my_member) {
+            return Err(ClientError::NotPermitted("you are not an op".into()));
+        }
+        let target = self.member_by_nick(net, nick)?;
+        let body = AppBody::Op {
+            member: target,
+            grant,
+        };
+        let g = GroupRef::Network(net);
+        let (id, msg) = self.send_app(&g, body.clone()).await?;
+        let me = self.my_member(net)?;
+        self.apply_body(&g, me, id, msg.ts_ms, body, true);
+        Ok(())
+    }
+
+    pub fn list_channels(&mut self, net: NetworkId) -> Result<Vec<ChannelInfo>> {
+        let n = self.net(net)?;
+        let me = n.my_member;
+        let mut out: Vec<ChannelInfo> = Vec::new();
+        for d in &n.directory {
+            let joined = n.channels.iter().find(|c| c.name == d.name);
+            out.push(ChannelInfo {
+                name: d.name.clone(),
+                topic: joined.map(|c| c.topic.clone()).unwrap_or_else(|| d.topic.clone()),
+                invite_only: false,
+                joined: joined.is_some(),
+                member_count: joined.and_then(|c| {
+                    self.load_group(&c.group.group_id.0)
+                        .ok()
+                        .map(|g| g.members().count())
+                }),
+                // Same test as kick and the commit policy: the directory entry for this
+                // exact group names me as creator.
+                i_created: d.created_by == me
+                    && joined.is_some_and(|c| c.group.group_id.0 == d.group_id),
+            });
+        }
+        for c in &n.channels {
+            if out.iter().any(|o| o.name == c.name) {
+                continue;
+            }
+            out.push(ChannelInfo {
+                name: c.name.clone(),
+                topic: c.topic.clone(),
+                invite_only: c.invite_only,
+                joined: true,
+                member_count: self
+                    .load_group(&c.group.group_id.0)
+                    .ok()
+                    .map(|g| g.members().count()),
+                i_created: false,
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    pub async fn create_channel(
+        &mut self,
+        net: NetworkId,
+        name: &str,
+        invite_only: bool,
+    ) -> Result<BufferId> {
+        let name = names::normalize_channel(name);
+        names::validate_channel(&name)?;
+        if self.channel(net, &name).is_some() {
+            return Err(ClientError::Invalid(format!("you are already in {name}")));
+        }
+        if self.net(net)?.directory.iter().any(|c| c.name == name) {
+            return Err(ClientError::Invalid(format!(
+                "{name} already exists in the directory; use /join {name}"
+            )));
+        }
+        let grec = self.new_group(net)?;
+        let js = if invite_only {
+            None
+        } else {
+            Some(Secret32::random())
+        };
+        self.net_mut(net)?.channels.push(ChannelRec {
+            name: name.clone(),
+            group: grec,
+            invite_only,
+            topic: String::new(),
+            join_secret: js,
+        });
+        self.dirty = true;
+        let g = GroupRef::Channel(net, name.clone());
+        let b = g.buffer();
+        if let Some(js) = js {
+            self.publish_join_info(&g).await?;
+            let me = self.my_member(net)?;
+            let gid = self.grec(&g)?.group_id.0.clone();
+            let ann = ChannelAnnouncement {
+                name: name.clone(),
+                topic: String::new(),
+                join_secret: js,
+                created_by: me,
+                group_id: gid,
+            };
+            let ng = GroupRef::Network(net);
+            let body = AppBody::ChannelAnnounce(ann);
+            let (id, msg) = self.send_app(&ng, body.clone()).await?;
+            self.apply_body(&ng, me, id, msg.ts_ms, body, true);
+        }
+        if let Some(bi) = self.buffer_info(&b) {
+            self.emit(Event::BufferOpened(bi));
+        }
+        let mode = if invite_only { " (+i)" } else { "" };
+        self.notice(&b, "-->", format!("you have created {name}{mode}"));
+        Ok(b)
+    }
+
+    pub async fn join_channel(&mut self, net: NetworkId, name: &str) -> Result<BufferId> {
+        let name = names::normalize_channel(name);
+        names::validate_channel(&name)?;
+        let b = BufferId::Channel {
+            network: net,
+            name: name.clone(),
+        };
+        if self.channel(net, &name).is_some() {
+            return Ok(b);
+        }
+        // Refresh the directory first.
+        self.sync_group(&GroupRef::Network(net)).await?;
+        let ann = self
+            .net(net)?
+            .directory
+            .iter()
+            .find(|c| c.name == name)
+            .cloned()
+            .ok_or_else(|| ClientError::NoSuchChannel(name.clone()))?;
+        let t = self.transport_for_net(net)?;
+        let signer = self.signer(net)?;
+        let cred = self.cred(net)?;
+        let k = kdf::join_keys(&ann.join_secret);
+        for attempt in 0..COMMIT_ATTEMPTS {
+            let sealed = t
+                .get_slot(&k.mailbox)
+                .await?
+                .ok_or_else(|| ClientError::Invalid(format!("{name} has no join info yet")))?;
+            let Payload::JoinInfo {
+                group_info,
+                epoch_mailbox,
+                epoch_seal,
+                ..
+            } = seal::open(&k.seal, &k.mailbox, &sealed)?
+            else {
+                return Err(ClientError::Mls("unexpected join slot payload".into()));
+            };
+            let MlsMessageBodyIn::GroupInfo(vgi) = parse_msg(&group_info)?.extract() else {
+                return Err(ClientError::Mls("join slot has no group info".into()));
+            };
+            // Every network member can write the join slot: only trust GroupInfo for the
+            // group the directory names, with our ciphersuite (review H4, M3).
+            if vgi.group_id().as_slice() != ann.group_id.as_slice() {
+                return Err(ClientError::NotPermitted(format!(
+                    "{name}'s join info is for a different group than the directory's; refusing"
+                )));
+            }
+            if vgi.ciphersuite() != CS {
+                return Err(ClientError::NotPermitted(format!(
+                    "{name}'s join info uses a ciphersuite other than X-Wing; refusing"
+                )));
+            }
+            let epoch = vgi.epoch().as_u64();
+            let (mut group, bundle) = MlsGroup::external_commit_builder()
+                .with_config(join_config())
+                .build_group(&self.provider, vgi, cred.clone())
+                .map_err(mls)?
+                .load_psks(self.provider.storage())
+                .map_err(mls)?
+                .build(
+                    self.provider.rand(),
+                    self.provider.crypto(),
+                    &signer,
+                    |_| true,
+                )
+                .map_err(mls)?
+                .finalize(&self.provider)
+                .map_err(mls)?;
+            // Everyone in the group must be the network member it claims to be (review C1).
+            let mut seen: Vec<MemberId> = Vec::new();
+            for l in leaves(&group) {
+                let bad = match self.require_bound(net, &l, "a member of the channel") {
+                    Err(e) => Some(e),
+                    Ok(()) if seen.contains(&l.member) => Some(ClientError::NotPermitted(
+                        "the channel has a duplicated member".into(),
+                    )),
+                    Ok(()) => None,
+                };
+                if let Some(e) = bad {
+                    let _ = group.delete(self.provider.storage());
+                    return Err(e);
+                }
+                seen.push(l.member);
+            }
+            let (commit, _, _) = bundle.into_contents();
+            let p = Payload::Mls(to_bytes(&commit)?);
+            let lost = match t
+                .append(&epoch_mailbox, seal::seal(&epoch_seal, &epoch_mailbox, &p)?, true)
+                .await?
+            {
+                AppendOutcome::Appended {
+                    seq,
+                    first_commit_seq,
+                } => {
+                    if first_commit_seq.is_some_and(|f| f < seq)
+                        && self
+                            .earlier_commit_plausible(
+                                &t,
+                                &epoch_mailbox,
+                                &epoch_seal,
+                                seq,
+                                &ann.group_id,
+                                epoch,
+                            )
+                            .await?
+                    {
+                        None
+                    } else {
+                        Some(seq)
+                    }
+                }
+                AppendOutcome::CommitConflict { .. } => None,
+            };
+            let Some(seq) = lost else {
+                let _ = group.delete(self.provider.storage());
+                tokio::time::sleep(Duration::from_millis(50 * (1 << attempt))).await;
+                continue;
+            };
+            let keys = epoch_keys(&group, &self.provider)?;
+            let mut prev = MailboxCursor::new(MailboxKeys {
+                mailbox: epoch_mailbox,
+                seal: epoch_seal,
+            });
+            prev.cursor = seq;
+            self.net_mut(net)?.channels.push(ChannelRec {
+                name: name.clone(),
+                group: GroupRec {
+                    group_id: B64(group.group_id().as_slice().to_vec()),
+                    cur: MailboxCursor::new(keys),
+                    prev: Some(prev),
+                    prev_until_ms: now_ms() + PREV_WINDOW_MS,
+                },
+                invite_only: false,
+                topic: ann.topic.clone(),
+                join_secret: Some(ann.join_secret),
+            });
+            self.dirty = true;
+            let g = GroupRef::Channel(net, name.clone());
+            if let Err(e) = self.publish_join_info(&g).await {
+                self.report(Some(b.clone()), &e);
+            }
+            if let Some(bi) = self.buffer_info(&b) {
+                self.emit(Event::BufferOpened(bi));
+            }
+            let nick = self.display_nick(net, &self.my_member(net)?);
+            self.notice(&b, "-->", format!("{nick} has joined {name}"));
+            if !ann.topic.is_empty() {
+                self.emit(Event::Topic {
+                    buffer: b.clone(),
+                    topic: ann.topic.clone(),
+                    by: None,
+                });
+            }
+            self.emit(Event::MembersChanged(b.clone()));
+            return Ok(b);
+        }
+        Err(ClientError::Mls(format!(
+            "could not join {name}: join info stayed stale (try again)"
+        )))
+    }
+
+    /// An external joiner can't decrypt the epoch's other commits, so it can't tell whether
+    /// an earlier one is valid. It rules out obvious junk (bad seal, not MLS, wrong group or
+    /// epoch) and treats anything else as a lost race (SPEC §8.1).
+    async fn earlier_commit_plausible(
+        &self,
+        t: &Arc<dyn Transport>,
+        mb: &rainshadow_proto::ids::MailboxId,
+        seal_key: &rainshadow_proto::ids::SealKey,
+        stop: u64,
+        gid: &[u8],
+        epoch: u64,
+    ) -> Result<bool> {
+        let mut after = 0;
+        for _ in 0..MAX_PAGES {
+            let page = t.fetch(mb, after, FETCH_LIMIT).await?;
+            let more = page.more && !page.entries.is_empty();
+            for e in page.entries {
+                if e.seq >= stop {
+                    return Ok(false);
+                }
+                after = e.seq;
+                if !e.commit {
+                    continue;
+                }
+                let Ok(Payload::Mls(bytes)) = seal::open(seal_key, mb, &e.sealed) else {
+                    continue;
+                };
+                let Ok(pm) = parse_msg(&bytes)
+                    .and_then(|m| m.try_into_protocol_message().map_err(mls))
+                else {
+                    continue;
+                };
+                if pm.group_id().as_slice() == gid && pm.epoch().as_u64() == epoch {
+                    return Ok(true);
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        Ok(false)
+    }
+
+    pub async fn invite(&mut self, buffer: &BufferId, nick: &str) -> Result<()> {
+        let BufferId::Channel { network: net, name } = buffer else {
+            return Err(ClientError::Invalid("/invite works in channels".into()));
+        };
+        let net = *net;
+        let ch = self
+            .channel(net, name)
+            .cloned()
+            .ok_or(ClientError::NoSuchBuffer)?;
+        let target = self.member_by_nick(net, nick)?;
+        if target == self.my_member(net)? {
+            return Err(ClientError::Invalid("you can't invite yourself".into()));
+        }
+        let g = GroupRef::Channel(net, name.clone());
+        self.sync_group(&g).await?;
+        if member_ids(&self.load_gref(&g)?).contains(&target) {
+            return Err(ClientError::Invalid(format!("{nick} is already in {name}")));
+        }
+        let kp = self.claim_kp(net, target).await?;
+        let w = self
+            .commit_with(&g, |grp, p, s| {
+                if member_ids(grp).contains(&target) {
+                    return Ok(None);
+                }
+                let (c, w, _) = grp.add_members(p, s, std::slice::from_ref(&kp)).map_err(mls)?;
+                Ok(Some((c, Some(w))))
+            })
+            .await?;
+        let Some(Some(welcome)) = w else {
+            return Ok(());
+        };
+        self.deliver_welcome(
+            net,
+            target,
+            &welcome,
+            GroupKind::Channel {
+                name: name.clone(),
+                invite_only: ch.invite_only,
+            },
+        )
+        .await?;
+        let who = self.display_nick(net, &target);
+        self.notice(buffer, "--", format!("you invited {who} to {name}"));
+        Ok(())
+    }
+
+    pub async fn open_query(&mut self, net: NetworkId, nick: &str) -> Result<BufferId> {
+        let target = self.member_by_nick(net, nick)?;
+        if target == self.my_member(net)? {
+            return Err(ClientError::Invalid("you can't query yourself".into()));
+        }
+        let b = BufferId::Query {
+            network: net,
+            peer: target,
+        };
+        if self.net(net)?.queries.iter().any(|q| q.peer == target) {
+            return Ok(b);
+        }
+        let kp = self.claim_kp(net, target).await?;
+        let grec = self.new_group(net)?;
+        self.net_mut(net)?.queries.push(QueryRec {
+            peer: target,
+            group: grec,
+            topic: String::new(),
+            created_by_me: true,
+        });
+        self.dirty = true;
+        let g = GroupRef::Query(net, target);
+        let r = self
+            .commit_with(&g, |grp, p, s| {
+                let (c, w, _) = grp.add_members(p, s, std::slice::from_ref(&kp)).map_err(mls)?;
+                Ok(Some((c, Some(w))))
+            })
+            .await;
+        let welcome = match r {
+            Ok(Some(Some(w))) => w,
+            Ok(_) => return Err(ClientError::Mls("no welcome produced".into())),
+            Err(e) => {
+                let _ = self.drop_group_quiet(&g);
+                return Err(e);
+            }
+        };
+        self.deliver_welcome(net, target, &welcome, GroupKind::Query)
+            .await?;
+        if let Some(bi) = self.buffer_info(&b) {
+            self.emit(Event::BufferOpened(bi));
+        }
+        Ok(b)
+    }
+
+    fn drop_group_quiet(&mut self, g: &GroupRef) -> Result<()> {
+        let gid = self.grec(g)?.group_id.0.clone();
+        if let Ok(mut grp) = self.load_group(&gid) {
+            let _ = grp.delete(self.provider.storage());
+        }
+        match g {
+            GroupRef::Channel(n, c) => self.net_mut(*n)?.channels.retain(|x| &x.name != c),
+            GroupRef::Query(n, p) => self.net_mut(*n)?.queries.retain(|x| &x.peer != p),
+            GroupRef::Network(_) => {}
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub async fn part(&mut self, buffer: &BufferId, reason: Option<&str>) -> Result<()> {
+        let g = GroupRef::from_buffer(buffer)?;
+        match &g {
+            GroupRef::Network(_) => Err(ClientError::Invalid(
+                "leaving a whole network is not supported in the POC".into(),
+            )),
+            GroupRef::Query(..) => {
+                self.grec(&g)?;
+                self.drop_group_quiet(&g)?;
+                self.emit(Event::BufferClosed(buffer.clone()));
+                Ok(())
+            }
+            GroupRef::Channel(net, name) => {
+                let net = *net;
+                self.grec(&g)?;
+                // Best effort: tell the channel why, then propose our own removal.
+                let _ = self
+                    .send_app(
+                        &g,
+                        AppBody::Part {
+                            reason: reason
+                                .filter(|r| r.len() <= names::MAX_REASON_LEN)
+                                .map(str::to_string),
+                        },
+                    )
+                    .await;
+                let t = self.transport_for_net(net)?;
+                let signer = self.signer(net)?;
+                let rec = self.grec(&g)?.clone();
+                let mut group = self.load_group(&rec.group_id.0)?;
+                if group.members().count() > 1 {
+                    let prop = group.leave_group(&self.provider, &signer).map_err(mls)?;
+                    let sealed = seal::seal(
+                        &rec.cur.seal,
+                        &rec.cur.mailbox,
+                        &Payload::Mls(to_bytes(&prop)?),
+                    )?;
+                    t.append(&rec.cur.mailbox, sealed, false).await?;
+                }
+                self.drop_group_quiet(&g)?;
+                self.notice(buffer, "<--", format!("you have left {name}"));
+                self.emit(Event::BufferClosed(buffer.clone()));
+                Ok(())
+            }
+        }
+    }
+
+    pub async fn set_topic(&mut self, buffer: &BufferId, topic: &str) -> Result<()> {
+        let g = GroupRef::from_buffer(buffer)?;
+        if let GroupRef::Network(_) = g {
+            return Err(ClientError::Invalid("networks have no topic".into()));
+        }
+        if topic.len() > names::MAX_TOPIC_LEN {
+            return Err(ClientError::Invalid("topic too long".into()));
+        }
+        let body = AppBody::Topic {
+            topic: topic.to_string(),
+        };
+        let (id, msg) = self.send_app(&g, body.clone()).await?;
+        let me = self.my_member(g.net())?;
+        self.apply_body(&g, me, id, msg.ts_ms, body, true);
+        // Open channels carry their topic in the network directory so later joiners (who
+        // can't read pre-join channel messages) learn it. Only the creator may update the
+        // directory entry (see apply_network_body), so others' topics stay channel-local.
+        if let GroupRef::Channel(net, name) = &g {
+            let entry = self
+                .net(*net)?
+                .directory
+                .iter()
+                .find(|c| &c.name == name && c.created_by == me)
+                .cloned();
+            if let Some(mut ann) = entry {
+                ann.topic = topic.to_string();
+                let ng = GroupRef::Network(*net);
+                let body = AppBody::ChannelAnnounce(ann);
+                let (id, msg) = self.send_app(&ng, body.clone()).await?;
+                self.apply_body(&ng, me, id, msg.ts_ms, body, true);
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn send(
+        &mut self,
+        buffer: &BufferId,
+        text: &str,
+        reply_to: Option<MsgId>,
+        action: bool,
+    ) -> Result<MsgId> {
+        let g = GroupRef::from_buffer(buffer)?;
+        if text.is_empty() {
+            return Err(ClientError::Invalid("empty message".into()));
+        }
+        if text.len() > names::MAX_TEXT_LEN {
+            return Err(ClientError::Invalid(format!(
+                "message too long (max {} bytes)",
+                names::MAX_TEXT_LEN
+            )));
+        }
+        let body = if action {
+            AppBody::Action {
+                text: text.to_string(),
+                reply_to,
+            }
+        } else {
+            AppBody::Privmsg {
+                text: text.to_string(),
+                reply_to,
+            }
+        };
+        let (id, msg) = self.send_app(&g, body.clone()).await?;
+        let me = self.my_member(g.net())?;
+        self.apply_body(&g, me, id, msg.ts_ms, body, true);
+        Ok(id)
+    }
+
+    pub async fn edit(&mut self, buffer: &BufferId, target: MsgId, text: &str) -> Result<()> {
+        let g = GroupRef::from_buffer(buffer)?;
+        self.ensure_hist(buffer);
+        let ok = self.hist[buffer]
+            .lines
+            .iter()
+            .any(|l| l.id == Some(target) && l.mine && l.kind != Kind::Notice);
+        if !ok {
+            return Err(ClientError::NotPermitted("you can only edit your own messages".into()));
+        }
+        if text.is_empty() || text.len() > names::MAX_TEXT_LEN {
+            return Err(ClientError::Invalid("edit text is empty or too long".into()));
+        }
+        let body = AppBody::Edit {
+            target,
+            text: text.to_string(),
+        };
+        let (id, msg) = self.send_app(&g, body.clone()).await?;
+        let me = self.my_member(g.net())?;
+        self.apply_body(&g, me, id, msg.ts_ms, body, true);
+        Ok(())
+    }
+
+    pub async fn react(
+        &mut self,
+        buffer: &BufferId,
+        target: MsgId,
+        emoji: &str,
+        remove: bool,
+    ) -> Result<()> {
+        let g = GroupRef::from_buffer(buffer)?;
+        self.ensure_hist(buffer);
+        if !self.hist[buffer].lines.iter().any(|l| l.id == Some(target)) {
+            return Err(ClientError::NoSuchMsgId(target.to_hex()[..6].to_string()));
+        }
+        if emoji.is_empty() || emoji.len() > names::MAX_REACTION_LEN {
+            return Err(ClientError::Invalid("reaction is empty or too long".into()));
+        }
+        let body = AppBody::Reaction {
+            target,
+            emoji: emoji.to_string(),
+            remove,
+        };
+        let (id, msg) = self.send_app(&g, body.clone()).await?;
+        let me = self.my_member(g.net())?;
+        self.apply_body(&g, me, id, msg.ts_ms, body, true);
+        Ok(())
+    }
+
+    // ----- local queries -----
+
+    fn buffer_info(&mut self, b: &BufferId) -> Option<BufferInfo> {
+        self.ensure_hist(b);
+        let (unread, mentions, last_activity_ms) = self
+            .hist
+            .get(b)
+            .map(|h| (h.unread, h.mentions, h.lines.last().map(|l| l.ts_ms).unwrap_or(0)))
+            .unwrap_or((0, 0, 0));
+        let (title, topic, invite_only) = match b {
+            BufferId::Status => ("status".to_string(), None, false),
+            BufferId::Network(n) => (self.net(*n).ok()?.name.clone(), None, false),
+            BufferId::Channel { network, name } => {
+                let c = self.channel(*network, name)?;
+                (
+                    name.clone(),
+                    Some(c.topic.clone()).filter(|t| !t.is_empty()),
+                    c.invite_only,
+                )
+            }
+            BufferId::Query { network, peer } => {
+                let q = self.net(*network).ok()?.queries.iter().find(|q| q.peer == *peer)?;
+                (
+                    self.display_nick(*network, peer),
+                    Some(q.topic.clone()).filter(|t| !t.is_empty()),
+                    false,
+                )
+            }
+        };
+        Some(BufferInfo {
+            id: b.clone(),
+            title,
+            topic,
+            unread,
+            invite_only,
+            mentions,
+            last_activity_ms,
+        })
+    }
+
+    pub fn buffers(&mut self) -> Vec<BufferInfo> {
+        let mut ids = vec![BufferId::Status];
+        for n in &self.state.networks {
+            let id: NetworkId = n.id.into();
+            if n.joined_via_invite && !n.bootstrapped {
+                continue;
+            }
+            ids.push(BufferId::Network(id));
+            let mut chans: Vec<&ChannelRec> = n.channels.iter().collect();
+            chans.sort_by(|a, b| a.name.cmp(&b.name));
+            for c in chans {
+                ids.push(BufferId::Channel {
+                    network: id,
+                    name: c.name.clone(),
+                });
+            }
+            for q in &n.queries {
+                ids.push(BufferId::Query {
+                    network: id,
+                    peer: q.peer,
+                });
+            }
+        }
+        ids.iter().filter_map(|b| self.buffer_info(b)).collect()
+    }
+
+    pub fn mark_read(&mut self, b: &BufferId) {
+        if let Some(h) = self.hist.get_mut(b)
+            && (h.unread != 0 || h.mentions != 0)
+        {
+            h.unread = 0;
+            h.mentions = 0;
+            if let Some(info) = self.buffer_info(b) {
+                self.emit(Event::BufferUpdated(info));
+            }
+        }
+    }
+
+    fn to_member(&self, net: NetworkId, m: &openmls::prelude::Member) -> Option<Member> {
+        let id = member_id_of(&m.credential)?;
+        let n = self.net(net).ok()?;
+        Some(Member {
+            id,
+            nick: Self::display_nick_in(n, &id),
+            op: n.ops.contains(&id),
+            fingerprint: kdf::fingerprint(&m.signature_key),
+            is_me: id == n.my_member,
+        })
+    }
+
+    pub fn names(&self, buffer: &BufferId) -> Result<Vec<Member>> {
+        let g = GroupRef::from_buffer(buffer)?;
+        let group = self.load_gref(&g)?;
+        let net = g.net();
+        let mut out: Vec<Member> = group
+            .members()
+            .filter_map(|m| self.to_member(net, &m))
+            .collect();
+        out.sort_by(|a, b| {
+            b.op.cmp(&a.op)
+                .then_with(|| a.nick.to_ascii_lowercase().cmp(&b.nick.to_ascii_lowercase()))
+        });
+        Ok(out)
+    }
+
+    pub fn whois(&self, net: NetworkId, nick: &str) -> Result<Member> {
+        let target = self.member_by_nick(net, nick)?;
+        let group = self.load_gref(&GroupRef::Network(net))?;
+        group
+            .members()
+            .filter_map(|m| self.to_member(net, &m))
+            .find(|m| m.id == target)
+            .ok_or_else(|| ClientError::NoSuchNick(nick.to_string()))
+    }
+
+    pub fn history(&mut self, buffer: &BufferId, limit: usize) -> Result<Vec<ChatLine>> {
+        self.ensure_hist(buffer);
+        let h = &self.hist[buffer];
+        let counts = Self::reply_counts(&h.lines);
+        let start = h.lines.len().saturating_sub(limit);
+        Ok(h.lines[start..]
+            .iter()
+            .enumerate()
+            .map(|(i, l)| self.render(buffer, start + i, l, &counts))
+            .collect())
+    }
+
+    pub fn thread(&mut self, buffer: &BufferId, root: MsgId) -> Result<Vec<ChatLine>> {
+        self.ensure_hist(buffer);
+        let h = &self.hist[buffer];
+        let parent: HashMap<MsgId, Option<MsgId>> = h
+            .lines
+            .iter()
+            .filter_map(|l| l.id.map(|id| (id, l.reply_to)))
+            .collect();
+        if !parent.contains_key(&root) {
+            return Err(ClientError::NoSuchMsgId(root.to_hex()[..6].to_string()));
+        }
+        let in_thread = |l: &StoredLine| -> bool {
+            if l.id == Some(root) {
+                return true;
+            }
+            let mut cur = l.reply_to;
+            let mut depth = 0;
+            while let Some(p) = cur {
+                if p == root {
+                    return true;
+                }
+                depth += 1;
+                if depth > 64 {
+                    return false;
+                }
+                cur = parent.get(&p).copied().flatten();
+            }
+            false
+        };
+        let counts = Self::reply_counts(&h.lines);
+        Ok(h.lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| in_thread(l))
+            .map(|(i, l)| self.render(buffer, i, l, &counts))
+            .collect())
+    }
+
+    pub fn resolve_msgid(&mut self, buffer: &BufferId, prefix: &str) -> Result<MsgId> {
+        let prefix = prefix.trim().to_ascii_lowercase();
+        if prefix.len() < 4 || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ClientError::Invalid(
+                "message id prefix must be at least 4 hex characters".into(),
+            ));
+        }
+        self.ensure_hist(buffer);
+        let mut hits: Vec<MsgId> = self.hist[buffer]
+            .lines
+            .iter()
+            .filter_map(|l| l.id)
+            .filter(|id| id.matches_prefix(&prefix))
+            .collect();
+        hits.sort();
+        hits.dedup();
+        match hits.as_slice() {
+            [] => Err(ClientError::NoSuchMsgId(prefix)),
+            [one] => Ok(*one),
+            _ => Err(ClientError::AmbiguousMsgId(prefix)),
+        }
+    }
+}
+
+#[path = "usability.rs"]
+pub(crate) mod usability;
+
+#[cfg(test)]
+#[path = "adversarial_tests.rs"]
+mod adversarial_tests;

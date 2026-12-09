@@ -4984,6 +4984,125 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
+name = "rainshadow-commands"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "ts-rs",
+]
+
+[[package]]
+name = "rainshadow-core"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "dirs 6.0.0",
+ "openmls",
+ "openmls_basic_credential",
+ "openmls_libcrux_crypto",
+ "openmls_memory_storage",
+ "openmls_traits",
+ "rainshadow-proto",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rainshadow-desktop"
+version = "0.0.1"
+dependencies = [
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "rainshadow-commands",
+ "rainshadow-core",
+ "rainshadow-proto",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-notification",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-window-state",
+ "tempfile",
+ "tokio",
+ "ts-rs",
+]
+
+[[package]]
+name = "rainshadow-e2e"
+version = "0.0.1"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "rainshadow-core",
+ "rainshadow-proto",
+ "rainshadow-server",
+ "rusqlite",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "rainshadow-proto"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "hkdf 0.12.4",
+ "postcard",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rainshadow-server"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "http-body-util",
+ "rainshadow-proto",
+ "rand 0.8.8",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "rainshadow-tui"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "clap",
+ "crossterm",
+ "futures",
+ "rainshadow-commands",
+ "rainshadow-core",
+ "ratatui",
+ "tokio",
+ "unicode-width",
+]
+
+[[package]]
 name = "rand"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5382,125 +5501,6 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "rookery-commands"
-version = "0.0.1"
-dependencies = [
- "serde",
- "ts-rs",
-]
-
-[[package]]
-name = "rookery-core"
-version = "0.0.1"
-dependencies = [
- "async-trait",
- "dirs 6.0.0",
- "openmls",
- "openmls_basic_credential",
- "openmls_libcrux_crypto",
- "openmls_memory_storage",
- "openmls_traits",
- "rand 0.8.8",
- "reqwest 0.12.28",
- "rookery-proto",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "rookery-desktop"
-version = "0.0.1"
-dependencies = [
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "rookery-commands",
- "rookery-core",
- "rookery-proto",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-notification",
- "tauri-plugin-single-instance",
- "tauri-plugin-window-state",
- "tempfile",
- "tokio",
- "ts-rs",
-]
-
-[[package]]
-name = "rookery-e2e"
-version = "0.0.1"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "rookery-core",
- "rookery-proto",
- "rookery-server",
- "rusqlite",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "rookery-proto"
-version = "0.0.1"
-dependencies = [
- "base64 0.22.1",
- "chacha20poly1305",
- "hkdf 0.12.4",
- "postcard",
- "rand 0.8.8",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "rookery-server"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "axum",
- "clap",
- "http-body-util",
- "rand 0.8.8",
- "rookery-proto",
- "rusqlite",
- "serde",
- "serde_json",
- "tokio",
- "tower",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "rookery-tui"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "clap",
- "crossterm",
- "futures",
- "ratatui",
- "rookery-commands",
- "rookery-core",
- "tokio",
- "unicode-width",
 ]
 
 [[package]]

@@ -1,0 +1,489 @@
+//! Commit and membership authorization (SPEC §8.4a). The server can't enforce anything, so
+//! every client checks every commit before merging it. The rules here are pure functions
+//! over a [`CommitSummary`] built from OpenMLS's staged commit, so they are unit-testable
+//! and, given the same log, give the same answer on every honest client (a commit that one
+//! client merges and another rejects would fork the group).
+
+use std::collections::HashMap;
+
+use rainshadow_proto::ids::MemberId;
+
+/// A leaf as rainshadow sees it: the member ID from its BasicCredential plus its signature key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LeafId {
+    pub member: MemberId,
+    pub sig: Vec<u8>,
+}
+
+/// Which kind of group a commit is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Network,
+    Channel,
+    Query,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Committer {
+    /// An existing member (their leaf *before* the commit).
+    Member(LeafId),
+    /// An external joiner (their new leaf).
+    External(LeafId),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Prop {
+    Add(LeafId),
+    /// `proposer` is who sent the proposal (the committer for inline proposals);
+    /// `None` means the external committer.
+    Remove {
+        removed: LeafId,
+        proposer: Option<LeafId>,
+    },
+    SelfRemove,
+    ExternalInit,
+    /// Update / PSK / ReInit / GroupContextExtensions / custom: never used by rainshadow.
+    Forbidden(&'static str),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CommitSummary {
+    pub committer: Committer,
+    pub props: Vec<Prop>,
+    /// The committer's new leaf from the update path, if the commit has a path.
+    pub path_leaf: Option<LeafId>,
+    /// Leaves of the group before the commit.
+    pub members_before: Vec<LeafId>,
+}
+
+/// Shared state the rules depend on. Must be identical on all honest clients for a given
+/// log position: ops come from the network log, the creator from the network directory,
+/// and the binding from the network group's leaves.
+pub(crate) struct Ctx<'a> {
+    pub kind: Kind,
+    pub ops: &'a [MemberId],
+    /// Channels only: the creator from the directory entry bound to this group.
+    pub channel_creator: Option<MemberId>,
+    /// Channels and queries: member ID → signature key of current network members.
+    pub binding: Option<&'a Binding>,
+}
+
+/// member ID → signature key, from the network group's leaves (the root of identity).
+pub(crate) type Binding = HashMap<MemberId, Vec<u8>>;
+
+/// Build a binding from network leaves. A member ID that appears twice binds to nothing.
+pub(crate) fn binding_from(leaves: &[LeafId]) -> Binding {
+    let mut b: Binding = HashMap::new();
+    let mut dup = Vec::new();
+    for l in leaves {
+        if b.insert(l.member, l.sig.clone()).is_some() {
+            dup.push(l.member);
+        }
+    }
+    for d in dup {
+        b.remove(&d);
+    }
+    b
+}
+
+/// Result of checking a leaf against the network binding.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Bound {
+    Yes,
+    /// The member ID is a network member, but with another key: an impostor.
+    WrongKey,
+    /// Not (yet) a network member as far as we know.
+    Unknown,
+}
+
+pub(crate) fn bound(b: &Binding, l: &LeafId) -> Bound {
+    match b.get(&l.member) {
+        Some(k) if *k == l.sig => Bound::Yes,
+        Some(_) => Bound::WrongKey,
+        None => Bound::Unknown,
+    }
+}
+
+/// Why a commit was rejected.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Reject(pub String);
+
+fn no(s: impl Into<String>) -> Result<(), Reject> {
+    Err(Reject(s.into()))
+}
+
+fn require_bound(ctx: &Ctx, l: &LeafId, what: &str) -> Result<(), Reject> {
+    match ctx.binding {
+        None => Ok(()),
+        Some(b) => match bound(b, l) {
+            Bound::Yes => Ok(()),
+            Bound::WrongKey => no(format!("{what}: key does not match the network member")),
+            Bound::Unknown => no(format!("{what}: not a network member")),
+        },
+    }
+}
+
+/// May `who` remove other members of this group?
+fn may_remove_others(ctx: &Ctx, who: &MemberId) -> bool {
+    match ctx.kind {
+        Kind::Network => ctx.ops.contains(who),
+        Kind::Channel => ctx.ops.contains(who) || ctx.channel_creator.as_ref() == Some(who),
+        Kind::Query => false,
+    }
+}
+
+/// Check a commit against SPEC §8.4a. `Ok(())` means honest clients merge it.
+pub(crate) fn check_commit(ctx: &Ctx, s: &CommitSummary) -> Result<(), Reject> {
+    let mut removed: Vec<&LeafId> = Vec::new();
+    let mut added: Vec<&LeafId> = Vec::new();
+    match &s.committer {
+        Committer::External(j) => {
+            if ctx.kind != Kind::Channel {
+                return no("external commits are only allowed for open channels");
+            }
+            require_bound(ctx, j, "external joiner")?;
+            if s.path_leaf.as_ref() != Some(j) {
+                return no("external commit without the joiner's leaf");
+            }
+            let mut inits = 0;
+            for p in &s.props {
+                match p {
+                    Prop::ExternalInit => inits += 1,
+                    // Resync: the joiner may replace its own earlier leaf, nothing else.
+                    Prop::Remove { removed: r, .. } if r == j => removed.push(r),
+                    Prop::Remove { .. } => {
+                        return no("external commit removes someone other than the joiner");
+                    }
+                    Prop::Add(_) => return no("external commit adds members"),
+                    Prop::SelfRemove => return no("external commit carries a self-remove"),
+                    Prop::Forbidden(k) => return no(format!("external commit carries {k}")),
+                }
+            }
+            if inits != 1 {
+                return no("external commit without exactly one ExternalInit");
+            }
+            added.push(j);
+        }
+        Committer::Member(c) => {
+            if let Some(pl) = &s.path_leaf
+                && pl != c
+            {
+                return no("commit changes the committer's credential or signature key");
+            }
+            for p in &s.props {
+                match p {
+                    Prop::Add(l) => {
+                        match ctx.kind {
+                            // Only the creating commit: the creator alone adds the peer.
+                            Kind::Query => {
+                                let creating = s.members_before.len() == 1
+                                    && s.members_before[0] == *c
+                                    && s.props.len() == 1;
+                                if !creating {
+                                    return no("queries never add members after creation");
+                                }
+                                require_bound(ctx, l, "query peer")?;
+                            }
+                            Kind::Network => {
+                                if !ctx.ops.contains(&c.member) {
+                                    return no("only ops may add members to the network");
+                                }
+                            }
+                            Kind::Channel => require_bound(ctx, l, "added member")?,
+                        }
+                        added.push(l);
+                    }
+                    Prop::Remove { removed: r, proposer } => {
+                        let by = proposer.as_ref().unwrap_or(c);
+                        if by != r && !may_remove_others(ctx, &by.member) {
+                            return no("not allowed to remove other members");
+                        }
+                        removed.push(r);
+                    }
+                    Prop::SelfRemove => {}
+                    Prop::ExternalInit => return no("ExternalInit in a member commit"),
+                    Prop::Forbidden(k) => return no(format!("commit carries {k}")),
+                }
+            }
+        }
+    }
+    // No member ID may end up on two leaves.
+    let mut ids: Vec<MemberId> = s
+        .members_before
+        .iter()
+        .filter(|m| !removed.contains(m))
+        .map(|m| m.member)
+        .collect();
+    for a in added {
+        if ids.contains(&a.member) {
+            return no("member ID would appear twice");
+        }
+        ids.push(a.member);
+    }
+    Ok(())
+}
+
+/// May a received standalone proposal be stored (and later auto-committed)? Only
+/// self-removes (`/part`): everything else would let any member make honest clients
+/// commit changes on their behalf.
+pub(crate) fn proposal_ok(p: &Prop, proposer: &LeafId) -> bool {
+    match p {
+        Prop::SelfRemove => true,
+        Prop::Remove { removed, .. } => removed == proposer,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn leaf(n: u8) -> LeafId {
+        LeafId {
+            member: MemberId([n; 16]),
+            sig: vec![n; 32],
+        }
+    }
+
+    fn evil(n: u8, key: u8) -> LeafId {
+        LeafId {
+            member: MemberId([n; 16]),
+            sig: vec![key; 32],
+        }
+    }
+
+    struct T {
+        ops: Vec<MemberId>,
+        binding: Binding,
+    }
+
+    fn t() -> T {
+        T {
+            ops: vec![leaf(1).member],
+            binding: binding_from(&[leaf(1), leaf(2), leaf(3), leaf(4)]),
+        }
+    }
+
+    impl T {
+        fn ctx(&self, kind: Kind, creator: Option<u8>) -> Ctx<'_> {
+            Ctx {
+                kind,
+                ops: &self.ops,
+                channel_creator: creator.map(|c| leaf(c).member),
+                binding: (kind != Kind::Network).then_some(&self.binding),
+            }
+        }
+    }
+
+    fn member_commit(c: LeafId, props: Vec<Prop>, before: Vec<LeafId>) -> CommitSummary {
+        CommitSummary {
+            path_leaf: Some(c.clone()),
+            committer: Committer::Member(c),
+            props,
+            members_before: before,
+        }
+    }
+
+    fn external(j: LeafId, props: Vec<Prop>, before: Vec<LeafId>) -> CommitSummary {
+        CommitSummary {
+            path_leaf: Some(j.clone()),
+            committer: Committer::External(j),
+            props,
+            members_before: before,
+        }
+    }
+
+    /// C2: an external joiner may not remove anyone but its own old leaf.
+    #[test]
+    fn c2_external_commit_cannot_remove_others() {
+        let t = t();
+        let ctx = t.ctx(Kind::Channel, Some(2));
+        let before = vec![leaf(2), leaf(3)];
+        let s = external(
+            leaf(4),
+            vec![
+                Prop::ExternalInit,
+                Prop::Remove {
+                    removed: leaf(2),
+                    proposer: None,
+                },
+                Prop::Remove {
+                    removed: leaf(3),
+                    proposer: None,
+                },
+            ],
+            before.clone(),
+        );
+        assert!(check_commit(&ctx, &s).is_err());
+        // Plain join and resync are fine.
+        let ok = external(leaf(4), vec![Prop::ExternalInit], before.clone());
+        assert_eq!(check_commit(&ctx, &ok), Ok(()));
+        let mut b2 = before.clone();
+        b2.push(leaf(4));
+        let resync = external(
+            leaf(4),
+            vec![
+                Prop::ExternalInit,
+                Prop::Remove {
+                    removed: leaf(4),
+                    proposer: None,
+                },
+            ],
+            b2,
+        );
+        assert_eq!(check_commit(&ctx, &resync), Ok(()));
+    }
+
+    #[test]
+    fn c2_external_commit_rejects_psk_gce_and_adds() {
+        let t = t();
+        let ctx = t.ctx(Kind::Channel, None);
+        for p in [
+            Prop::Forbidden("PSK"),
+            Prop::Forbidden("GroupContextExtensions"),
+            Prop::Add(leaf(3)),
+        ] {
+            let s = external(leaf(4), vec![Prop::ExternalInit, p], vec![leaf(2)]);
+            assert!(check_commit(&ctx, &s).is_err());
+        }
+        // ...and is never allowed into networks or queries.
+        for kind in [Kind::Network, Kind::Query] {
+            let s = external(leaf(4), vec![Prop::ExternalInit], vec![leaf(2)]);
+            assert!(check_commit(&t.ctx(kind, None), &s).is_err());
+        }
+    }
+
+    /// C1c: an external joiner must be the network member it claims to be.
+    #[test]
+    fn c1_external_joiner_must_be_bound() {
+        let t = t();
+        let ctx = t.ctx(Kind::Channel, None);
+        let impostor = evil(2, 99);
+        let s = external(impostor, vec![Prop::ExternalInit], vec![leaf(3)]);
+        assert_eq!(
+            check_commit(&ctx, &s),
+            Err(Reject("external joiner: key does not match the network member".into()))
+        );
+        let stranger = leaf(9);
+        let s = external(stranger, vec![Prop::ExternalInit], vec![leaf(3)]);
+        assert!(check_commit(&ctx, &s).is_err());
+    }
+
+    /// C1d: a member can't rewrite its own leaf to another identity or key.
+    #[test]
+    fn c1_update_path_cannot_change_identity() {
+        let t = t();
+        for kind in [Kind::Network, Kind::Channel, Kind::Query] {
+            let mut s = member_commit(leaf(2), vec![], vec![leaf(1), leaf(2)]);
+            s.path_leaf = Some(evil(1, 2));
+            assert!(check_commit(&t.ctx(kind, None), &s).is_err());
+            s.path_leaf = Some(evil(2, 77));
+            assert!(check_commit(&t.ctx(kind, None), &s).is_err());
+        }
+    }
+
+    /// H1 / H5: only ops add to the network; never a duplicate member ID.
+    #[test]
+    fn h1_network_adds_need_op_and_fresh_ids() {
+        let t = t();
+        let ctx = t.ctx(Kind::Network, None);
+        let before = vec![leaf(1), leaf(2), leaf(3)];
+        let by_op = member_commit(leaf(1), vec![Prop::Add(leaf(7))], before.clone());
+        assert_eq!(check_commit(&ctx, &by_op), Ok(()));
+        let by_member = member_commit(leaf(2), vec![Prop::Add(leaf(7))], before.clone());
+        assert!(check_commit(&ctx, &by_member).is_err());
+        let dup = member_commit(leaf(1), vec![Prop::Add(evil(1, 50))], before.clone());
+        assert!(check_commit(&ctx, &dup).is_err());
+        let twice = member_commit(leaf(1), vec![Prop::Add(leaf(7)), Prop::Add(evil(7, 8))], before);
+        assert!(check_commit(&ctx, &twice).is_err());
+    }
+
+    /// H1: removing others needs op (network) or op/creator (channel); never in queries.
+    #[test]
+    fn h1_removals() {
+        let t = t();
+        let before = vec![leaf(1), leaf(2), leaf(3)];
+        let rm = |by: u8, who: u8, proposer: Option<u8>| {
+            member_commit(
+                leaf(by),
+                vec![Prop::Remove {
+                    removed: leaf(who),
+                    proposer: proposer.map(leaf),
+                }],
+                before.clone(),
+            )
+        };
+        let net = t.ctx(Kind::Network, None);
+        assert!(check_commit(&net, &rm(2, 1, None)).is_err());
+        assert_eq!(check_commit(&net, &rm(1, 2, None)), Ok(()));
+        // Anyone may commit someone's self-remove proposal...
+        assert_eq!(check_commit(&net, &rm(2, 3, Some(3))), Ok(()));
+        // ...but not someone else's foreign remove proposal.
+        assert!(check_commit(&net, &rm(2, 1, Some(3))).is_err());
+        let ch = t.ctx(Kind::Channel, Some(3));
+        assert_eq!(check_commit(&ch, &rm(3, 2, None)), Ok(()));
+        assert!(check_commit(&ch, &rm(2, 3, None)).is_err());
+        let q = t.ctx(Kind::Query, None);
+        assert!(check_commit(&q, &rm(2, 3, None)).is_err());
+        assert_eq!(check_commit(&q, &rm(2, 3, Some(3))), Ok(()));
+    }
+
+    #[test]
+    fn channel_adds_must_be_bound_and_queries_add_only_at_creation() {
+        let t = t();
+        let ch = t.ctx(Kind::Channel, None);
+        let before = vec![leaf(2)];
+        assert_eq!(
+            check_commit(&ch, &member_commit(leaf(2), vec![Prop::Add(leaf(3))], before.clone())),
+            Ok(())
+        );
+        assert!(
+            check_commit(&ch, &member_commit(leaf(2), vec![Prop::Add(evil(3, 66))], before.clone()))
+                .is_err()
+        );
+        let q = t.ctx(Kind::Query, None);
+        let pair = vec![leaf(2), leaf(4)];
+        assert!(check_commit(&q, &member_commit(leaf(2), vec![Prop::Add(leaf(3))], pair)).is_err());
+        // ...except the creating commit, by the lone creator, adding one bound peer.
+        let create = member_commit(leaf(2), vec![Prop::Add(leaf(3))], vec![leaf(2)]);
+        assert_eq!(check_commit(&q, &create), Ok(()));
+        let impostor = member_commit(leaf(2), vec![Prop::Add(evil(3, 9))], vec![leaf(2)]);
+        assert!(check_commit(&q, &impostor).is_err());
+        let two = member_commit(leaf(2), vec![Prop::Add(leaf(3)), Prop::Add(leaf(4))], vec![leaf(2)]);
+        assert!(check_commit(&q, &two).is_err());
+    }
+
+    #[test]
+    fn forbidden_proposals_are_rejected() {
+        let t = t();
+        for k in ["Update", "PSK", "ReInit", "GroupContextExtensions", "custom"] {
+            let s = member_commit(leaf(1), vec![Prop::Forbidden(k)], vec![leaf(1)]);
+            assert!(check_commit(&t.ctx(Kind::Network, None), &s).is_err(), "{k}");
+        }
+    }
+
+    #[test]
+    fn only_self_remove_proposals_are_stored() {
+        assert!(proposal_ok(&Prop::SelfRemove, &leaf(2)));
+        let own = Prop::Remove {
+            removed: leaf(2),
+            proposer: Some(leaf(2)),
+        };
+        assert!(proposal_ok(&own, &leaf(2)));
+        let foreign = Prop::Remove {
+            removed: leaf(1),
+            proposer: Some(leaf(2)),
+        };
+        assert!(!proposal_ok(&foreign, &leaf(2)));
+        assert!(!proposal_ok(&Prop::Add(leaf(5)), &leaf(2)));
+        assert!(!proposal_ok(&Prop::Forbidden("GroupContextExtensions"), &leaf(2)));
+    }
+
+    #[test]
+    fn duplicate_ids_bind_to_nothing() {
+        let b = binding_from(&[leaf(1), evil(1, 5), leaf(2)]);
+        assert_eq!(bound(&b, &leaf(1)), Bound::Unknown);
+        assert_eq!(bound(&b, &leaf(2)), Bound::Yes);
+        assert_eq!(bound(&b, &evil(2, 9)), Bound::WrongKey);
+    }
+}

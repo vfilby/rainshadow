@@ -1,5 +1,5 @@
 # openmls 0.9 / openmls_libcrux_crypto 0.4 require rustc >= 1.91;
-# tauri 2.13 / tauri-build 2.8 (apps/rookery-desktop) require rustc >= 1.92.
+# tauri 2.13 / tauri-build 2.8 (apps/rainshadow-desktop) require rustc >= 1.92.
 [toolchain]
 channel = "1.92.0"
 components = ["rustfmt", "clippy"]

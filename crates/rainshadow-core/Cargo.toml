@@ -1,0 +1,29 @@
+[package]
+name = "rainshadow-core"
+description = "rainshadow client engine: MLS groups, mailboxes, local state. UI-agnostic."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rainshadow-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+rand.workspace = true
+sha2.workspace = true
+async-trait = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+dirs = "6"
+# MLS. X-Wing ciphersuite (0x004D) is behind the draft PQ feature; requires rustc >= 1.91.
+openmls = { version = "0.9.2", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_traits = { version = "0.6", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_basic_credential = "0.6"
+openmls_libcrux_crypto = { version = "0.4", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_memory_storage = { version = "0.6", features = ["persistence", "draft-ietf-mls-pq-ciphersuites"] }
+
+[dev-dependencies]
+tempfile = "3"

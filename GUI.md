@@ -1,7 +1,7 @@
-# rookery desktop: GUI spec (phase G)
+# rainshadow desktop: GUI spec (phase G)
 
 The desktop app is a second client next to the TUI, not a replacement. Both are
-first-class, both run on `rookery-core`, and both parse input with `rookery-commands`.
+first-class, both run on `rainshadow-core`, and both parse input with `rainshadow-commands`.
 Anything a user can do in one should be doable in the other. Any new capability is designed in core
 first, then exposed in both clients (TEAM-GUI.md).
 
@@ -10,9 +10,9 @@ first, then exposed in both clients (TEAM-GUI.md).
 | Layer | Choice | Notes |
 |---|---|---|
 | Shell | Tauri 2.13 (`tauri-build` 2.8), macOS 13+ | real `.app`, WKWebView, signed later |
-| Backend | `apps/rookery-desktop/src-tauri` (`rookery-desktop` crate, lib `rookery_desktop_lib`) | runs `rookery_core::Client` in-process |
-| Frontend | Svelte 5 + Vite 8 + TypeScript 5.9, pnpm | `apps/rookery-desktop/src` |
-| Types | ts-rs 12 → `src/lib/api/bindings.ts` (generated) | `UPDATE_BINDINGS=1 cargo test -p rookery-desktop bindings` |
+| Backend | `apps/rainshadow-desktop/src-tauri` (`rainshadow-desktop` crate, lib `rainshadow_desktop_lib`) | runs `rainshadow_core::Client` in-process |
+| Frontend | Svelte 5 + Vite 8 + TypeScript 5.9, pnpm | `apps/rainshadow-desktop/src` |
+| Types | ts-rs 12 → `src/lib/api/bindings.ts` (generated) | `UPDATE_BINDINGS=1 cargo test -p rainshadow-desktop bindings` |
 | Plugins | `tauri-plugin-notification` 2.8, `tauri-plugin-clipboard-manager` 2.5 | no shell/fs/http plugins |
 | Tests | vitest (unit), Playwright against `pnpm dev` + MockBackend (e2e UI), `cargo test` (bridge) | |
 | Toolchain | rustc pinned to **1.92.0** (tauri 2.13 needs ≥ 1.92; openmls ≥ 1.91) | `@tauri-apps/cli` from npm: `pnpm tauri …` |
@@ -30,7 +30,7 @@ in Rust.
    queries, `/commands`, compact lines), with Mac affordances on top (dialogs, menus, ⌘
    shortcuts, notifications, drag-select-copy that works).
 3. **The command line is always available.** Every action has a dialog or button *and* a
-   slash command in the composer, parsed by the same `rookery-commands` as the TUI.
+   slash command in the composer, parsed by the same `rainshadow-commands` as the TUI.
 4. **Render from events.** The UI re-queries on `buffer_opened/closed`, `members_changed`,
    `directory_changed`, `resync`, and otherwise applies `line` / `line_updated` / `topic`
    events incrementally. Same model as the TUI.
@@ -103,7 +103,7 @@ count. Network buffers show the network name plus my nick and fingerprint.
   the composer, not as chat lines.
 - ↑ in an empty composer edits my last message (IRC-client convention); ↑/↓ otherwise walk
   input history.
-- Paste of a `rookery://` link into a channel composer → inline hint "This is an invite
+- Paste of a `rainshadow://` link into a channel composer → inline hint "This is an invite
   link. Join network?" with a button (never sends it to the channel by accident).
 
 ## 4. Dialogs and flows
@@ -122,7 +122,7 @@ its footer ("or type `/network join <link> <nick>`").
      is local),
    - the link in a selectable, wrapped monospace read-only field,
    - my fingerprint (grouped) with "they should see this fingerprint when joining",
-   - "single-use · keep rookery open until they're admitted",
+   - "single-use · keep rainshadow open until they're admitted",
    - QR code: later (nice-to-have).
 5. **Join network**: one paste field (tolerant: whitespace and box-drawing characters are stripped by
    `clean_link` in the bridge), nick field. On submit, the dialog shows a waiting state with the inviter
@@ -150,7 +150,7 @@ its footer ("or type `/network join <link> <nick>`").
   GUI's notifications agree.
 - **Dock badge**: total mentions + query unreads (not all unreads, IRC channels are noisy).
   Set via `app.set_badge_count` / `set_badge_label` from the Rust side on unread changes.
-- **Menu bar**: rookery (About, Settings ⌘,, Quit), File (New network ⌘N, Join network ⌘J,
+- **Menu bar**: rainshadow (About, Settings ⌘,, Quit), File (New network ⌘N, Join network ⌘J,
   Invite ⌘I, New channel ⌘T), Edit (standard), View (Toggle nicklist ⌘⇧L, Show msgids,
   Theme), Window (Status ⌘0, Quick switcher ⌘K).
 - **Keyboard**: ⌘K quick switcher (fuzzy over buffers, networks and nicks → query), ⌘1..9 buffer
@@ -176,13 +176,13 @@ its footer ("or type `/network join <link> <nick>`").
 Source of truth: `src-tauri/src/bridge.rs` (commands), `src-tauri/src/dto.rs` (types),
 generated `src/lib/api/bindings.ts`, and `src/lib/api/backend.ts` (the `Backend` interface).
 
-- **Commands** mirror `rookery_core::Client` 1:1 (snake_case in Rust, camelCase args in JS):
+- **Commands** mirror `rainshadow_core::Client` 1:1 (snake_case in Rust, camelCase args in JS):
   `app_info, parse_command, command_help, poll_now, servers, add_server, networks,
   create_network, create_invite, join_network, set_nick, set_op, list_channels,
   create_channel, join_channel, invite, part, set_topic, open_query, send, send_action,
   edit, react, buffers, mark_read, names, whois, history, thread, resolve_msgid`.
-- **Events**: one channel, `rookery://event`, payload `EventDto` (tagged by `type`),
-  mirroring `rookery_core::Event`, plus `resync` when the forwarder lagged.
+- **Events**: one channel, `rainshadow://event`, payload `EventDto` (tagged by `type`),
+  mirroring `rainshadow_core::Event`, plus `resync` when the forwarder lagged.
 - **IDs**: network = 32 hex (local handle), member = base64url, msgid = 64 hex. Buffers
   are `BufferRef` (tagged by `kind`); `bufferKey()` gives a stable string.
 - **Errors**: `ErrorDto { kind, message }` with stable kinds (`no_such_channel`,
@@ -190,7 +190,7 @@ generated `src/lib/api/bindings.ts`, and `src/lib/api/backend.ts` (the `Backend`
 - **Backends**: `TauriBackend` (invoke/listen) and `MockBackend` (canned world, bots);
   `createBackend()` picks Tauri when `__TAURI_INTERNALS__` exists, unless `?mock`.
   `?empty` starts the mock with no servers (first-run flow).
-- **Config** until settings exist: `ROOKERY_DATA_DIR`, `ROOKERY_POLL_MS` env vars.
+- **Config** until settings exist: `RAINSHADOW_DATA_DIR`, `RAINSHADOW_POLL_MS` env vars.
   Default data dir is shared with the TUI (same identity).
 
 Contract changes (new command, DTO field, event) go through the bridge owner and require:
@@ -198,7 +198,7 @@ bridge.rs + dto.rs + regenerated bindings + `Backend` + `TauriBackend` + `MockBa
 
 ## 8. Core gaps (for the core-usability builder)
 
-Each item is designed in `rookery-core` (and `rookery-commands` if it has a slash form), then
+Each item is designed in `rainshadow-core` (and `rainshadow-commands` if it has a slash form), then
 used by **both** clients. M = must-have for phase G2, N = nice-to-have.
 
 | # | Gap | Why | Both clients |
@@ -207,7 +207,7 @@ used by **both** clients. M = must-have for phase G2, N = nice-to-have.
 | C2 | **M · Buffer activity metadata.** `BufferInfo` gains `mentions: usize` and `last_activity_ms: u64`, plus `Event::BufferUpdated(BufferInfo)` when unread/mentions/topic/title change. | sidebar badges, dock badge, query ordering without polling `buffers()` | both |
 | C3 | **M · Mention detection in core.** `ChatLine.mentions_me: bool` (word-boundary match on my current nick in that network, case-insensitive; queries count as direct). | one definition for TUI highlights and GUI notifications | both (TUI drops its own matcher) |
 | C4 | **M · Leave a network.** `leave_network(network)` (self-remove proposal + local cleanup) and `/network leave`. | today a test network can't be removed | both |
-| C5 | **M · Data-dir lock.** `Client::open` takes an exclusive lock file; a second open fails with a clear error ("already open by another rookery client (pid N)"). | TUI and desktop default to the same data dir; concurrent writers corrupt state | both |
+| C5 | **M · Data-dir lock.** `Client::open` takes an exclusive lock file; a second open fails with a clear error ("already open by another rainshadow client (pid N)"). | TUI and desktop default to the same data dir; concurrent writers corrupt state | both |
 | C6 | **M · History paging.** `history_before(buffer, before: Option<MsgId or ts>, limit)`. | scrollback beyond the last N lines | both (TUI PgUp at top loads more) |
 | C7 | N · Local search. `search(query, buffer: Option<BufferId>, limit)` over history files. | ⌘F / `/search` | both |
 | C8 | N · Kick. `kick(channel, nick, reason)` (ops / channel creator; uses the existing removal policy), `/kick`. | moderation | both |
@@ -223,18 +223,18 @@ dir; the TUI keeps flags).
 
 ## 9. Testing
 
-- `cargo test -p rookery-desktop`: DTO round-trips, the event tag format, and bindings freshness.
+- `cargo test -p rainshadow-desktop`: DTO round-trips, the event tag format, and bindings freshness.
 - `pnpm test`: vitest for pure frontend logic (mock semantics, formatting, command
   dispatch, nick colors).
 - `pnpm e2e`: Playwright drives `pnpm dev` (MockBackend) through first run, send/reply/thread,
   react/edit, dialogs, keyboard shortcuts. No server or crypto needed.
-- Real-app smoke (integration phase): `rookery-server` + the built `.app` with a temp
-  `ROOKERY_DATA_DIR`, plus a TUI client in the same network; check that messages flow both ways.
+- Real-app smoke (integration phase): `rainshadow-server` + the built `.app` with a temp
+  `RAINSHADOW_DATA_DIR`, plus a TUI client in the same network; check that messages flow both ways.
 
 ## 10. Status (phase G3)
 
 Done and verified against the real `.app` (debug build, stdin driver, see the app README)
-with a real `rookery-server` and a real `rookery` TUI as the other user: first-run create
+with a real `rainshadow-server` and a real `rainshadow` TUI as the other user: first-run create
 network (with the server explainer), invite dialog + Copy, TUI joins with the link, nick
 shown on join, channel create + topic, messages both ways, reply/thread panel, reaction,
 edit, query, search, history trim-on-leave + paging back to the start, kick with

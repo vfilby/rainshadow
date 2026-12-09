@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local rookery demo: builds everything, starts rookery-server on localhost with a fresh
+# Local rainshadow demo: builds everything, starts rainshadow-server on localhost with a fresh
 # random write token, and prints the commands to run two clients in separate terminals.
 #
 #   scripts/demo.sh              # port 7878, state in ./.demo
@@ -15,7 +15,7 @@ URL="http://127.0.0.1:$PORT"
 
 cd "$ROOT"
 echo "building (first build compiles OpenMLS + libcrux; give it a minute)…"
-cargo build --release -p rookery-server -p rookery-tui
+cargo build --release -p rainshadow-server -p rainshadow-tui
 
 mkdir -p "$DEMO_DIR/alice" "$DEMO_DIR/bob"
 # Generated once per demo dir, so clients that already added the server keep working.
@@ -23,12 +23,12 @@ if [[ ! -s "$DEMO_DIR/token" ]]; then
   (umask 077; od -An -tx1 -N16 /dev/urandom | tr -d ' \n' >"$DEMO_DIR/token")
 fi
 TOKEN="$(cat "$DEMO_DIR/token")"
-SERVER="$ROOT/target/release/rookery-server"
-CLIENT="$ROOT/target/release/rookery"
+SERVER="$ROOT/target/release/rainshadow-server"
+CLIENT="$ROOT/target/release/rainshadow"
 
 cat <<EOF
 
-  rookery demo server: $URL   (db: $DEMO_DIR/server.db)
+  rainshadow demo server: $URL   (db: $DEMO_DIR/server.db)
   write token:         $TOKEN
 
   Terminal 2 (alice):

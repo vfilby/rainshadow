@@ -1,0 +1,865 @@
+//! Data transfer objects: the only shapes that cross the Tauri bridge into JavaScript.
+//!
+//! Rules (GUI.md §7):
+//! * Display data only. Never secrets, keys, epoch state, mailbox IDs or write tokens.
+//! * IDs are strings: network = 32 hex chars (local handle), member = base64url,
+//!   msgid = 64 hex chars (the UI shows/uses prefixes like the TUI does).
+//! * Every type here derives `ts_rs::TS`; `src/lib/api/bindings.ts` is generated from them.
+//!   Regenerate with `UPDATE_BINDINGS=1 cargo test -p rainshadow-desktop bindings`; the test
+//!   fails if the committed file is stale.
+
+use rainshadow_core::{
+    BufferId, BufferInfo, ChannelInfo, ChatLine, ClientError, Event, HistoryPage, InviteInfo,
+    LineKind, Member, NetworkId, NetworkInfo, PendingJoinInfo, Reaction, ServerEntry,
+};
+use rainshadow_proto::ids::{MemberId, MsgId};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+// ---------------------------------------------------------------------------------------
+// IDs
+// ---------------------------------------------------------------------------------------
+
+pub fn network_to_str(n: &NetworkId) -> String {
+    n.0.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn network_from_str(s: &str) -> Result<NetworkId, ErrorDto> {
+    let bad = || ErrorDto::invalid(format!("bad network id {s:?}"));
+    if s.len() != 32 || !s.is_ascii() {
+        return Err(bad());
+    }
+    let mut out = [0u8; 16];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).map_err(|_| bad())?;
+    }
+    Ok(NetworkId(out))
+}
+
+pub fn msgid_from_str(s: &str) -> Result<MsgId, ErrorDto> {
+    let bad = || ErrorDto::invalid(format!("bad message id {s:?}"));
+    if s.len() != 64 || !s.is_ascii() {
+        return Err(bad());
+    }
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).map_err(|_| bad())?;
+    }
+    Ok(MsgId(out))
+}
+
+pub fn member_from_str(s: &str) -> Result<MemberId, ErrorDto> {
+    MemberId::from_b64(s).map_err(|_| ErrorDto::invalid(format!("bad member id {s:?}")))
+}
+
+// ---------------------------------------------------------------------------------------
+// Buffers
+// ---------------------------------------------------------------------------------------
+
+/// A UI window. Mirrors `rainshadow_core::BufferId`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BufferRef {
+    Status,
+    Network { network: String },
+    Channel { network: String, name: String },
+    Query { network: String, peer: String },
+}
+
+/// Every string that can come from another network member (text, nicks, topics, channel
+/// and network names, reactions, part reasons inside notices) goes through this before it
+/// reaches the webview: control and bidi/format characters are removed, as in the TUI.
+/// Svelte escapes HTML, so this is about spoofing (RLO, zero-width), not injection.
+fn clean(s: &str) -> String {
+    rainshadow_core::strip_unsafe(s)
+}
+
+impl From<&BufferId> for BufferRef {
+    fn from(b: &BufferId) -> Self {
+        match b {
+            BufferId::Status => BufferRef::Status,
+            BufferId::Network(n) => BufferRef::Network { network: network_to_str(n) },
+            BufferId::Channel { network, name } => BufferRef::Channel {
+                network: network_to_str(network),
+                name: name.clone(),
+            },
+            BufferId::Query { network, peer } => BufferRef::Query {
+                network: network_to_str(network),
+                peer: peer.to_b64(),
+            },
+        }
+    }
+}
+
+impl TryFrom<&BufferRef> for BufferId {
+    type Error = ErrorDto;
+    fn try_from(b: &BufferRef) -> Result<Self, ErrorDto> {
+        Ok(match b {
+            BufferRef::Status => BufferId::Status,
+            BufferRef::Network { network } => BufferId::Network(network_from_str(network)?),
+            BufferRef::Channel { network, name } => BufferId::Channel {
+                network: network_from_str(network)?,
+                name: name.clone(),
+            },
+            BufferRef::Query { network, peer } => BufferId::Query {
+                network: network_from_str(network)?,
+                peer: member_from_str(peer)?,
+            },
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BufferDto {
+    pub id: BufferRef,
+    /// `status`, network name, `#chan`, or peer nick.
+    pub title: String,
+    pub topic: Option<String>,
+    pub unread: usize,
+    pub invite_only: bool,
+    /// Unread lines that mention me; every unread line in a query counts. Reset by `mark_read`.
+    pub mentions: usize,
+    /// Newest line's timestamp (ms since epoch); 0 if the buffer is empty.
+    pub last_activity_ms: u64,
+}
+
+impl From<&BufferInfo> for BufferDto {
+    fn from(b: &BufferInfo) -> Self {
+        BufferDto {
+            id: (&b.id).into(),
+            title: clean(&b.title),
+            topic: b.topic.as_deref().map(clean),
+            unread: b.unread,
+            invite_only: b.invite_only,
+            mentions: b.mentions,
+            last_activity_ms: b.last_activity_ms,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Servers, networks, channels, members
+// ---------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ServerDto {
+    pub url: String,
+    pub ttl_secs: u64,
+}
+
+impl From<&ServerEntry> for ServerDto {
+    fn from(s: &ServerEntry) -> Self {
+        ServerDto { url: s.url.clone(), ttl_secs: s.ttl_secs }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct NetworkDto {
+    pub id: String,
+    pub name: String,
+    pub server_url: String,
+    pub my_member: String,
+    pub my_nick: String,
+    /// Grouped hex, e.g. `5ac6 f8a0 75ca …`, for safety-number comparison.
+    pub my_fingerprint: String,
+    pub i_am_op: bool,
+    pub member_count: usize,
+}
+
+impl From<&NetworkInfo> for NetworkDto {
+    fn from(n: &NetworkInfo) -> Self {
+        NetworkDto {
+            id: network_to_str(&n.id),
+            name: clean(&n.name),
+            server_url: n.server_url.clone(),
+            my_member: n.my_member.to_b64(),
+            my_nick: clean(&n.my_nick),
+            my_fingerprint: n.my_fingerprint.grouped(),
+            i_am_op: n.i_am_op,
+            member_count: n.member_count,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ChannelDto {
+    /// With leading `#`.
+    pub name: String,
+    pub topic: String,
+    pub invite_only: bool,
+    pub joined: bool,
+    pub member_count: Option<usize>,
+    /// I created this channel, so I may kick here without being a network op.
+    pub i_created: bool,
+}
+
+impl From<&ChannelInfo> for ChannelDto {
+    fn from(c: &ChannelInfo) -> Self {
+        ChannelDto {
+            name: clean(&c.name),
+            topic: clean(&c.topic),
+            invite_only: c.invite_only,
+            joined: c.joined,
+            member_count: c.member_count,
+            i_created: c.i_created,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MemberDto {
+    pub id: String,
+    pub nick: String,
+    pub op: bool,
+    /// Grouped hex.
+    pub fingerprint: String,
+    pub is_me: bool,
+}
+
+impl From<&Member> for MemberDto {
+    fn from(m: &Member) -> Self {
+        MemberDto {
+            id: m.id.to_b64(),
+            nick: clean(&m.nick),
+            op: m.op,
+            fingerprint: m.fingerprint.grouped(),
+            is_me: m.is_me,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Lines
+// ---------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum LineKindDto {
+    Privmsg,
+    Action,
+    Notice,
+}
+
+impl From<LineKind> for LineKindDto {
+    fn from(k: LineKind) -> Self {
+        match k {
+            LineKind::Privmsg => LineKindDto::Privmsg,
+            LineKind::Action => LineKindDto::Action,
+            LineKind::Notice => LineKindDto::Notice,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ReactionDto {
+    pub emoji: String,
+    pub nicks: Vec<String>,
+}
+
+impl From<&Reaction> for ReactionDto {
+    fn from(r: &Reaction) -> Self {
+        ReactionDto { emoji: clean(&r.emoji), nicks: r.nicks.iter().map(|n| clean(n)).collect() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ChatLineDto {
+    /// 64 hex chars; None for notices.
+    pub id: Option<String>,
+    pub buffer: BufferRef,
+    pub from: Option<String>,
+    /// Sender nick, or a marker for notices (`-->` join, `<--` part, `--` other).
+    pub nick: String,
+    /// Sender-claimed ms since the Unix epoch (local time for notices).
+    pub ts_ms: u64,
+    pub kind: LineKindDto,
+    pub text: String,
+    pub reply_to: Option<String>,
+    pub reply_count: usize,
+    pub edited: bool,
+    pub reactions: Vec<ReactionDto>,
+    pub mine: bool,
+    /// Highlight: mentions my nick in that network (word boundary, case-insensitive), or is
+    /// any incoming line in a query. Never true for my own lines or notices. From core, so
+    /// the TUI highlights the same lines.
+    pub mentions_me: bool,
+    /// Position in the buffer's local history (0 = oldest). Stable: use it to dedupe lines
+    /// and as the `before` cursor for `history_before`.
+    pub seq: u64,
+}
+
+impl From<&ChatLine> for ChatLineDto {
+    fn from(l: &ChatLine) -> Self {
+        ChatLineDto {
+            id: l.id.map(|m| m.to_hex()),
+            buffer: (&l.buffer).into(),
+            from: l.from.map(|m| m.to_b64()),
+            nick: clean(&l.nick),
+            ts_ms: l.ts_ms,
+            kind: l.kind.into(),
+            text: clean(&l.text),
+            reply_to: l.reply_to.map(|m| m.to_hex()),
+            reply_count: l.reply_count,
+            edited: l.edited,
+            reactions: l.reactions.iter().map(Into::into).collect(),
+            mine: l.mine,
+            mentions_me: l.mentions_me,
+            seq: l.seq,
+        }
+    }
+}
+
+/// One page of history, oldest first (`history_before`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct HistoryPageDto {
+    pub lines: Vec<ChatLineDto>,
+    /// Pass back as `before` for the next older page; `null` = start of history reached.
+    pub before: Option<u64>,
+}
+
+impl From<&HistoryPage> for HistoryPageDto {
+    fn from(p: &HistoryPage) -> Self {
+        HistoryPageDto { lines: p.lines.iter().map(Into::into).collect(), before: p.before }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Pending joins and invites
+// ---------------------------------------------------------------------------------------
+
+/// A network join waiting for the inviter's client to admit me.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct PendingJoinDto {
+    /// Opaque handle for `cancel_join` (16 hex chars; not the invite secret).
+    pub id: String,
+    pub server_url: String,
+    /// Inviter's fingerprint from the link, grouped hex. Show it so the user can compare.
+    pub inviter_fingerprint: String,
+    pub nick: String,
+    /// When the request was sent (ms since epoch; 0 if unknown).
+    pub since_ms: u64,
+}
+
+impl From<&PendingJoinInfo> for PendingJoinDto {
+    fn from(p: &PendingJoinInfo) -> Self {
+        PendingJoinDto {
+            id: p.id.clone(),
+            server_url: p.server_url.clone(),
+            inviter_fingerprint: p.inviter_fingerprint.grouped(),
+            nick: clean(&p.nick),
+            since_ms: p.since_ms,
+        }
+    }
+}
+
+/// An invite link I created (the link itself is never stored for display).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct InviteDto {
+    /// Opaque handle for `revoke_invite` (16 hex chars; not the invite secret).
+    pub id: String,
+    /// ms since epoch; 0 if unknown.
+    pub created_ms: u64,
+    /// Someone was admitted with it; used invites can't be revoked.
+    pub used: bool,
+}
+
+impl From<&InviteInfo> for InviteDto {
+    fn from(i: &InviteInfo) -> Self {
+        InviteDto { id: i.id.clone(), created_ms: i.created_ms, used: i.used }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Events (forwarded on the `rainshadow://event` channel)
+// ---------------------------------------------------------------------------------------
+
+/// Mirrors `rainshadow_core::Event`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EventDto {
+    Line { line: ChatLineDto },
+    LineUpdated { line: ChatLineDto },
+    BufferOpened { buffer: BufferDto },
+    BufferClosed { buffer: BufferRef },
+    Topic { buffer: BufferRef, topic: String, by: Option<String> },
+    MembersChanged { buffer: BufferRef },
+    NetworkJoined { network: NetworkDto },
+    DirectoryChanged { network: String },
+    Status { buffer: BufferRef, text: String },
+    Error { buffer: Option<BufferRef>, text: String },
+    /// A buffer's unread/mention counts, topic, title or last activity changed. Replace it
+    /// in the sidebar.
+    BufferUpdated { buffer: BufferDto },
+    /// A network's name, my nick/op status or member count changed.
+    NetworkUpdated { network: NetworkDto },
+    /// I left (or was removed from) a network. Its `buffer_closed` events come first.
+    NetworkLeft { network: String },
+    /// A server's reachability changed (only sent on change).
+    ServerStatus { url: String, reachable: bool, last_ok_ms: Option<u64> },
+    /// The event stream lagged and dropped events: re-query everything.
+    Resync,
+}
+
+impl From<&Event> for EventDto {
+    fn from(e: &Event) -> Self {
+        match e {
+            Event::Line(l) => EventDto::Line { line: l.into() },
+            Event::LineUpdated(l) => EventDto::LineUpdated { line: l.into() },
+            Event::BufferOpened(b) => EventDto::BufferOpened { buffer: b.into() },
+            Event::BufferClosed(b) => EventDto::BufferClosed { buffer: b.into() },
+            Event::Topic { buffer, topic, by } => EventDto::Topic {
+                buffer: buffer.into(),
+                topic: clean(topic),
+                by: by.as_deref().map(clean),
+            },
+            Event::MembersChanged(b) => EventDto::MembersChanged { buffer: b.into() },
+            Event::NetworkJoined(n) => EventDto::NetworkJoined { network: n.into() },
+            Event::DirectoryChanged(n) => EventDto::DirectoryChanged { network: network_to_str(n) },
+            Event::Status { buffer, text } => EventDto::Status { buffer: buffer.into(), text: clean(text) },
+            Event::Error { buffer, text } => EventDto::Error {
+                buffer: buffer.as_ref().map(Into::into),
+                text: clean(text),
+            },
+            Event::BufferUpdated(b) => EventDto::BufferUpdated { buffer: b.into() },
+            Event::NetworkUpdated(n) => EventDto::NetworkUpdated { network: n.into() },
+            Event::NetworkLeft(n) => EventDto::NetworkLeft { network: network_to_str(n) },
+            Event::ServerStatus { url, reachable, last_ok_ms } => EventDto::ServerStatus {
+                url: url.clone(),
+                reachable: *reachable,
+                last_ok_ms: *last_ok_ms,
+            },
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Errors and app info
+// ---------------------------------------------------------------------------------------
+
+/// Every bridge command returns `Result<T, ErrorDto>`; JS sees a rejected promise with this.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ErrorDto {
+    /// Stable machine-readable kind (`no_such_channel`, `not_permitted`, `invalid`, ...).
+    pub kind: String,
+    /// Human-readable message, already phrased for display.
+    pub message: String,
+}
+
+impl ErrorDto {
+    pub fn invalid(message: impl Into<String>) -> Self {
+        ErrorDto { kind: "invalid".into(), message: message.into() }
+    }
+}
+
+impl From<ClientError> for ErrorDto {
+    fn from(e: ClientError) -> Self {
+        let kind = match &e {
+            ClientError::NoSuchNetwork => "no_such_network",
+            ClientError::NoSuchBuffer => "no_such_buffer",
+            ClientError::NoSuchChannel(_) => "no_such_channel",
+            ClientError::NoSuchNick(_) => "no_such_nick",
+            ClientError::NoServer => "no_server",
+            ClientError::NotPermitted(_) => "not_permitted",
+            ClientError::AmbiguousMsgId(_) => "ambiguous_msgid",
+            ClientError::NoSuchMsgId(_) => "no_such_msgid",
+            ClientError::Invalid(_) => "invalid",
+            ClientError::NoKeyPackages => "no_key_packages",
+            ClientError::Transport(_) => "transport",
+            ClientError::Proto(_) => "protocol",
+            ClientError::Mls(_) => "mls",
+            ClientError::Storage(_) => "storage",
+            ClientError::Locked(_) => "locked",
+        };
+        ErrorDto { kind: kind.into(), message: e.to_string() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AppInfoDto {
+    pub version: String,
+    pub data_dir: String,
+    /// `RAINSHADOW_DATA_DIR` pins the data dir (the UI can't switch it).
+    pub data_dir_from_env: bool,
+    pub poll_ms: u64,
+    /// Set when the core could not open the data dir (e.g. another rainshadow client has it
+    /// open). Every other core command then fails with kind `startup`; show this message
+    /// with a Retry button that calls `retry_startup`.
+    pub startup_error: Option<String>,
+}
+
+// ---------------------------------------------------------------------------------------
+// App events (on the `rainshadow://app` channel): native UI → webview
+// ---------------------------------------------------------------------------------------
+
+/// Menu bar actions. The menu item id is the snake_case name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuAction {
+    Settings,
+    NewNetwork,
+    JoinNetwork,
+    Invite,
+    NewChannel,
+    ToggleNicklist,
+    ToggleMsgids,
+    ThemeSystem,
+    ThemeDark,
+    ThemeLight,
+    StatusBuffer,
+    QuickSwitcher,
+    PrevBuffer,
+    NextBuffer,
+    NextUnread,
+    PrevUnread,
+    Find,
+}
+
+impl MenuAction {
+    pub const ALL: [MenuAction; 17] = [
+        MenuAction::Settings,
+        MenuAction::NewNetwork,
+        MenuAction::JoinNetwork,
+        MenuAction::Invite,
+        MenuAction::NewChannel,
+        MenuAction::ToggleNicklist,
+        MenuAction::ToggleMsgids,
+        MenuAction::ThemeSystem,
+        MenuAction::ThemeDark,
+        MenuAction::ThemeLight,
+        MenuAction::StatusBuffer,
+        MenuAction::QuickSwitcher,
+        MenuAction::PrevBuffer,
+        MenuAction::NextBuffer,
+        MenuAction::NextUnread,
+        MenuAction::PrevUnread,
+        MenuAction::Find,
+    ];
+
+    /// The menu item id (= the serde name).
+    pub fn id(self) -> String {
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::String(s)) => s,
+            _ => unreachable!("unit variants serialize to strings"),
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<MenuAction> {
+        serde_json::from_value(serde_json::Value::String(id.to_string())).ok()
+    }
+}
+
+/// Native-side events for the webview on [`crate::bridge::APP_CHANNEL`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AppEventDto {
+    /// A menu item (or its keyboard shortcut) was chosen.
+    Menu { action: MenuAction },
+    /// Switch to this buffer (the user activated the app right after a notification for it).
+    OpenBuffer { buffer: BufferRef },
+}
+
+// ---------------------------------------------------------------------------------------
+// TypeScript bindings
+// ---------------------------------------------------------------------------------------
+
+/// Path of the generated bindings, relative to this crate.
+pub const BINDINGS_PATH: &str = "../src/lib/api/bindings.ts";
+
+/// The full text of `src/lib/api/bindings.ts`.
+pub fn bindings() -> String {
+    let cfg = ts_rs::Config::new().with_large_int("number");
+    let decls = [
+        BufferRef::decl(&cfg),
+        BufferDto::decl(&cfg),
+        ServerDto::decl(&cfg),
+        NetworkDto::decl(&cfg),
+        ChannelDto::decl(&cfg),
+        MemberDto::decl(&cfg),
+        LineKindDto::decl(&cfg),
+        ReactionDto::decl(&cfg),
+        ChatLineDto::decl(&cfg),
+        HistoryPageDto::decl(&cfg),
+        PendingJoinDto::decl(&cfg),
+        InviteDto::decl(&cfg),
+        EventDto::decl(&cfg),
+        ErrorDto::decl(&cfg),
+        AppInfoDto::decl(&cfg),
+        MenuAction::decl(&cfg),
+        AppEventDto::decl(&cfg),
+        crate::settings::ThemeDto::decl(&cfg),
+        crate::settings::NotificationDetail::decl(&cfg),
+        crate::settings::SettingsDto::decl(&cfg),
+        rainshadow_commands::Command::decl(&cfg),
+    ];
+    let mut out = String::from(
+        "// GENERATED by apps/rainshadow-desktop/src-tauri/src/dto.rs (ts-rs). Do not edit.\n\
+         // Regenerate: UPDATE_BINDINGS=1 cargo test -p rainshadow-desktop bindings\n",
+    );
+    for d in decls {
+        out.push_str("\nexport ");
+        out.push_str(&d);
+        out.push('\n');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bindings_are_up_to_date() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(BINDINGS_PATH);
+        let want = bindings();
+        if std::env::var_os("UPDATE_BINDINGS").is_some() {
+            std::fs::write(&path, &want).unwrap();
+            return;
+        }
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            have == want,
+            "{} is stale; run: UPDATE_BINDINGS=1 cargo test -p rainshadow-desktop bindings",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn ids_round_trip() {
+        let n = NetworkId([7; 16]);
+        assert_eq!(network_from_str(&network_to_str(&n)).unwrap(), n);
+        let m = MsgId([9; 32]);
+        assert_eq!(msgid_from_str(&m.to_hex()).unwrap(), m);
+        let b = BufferId::Query { network: n, peer: MemberId([3; 16]) };
+        let r: BufferRef = (&b).into();
+        assert_eq!(BufferId::try_from(&r).unwrap(), b);
+        assert!(network_from_str("zz").is_err());
+    }
+
+    #[test]
+    fn events_serialize_with_type_tag() {
+        let e = EventDto::BufferClosed { buffer: BufferRef::Status };
+        assert_eq!(
+            serde_json::to_string(&e).unwrap(),
+            r#"{"type":"buffer_closed","buffer":{"kind":"status"}}"#
+        );
+    }
+
+    const NET: NetworkId = NetworkId([7; 16]);
+
+    fn chan() -> BufferId {
+        BufferId::Channel { network: NET, name: "#general".into() }
+    }
+
+    fn info() -> BufferInfo {
+        BufferInfo {
+            id: chan(),
+            title: "#general".into(),
+            topic: Some("caw".into()),
+            unread: 4,
+            invite_only: false,
+            mentions: 2,
+            last_activity_ms: 1_700_000_000_000,
+        }
+    }
+
+    fn line() -> ChatLine {
+        ChatLine {
+            id: Some(MsgId([9; 32])),
+            buffer: chan(),
+            from: Some(MemberId([3; 16])),
+            nick: "muninn".into(),
+            ts_ms: 5,
+            kind: LineKind::Action,
+            text: "caws".into(),
+            reply_to: Some(MsgId([8; 32])),
+            reply_count: 1,
+            edited: true,
+            reactions: vec![Reaction { emoji: "🪶".into(), nicks: vec!["huginn".into()] }],
+            mine: false,
+            mentions_me: true,
+            seq: 42,
+        }
+    }
+
+    /// Inputs the GUI's mock parser (src/lib/api/mock.ts `parseMock`) must parse exactly like
+    /// rainshadow-commands. The expected results are generated from the real parser into
+    /// `commands.fixture.json`; a vitest checks the mock against it (review L5).
+    const PARSE_CASES: &[&str] = &[
+        "", "   ", "hello flock", "//not a command", "/me caws", "/me",
+        "/server add http://h:7878 tok", "/server add http://h:7878", "/server list", "/server",
+        "/network create ravenmoot", "/network create ravenmoot alice", "/network invite",
+        "/network join rainshadow://h/join?v=1 bob", "/network join bob", "/network join",
+        "/network list", "/network", "/network leave", "/network part", "/network pending",
+        "/network cancel 0123456789abcdef", "/network invites", "/network revoke 0123456789abcdef",
+        "/network bogus", "/nick huginn", "/nick", "/join #general", "/join general",
+        "/join #Ops +i", "/join", "/invite bob", "/invite bob #ops", "/invite", "/part",
+        "/part bye all", "/topic", "/topic new topic here", "/list", "/names", "/whois bob",
+        "/whois", "/query muninn", "/query", "/msg bob hi there", "/msg #general hi", "/msg bob",
+        "/reply a64a yes", "/reply a64a", "/thread a64a", "/thread", "/edit a64a fixed",
+        "/edit a64a", "/react a64a 🪶", "/react a64a", "/op bob", "/deop bob", "/op",
+        "/kick bob", "/kick bob #general", "/kick bob #general too noisy", "/kick bob too noisy",
+        "/kick", "/search raven", "/find raven", "/search", "/unread a64a", "/unread",
+        "/buffer 3", "/buffer", "/close", "/poll", "/ids", "/help", "/help kick", "/quit",
+        "/frobnicate", "/QUERY Muninn",
+    ];
+
+    fn parse_fixture() -> String {
+        let cases: Vec<serde_json::Value> = PARSE_CASES
+            .iter()
+            .map(|input| match rainshadow_commands::parse(input) {
+                Ok(c) => serde_json::json!({ "input": input, "ok": c }),
+                Err(m) => serde_json::json!({
+                    "input": input,
+                    "error": if m.is_empty() { "empty" } else { "usage" },
+                }),
+            })
+            .collect();
+        let mut s = serde_json::to_string_pretty(&cases).unwrap();
+        s.push('\n');
+        s
+    }
+
+    #[test]
+    fn command_fixture_is_up_to_date() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/lib/api/commands.fixture.json");
+        let want = parse_fixture();
+        if std::env::var_os("UPDATE_BINDINGS").is_some() {
+            std::fs::write(&path, &want).unwrap();
+            return;
+        }
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            have == want,
+            "commands.fixture.json is stale: UPDATE_BINDINGS=1 cargo test -p rainshadow-desktop fixture"
+        );
+    }
+
+    #[test]
+    fn remote_strings_are_stripped_of_spoofing_chars() {
+        let mut l = line();
+        l.nick = "mal\u{202e}lory".into();
+        l.text = "pay \u{202e}0001\u{200b} now\u{7}".into();
+        l.reactions = vec![Reaction { emoji: "🪶\u{202e}".into(), nicks: vec!["x\u{2066}y".into()] }];
+        let d = ChatLineDto::from(&l);
+        assert_eq!(d.nick, "mallory");
+        assert_eq!(d.text, "pay 0001 now");
+        assert_eq!(d.reactions[0].emoji, "🪶");
+        assert_eq!(d.reactions[0].nicks, vec!["xy".to_string()]);
+        let ev = EventDto::from(&Event::Topic {
+            buffer: chan(),
+            topic: "t\u{202e}opic".into(),
+            by: Some("a\u{200f}b".into()),
+        });
+        let EventDto::Topic { topic, by, .. } = ev else { panic!() };
+        assert_eq!((topic.as_str(), by.as_deref()), ("topic", Some("ab")));
+        let mut n = net();
+        n.name = "corv\u{202e}idae".into();
+        assert_eq!(NetworkDto::from(&n).name, "corvidae");
+    }
+
+    fn net() -> NetworkInfo {
+        NetworkInfo {
+            id: NET,
+            name: "corvidae".into(),
+            server_url: "http://127.0.0.1:7878".into(),
+            my_member: MemberId([1; 16]),
+            my_nick: "alice".into(),
+            my_fingerprint: rainshadow_core::Fingerprint([0xab; 16]),
+            i_am_op: true,
+            member_count: 3,
+        }
+    }
+
+    fn tag(e: &EventDto) -> String {
+        serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()
+    }
+
+    /// Every core event variant has a real DTO (no catch-all to `resync`), with the right tag.
+    #[test]
+    fn every_core_event_converts() {
+        let cases: Vec<(Event, &str)> = vec![
+            (Event::Line(line()), "line"),
+            (Event::LineUpdated(line()), "line_updated"),
+            (Event::BufferOpened(info()), "buffer_opened"),
+            (Event::BufferClosed(chan()), "buffer_closed"),
+            (Event::Topic { buffer: chan(), topic: "t".into(), by: Some("alice".into()) }, "topic"),
+            (Event::MembersChanged(chan()), "members_changed"),
+            (Event::NetworkJoined(net()), "network_joined"),
+            (Event::DirectoryChanged(NET), "directory_changed"),
+            (Event::Status { buffer: BufferId::Status, text: "s".into() }, "status"),
+            (Event::Error { buffer: None, text: "e".into() }, "error"),
+            (Event::BufferUpdated(info()), "buffer_updated"),
+            (Event::NetworkUpdated(net()), "network_updated"),
+            (Event::NetworkLeft(NET), "network_left"),
+            (
+                Event::ServerStatus { url: "http://x".into(), reachable: false, last_ok_ms: Some(1) },
+                "server_status",
+            ),
+        ];
+        for (ev, want) in cases {
+            assert_eq!(tag(&EventDto::from(&ev)), want, "{ev:?}");
+        }
+        assert_eq!(
+            EventDto::from(&Event::NetworkLeft(NET)),
+            EventDto::NetworkLeft { network: "07".repeat(16) }
+        );
+        assert_eq!(
+            EventDto::from(&Event::ServerStatus { url: "u".into(), reachable: true, last_ok_ms: None }),
+            EventDto::ServerStatus { url: "u".into(), reachable: true, last_ok_ms: None }
+        );
+    }
+
+    #[test]
+    fn line_and_buffer_fields_map() {
+        let l = ChatLineDto::from(&line());
+        assert_eq!(l.id.as_deref(), Some("09".repeat(32).as_str()));
+        assert_eq!(l.reply_to.as_deref(), Some("08".repeat(32).as_str()));
+        assert_eq!(l.kind, LineKindDto::Action);
+        assert!(l.mentions_me && l.edited && !l.mine);
+        assert_eq!((l.seq, l.reply_count, l.ts_ms), (42, 1, 5));
+        assert_eq!(l.reactions, vec![ReactionDto { emoji: "🪶".into(), nicks: vec!["huginn".into()] }]);
+
+        let b = BufferDto::from(&info());
+        assert_eq!((b.unread, b.mentions, b.last_activity_ms), (4, 2, 1_700_000_000_000));
+        assert_eq!(b.id, BufferRef::Channel { network: "07".repeat(16), name: "#general".into() });
+
+        let n = NetworkDto::from(&net());
+        assert_eq!(n.my_fingerprint, rainshadow_core::Fingerprint([0xab; 16]).grouped());
+        assert_eq!(n.id, "07".repeat(16));
+    }
+
+    #[test]
+    fn paging_pending_and_invites_map() {
+        let p = HistoryPageDto::from(&HistoryPage { lines: vec![line()], before: Some(41) });
+        assert_eq!((p.lines.len(), p.before), (1, Some(41)));
+
+        let j = PendingJoinDto::from(&PendingJoinInfo {
+            id: "00112233aabbccdd".into(),
+            server_url: "http://x".into(),
+            inviter_fingerprint: rainshadow_core::Fingerprint([0xcd; 16]),
+            nick: "bob".into(),
+            since_ms: 7,
+        });
+        assert_eq!(j.inviter_fingerprint, rainshadow_core::Fingerprint([0xcd; 16]).grouped());
+        assert_eq!((j.id.as_str(), j.nick.as_str(), j.since_ms), ("00112233aabbccdd", "bob", 7));
+
+        let i = InviteDto::from(&InviteInfo { id: "ffeeddccbbaa9988".into(), created_ms: 3, used: true });
+        assert_eq!(i, InviteDto { id: "ffeeddccbbaa9988".into(), created_ms: 3, used: true });
+    }
+
+    #[test]
+    fn errors_have_stable_kinds() {
+        assert_eq!(ErrorDto::from(ClientError::Locked("busy (pid 1)".into())).kind, "locked");
+        assert_eq!(ErrorDto::from(ClientError::NoSuchNick("x".into())).kind, "no_such_nick");
+        let e = ErrorDto::from(ClientError::Locked("already open by another rainshadow client".into()));
+        assert_eq!(e.message, "already open by another rainshadow client");
+    }
+
+    #[test]
+    fn app_events_serialize() {
+        let m = AppEventDto::Menu { action: MenuAction::QuickSwitcher };
+        assert_eq!(serde_json::to_string(&m).unwrap(), r#"{"type":"menu","action":"quick_switcher"}"#);
+        let o = AppEventDto::OpenBuffer { buffer: BufferRef::Status };
+        assert_eq!(serde_json::to_string(&o).unwrap(), r#"{"type":"open_buffer","buffer":{"kind":"status"}}"#);
+    }
+}

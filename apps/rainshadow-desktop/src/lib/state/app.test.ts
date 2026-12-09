@@ -1,0 +1,238 @@
+// AppState against MockBackend: event handling, unread/mentions, paging, threads, startup.
+import { describe, expect, it } from "vitest";
+import { bufferKey, MockBackend } from "../api";
+import { AppState, capView, PAGE, type BufView, type UiLine } from "./app.svelte";
+
+const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+
+async function boot(opts: ConstructorParameters<typeof MockBackend>[0] = {}) {
+  const be = new MockBackend({ botDelayMs: 0, joinDelayMs: 0, ...opts });
+  const app = new AppState(be);
+  await app.init();
+  return { be, app };
+}
+
+function key(app: AppState, title: string): string {
+  const b = app.bufs.find((x) => x.dto.title === title);
+  if (!b) throw new Error(`no buffer ${title}`);
+  return bufferKey(b.dto.id);
+}
+
+describe("AppState", () => {
+  it("starts in the first channel, with lines loaded and read", async () => {
+    const { app } = await boot();
+    expect(app.ready).toBe(true);
+    expect(app.current?.dto.title).toBe("#general");
+    expect(app.current?.loaded).toBe(true);
+    expect(app.current?.lines.length).toBeGreaterThan(3);
+    expect(app.current?.dto.unread).toBe(0);
+    // sidebar: networks in order, channels A–Z, then queries
+    expect(app.order.map((b) => b.dto.title)).toEqual(["corvidae", "#general", "#nest", "muninn", "night-watch", "#watch"]);
+  });
+
+  it("appends live lines to the current buffer and counts unread elsewhere", async () => {
+    const { be, app } = await boot();
+    const general = app.current!;
+    const q = app.view(key(app, "muninn"))!;
+    const before = general.lines.length;
+    await be.send(general.dto.id, "hello flock", null);
+    await tick();
+    expect(general.lines.length).toBeGreaterThanOrEqual(before + 2); // mine + bot reply
+    expect(general.lines.at(-2)!.text).toBe("hello flock");
+    expect(general.dto.unread).toBe(0);
+    // a line in another buffer: unread + mention (every query line counts)
+    await be.send(q.dto.id, "you there?", null);
+    await tick();
+    expect(q.dto.unread).toBeGreaterThan(0);
+    expect(app.mentionsOf(q)).toBeGreaterThan(0);
+  });
+
+  it("switching marks read and sets the new-messages divider", async () => {
+    const { app } = await boot();
+    const k = key(app, "muninn");
+    expect(app.view(k)!.dto.unread).toBeGreaterThan(0);
+    await app.switchTo(k);
+    expect(app.view(k)!.dto.unread).toBe(0);
+    expect(app.view(k)!.dividerKey).not.toBeNull();
+  });
+
+  it("pages older history with historyBefore until the start", async () => {
+    const { app } = await boot();
+    const k = key(app, "#watch");
+    await app.switchTo(k);
+    const v = app.view(k)!;
+    expect(v.lines.length).toBe(200);
+    expect(v.hasOlder).toBe(true);
+    const added = await app.loadOlder(v);
+    expect(added).toBe(61);
+    expect(v.hasOlder).toBe(false);
+    expect(v.lines[0]!.text).toBe("watch log 1: nothing stirs");
+    const seqs = v.lines.map((l) => l.seq);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    expect(new Set(seqs).size).toBe(seqs.length);
+  });
+
+  it("opens a thread and receives replies live", async () => {
+    const { be, app } = await boot();
+    const general = app.current!;
+    const root = general.lines.find((l) => l.reply_count > 0)!;
+    await app.openThread(general.dto.id, root.id!);
+    expect(app.thread?.lines.length).toBe(3);
+    await be.send(general.dto.id, "late reply", root.id);
+    await tick();
+    expect(app.thread?.lines.map((l) => l.text)).toContain("late reply");
+    // the root's reply count updated via line_updated
+    expect(general.lines.find((l) => l.id === root.id)!.reply_count).toBe(3);
+  });
+
+  it("applies reactions and edits from line_updated", async () => {
+    const { be, app } = await boot();
+    const general = app.current!;
+    const id = await be.send(general.dto.id, "typo", null);
+    await be.edit(general.dto.id, id, "fixed");
+    await be.react(general.dto.id, id, "🪶", false);
+    const l = general.lines.find((x) => x.id === id)!;
+    expect(l.text).toBe("fixed");
+    expect(l.edited).toBe(true);
+    expect(l.reactions).toEqual([{ emoji: "🪶", nicks: ["huginn"] }]);
+  });
+
+  it("removes a network's buffers when leaving it", async () => {
+    const { be, app } = await boot();
+    const nw = app.networks.find((n) => n.name === "night-watch")!;
+    await app.switchTo(key(app, "#watch"));
+    await be.leaveNetwork(nw.id);
+    await tick();
+    expect(app.networks.map((n) => n.name)).toEqual(["corvidae"]);
+    expect(app.bufs.some((b) => b.dto.title === "#watch")).toBe(false);
+    expect(app.current?.dto.title).not.toBe("#watch");
+  });
+
+  it("shows the startup error and recovers on retry", async () => {
+    const { app } = await boot({ locked: true });
+    expect(app.ready).toBe(false);
+    expect(app.startupError).toMatch(/already open in another rainshadow client/);
+    await app.retry();
+    expect(app.startupError).toBeNull();
+    expect(app.ready).toBe(true);
+  });
+
+  it("stores settings through the backend (clamped)", async () => {
+    const { app } = await boot();
+    await app.updateSettings({ poll_ms: 10, theme: "dark" });
+    expect(app.settings.poll_ms).toBe(250);
+    expect(app.settings.theme).toBe("dark");
+    app.showNicklist = false;
+    await tick();
+    expect(app.settings.nicklist_visible).toBe(false);
+  });
+
+  it("tells the backend what's on screen (null under a dialog)", async () => {
+    const { be, app } = await boot();
+    await tick();
+    expect(be.viewing).toEqual(app.current!.dto.id);
+    app.open({ kind: "settings" });
+    await tick();
+    expect(be.viewing).toBeNull();
+    app.close();
+    await tick();
+    expect(be.viewing).toEqual(app.current!.dto.id);
+  });
+
+  it("switches to a joined network after /network join", async () => {
+    const { be, app } = await boot();
+    await be.joinNetwork("rainshadow://127.0.0.1:7878/join?v=1&tls=0&tok=ab&s=cd&fp=AAAAAAAAAAAAAAAAAAAAAA", "bob");
+    app.awaitingJoin = true;
+    await app.refreshPending();
+    expect(app.pending.length).toBe(1);
+    await tick(20);
+    expect(app.current?.dto.title).toMatch(/^flock-/);
+    expect(app.pending.length).toBe(0);
+  });
+});
+
+describe("line bookkeeping (review M4/M5/L6)", () => {
+  it("keeps lines that arrive while a buffer's first page is loading", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    class Slow extends MockBackend {
+      slow = false;
+      override async historyBefore(...a: Parameters<MockBackend["historyBefore"]>) {
+        const page = await super.historyBefore(...a);
+        if (this.slow) await gate; // the page was computed before the new line existed
+        return page;
+      }
+    }
+    const be = new Slow({ botDelayMs: 0, joinDelayMs: 0 });
+    const app = new AppState(be);
+    await app.init();
+    const k = key(app, "#watch");
+    const v = app.view(k)!;
+    expect(v.loaded).toBe(false);
+    be.slow = true;
+    const switching = app.switchTo(k);
+    await tick();
+    await be.send(v.dto.id, "arrived mid-load", null);
+    await tick();
+    release();
+    await switching;
+    const texts = v.lines.map((l) => l.text);
+    expect(texts.filter((t) => t === "arrived mid-load").length).toBe(1);
+    const seqs = v.lines.filter((l) => !l.local).map((l) => l.seq);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    expect(v.keys.size).toBe(v.lines.length);
+  });
+
+  it("caps a view and re-enables paging for what was dropped", () => {
+    const lines = Array.from({ length: 50 }, (_, i) => ({ _k: `s${i}`, seq: i }) as unknown as UiLine);
+    const v = { lines, keys: new Set(lines.map((l) => l._k)), before: null, hasOlder: false } as unknown as BufView;
+    capView(v, 20);
+    expect(v.lines.length).toBe(20);
+    expect(v.lines[0]!.seq).toBe(30);
+    expect(v.keys.has("s29")).toBe(false);
+    expect(v.before).toBe(30);
+    expect(v.hasOlder).toBe(true);
+  });
+
+  it("trims a view you leave back to its newest page", async () => {
+    const { app } = await boot();
+    const k = key(app, "#watch");
+    await app.switchTo(k);
+    const v = app.view(k)!;
+    while (v.hasOlder && v.lines.length <= PAGE && (await app.loadOlder(v)) > 0) {
+      // page up
+    }
+    expect(v.lines.length).toBeGreaterThan(PAGE);
+    await app.switchTo(key(app, "#general"));
+    expect(v.lines.length).toBe(PAGE);
+    expect(v.hasOlder).toBe(true);
+  });
+
+  it("titles a view first seen through a line from its buffer, not its internal key", async () => {
+    const { be, app } = await boot();
+    const net = app.networks[0]!.id;
+    const buffer = { kind: "channel" as const, network: net, name: "#surprise" };
+    (be as unknown as { emit(e: unknown): void }).emit({
+      type: "line",
+      line: {
+        id: "ab".repeat(32),
+        buffer,
+        from: null,
+        nick: "poe",
+        ts_ms: Date.now(),
+        kind: "privmsg",
+        text: "hello",
+        reply_to: null,
+        reply_count: 0,
+        edited: false,
+        reactions: [],
+        mine: false,
+        mentions_me: false,
+        seq: 0,
+      },
+    });
+    await tick();
+    const v = app.bufs.find((b) => b.dto.id.kind === "channel" && b.dto.id.name === "#surprise");
+    expect(v?.dto.title).toBe("#surprise");
+  });
+});

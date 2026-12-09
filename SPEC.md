@@ -1,13 +1,13 @@
-# rookery: POC specification (protocol v1)
+# rainshadow: POC specification (protocol v1)
 
-rookery is an end-to-end encrypted, metadata-minimizing chat system with IRC-style naming and
-a weechat-style terminal client. A rookery is a raven colony; the raven is the project mark.
+rainshadow is an end-to-end encrypted, metadata-minimizing chat system with IRC-style naming and
+a weechat-style terminal client. A rainshadow is a raven colony; the raven is the project mark.
 
 This document is the contract between the three POC builders (server, core, TUI). Byte-level
-formats are implemented once in `crates/rookery-proto`, and **the code in that crate is
+formats are implemented once in `crates/rainshadow-proto`, and **the code in that crate is
 normative** where it and this text disagree.
 
-**v1** (phase 4, security hardening) changed the wire format: every label is `rookery/v1/…`,
+**v1** (phase 4, security hardening) changed the wire format: every label is `rainshadow/v1/…`,
 the API lives under `/v1`, invite links carry `v=1`, `ChannelAnnouncement` gained `group_id`,
 and a mailbox keeps several commits (first *valid* one wins). v0 state and links don't work
 with v1. The client-side checks are in §3.1 and §8.4a; what is still open is in §14.
@@ -33,7 +33,7 @@ with v1. The client-side checks are in §3.1 and §8.4a; what is still open is i
 
 | Term | Meaning |
 |---|---|
-| **server** | A `rookery-server` instance: a dumb dead-drop relay. Self-hosted or central; same binary. |
+| **server** | A `rainshadow-server` instance: a dumb dead-drop relay. Self-hosted or central; same binary. |
 | **network** | An encrypted community, implemented as one MLS group (the "workspace"). Holds the nick table, ops, channel directory, network secret. |
 | **nick** | Your name inside one network. Backed by a per-network pseudonymous **member ID** and signature key; nothing links your nicks across networks. |
 | **channel** | `#name`, its own MLS group. **Open** = announced in the network directory, self-joinable by any network member (MLS external commit). **Invite-only (`+i`)** = never announced; members are added via Welcome. |
@@ -62,7 +62,7 @@ add-commit ~7.9 KB, Welcome ~8.1 KB.
   identity. Nicks are **not** in credentials; they are app messages (§8).
 * **Signature key**: Ed25519, fresh per network; the same key and credential are used in the
   network group and in every channel/query in that network.
-* **Fingerprint** = `SHA-256("rookery/v1/fp" || sig_pubkey)[..16]`, shown as `xxxx xxxx …`
+* **Fingerprint** = `SHA-256("rainshadow/v1/fp" || sig_pubkey)[..16]`, shown as `xxxx xxxx …`
   (`/whois`). Used in invite links.
 * **Group config** (all groups): ciphersuite 0x004D; `PURE_CIPHERTEXT_WIRE_FORMAT_POLICY`
   (all member commits and app messages are PrivateMessage); `use_ratchet_tree_extension(true)`
@@ -102,31 +102,31 @@ network member is known before its first channel message arrives.
 ## 4. Mailbox derivation
 
 Every server object is addressed by a `MailboxId` (32 bytes) and sealed with a `SealKey`
-(32 bytes), derived together as a `MailboxKeys` pair. Implemented in `rookery_proto::kdf`.
+(32 bytes), derived together as a `MailboxKeys` pair. Implemented in `rainshadow_proto::kdf`.
 
-* **Epoch root** `E` = `MlsGroup::export_secret(crypto, "rookery/v1/epoch", b"", 32)`
+* **Epoch root** `E` = `MlsGroup::export_secret(crypto, "rainshadow/v1/epoch", b"", 32)`
   for the current epoch; used directly as the HKDF-SHA256 PRK.
-* **Static root**: PRK = HKDF-Extract(salt = `"rookery/v1/static"`, ikm = secret).
+* **Static root**: PRK = HKDF-Extract(salt = `"rainshadow/v1/static"`, ikm = secret).
 * Each value = HKDF-Expand(PRK, info, 32), where info = label bytes, optionally followed by
   the 16 raw member-ID bytes.
 
 | Object | Root | Mailbox info / Seal info | Server kind |
 |---|---|---|---|
-| Epoch message mailbox (any group) | `E` | `rookery/v1/mailbox/msg` / `rookery/v1/seal/msg` | append log |
-| Open-channel join slot | channel `join_secret` | `rookery/v1/mailbox/join` / `rookery/v1/seal/join` | slot |
-| Network invite mailbox | link `invite_secret` | `rookery/v1/mailbox/invite` / `rookery/v1/seal/invite` | append log |
-| Member KeyPackage store | `network_secret` | `rookery/v1/mailbox/kp`‖member / `rookery/v1/seal/kp`‖member | kp store |
-| Member Welcome inbox | `network_secret` | `rookery/v1/mailbox/welcome`‖member / `rookery/v1/seal/welcome`‖member | append log |
+| Epoch message mailbox (any group) | `E` | `rainshadow/v1/mailbox/msg` / `rainshadow/v1/seal/msg` | append log |
+| Open-channel join slot | channel `join_secret` | `rainshadow/v1/mailbox/join` / `rainshadow/v1/seal/join` | slot |
+| Network invite mailbox | link `invite_secret` | `rainshadow/v1/mailbox/invite` / `rainshadow/v1/seal/invite` | append log |
+| Member KeyPackage store | `network_secret` | `rainshadow/v1/mailbox/kp`‖member / `rainshadow/v1/seal/kp`‖member | kp store |
+| Member Welcome inbox | `network_secret` | `rainshadow/v1/mailbox/welcome`‖member / `rainshadow/v1/seal/welcome`‖member | append log |
 
-Message ID = `SHA-256("rookery/v1/msgid" || 0x00 || u16be(len gid) || gid || sender member ID || app bytes)`.
+Message ID = `SHA-256("rainshadow/v1/msgid" || 0x00 || u16be(len gid) || gid || sender member ID || app bytes)`.
 
 ## 5. Outer envelope (seal)
 
-Everything a client stores on a server is a sealed `rookery_proto::wire::Payload`:
+Everything a client stores on a server is a sealed `rainshadow_proto::wire::Payload`:
 
 ```
 sealed = 0x00 || nonce[24] || XChaCha20-Poly1305(seal_key, nonce, aad, padded)
-aad    = "rookery/v1/seal" || mailbox_id[32]      -- binds the blob to its mailbox
+aad    = "rainshadow/v1/seal" || mailbox_id[32]      -- binds the blob to its mailbox
 padded = u32be(len inner) || inner || zero pad to bucket
 inner  = postcard(Payload)
 buckets: 512, 2 KiB, 8 KiB, 16 KiB, 32 KiB, 64 KiB, 256 KiB, then multiples of 256 KiB; max sealed 1 MiB
@@ -155,11 +155,11 @@ pre-registered; the first write creates the object.
 
 ### 6.2 HTTP API (JSON, bytes as base64url without padding)
 
-Types and paths: `rookery_proto::api`.
+Types and paths: `rainshadow_proto::api`.
 
 | Method | Path | Auth | Request → Response |
 |---|---|---|---|
-| GET | `/v1/info` | – | → `ServerInfo{software:"rookery", protocol:"v1", ttl_secs, max_payload}` |
+| GET | `/v1/info` | – | → `ServerInfo{software:"rainshadow", protocol:"v1", ttl_secs, max_payload}` |
 | POST | `/v1/mailbox/{id}` | write | `AppendRequest{payload, commit}` → 200 `AppendResponse{seq, first_commit_seq?}` / **409** `CommitConflict{error:"commit_conflict", commit_seq}` / **507** `mailbox_full` |
 | GET | `/v1/mailbox/{id}?after=N&limit=M` | – | → `FetchResponse{entries:[Entry{seq,payload,commit}], more}` (seq > after, ascending, limit default 100, max 500, at most 4 MiB of payload but always ≥ 1 entry) |
 | PUT | `/v1/slot/{id}` | write | `SlotBody{payload}` → 204 |
@@ -219,7 +219,7 @@ cursors never go backwards.
 ### 7.2 Invite (`/network invite`, ops only) and join (`/network join <link> <nick>`)
 
 ```
-rookery://<host[:port]>/join?v=1&tls=<0|1>&tok=<write-token>&s=<invite_secret b64>&fp=<op fingerprint b64>
+rainshadow://<host[:port]>/join?v=1&tls=<0|1>&tok=<write-token>&s=<invite_secret b64>&fp=<op fingerprint b64>
 ```
 
 1. **Op:** generate `invite_secret` and derive the invite mailbox (§4). Store the invite
@@ -328,7 +328,7 @@ sides. The group ID plays no part, so a sender can't win by choosing one.
 
 ### 8.4a Authorization rules (checked before merging any commit)
 
-Pure functions in `rookery-core/src/policy.rs`; the inputs (ops, directory, network leaves)
+Pure functions in `rainshadow-core/src/policy.rs`; the inputs (ops, directory, network leaves)
 come from the shared logs, so honest clients agree.
 
 | | Network | Channel | Query |
@@ -363,7 +363,7 @@ seen) persist per mailbox.
 Also poll per network: my Welcome inbox, invite mailboxes for my unused invites, and (while
 joining) the invite mailbox I posted to.
 
-### 8.6 App messages (`rookery_proto::app`)
+### 8.6 App messages (`rainshadow_proto::app`)
 
 `AppMessage{nonce, ts_ms, body}` (postcard). Bodies:
 
@@ -392,10 +392,10 @@ group state. Others commit the proposal. Closing a query is local only in the PO
 
 ## 9. Client local storage
 
-`--data-dir`, default `~/Library/Application Support/rookery` (`dirs::data_dir()/rookery`):
+`--data-dir`, default `~/Library/Application Support/rainshadow` (`dirs::data_dir()/rainshadow`):
 
 ```
-rookery/
+rainshadow/
   openmls.json        # MemoryStorage::save_to_file snapshot (all MLS state + signature keys)
   state.json          # servers (+tokens), networks, groups, cursors, nick/op/dir tables, invites
   history/<buffer>.jsonl   # chat lines (buffer key = stable hash of BufferId)
@@ -408,7 +408,7 @@ and every file is created **0600** before anything is written to it. A custom pr
 `openmls_memory_storage::MemoryStorage` (save/load via its `persistence` feature).
 **POC: plaintext at rest** (§12).
 
-## 10. TUI (`rookery`)
+## 10. TUI (`rainshadow`)
 
 The layout follows weechat: buffer list on the left, chat in the centre, nick list on the right
 (with an `@` prefix for ops), a title/topic bar on top, and a status bar plus input line at the bottom.
@@ -417,7 +417,7 @@ The layout follows weechat: buffer list on the left, chat in the centre, nick li
   isolates, zero-width characters, BOM and tag characters are dropped from nicks, text,
   topics, reactions, buffer titles and network names (ZWJ is kept for emoji sequences).
 * **Startup banner:** an ASCII-art raven and the version, shown in the status buffer on start.
-* **App icon:** the raven mark goes in `assets/` (e.g. `assets/rookery-icon.svg` plus PNG sizes)
+* **App icon:** the raven mark goes in `assets/` (e.g. `assets/rainshadow-icon.svg` plus PNG sizes)
   for a future macOS app. The TUI builder creates both the banner and the icon.
 
 Each line shows `HH:MM  nick │ text`. The first 6 hex characters of the msgid appear dimmed on
@@ -500,7 +500,7 @@ loses those entries. If its epoch mailbox has expired it cannot catch up. The PO
 
 ## 14. Known limitations / roadmap (security review, phase 4)
 
-Fixed in v1 (each with an adversarial test in `rookery-core/src/adversarial_tests.rs` or
+Fixed in v1 (each with an adversarial test in `rainshadow-core/src/adversarial_tests.rs` or
 `policy.rs`): identity binding (C1, H5), commit authorization (C2, H1), first valid commit
 wins (H2), snapshot only from the inviter (H3), channels bound to their group (H4),
 ciphersuite pinning (M3), server response caps (M4), private file modes (M7), bogus

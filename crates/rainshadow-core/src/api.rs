@@ -1,0 +1,697 @@
+//! The public client API. This file is the contract between `rainshadow-core` (implements)
+//! and `rainshadow-tui` (consumes). Signatures are frozen for the POC phase; the core builder
+//! fills in bodies and may ADD items, but must report any signature change.
+//!
+//! # Concurrency model
+//! Async (tokio). [`Client`] is a cheap `Clone` handle (internally `Arc<...>`); every
+//! method takes `&self`, so the TUI can clone it into spawned tasks. Network work happens
+//! (a) in the command methods (send, join, ...) and (b) in a background poller started with
+//! [`Client::start`], which fetches all live mailboxes every `poll_interval` and emits
+//! [`Event`]s. Command methods also emit events for their own effects (local echo),
+//! so a UI can render purely from the event stream plus the query methods.
+//!
+//! Why async: the transport is HTTP (reqwest), polling must not block input handling,
+//! and ratatui + crossterm's `EventStream` compose naturally with `tokio::select!`.
+//!
+//! # Nomenclature (IRC)
+//! * **server** – a `rainshadow-server` instance (dead-drop relay). Added with [`Client::add_server`].
+//! * **network** – an encrypted community (an MLS group); one nick per network.
+//! * **channel** – `#name`; open (in the network directory, self-join) or invite-only (`+i`).
+//! * **query** – a DM with one other network member.
+//! * **buffer** – anything the UI shows as a window: status, network, channel, query.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rainshadow_proto::ids::{Fingerprint, MemberId, MsgId};
+
+use crate::transport::Transport;
+
+// ---------------------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------------------
+
+/// Builds a transport for `(server_base_url, write_token)`. Defaults to `HttpTransport`.
+pub type TransportFactory = Arc<dyn Fn(&str, &str) -> Arc<dyn Transport> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct ClientConfig {
+    /// Where all local state lives (SPEC §9). Default: [`ClientConfig::default_data_dir`].
+    pub data_dir: PathBuf,
+    /// How often the background poller fetches mailboxes. Default 2s.
+    pub poll_interval: Duration,
+    /// Test hook; `None` = HTTP.
+    pub transport_factory: Option<TransportFactory>,
+}
+
+impl ClientConfig {
+    /// `~/Library/Application Support/rainshadow` on macOS (`dirs::data_dir()/rainshadow` elsewhere).
+    pub fn default_data_dir() -> PathBuf {
+        dirs::data_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("rainshadow")
+    }
+
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            poll_interval: Duration::from_secs(2),
+            transport_factory: None,
+        }
+    }
+}
+
+impl Default for ClientConfig {
+    fn default() -> Self {
+        Self::new(Self::default_data_dir())
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Identifiers and views
+// ---------------------------------------------------------------------------------------
+
+/// Local handle for a network: the network MLS group's 16-byte group ID.
+/// Never sent to a server outside a sealed envelope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NetworkId(pub [u8; 16]);
+
+impl std::fmt::Display for NetworkId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for b in &self.0[..4] {
+            write!(f, "{b:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+/// A UI window.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BufferId {
+    /// Client-wide status window (server adds, errors, help).
+    Status,
+    /// Per-network status window (joins to the network, nick changes, directory notices,
+    /// and messages sent to the network group itself).
+    Network(NetworkId),
+    /// `name` includes the leading `#`, normalized lowercase.
+    Channel { network: NetworkId, name: String },
+    Query { network: NetworkId, peer: MemberId },
+}
+
+impl BufferId {
+    pub fn network(&self) -> Option<NetworkId> {
+        match self {
+            BufferId::Status => None,
+            BufferId::Network(n) => Some(*n),
+            BufferId::Channel { network, .. } | BufferId::Query { network, .. } => Some(*network),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerEntry {
+    /// e.g. `http://127.0.0.1:7878`
+    pub url: String,
+    pub ttl_secs: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkInfo {
+    pub id: NetworkId,
+    pub name: String,
+    pub server_url: String,
+    pub my_member: MemberId,
+    pub my_nick: String,
+    /// Fingerprint of my per-network signature key (for safety-number comparison).
+    pub my_fingerprint: Fingerprint,
+    pub i_am_op: bool,
+    pub member_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelInfo {
+    /// With leading `#`.
+    pub name: String,
+    pub topic: String,
+    /// Invite-only channels are only listed if I am in them.
+    pub invite_only: bool,
+    pub joined: bool,
+    /// Known only for joined channels.
+    pub member_count: Option<usize>,
+    /// I created it (listed channels only): I may kick here even without op.
+    pub i_created: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+    pub id: MemberId,
+    /// Falls back to a short hex of `id` if the member has not set a nick yet.
+    pub nick: String,
+    /// Network op (`@`).
+    pub op: bool,
+    pub fingerprint: Fingerprint,
+    pub is_me: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BufferInfo {
+    pub id: BufferId,
+    /// Display title: `status`, network name, `#chan`, or peer nick.
+    pub title: String,
+    pub topic: Option<String>,
+    pub unread: usize,
+    /// True for channels with `+i`.
+    pub invite_only: bool,
+    /// Unread lines that mention me (see [`ChatLine::mentions_me`]); every unread line in
+    /// a query counts. Reset by [`Client::mark_read`].
+    pub mentions: usize,
+    /// Timestamp (ms since epoch) of the newest line in the buffer; 0 if empty.
+    pub last_activity_ms: u64,
+}
+
+/// One page of history, oldest first. See [`Client::history_before`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryPage {
+    pub lines: Vec<ChatLine>,
+    /// Pass back as `before` to get the next older page; `None` = start of history.
+    pub before: Option<u64>,
+}
+
+/// A network join waiting for the inviter's client to admit me.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingJoinInfo {
+    /// Opaque handle for [`Client::cancel_join`] (16 hex chars; not the invite secret).
+    pub id: String,
+    pub server_url: String,
+    /// Fingerprint of the inviter's key, from the link.
+    pub inviter_fingerprint: Fingerprint,
+    pub nick: String,
+    /// When the join request was sent (ms since epoch; 0 if unknown).
+    pub since_ms: u64,
+}
+
+/// An invite link I created for a network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InviteInfo {
+    /// Opaque handle for [`Client::revoke_invite`] (16 hex chars; not the invite secret).
+    pub id: String,
+    /// ms since epoch; 0 if unknown (invites created before this field existed).
+    pub created_ms: u64,
+    /// A join request on it was admitted; used invites can't be revoked.
+    pub used: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    Privmsg,
+    /// `/me`
+    Action,
+    /// Client-generated notice (join/part/topic/nick/system). `id` is None.
+    Notice,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reaction {
+    pub emoji: String,
+    pub nicks: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatLine {
+    /// None for notices.
+    pub id: Option<MsgId>,
+    pub buffer: BufferId,
+    pub from: Option<MemberId>,
+    /// Sender nick at the time of rendering (or "*" / "--" style marker for notices).
+    pub nick: String,
+    /// Sender-claimed timestamp (ms since Unix epoch); local time for notices.
+    pub ts_ms: u64,
+    pub kind: LineKind,
+    pub text: String,
+    /// IRCv3 `+reply` parent.
+    pub reply_to: Option<MsgId>,
+    /// Number of direct + indirect replies known (threads).
+    pub reply_count: usize,
+    pub edited: bool,
+    pub reactions: Vec<Reaction>,
+    pub mine: bool,
+    /// Mentions my current nick in that network (case-insensitive, word boundary), or is
+    /// any incoming line in a query. Never true for my own lines or notices.
+    pub mentions_me: bool,
+    /// Position in the buffer's local history (0 = oldest). Stable; use it to dedupe and
+    /// as the `before` cursor for [`Client::history_before`].
+    pub seq: u64,
+}
+
+// ---------------------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A new line in a buffer (incoming message, own echo, or notice).
+    Line(ChatLine),
+    /// An existing line changed (edit, reaction, reply count). Match on `id`.
+    LineUpdated(ChatLine),
+    /// A buffer appeared (joined channel, new query, joined network).
+    BufferOpened(BufferInfo),
+    /// A buffer went away (parted, kicked, network left).
+    BufferClosed(BufferId),
+    /// Topic changed (or learned on join).
+    Topic { buffer: BufferId, topic: String, by: Option<String> },
+    /// Membership or nicks changed; re-query [`Client::names`].
+    MembersChanged(BufferId),
+    /// Joining a network via invite link completed.
+    NetworkJoined(NetworkInfo),
+    /// The network's channel directory changed; re-query [`Client::list_channels`].
+    DirectoryChanged(NetworkId),
+    /// Informational text for a buffer (e.g. "invite accepted for nick foo").
+    Status { buffer: BufferId, text: String },
+    /// Something failed in the background (polling, decrypt, commit retry exhausted).
+    Error { buffer: Option<BufferId>, text: String },
+    /// A buffer's unread/mention counts, topic, title or last activity changed.
+    BufferUpdated(BufferInfo),
+    /// A network's name, my nick/op status or member count changed.
+    NetworkUpdated(NetworkInfo),
+    /// I left (or was removed from) a network; its buffers were closed first.
+    NetworkLeft(NetworkId),
+    /// Reachability of a server changed (emitted on change only, from the poller).
+    ServerStatus { url: String, reachable: bool, last_ok_ms: Option<u64> },
+}
+
+// ---------------------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error("no such network")]
+    NoSuchNetwork,
+    #[error("no such buffer")]
+    NoSuchBuffer,
+    #[error("no such channel {0}")]
+    NoSuchChannel(String),
+    #[error("no such nick {0}")]
+    NoSuchNick(String),
+    #[error("no server configured; use /server add <url> <token>")]
+    NoServer,
+    #[error("not permitted: {0}")]
+    NotPermitted(String),
+    #[error("message id prefix {0:?} is ambiguous")]
+    AmbiguousMsgId(String),
+    #[error("no message matches {0:?}")]
+    NoSuchMsgId(String),
+    #[error("invalid input: {0}")]
+    Invalid(String),
+    #[error("peer has no key packages available (they must come online)")]
+    NoKeyPackages,
+    #[error("transport: {0}")]
+    Transport(#[from] crate::transport::TransportError),
+    #[error("protocol: {0}")]
+    Proto(#[from] rainshadow_proto::ProtoError),
+    #[error("mls: {0}")]
+    Mls(String),
+    #[error("storage: {0}")]
+    Storage(String),
+    /// Another rainshadow client has this data dir open.
+    #[error("{0}")]
+    Locked(String),
+}
+
+pub type Result<T> = std::result::Result<T, ClientError>;
+
+// ---------------------------------------------------------------------------------------
+// Client
+// ---------------------------------------------------------------------------------------
+
+pub(crate) struct Inner {
+    pub(crate) engine: tokio::sync::Mutex<crate::engine::Engine>,
+    tx: tokio::sync::broadcast::Sender<Event>,
+    /// Poll interval in ms; atomic so [`Client::set_poll_interval`] works while running.
+    poll_ms: std::sync::atomic::AtomicU64,
+    started: std::sync::atomic::AtomicBool,
+    stop: tokio::sync::Notify,
+    stopped: std::sync::atomic::AtomicBool,
+}
+
+/// Cheap-to-clone handle to the client engine.
+#[derive(Clone)]
+pub struct Client {
+    pub(crate) inner: Arc<Inner>,
+}
+
+/// Lock the engine, run one async engine method, persist, broadcast its events.
+macro_rules! with_engine {
+    ($self:ident, |$e:ident| $body:expr) => {{
+        let (out, events) = {
+            let mut guard = $self.inner.engine.lock().await;
+            let $e = &mut *guard;
+            let out = $body;
+            guard.save_or_report();
+            (out, guard.take_events())
+        };
+        for ev in events {
+            let _ = $self.inner.tx.send(ev);
+        }
+        out
+    }};
+}
+
+impl Client {
+    // ----- lifecycle -----
+
+    /// Open (or create) local state in `config.data_dir`. Does no network I/O.
+    pub async fn open(config: ClientConfig) -> Result<Client> {
+        let poll_ms = config.poll_interval.as_millis().max(1) as u64;
+        let engine = crate::engine::Engine::open(config)?;
+        let (tx, _) = tokio::sync::broadcast::channel(4096);
+        Ok(Client {
+            inner: Arc::new(Inner {
+                engine: tokio::sync::Mutex::new(engine),
+                tx,
+                poll_ms: std::sync::atomic::AtomicU64::new(poll_ms),
+                started: std::sync::atomic::AtomicBool::new(false),
+                stop: tokio::sync::Notify::new(),
+                stopped: std::sync::atomic::AtomicBool::new(false),
+            }),
+        })
+    }
+
+    /// Subscribe to events. Multiple subscribers allowed (tokio broadcast; lagging
+    /// receivers drop old events and should re-query state).
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Event> {
+        self.inner.tx.subscribe()
+    }
+
+    /// Start the background poller (idempotent). Polls every `poll_interval`.
+    /// The poller holds only a weak reference: it ends when the last `Client` is dropped
+    /// or on [`Client::shutdown`].
+    pub fn start(&self) {
+        use std::sync::atomic::Ordering;
+        if self.inner.started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let weak = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            loop {
+                let Some(inner) = weak.upgrade() else { break };
+                if inner.stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                let client = Client { inner };
+                let _ = client.poll_once().await;
+                let inner = client.inner;
+                let interval = Duration::from_millis(inner.poll_ms.load(Ordering::SeqCst));
+                tokio::select! {
+                    _ = tokio::time::sleep(interval) => {}
+                    _ = inner.stop.notified() => break,
+                }
+            }
+        });
+    }
+
+    /// One full poll pass over every live mailbox; returns the events it produced (they are
+    /// also broadcast). Used by tests and by "/poll" in the TUI.
+    pub async fn poll_once(&self) -> Result<Vec<Event>> {
+        // C1: fetch every mailbox's first page with the engine lock released, so commands
+        // and queries never wait on the network for a poll. The pass itself then runs from
+        // those pages and only does I/O under the lock when there is something to act on.
+        let jobs = self.inner.engine.lock().await.fetch_plan();
+        let mut set = tokio::task::JoinSet::new();
+        for j in jobs {
+            set.spawn(async move {
+                let r = j.t.fetch(&j.mailbox, j.after, crate::engine::FETCH_LIMIT).await;
+                (j.url, j.mailbox, j.after, r)
+            });
+        }
+        let mut results = Vec::new();
+        while let Some(r) = set.join_next().await {
+            if let Ok(r) = r {
+                results.push(r);
+            }
+        }
+        let events = {
+            let mut e = self.inner.engine.lock().await;
+            e.apply_prefetch(results);
+            e.poll_pass().await;
+            e.take_events()
+        };
+        for ev in &events {
+            let _ = self.inner.tx.send(ev.clone());
+        }
+        Ok(events)
+    }
+
+    /// Persist everything and stop the poller.
+    pub async fn shutdown(&self) -> Result<()> {
+        use std::sync::atomic::Ordering;
+        self.inner.stopped.store(true, Ordering::SeqCst);
+        self.inner.stop.notify_waiters();
+        let mut e = self.inner.engine.lock().await;
+        e.save()
+    }
+
+    // ----- servers (/server) -----
+
+    /// `/server add <url> <token>`: verify via `GET /v1/info` and remember.
+    pub async fn add_server(&self, url: &str, write_token: &str) -> Result<ServerEntry> {
+        with_engine!(self, |e| e.add_server(url, write_token).await)
+    }
+
+    pub async fn servers(&self) -> Vec<ServerEntry> {
+        self.inner.engine.lock().await.servers()
+    }
+
+    // ----- networks (/network) -----
+
+    /// `/network create <name>`: new network group on `server_url` (or the only/first
+    /// configured server if None). I become its first op with nick `nick`.
+    pub async fn create_network(
+        &self,
+        server_url: Option<&str>,
+        name: &str,
+        nick: &str,
+    ) -> Result<NetworkId> {
+        with_engine!(self, |e| e.create_network(server_url, name, nick).await)
+    }
+
+    /// `/network invite`: create a single-use invite and return the `rainshadow://` link.
+    /// Ops only. My client auto-accepts the first JoinRequest on it while I'm online.
+    pub async fn create_invite(&self, network: NetworkId) -> Result<String> {
+        with_engine!(self, |e| e.create_invite(network))
+    }
+
+    /// `/network join <link> <nick>`: post a JoinRequest. Completes asynchronously:
+    /// [`Event::NetworkJoined`] fires once the inviter's Welcome arrives.
+    pub async fn join_network(&self, link: &str, nick: &str) -> Result<()> {
+        with_engine!(self, |e| e.join_network(link, nick).await)
+    }
+
+    pub async fn networks(&self) -> Vec<NetworkInfo> {
+        self.inner.engine.lock().await.networks()
+    }
+
+    /// `/nick <nick>` in a network.
+    pub async fn set_nick(&self, network: NetworkId, nick: &str) -> Result<()> {
+        with_engine!(self, |e| e.set_nick(network, nick).await)
+    }
+
+    /// `/op <nick>` / `/deop <nick>`. Ops only.
+    pub async fn set_op(&self, network: NetworkId, nick: &str, grant: bool) -> Result<()> {
+        with_engine!(self, |e| e.set_op(network, nick, grant).await)
+    }
+
+    // ----- channels -----
+
+    /// `/list`: open channels from the network directory plus invite-only channels I'm in.
+    pub async fn list_channels(&self, network: NetworkId) -> Result<Vec<ChannelInfo>> {
+        self.inner.engine.lock().await.list_channels(network)
+    }
+
+    /// Create a channel; I become its first member. Open channels are announced in the
+    /// network directory (POC: any network member may create one); `invite_only` (`+i`)
+    /// channels are never announced. Errors if an open channel of that name exists.
+    pub async fn create_channel(
+        &self,
+        network: NetworkId,
+        name: &str,
+        invite_only: bool,
+    ) -> Result<BufferId> {
+        with_engine!(self, |e| e.create_channel(network, name, invite_only).await)
+    }
+
+    /// Join an existing open channel from the directory (MLS external commit).
+    /// Errors with `NoSuchChannel` if it's not in the directory. (The TUI's `/join`
+    /// calls `create_channel` in that case.)
+    pub async fn join_channel(&self, network: NetworkId, name: &str) -> Result<BufferId> {
+        with_engine!(self, |e| e.join_channel(network, name).await)
+    }
+
+    /// `/invite <nick> [#chan]`: add a network member to a channel I'm in (claims one of
+    /// their key packages, commits an Add, delivers the Welcome to their inbox).
+    pub async fn invite(&self, channel: &BufferId, nick: &str) -> Result<()> {
+        with_engine!(self, |e| e.invite(channel, nick).await)
+    }
+
+    /// `/part [reason]`: leave a channel or close a query.
+    pub async fn part(&self, buffer: &BufferId, reason: Option<&str>) -> Result<()> {
+        with_engine!(self, |e| e.part(buffer, reason).await)
+    }
+
+    /// `/topic <text>`.
+    pub async fn set_topic(&self, channel: &BufferId, topic: &str) -> Result<()> {
+        with_engine!(self, |e| e.set_topic(channel, topic).await)
+    }
+
+    // ----- queries -----
+
+    /// `/query <nick>`: open (or return the existing) DM buffer with a network member.
+    pub async fn open_query(&self, network: NetworkId, nick: &str) -> Result<BufferId> {
+        with_engine!(self, |e| e.open_query(network, nick).await)
+    }
+
+    // ----- messages -----
+
+    /// PRIVMSG to a buffer (network, channel or query). `reply_to` sets `+reply`.
+    pub async fn send(
+        &self,
+        buffer: &BufferId,
+        text: &str,
+        reply_to: Option<MsgId>,
+    ) -> Result<MsgId> {
+        with_engine!(self, |e| e.send(buffer, text, reply_to, false).await)
+    }
+
+    /// `/me <text>`.
+    pub async fn send_action(
+        &self,
+        buffer: &BufferId,
+        text: &str,
+        reply_to: Option<MsgId>,
+    ) -> Result<MsgId> {
+        with_engine!(self, |e| e.send(buffer, text, reply_to, true).await)
+    }
+
+    /// `/edit <msgid-prefix> <text>`: only my own messages.
+    pub async fn edit(&self, buffer: &BufferId, target: MsgId, text: &str) -> Result<()> {
+        with_engine!(self, |e| e.edit(buffer, target, text).await)
+    }
+
+    /// `/react <msgid-prefix> <emoji>` (toggle via `remove`).
+    pub async fn react(
+        &self,
+        buffer: &BufferId,
+        target: MsgId,
+        emoji: &str,
+        remove: bool,
+    ) -> Result<()> {
+        with_engine!(self, |e| e.react(buffer, target, emoji, remove).await)
+    }
+
+    // ----- queries over local state -----
+
+    pub async fn buffers(&self) -> Vec<BufferInfo> {
+        self.inner.engine.lock().await.buffers()
+    }
+
+    /// Reset a buffer's unread counter (call when the user views it). Added by core.
+    pub async fn mark_read(&self, buffer: &BufferId) {
+        with_engine!(self, |e| e.mark_read(buffer))
+    }
+
+    /// `/names`: members of a channel/query/network buffer.
+    pub async fn names(&self, buffer: &BufferId) -> Result<Vec<Member>> {
+        self.inner.engine.lock().await.names(buffer)
+    }
+
+    /// `/whois <nick>`.
+    pub async fn whois(&self, network: NetworkId, nick: &str) -> Result<Member> {
+        self.inner.engine.lock().await.whois(network, nick)
+    }
+
+    /// Last `limit` lines of a buffer, oldest first.
+    pub async fn history(&self, buffer: &BufferId, limit: usize) -> Result<Vec<ChatLine>> {
+        self.inner.engine.lock().await.history(buffer, limit)
+    }
+
+    /// `/thread <msgid-prefix>`: the root plus all transitive replies, oldest first.
+    pub async fn thread(&self, buffer: &BufferId, root: MsgId) -> Result<Vec<ChatLine>> {
+        self.inner.engine.lock().await.thread(buffer, root)
+    }
+
+    /// Resolve a hex prefix (≥ 4 chars) to a message id in a buffer.
+    pub async fn resolve_msgid(&self, buffer: &BufferId, hex_prefix: &str) -> Result<MsgId> {
+        self.inner.engine.lock().await.resolve_msgid(buffer, hex_prefix)
+    }
+
+    // ----- usability additions (GUI.md §8) -----
+
+    /// C6: up to `limit` lines older than `before` (a [`ChatLine::seq`] or a previous
+    /// [`HistoryPage::before`]); `None` = the newest page. Oldest first.
+    pub async fn history_before(
+        &self,
+        buffer: &BufferId,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<HistoryPage> {
+        self.inner.engine.lock().await.history_before(buffer, before, limit)
+    }
+
+    /// C7 `/search <text>`: case-insensitive substring search over local history, in one
+    /// buffer or all (`None`). Newest match first, at most `limit`.
+    pub async fn search(
+        &self,
+        query: &str,
+        buffer: Option<&BufferId>,
+        limit: usize,
+    ) -> Result<Vec<ChatLine>> {
+        self.inner.engine.lock().await.search(query, buffer, limit)
+    }
+
+    /// C4 `/network leave`: leave a network (and every channel/query in it). Sends a
+    /// self-remove for each group, then drops all local state for the network and emits
+    /// `BufferClosed` for its buffers and finally [`Event::NetworkLeft`].
+    pub async fn leave_network(&self, network: NetworkId) -> Result<()> {
+        with_engine!(self, |e| e.leave_network(network).await)
+    }
+
+    /// C8 `/kick <nick> [#chan] [reason]`: remove a member from a channel. Network ops or
+    /// the channel's creator only (SPEC §8.4a).
+    pub async fn kick(&self, channel: &BufferId, nick: &str, reason: Option<&str>) -> Result<()> {
+        with_engine!(self, |e| e.kick(channel, nick, reason).await)
+    }
+
+    /// C9: network joins still waiting for the inviter (`/network pending`).
+    pub async fn pending_joins(&self) -> Vec<PendingJoinInfo> {
+        self.inner.engine.lock().await.pending_joins()
+    }
+
+    /// C9 `/network cancel <id>`: forget a pending join (the request stays in the drop
+    /// until its TTL, but my client will ignore any Welcome for it).
+    pub async fn cancel_join(&self, id: &str) -> Result<()> {
+        with_engine!(self, |e| e.cancel_join(id))
+    }
+
+    /// C9 `/network invites`: invites I created on a network.
+    pub async fn invites(&self, network: NetworkId) -> Result<Vec<InviteInfo>> {
+        self.inner.engine.lock().await.invites(network)
+    }
+
+    /// C9 `/network revoke <id>`: stop admitting joins on an unused invite.
+    pub async fn revoke_invite(&self, network: NetworkId, id: &str) -> Result<()> {
+        with_engine!(self, |e| e.revoke_invite(network, id))
+    }
+
+    /// C12: mark `from` and every later line in the buffer unread again.
+    pub async fn mark_unread(&self, buffer: &BufferId, from: MsgId) -> Result<()> {
+        with_engine!(self, |e| e.mark_unread(buffer, from))
+    }
+
+    /// C13: change the background poll interval; takes effect after the current sleep.
+    pub fn set_poll_interval(&self, interval: Duration) {
+        self.inner
+            .poll_ms
+            .store(interval.as_millis().max(1) as u64, std::sync::atomic::Ordering::SeqCst);
+    }
+}

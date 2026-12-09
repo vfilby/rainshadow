@@ -1,7 +1,7 @@
-# rookery POC: team plan and ownership
+# rainshadow POC: team plan and ownership
 
-Phase 1 (architect) is done: `SPEC.md`, the workspace, `rookery-proto` (complete) and
-the stub signatures in `rookery-core`. Phase 2 runs three builders **in parallel in the
+Phase 1 (architect) is done: `SPEC.md`, the workspace, `rainshadow-proto` (complete) and
+the stub signatures in `rainshadow-core`. Phase 2 runs three builders **in parallel in the
 same worktree**, so ownership boundaries are strict.
 
 > **Note (phase 4, protocol v1):** the server no longer has a one-commit-per-mailbox rule.
@@ -12,18 +12,18 @@ same worktree**, so ownership boundaries are strict.
 
 | Builder | Owns (may edit) | Must not edit |
 |---|---|---|
-| **server** | `crates/rookery-server/**` | everything else |
-| **core** | `crates/rookery-core/**` | everything else |
-| **tui** | `crates/rookery-tui/**`, `assets/**` | everything else |
-| architect / coordinator | `crates/rookery-proto/**`, root `Cargo.toml`, `rust-toolchain.toml`, `SPEC.md`, `TEAM.md`, `README.md` | – |
+| **server** | `crates/rainshadow-server/**` | everything else |
+| **core** | `crates/rainshadow-core/**` | everything else |
+| **tui** | `crates/rainshadow-tui/**`, `assets/**` | everything else |
+| architect / coordinator | `crates/rainshadow-proto/**`, root `Cargo.toml`, `rust-toolchain.toml`, `SPEC.md`, `TEAM.md`, `README.md` | – |
 
 Rules:
-1. **`rookery-proto` is frozen.** If you need a change, work around it locally and list the
+1. **`rainshadow-proto` is frozen.** If you need a change, work around it locally and list the
    request in your final report as "proto change requests". Don't edit it.
 2. **Dependencies:** add them to *your own* crate's `Cargo.toml` with explicit versions. Don't
    edit the root `[workspace.dependencies]` (you may *use* the entries already there via
    `x.workspace = true`). `Cargo.lock` is shared and cargo will update it; that's expected.
-3. **The `rookery-core` public API (`src/api.rs`, `src/transport.rs`) is the contract with the
+3. **The `rainshadow-core` public API (`src/api.rs`, `src/transport.rs`) is the contract with the
    TUI.** The core builder implements the bodies and may **add** methods, fields or variants.
    Renaming, removing or changing a signature must be listed in the final report. The TUI
    builder codes against the signatures as they are now.
@@ -37,27 +37,27 @@ Rules:
 ## How the pieces connect
 
 ```
-rookery (tui) ──calls──▶ rookery-core::Client ──Transport trait──▶ HttpTransport ──HTTP──▶ rookery-server
+rainshadow (tui) ──calls──▶ rainshadow-core::Client ──Transport trait──▶ HttpTransport ──HTTP──▶ rainshadow-server
                                    │                         └─▶ MemTransport (tests)
-                                   └── uses rookery-proto (kdf, seal, wire, app, invite, names)
-rookery-server ── uses rookery-proto::api (+ ids, seal::MAX_SEALED_LEN)
+                                   └── uses rainshadow-proto (kdf, seal, wire, app, invite, names)
+rainshadow-server ── uses rainshadow-proto::api (+ ids, seal::MAX_SEALED_LEN)
 ```
 
-* **Core ↔ server:** only through `rookery_core::transport::Transport`. Core tests use
+* **Core ↔ server:** only through `rainshadow_core::transport::Transport`. Core tests use
   `MemTransport`, which must copy the server semantics exactly (seq from 1, one commit
   per mailbox → `CommitConflict`, slot overwrite, KP claim removes). Several `Client`s
   share one `Arc<MemTransport>` via `ClientConfig::transport_factory`. HTTP end-to-end
   tests against the real server belong to phase 3 (integration).
-* **TUI ↔ core:** only through `rookery_core::api`. Core bodies are `todo!()` until the core
+* **TUI ↔ core:** only through `rainshadow_core::api`. Core bodies are `todo!()` until the core
   builder finishes, so the TUI builder should define a small `Backend` trait inside the TUI
-  crate, implement it for `rookery_core::Client`, and also implement a `FakeBackend` (canned
+  crate, implement it for `rainshadow_core::Client`, and also implement a `FakeBackend` (canned
   networks, channels, messages and events) to develop and test the UI on its own. `--fake` runs it.
 
 ## Builder briefs
 
-### server (`rookery-server`)
+### server (`rainshadow-server`)
 * axum 0.8, tokio, rusqlite (`bundled`), clap. Implement SPEC §6 exactly, using the types in
-  `rookery_proto::api`.
+  `rainshadow_proto::api`.
 * The commit CAS must be atomic (SQLite transaction or a unique partial index on
   `(mailbox) WHERE commit`).
 * TTL sweeper; the seq counter survives as long as SPEC §6.4 requires.
@@ -67,7 +67,7 @@ rookery-server ── uses rookery-proto::api (+ ids, seal::MAX_SEALED_LEN)
 * Tests: every endpoint, 409 race (concurrent commits → exactly one winner), auth, limits,
   TTL expiry (inject the clock), unknown-ID behaviour.
 
-### core (`rookery-core`)
+### core (`rainshadow-core`)
 * Implement `HttpTransport`, `MemTransport`, the custom provider (libcrux crypto + persisted
   MemoryStorage) and everything in `api.rs` per SPEC §3–§9.
 * Suggested private modules: `provider.rs`, `store.rs` (state.json / history), `group.rs`
@@ -86,7 +86,7 @@ rookery-server ── uses rookery-proto::api (+ ids, seal::MAX_SEALED_LEN)
 * **Metadata test:** walk every byte stored in MemTransport and assert no nick, channel name,
   network name or member ID appears.
 
-### tui (`rookery-tui`, binary `rookery`)
+### tui (`rainshadow-tui`, binary `rainshadow`)
 * ratatui + crossterm with the `event-stream` feature, tokio, clap.
 * Weechat layout and command set per SPEC §10. IRC look: timestamps, `nick │ text`, `*` for
   actions, `-->`/`<--` join/part notices, `@` ops in the nicklist, unread counts in the buffer list.

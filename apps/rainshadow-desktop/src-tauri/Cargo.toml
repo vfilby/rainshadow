@@ -1,0 +1,41 @@
+[package]
+name = "rainshadow-desktop"
+description = "rainshadow desktop app (Tauri 2): IRC-style E2EE chat on rainshadow-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "rainshadow_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "rainshadow-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+rainshadow-core.workspace = true
+rainshadow-proto.workspace = true
+rainshadow-commands = { workspace = true, features = ["ts"] }
+tauri = { version = "2.13", features = [] }
+tauri-plugin-notification = "2.8"
+tauri-plugin-clipboard-manager = "2.5"
+tauri-plugin-single-instance = "2.5"
+tauri-plugin-window-state = "2.5"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+ts-rs = "12"
+
+# Invite links go to the clipboard marked concealed and are cleared later (secret_clip.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+
+[dev-dependencies]
+tempfile = "3"

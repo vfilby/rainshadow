@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Print the TUI banner raven (braille dots) from assets/raven.svg.
-# Paste the output into crates/rookery-tui/src/banner.rs (RAVEN), indented two spaces,
+# Paste the output into crates/rainshadow-tui/src/banner.rs (RAVEN), indented two spaces,
 # then re-apply the eye touch-up described there.
 # Usage: scripts/raven-banner.sh [pixel-width]   (default 64 → 32 columns)
 # Needs rsvg-convert and ImageMagick (brew install librsvg imagemagick).
