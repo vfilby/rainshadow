@@ -132,7 +132,11 @@ impl HttpTransport {
 }
 
 fn net_err(e: reqwest::Error) -> TransportError {
-    let lan = e.url().and_then(|u| u.host_str()).is_some_and(is_lan_host);
+    // Hostnames count too: `mini.l.filby.co` may resolve to a LAN address.
+    let lan = e
+        .url()
+        .and_then(|u| u.host_str())
+        .is_some_and(|h| is_lan_host(h) || h.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_err());
     TransportError::Network(describe_net_err(&e, lan))
 }
 
