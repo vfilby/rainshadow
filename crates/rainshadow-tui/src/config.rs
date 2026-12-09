@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use rainshadow_core::atrest::{self, DataKey};
+
 pub const CONF_FILE: &str = "tui.conf";
 pub const STATE_FILE: &str = "tui-state";
 
@@ -202,14 +204,23 @@ pub fn describe(key: &str) -> &'static str {
 }
 
 /// Where settings live; `None` (the fake backend without `--data-dir`) keeps them in memory.
+/// `tui-state` names a buffer (channel name, network id), so it is encrypted with the data
+/// key when the data dir is (SPEC §9.1); `tui.conf` holds only display settings and isn't.
 #[derive(Clone, Debug, Default)]
 pub struct Store {
     dir: Option<PathBuf>,
+    key: Option<DataKey>,
 }
 
 impl Store {
     pub fn new(dir: Option<PathBuf>) -> Store {
-        Store { dir }
+        Store { dir, key: None }
+    }
+
+    /// Settings for an encrypted data dir.
+    pub fn with_key(mut self, key: Option<DataKey>) -> Store {
+        self.key = key;
+        self
     }
 
     pub fn conf_path(&self) -> Option<PathBuf> {
@@ -232,16 +243,18 @@ impl Store {
     }
 
     pub fn last_buffer(&self) -> Option<String> {
-        let p = self.dir.as_ref()?.join(STATE_FILE);
-        let t = std::fs::read_to_string(p).ok()?;
-        t.lines()
+        let dir = self.dir.as_ref()?;
+        let b = atrest::read_file(dir, STATE_FILE, self.key.as_ref()).ok()??;
+        String::from_utf8_lossy(&b)
+            .lines()
             .find_map(|l| l.strip_prefix("last_buffer = "))
             .map(str::to_string)
     }
 
     pub fn save_last_buffer(&self, key: &str) {
         if let Some(d) = &self.dir {
-            let _ = write_private(&d.join(STATE_FILE), &format!("last_buffer = {key}\n"));
+            let text = format!("last_buffer = {key}\n");
+            let _ = atrest::write_file(d, STATE_FILE, self.key.as_ref(), text.as_bytes());
         }
     }
 }
@@ -316,5 +329,22 @@ mod tests {
         let mem = Store::new(None);
         mem.save_last_buffer("status");
         assert_eq!(mem.last_buffer(), None);
+    }
+
+    #[test]
+    fn last_buffer_is_encrypted_with_the_data_key() {
+        let dir = std::env::temp_dir().join(format!("rainshadow-tui-enc-{}", std::process::id()));
+        let key = atrest::random_key_for_tests();
+        let s = Store::new(Some(dir.clone())).with_key(Some(key.clone()));
+        s.save_last_buffer("chan:abcd:#secretplans");
+        let raw = std::fs::read(dir.join(STATE_FILE)).unwrap();
+        assert!(atrest::is_encrypted(&raw));
+        assert!(!String::from_utf8_lossy(&raw).contains("secretplans"));
+        assert_eq!(s.last_buffer().as_deref(), Some("chan:abcd:#secretplans"));
+        // Without (or with another) key it's simply forgotten, not an error.
+        assert_eq!(Store::new(Some(dir.clone())).last_buffer(), None);
+        let other = Store::new(Some(dir.clone())).with_key(Some(atrest::random_key_for_tests()));
+        assert_eq!(other.last_buffer(), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

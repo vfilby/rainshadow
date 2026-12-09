@@ -23,3 +23,6 @@ async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 unicode-width = "0.2"
+# Passcode prompt for encrypted data dirs: reads /dev/tty without echo.
+rpassword = "7"
+zeroize = "1"
