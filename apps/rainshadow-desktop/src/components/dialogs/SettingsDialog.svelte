@@ -88,6 +88,10 @@
       <input type="checkbox" checked={app.settings.show_msgids} onchange={(e) => app.updateSettings({ show_msgids: e.currentTarget.checked })} />
       Always show message ids
     </label>
+    <label class="check">
+      <input type="checkbox" checked={app.settings.threads_inline} onchange={(e) => app.updateSettings({ threads_inline: e.currentTarget.checked })} data-testid="set-threads-inline" />
+      Also show thread replies in the channel
+    </label>
   </section>
 
   <section>

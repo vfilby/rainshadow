@@ -17,6 +17,8 @@
   const app = useApp();
   const key = $derived(bufferKey(view.dto.id));
   const byId = $derived(new Map(view.lines.filter((l) => l.id).map((l) => [l.id!, l])));
+  /** Panel mode (default): replies live in the thread panel, not the channel. */
+  const lines = $derived(app.settings.threads_inline ? view.lines : view.lines.filter((l) => !l.reply_to));
 
   let scroller: HTMLDivElement | undefined = $state();
   let atBottom = true;
@@ -48,8 +50,8 @@
 
   // Scroll anchoring: new buffer → divider or bottom; new lines at the end → follow if at bottom.
   $effect(() => {
-    const count = view.lines.length;
-    const first = view.lines[0]?._k;
+    const count = lines.length;
+    const first = lines[0]?._k;
     const k = key;
     const loaded = view.loaded;
     void tick().then(() => {
@@ -63,7 +65,7 @@
         else el.scrollTop = el.scrollHeight;
       } else if (count > lastCount && first === lastFirst) {
         if (atBottom) el.scrollTop = el.scrollHeight;
-        const last = view.lines[count - 1];
+        const last = lines[count - 1];
         if (last && !last.mine && !last.local) {
           announce = last.kind === "notice" ? last.text : `${last.nick}: ${last.text}`;
         }
@@ -127,13 +129,13 @@
         {view.loading ? "loading…" : "Load older messages"}
       </button>
     </div>
-  {:else if view.loaded && view.dto.id.kind !== "status" && view.lines.length > 0}
+  {:else if view.loaded && view.dto.id.kind !== "status" && lines.length > 0}
     <div class="start dim">— start of {view.dto.title} —</div>
   {/if}
 
   {#if !view.loaded}
     <div class="empty dim" aria-busy="true">loading…</div>
-  {:else if view.lines.length === 0 && view.dto.id.kind !== "status"}
+  {:else if lines.length === 0 && view.dto.id.kind !== "status"}
     <div class="empty">
       {#if view.dto.id.kind === "channel"}
         <p><b>{view.dto.title}</b> is quiet.</p>
@@ -146,8 +148,8 @@
     </div>
   {/if}
 
-  {#each view.lines as line, i (line._k)}
-    {#if showDay(view.lines, i)}
+  {#each lines as line, i (line._k)}
+    {#if showDay(lines, i)}
       <div class="day" role="separator"><span>{dayLabel(line.ts_ms)}</span></div>
     {/if}
     {#if view.dividerKey === line._k}
@@ -157,7 +159,7 @@
       {line}
       buffer={view.dto.id}
       parent={line.reply_to ? byId.get(line.reply_to) : undefined}
-      quote={!quoteCollapsed(view.lines, i)}
+      quote={!quoteCollapsed(lines, i)}
       onjump={jump}
     />
   {/each}

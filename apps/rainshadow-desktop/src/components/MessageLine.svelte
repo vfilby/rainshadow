@@ -199,8 +199,9 @@
         </button>
       {/each}
       {#if line.reply_count > 0 && !inThread && line.id}
-        <button class="thread-link" data-testid="thread-link" onclick={reply}>
-          ↳ {line.reply_count} {line.reply_count === 1 ? "reply" : "replies"}
+        {@const fresh = app.threadNew.has(line.id)}
+        <button class="thread-link" class:fresh data-testid="thread-link" onclick={reply}>
+          ↳ {line.reply_count} {line.reply_count === 1 ? "reply" : "replies"}{#if fresh}<span class="new" data-testid="thread-new">&nbsp;· new</span>{/if}&nbsp;▸
         </button>
       {/if}
     </div>
@@ -393,6 +394,10 @@
     color: var(--accent);
     font-size: 12px;
     font-weight: 600;
+  }
+  .thread-link.fresh .new {
+    color: var(--mention, var(--danger));
+    font-weight: 650;
   }
   .thread-link:hover {
     background: var(--accent-soft);

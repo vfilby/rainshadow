@@ -49,6 +49,9 @@ pub struct SettingsDto {
     pub nick_width: u32,
     pub show_msgids: bool,
     pub nicklist_visible: bool,
+    /// Show thread replies in the channel too (old behaviour). Off: replies live only in
+    /// the thread panel and the root shows "N replies", like the TUI's `/set threads panel`.
+    pub threads_inline: bool,
     /// Mailbox poll interval in ms (applied live). `RAINSHADOW_POLL_MS` overrides it at launch.
     pub poll_ms: u64,
     /// Core data dir chosen in the app (None = the default shared with the TUI).
@@ -72,6 +75,7 @@ impl Default for SettingsDto {
             nick_width: 10,
             show_msgids: false,
             nicklist_visible: true,
+            threads_inline: false,
             poll_ms: 2000,
             data_dir: None,
         }

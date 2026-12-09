@@ -63,6 +63,7 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   nick_width: 10,
   show_msgids: false,
   nicklist_visible: true,
+  threads_inline: false,
   poll_ms: 2000,
 };
 

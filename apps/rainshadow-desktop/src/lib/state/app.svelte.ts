@@ -160,6 +160,8 @@ export class AppState {
   bufs = $state<BufView[]>([]);
   currentKey = $state<string>("status");
   thread = $state<ThreadView | null>(null);
+  /** Thread roots (msgid) with replies that arrived while their thread wasn't open. */
+  threadNew = $state(new Set<string>());
   /** Members per buffer key (current buffer and anything the UI asked for). */
   members = $state<Record<string, MemberDto[]>>({});
   pending = $state<PendingJoinDto[]>([]);
@@ -580,8 +582,12 @@ export class AppState {
       }
     }
     const t = this.thread;
-    if (t && sameBuffer(t.buffer, line.buffer) && line.reply_to && t.lines.some((l) => l.id === line.reply_to)) {
-      if (!t.lines.some((l) => l._k === line._k)) t.lines.push(line);
+    const inOpenThread =
+      !!t && sameBuffer(t.buffer, line.buffer) && !!line.reply_to && t.lines.some((l) => l.id === line.reply_to);
+    if (inOpenThread && !t!.lines.some((l) => l._k === line._k)) t!.lines.push(line);
+    if (line.reply_to && !line.mine && !inOpenThread && v.loaded) {
+      const root = threadRoot(v.lines, line.reply_to);
+      if (!this.threadNew.has(root)) this.threadNew = new Set(this.threadNew).add(root);
     }
   }
 
@@ -892,6 +898,11 @@ export class AppState {
   // ----- threads -----
 
   async openThread(buffer: BufferRef, root: string): Promise<void> {
+    if (this.threadNew.has(root)) {
+      const n = new Set(this.threadNew);
+      n.delete(root);
+      this.threadNew = n;
+    }
     this.thread = { buffer, root, lines: [], loading: true };
     try {
       const ls = await this.backend.thread(buffer, root);
@@ -964,4 +975,16 @@ export class AppState {
   isOp(network: string | null | undefined): boolean {
     return this.net(network)?.i_am_op ?? false;
   }
+}
+
+/** The top of a reply chain: follow reply_to through the loaded lines. */
+export function threadRoot(lines: UiLine[], id: string): string {
+  const byId = new Map(lines.filter((l) => l.id).map((l) => [l.id!, l]));
+  let cur = id;
+  for (let i = 0; i < 64; i++) {
+    const p = byId.get(cur)?.reply_to;
+    if (!p) break;
+    cur = p;
+  }
+  return cur;
 }

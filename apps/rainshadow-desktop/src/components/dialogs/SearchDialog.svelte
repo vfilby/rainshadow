@@ -3,7 +3,7 @@
   import { onMount } from "svelte";
   import { bufferKey, type BufferRef, type ChatLineDto } from "../../lib/api";
   import { hhmm, nickColorVar, snippet } from "../../lib/format";
-  import { errText } from "../../lib/state/app.svelte";
+  import { errText, threadRoot } from "../../lib/state/app.svelte";
   import { useApp } from "../../lib/state/context";
   import Dialog from "../Dialog.svelte";
 
@@ -44,8 +44,15 @@
   async function open(l: ChatLineDto) {
     app.close();
     await app.switchTo(bufferKey(l.buffer));
+    // In panel mode a reply isn't in the channel: open its thread and find it there.
+    const inPanel = !!l.reply_to && !app.settings.threads_inline;
+    if (inPanel) {
+      const v = app.view(bufferKey(l.buffer));
+      await app.openThread(l.buffer, v ? threadRoot(v.lines, l.reply_to!) : l.reply_to!);
+    }
     setTimeout(() => {
-      const el = l.id ? document.getElementById(`msg-${l.id}`) : null;
+      const scope = inPanel ? document.querySelector('[data-testid="thread-panel"]') : document;
+      const el = l.id ? scope?.querySelector<HTMLElement>(`#msg-${CSS.escape(l.id)}`) : null;
       if (el) {
         el.scrollIntoView({ block: "center" });
         el.classList.add("flash");

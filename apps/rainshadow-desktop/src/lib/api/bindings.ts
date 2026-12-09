@@ -198,6 +198,11 @@ notification_detail: NotificationDetail,
  */
 nick_width: number, show_msgids: boolean, nicklist_visible: boolean, 
 /**
+ * Show thread replies in the channel too (old behaviour). Off: replies live only in
+ * the thread panel and the root shows "N replies", like the TUI's `/set threads panel`.
+ */
+threads_inline: boolean, 
+/**
  * Mailbox poll interval in ms (applied live). `RAINSHADOW_POLL_MS` overrides it at launch.
  */
 poll_ms: number, 

@@ -271,7 +271,9 @@ test.describe("rainshadow desktop", () => {
     await expect(results).toContainText("quoth the server: 409");
     await results.getByRole("button").first().click();
     await expect(page.getByTestId("search-dialog")).toBeHidden();
-    await expect(lines(page).filter({ hasText: "quoth the server: 409" })).toBeInViewport();
+    // A reply: threads live in the panel by default, so search opens the thread there.
+    const panel = page.getByTestId("thread-panel");
+    await expect(panel.getByTestId("line").filter({ hasText: "quoth the server: 409" })).toBeInViewport();
   });
 
   test("pasting an invite link into a channel offers to join instead of sending", async ({ page }) => {
@@ -364,8 +366,34 @@ test.describe("rainshadow desktop", () => {
       .toBe("14ch");
   });
 
+  test("thread replies stay out of the channel by default; the root opens the panel", async ({ page }) => {
+    await open(page);
+    const msgs = page.getByTestId("messages");
+    await expect(msgs).toContainText("has anyone seen a stale join slot");
+    await expect(msgs).not.toContainText("quoth the server: 409");
+    await expect(msgs.locator(".quote")).toHaveCount(0);
+    await msgs.getByTestId("thread-link").first().click();
+    await expect(page.getByTestId("thread-panel")).toContainText("quoth the server: 409");
+  });
+
+  test("a reply to a closed thread marks it new; opening the thread clears it", async ({ page }) => {
+    await open(page);
+    await composer(page).fill("does anyone want a thread?");
+    await composer(page).press("Enter");
+    const root = lines(page).filter({ hasText: "does anyone want a thread?" });
+    await expect(root.getByTestId("thread-new")).toBeVisible({ timeout: 10_000 });
+    // The bot's reply is in the thread, not the channel: the channel has just the root.
+    await expect(lines(page).filter({ hasText: "does anyone want a thread?" })).toHaveCount(1);
+    await root.getByTestId("thread-link").click();
+    await expect(page.getByTestId("thread-panel").getByTestId("line")).toHaveCount(2, { timeout: 5_000 });
+    await expect(root.getByTestId("thread-new")).toHaveCount(0);
+  });
+
   test("consecutive replies to one message show the quote once", async ({ page }) => {
     await open(page);
+    await page.getByTestId("open-settings").click();
+    await page.getByTestId("set-threads-inline").check();
+    await page.keyboard.press("Escape");
     // In the mock's #general, corvus and poe both reply to muninn's question in a row.
     const quotes = page.getByTestId("messages").locator(".quote");
     await expect(page.getByTestId("messages")).toContainText("quoth the server: 409");
