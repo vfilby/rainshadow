@@ -19,6 +19,16 @@ pub enum Command {
     /// `link: None` means "read it from the clipboard".
     NetworkJoin { link: Option<String>, nick: String },
     NetworkList,
+    /// `/network leave`: leave the current network.
+    NetworkLeave,
+    /// `/network pending`: list joins waiting for an inviter.
+    NetworkPending,
+    /// `/network cancel <id>`: forget a pending join.
+    NetworkCancel(String),
+    /// `/network invites`: list invites I created on the current network.
+    NetworkInvites,
+    /// `/network revoke <id>`: revoke an unused invite.
+    NetworkRevoke(String),
     Nick(String),
     Join { channel: String, invite_only: bool },
     Invite { nick: String, channel: Option<String> },
@@ -36,6 +46,12 @@ pub enum Command {
     React { prefix: String, emoji: String },
     Op(String),
     Deop(String),
+    /// `/kick <nick> [#chan] [reason]`.
+    Kick { nick: String, channel: Option<String>, reason: Option<String> },
+    /// `/search <text>`: search local history (current buffer; the client decides scope).
+    Search(String),
+    /// `/unread <msgid-prefix>`: mark that line and everything after it unread.
+    MarkUnread(String),
     Buffer(usize),
     Close,
     Poll,
@@ -48,7 +64,7 @@ pub enum Command {
 /// Command name and usage, for `/help` and error messages.
 pub const HELP: &[(&str, &str)] = &[
     ("server", "/server add <url> <token> | /server list"),
-    ("network", "/network create <name> [nick] | invite | join [<link>] <nick> | list"),
+    ("network", "/network create <name> [nick] | invite | join [<link>] <nick> | list | leave | pending | cancel <id> | invites | revoke <id>"),
     ("nick", "/nick <nick>"),
     ("join", "/join #chan [+i]"),
     ("invite", "/invite <nick> [#chan]"),
@@ -66,6 +82,9 @@ pub const HELP: &[(&str, &str)] = &[
     ("react", "/react <msgid-prefix> <emoji>   (again to remove)"),
     ("op", "/op <nick>"),
     ("deop", "/deop <nick>"),
+    ("kick", "/kick <nick> [#chan] [reason]"),
+    ("search", "/search <text>"),
+    ("unread", "/unread <msgid-prefix>"),
     ("buffer", "/buffer <n>   (also Alt-1..9, Ctrl-N/P)"),
     ("close", "/close"),
     ("poll", "/poll"),
@@ -164,6 +183,11 @@ pub fn parse(input: &str) -> Result<Command, String> {
                 Command::NetworkJoin { link, nick: nick.into() }
             }
             ("list", "") | ("", "") => Command::NetworkList,
+            ("leave", "") | ("part", "") => Command::NetworkLeave,
+            ("pending", "") => Command::NetworkPending,
+            ("cancel", id) if !id.is_empty() && !id.contains(' ') => Command::NetworkCancel(id.into()),
+            ("invites", "") => Command::NetworkInvites,
+            ("revoke", id) if !id.is_empty() && !id.contains(' ') => Command::NetworkRevoke(id.into()),
             _ => return bad(),
         },
         "nick" => match word(args) {
@@ -237,6 +261,24 @@ pub fn parse(input: &str) -> Result<Command, String> {
             _ => return bad(),
         },
         "close" | "wc" => Command::Close,
+        "kick" | "k" => match word(args) {
+            ("", _) => return bad(),
+            (nick, rest) => {
+                let (channel, reason) = match word(rest) {
+                    (c, r) if c.starts_with('#') => (Some(chan_name(c)), opt(r)),
+                    _ => (None, opt(rest)),
+                };
+                Command::Kick { nick: nick.into(), channel, reason }
+            }
+        },
+        "search" | "find" => match opt(args) {
+            Some(q) => Command::Search(q),
+            None => return bad(),
+        },
+        "unread" => match word(args) {
+            (p, "") if !p.is_empty() => Command::MarkUnread(p.into()),
+            _ => return bad(),
+        },
         "poll" => Command::Poll,
         "ids" => Command::Ids,
         "help" => Command::Help(opt(args).map(|s| s.trim_start_matches('/').to_lowercase())),
@@ -365,5 +407,33 @@ mod tests {
         assert_eq!(parse("/network join bob"), Ok(Command::NetworkJoin { link: None, nick: "bob".into() }));
         assert!(parse("/network join").is_err());
         assert!(parse("/network join notalink bob").is_err());
+    }
+
+    #[test]
+    fn usability_commands() {
+        assert_eq!(parse("/network leave"), Ok(Command::NetworkLeave));
+        assert_eq!(parse("/network pending"), Ok(Command::NetworkPending));
+        assert_eq!(parse("/network cancel 0a1b2c3d4e5f6a7b"), Ok(Command::NetworkCancel("0a1b2c3d4e5f6a7b".into())));
+        assert!(parse("/network cancel").is_err());
+        assert_eq!(parse("/network invites"), Ok(Command::NetworkInvites));
+        assert_eq!(parse("/network revoke abcd"), Ok(Command::NetworkRevoke("abcd".into())));
+        assert!(parse("/network revoke").is_err());
+        assert_eq!(
+            parse("/kick bob"),
+            Ok(Command::Kick { nick: "bob".into(), channel: None, reason: None })
+        );
+        assert_eq!(
+            parse("/kick bob #Ops be nice"),
+            Ok(Command::Kick { nick: "bob".into(), channel: Some("#ops".into()), reason: Some("be nice".into()) })
+        );
+        assert_eq!(
+            parse("/kick bob spamming again"),
+            Ok(Command::Kick { nick: "bob".into(), channel: None, reason: Some("spamming again".into()) })
+        );
+        assert!(parse("/kick").is_err());
+        assert_eq!(parse("/search  raven moon "), Ok(Command::Search("raven moon".into())));
+        assert!(parse("/search").is_err());
+        assert_eq!(parse("/unread a1b2"), Ok(Command::MarkUnread("a1b2".into())));
+        assert!(parse("/unread").is_err());
     }
 }

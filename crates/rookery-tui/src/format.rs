@@ -11,13 +11,13 @@
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use rookery_core::{ChatLine, LineKind};
+use rookery_core::{BufferId, ChatLine, LineKind};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-/// Width of the right-aligned nick column.
+/// Default width of the right-aligned nick column (`/set nick_width`).
 pub const NICK_W: usize = 12;
-/// `HH:MM ` + nick column + ` │ `.
-pub const PREFIX_W: usize = 6 + NICK_W + 3;
+/// Default time format (`/set timestamp`).
+pub const TIME_FMT: &str = "%H:%M";
 /// Hex chars of the msgid shown for `/reply` etc.
 pub const ID_CHARS: usize = 6;
 
@@ -36,7 +36,6 @@ const PALETTE: [Color; 12] = [
     Color::Indexed(141),
 ];
 
-/// Stable per-nick colour (FNV-1a over the lowercase nick).
 /// Remote strings (nicks, text, topics, reactions, network names) as safe to draw:
 /// no control characters and no bidi/zero-width tricks (security review L2). Ratatui
 /// already drops control characters; this also drops the invisible reordering ones.
@@ -46,6 +45,7 @@ pub fn clean(s: &str) -> String {
         .collect()
 }
 
+/// Stable per-nick colour (FNV-1a over the lowercase nick).
 pub fn nick_color(nick: &str) -> Color {
     let mut h: u32 = 0x811c9dc5;
     for b in nick.to_lowercase().bytes() {
@@ -55,11 +55,17 @@ pub fn nick_color(nick: &str) -> Color {
     PALETTE[(h as usize) % PALETTE.len()]
 }
 
-/// `HH:MM` for a ms timestamp in a timezone `offset_secs` east of UTC.
-pub fn hhmm(ts_ms: u64, offset_secs: i32) -> String {
-    let secs = (ts_ms / 1000) as i64 + offset_secs as i64;
-    let day = secs.rem_euclid(86_400);
-    format!("{:02}:{:02}", day / 3600, (day % 3600) / 60)
+/// Format a ms timestamp with a strftime `fmt` in a timezone `offset_secs` east of UTC.
+/// `fmt` must already be validated (`config::valid_time_format`); bad input falls back to
+/// `%H:%M` rather than panicking.
+pub fn fmt_time(ts_ms: u64, offset_secs: i32, fmt: &str) -> String {
+    use chrono::{FixedOffset, TimeZone};
+    let fmt = if crate::config::valid_time_format(fmt) { fmt } else { TIME_FMT };
+    let tz = FixedOffset::east_opt(offset_secs).unwrap_or(FixedOffset::east_opt(0).expect("utc"));
+    match tz.timestamp_millis_opt(ts_ms as i64).single() {
+        Some(t) => t.format(fmt).to_string(),
+        None => "--:--".into(),
+    }
 }
 
 /// Truncate to `w` display columns, appending `…` if cut.
@@ -81,14 +87,14 @@ pub fn truncate(s: &str, w: usize) -> String {
     out
 }
 
-/// Fit a nick into the nick column (weechat-style `+` when truncated), right-aligned.
-pub fn nick_cell(nick: &str) -> String {
-    let n = if nick.width() > NICK_W {
+/// Fit a nick into a `w`-wide column (weechat-style `+` when truncated), right-aligned.
+pub fn nick_cell(nick: &str, w: usize) -> String {
+    let n = if nick.width() > w {
         let mut s = String::new();
         let mut used = 0;
         for c in nick.chars() {
             let cw = c.width().unwrap_or(0);
-            if used + cw + 1 > NICK_W {
+            if used + cw + 1 > w {
                 break;
             }
             s.push(c);
@@ -99,55 +105,74 @@ pub fn nick_cell(nick: &str) -> String {
     } else {
         nick.to_string()
     };
-    format!("{}{}", " ".repeat(NICK_W.saturating_sub(n.width())), n)
+    format!("{}{}", " ".repeat(w.saturating_sub(n.width())), n)
 }
 
-/// Does `text` mention `nick` as a word (case-insensitive)?
-pub fn is_highlight(text: &str, nick: &str) -> bool {
-    if nick.is_empty() {
-        return false;
-    }
-    let t = text.to_lowercase();
-    let n = nick.to_lowercase();
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    let mut start = 0;
-    while let Some(i) = t[start..].find(&n) {
-        let at = start + i;
-        let before = t[..at].chars().next_back();
-        let after = t[at + n.len()..].chars().next();
-        if !word(before) && !word(after) {
-            return true;
-        }
-        start = at + n.len();
-    }
-    false
+/// Is this line drawn highlighted (yellow)? Mentions come from the core
+/// (`ChatLine::mentions_me`). In a query every incoming line "mentions" me for unread and
+/// bell purposes, but highlighting every line there would be noise, so queries don't.
+pub fn is_highlighted(l: &ChatLine) -> bool {
+    l.mentions_me && !l.mine && l.kind != LineKind::Notice && !matches!(l.buffer, BufferId::Query { .. })
 }
 
 /// How to render one line.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct LineCtx<'a> {
     /// Show the dimmed msgid suffix.
     pub show_ids: bool,
     /// UTC offset for timestamps.
     pub tz_offset_secs: i32,
-    /// My nick in this network, for highlights.
-    pub my_nick: Option<&'a str>,
+    /// strftime format for the time column.
+    pub time_fmt: &'a str,
+    /// Nick column width.
+    pub nick_w: usize,
     /// Parent `(nick, text)` if this line is a reply and the parent is known.
     pub parent: Option<(&'a str, &'a str)>,
     /// Client-side error line (red).
     pub error: bool,
     /// Hide the `↳` quote (used inside the thread view, where context is obvious).
     pub no_quote: bool,
+    /// Tag shown before the text (search results: the buffer the line is in).
+    pub tag: Option<&'a str>,
+}
+
+impl Default for LineCtx<'_> {
+    fn default() -> Self {
+        LineCtx {
+            show_ids: false,
+            tz_offset_secs: 0,
+            time_fmt: TIME_FMT,
+            nick_w: NICK_W,
+            parent: None,
+            error: false,
+            no_quote: false,
+            tag: None,
+        }
+    }
+}
+
+impl LineCtx<'_> {
+    /// Width of the time column (including its trailing space).
+    pub fn time_w(&self) -> usize {
+        fmt_time(0, 0, self.time_fmt).width() + 1
+    }
+    /// Columns before the text: time + nick column + ` │ `.
+    pub fn prefix_w(&self) -> usize {
+        self.time_w() + self.nick_w + 3
+    }
 }
 
 /// Format one chat line into display lines that fit `width` columns.
 pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'static>> {
     // Right-hand msgid column (` 3fa9c1`), only if there is room for it.
-    let id_col = if ctx.show_ids && width >= PREFIX_W + 30 { ID_CHARS + 1 } else { 0 };
-    let text_w = width.saturating_sub(PREFIX_W + id_col).max(10);
+    let prefix_w = ctx.prefix_w();
+    let gutter = ctx.time_w() + ctx.nick_w;
+    let nick_w = ctx.nick_w;
+    let id_col = if ctx.show_ids && width >= prefix_w + 30 { ID_CHARS + 1 } else { 0 };
+    let text_w = width.saturating_sub(prefix_w + id_col).max(10);
     let dim = Style::default().fg(Color::DarkGray);
     let sep = Span::styled(" │ ", dim);
-    let time = Span::styled(format!("{} ", hhmm(l.ts_ms, ctx.tz_offset_secs)), dim);
+    let time = Span::styled(format!("{} ", fmt_time(l.ts_ms, ctx.tz_offset_secs, ctx.time_fmt)), dim);
     let mut out = Vec::new();
 
     // ↳ quote of the parent, above the reply.
@@ -156,7 +181,7 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
         let pnick = pnick.as_str();
         let q = truncate(&clean(&first_line(ptext)), text_w.saturating_sub(pnick.width() + 4));
         out.push(Line::from(vec![
-            Span::raw(" ".repeat(6 + NICK_W)),
+            Span::raw(" ".repeat(gutter)),
             sep.clone(),
             Span::styled("↳ ", dim),
             Span::styled(format!("{pnick}: "), Style::default().fg(nick_color(pnick))),
@@ -164,15 +189,13 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
         ]));
     } else if l.reply_to.is_some() && ctx.parent.is_none() && !ctx.no_quote {
         out.push(Line::from(vec![
-            Span::raw(" ".repeat(6 + NICK_W)),
+            Span::raw(" ".repeat(gutter)),
             sep.clone(),
             Span::styled("↳ (earlier message)", dim.add_modifier(Modifier::ITALIC)),
         ]));
     }
 
-    let highlight = !l.mine
-        && l.kind != LineKind::Notice
-        && ctx.my_nick.is_some_and(|n| is_highlight(&l.text, n));
+    let highlight = is_highlighted(l);
 
     let nick = clean(&l.nick);
     let text = clean(&l.text);
@@ -193,10 +216,10 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
             } else {
                 Style::default()
             };
-            (Span::styled(nick_cell(&nick), st), vec![Span::styled(text.clone(), body_st)])
+            (Span::styled(nick_cell(&nick, nick_w), st), vec![Span::styled(text.clone(), body_st)])
         }
         LineKind::Action => (
-            Span::styled(nick_cell("*"), Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+            Span::styled(nick_cell("*", nick_w), Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
             vec![
                 Span::styled(format!("{nick} "), Style::default().fg(nick_color(&nick))),
                 Span::styled(
@@ -221,10 +244,13 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
                 };
                 (Style::default().fg(c), Style::default().fg(Color::Gray))
             };
-            (Span::styled(nick_cell(marker), mst), vec![Span::styled(text.clone(), bst)])
+            (Span::styled(nick_cell(marker, nick_w), mst), vec![Span::styled(text.clone(), bst)])
         }
     };
 
+    if let Some(tag) = ctx.tag {
+        body.insert(0, Span::styled(format!("[{}] ", clean(tag)), Style::default().fg(Color::Cyan)));
+    }
     if l.edited {
         body.push(Span::styled(" (edited)", dim));
     }
@@ -245,7 +271,7 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
         let mut spans = if i == 0 {
             vec![time.clone(), nick_span.clone(), sep.clone()]
         } else {
-            vec![Span::raw(" ".repeat(6 + NICK_W)), sep.clone()]
+            vec![Span::raw(" ".repeat(gutter)), sep.clone()]
         };
         let used: usize = chunk.iter().map(|s| s.content.width()).sum();
         spans.extend(chunk);
@@ -278,12 +304,16 @@ pub fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'stat
         }
     };
 
+    // Leading spaces are kept at the start of a paragraph (tables, indented help) and
+    // dropped only at the start of a wrapped continuation line.
+    let mut wrapped = false;
     for span in spans {
         let st = span.style;
         for (pi, para) in span.content.split('\n').enumerate() {
             if pi > 0 {
                 lines.push(Vec::new());
                 used = 0;
+                wrapped = false;
             }
             for tok in para.split_inclusive(' ') {
                 let tw = tok.width();
@@ -291,6 +321,7 @@ pub fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'stat
                 if used + tw_trim > width && used > 0 {
                     lines.push(Vec::new());
                     used = 0;
+                    wrapped = true;
                 }
                 if tw_trim > width {
                     // Hard-split a long word.
@@ -307,7 +338,7 @@ pub fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'stat
                     }
                     push(&mut lines, piece, st);
                 } else {
-                    let t = if used == 0 { tok.trim_start() } else { tok };
+                    let t = if used == 0 && wrapped { tok.trim_start() } else { tok };
                     used += if used == 0 { t.width() } else { tw };
                     push(&mut lines, t.to_string(), st);
                 }
@@ -350,17 +381,22 @@ mod tests {
             edited: false,
             reactions: vec![],
             mine: false,
+            mentions_me: false,
+            seq: 0,
         }
     }
 
     #[test]
     fn time_and_cells() {
-        assert_eq!(hhmm(0, 0), "00:00");
-        assert_eq!(hhmm((14 * 3600 + 2 * 60) * 1000, 0), "14:02");
-        assert_eq!(hhmm(0, -3600), "23:00");
-        assert_eq!(nick_cell("bob"), "         bob");
-        assert_eq!(nick_cell("averyverylongnick"), "averyverylo+");
-        assert_eq!(nick_cell("averyverylongnick").width(), NICK_W);
+        assert_eq!(fmt_time(0, 0, TIME_FMT), "00:00");
+        assert_eq!(fmt_time((14 * 3600 + 2 * 60) * 1000, 0, TIME_FMT), "14:02");
+        assert_eq!(fmt_time(0, -3600, TIME_FMT), "23:00");
+        assert_eq!(nick_cell("bob", NICK_W), "         bob");
+        assert_eq!(nick_cell("averyverylongnick", NICK_W), "averyverylo+");
+        assert_eq!(nick_cell("averyverylongnick", NICK_W).width(), NICK_W);
+        assert_eq!(nick_cell("bob", 6), "   bob");
+        assert_eq!(fmt_time((14 * 3600 + 2 * 60 + 9) * 1000, 0, "%H:%M:%S"), "14:02:09");
+        assert_eq!(fmt_time(0, 0, "%Q nope"), "00:00");
         assert_eq!(truncate("hello world", 6), "hello…");
         assert_eq!(nick_color("Alice"), nick_color("alice"));
     }
@@ -401,7 +437,8 @@ mod tests {
     #[test]
     fn wraps_under_text_column() {
         let l = line("alice", "one two three four five six seven", LineKind::Privmsg);
-        let out = format_line(&l, &LineCtx::default(), PREFIX_W + 10);
+        let ctx = LineCtx::default();
+        let out = format_line(&l, &ctx, ctx.prefix_w() + 10);
         let p: Vec<String> = out.iter().map(plain).collect();
         assert_eq!(p[0], "14:02        alice │ one two");
         assert_eq!(p[1], "                   │ three four");
@@ -428,10 +465,19 @@ mod tests {
     }
 
     #[test]
-    fn highlights() {
-        assert!(is_highlight("hey huginn, look", "huginn"));
-        assert!(is_highlight("HUGINN!", "huginn"));
-        assert!(!is_highlight("huginnson", "huginn"));
-        assert!(!is_highlight("anything", ""));
+    fn highlights_come_from_the_core_flag() {
+        let mut l = line("bob", "hey you", LineKind::Privmsg);
+        assert!(!is_highlighted(&l));
+        l.mentions_me = true;
+        assert!(is_highlighted(&l));
+        l.buffer = BufferId::Query { network: rookery_core::NetworkId([0; 16]), peer: rookery_core::MemberId([0; 16]) };
+        assert!(!is_highlighted(&l), "queries count as mentions but aren't drawn highlighted");
+    }
+
+    #[test]
+    fn configurable_columns_and_search_tag() {
+        let l = line("alice", "hello", LineKind::Privmsg);
+        let ctx = LineCtx { time_fmt: "%H:%M:%S", nick_w: 6, tag: Some("#general"), ..Default::default() };
+        assert_eq!(plain(&format_line(&l, &ctx, 80)[0]), "14:02:00  alice │ [#general] hello");
     }
 }

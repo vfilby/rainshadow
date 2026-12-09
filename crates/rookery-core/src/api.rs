@@ -161,6 +161,43 @@ pub struct BufferInfo {
     pub unread: usize,
     /// True for channels with `+i`.
     pub invite_only: bool,
+    /// Unread lines that mention me (see [`ChatLine::mentions_me`]); every unread line in
+    /// a query counts. Reset by [`Client::mark_read`].
+    pub mentions: usize,
+    /// Timestamp (ms since epoch) of the newest line in the buffer; 0 if empty.
+    pub last_activity_ms: u64,
+}
+
+/// One page of history, oldest first. See [`Client::history_before`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryPage {
+    pub lines: Vec<ChatLine>,
+    /// Pass back as `before` to get the next older page; `None` = start of history.
+    pub before: Option<u64>,
+}
+
+/// A network join waiting for the inviter's client to admit me.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingJoinInfo {
+    /// Opaque handle for [`Client::cancel_join`] (16 hex chars; not the invite secret).
+    pub id: String,
+    pub server_url: String,
+    /// Fingerprint of the inviter's key, from the link.
+    pub inviter_fingerprint: Fingerprint,
+    pub nick: String,
+    /// When the join request was sent (ms since epoch; 0 if unknown).
+    pub since_ms: u64,
+}
+
+/// An invite link I created for a network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InviteInfo {
+    /// Opaque handle for [`Client::revoke_invite`] (16 hex chars; not the invite secret).
+    pub id: String,
+    /// ms since epoch; 0 if unknown (invites created before this field existed).
+    pub created_ms: u64,
+    /// A join request on it was admitted; used invites can't be revoked.
+    pub used: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +234,12 @@ pub struct ChatLine {
     pub edited: bool,
     pub reactions: Vec<Reaction>,
     pub mine: bool,
+    /// Mentions my current nick in that network (case-insensitive, word boundary), or is
+    /// any incoming line in a query. Never true for my own lines or notices.
+    pub mentions_me: bool,
+    /// Position in the buffer's local history (0 = oldest). Stable; use it to dedupe and
+    /// as the `before` cursor for [`Client::history_before`].
+    pub seq: u64,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -225,6 +268,14 @@ pub enum Event {
     Status { buffer: BufferId, text: String },
     /// Something failed in the background (polling, decrypt, commit retry exhausted).
     Error { buffer: Option<BufferId>, text: String },
+    /// A buffer's unread/mention counts, topic, title or last activity changed.
+    BufferUpdated(BufferInfo),
+    /// A network's name, my nick/op status or member count changed.
+    NetworkUpdated(NetworkInfo),
+    /// I left (or was removed from) a network; its buffers were closed first.
+    NetworkLeft(NetworkId),
+    /// Reachability of a server changed (emitted on change only, from the poller).
+    ServerStatus { url: String, reachable: bool, last_ok_ms: Option<u64> },
 }
 
 // ---------------------------------------------------------------------------------------
@@ -261,6 +312,9 @@ pub enum ClientError {
     Mls(String),
     #[error("storage: {0}")]
     Storage(String),
+    /// Another rookery client has this data dir open.
+    #[error("{0}")]
+    Locked(String),
 }
 
 pub type Result<T> = std::result::Result<T, ClientError>;
@@ -272,7 +326,8 @@ pub type Result<T> = std::result::Result<T, ClientError>;
 pub(crate) struct Inner {
     pub(crate) engine: tokio::sync::Mutex<crate::engine::Engine>,
     tx: tokio::sync::broadcast::Sender<Event>,
-    poll_interval: Duration,
+    /// Poll interval in ms; atomic so [`Client::set_poll_interval`] works while running.
+    poll_ms: std::sync::atomic::AtomicU64,
     started: std::sync::atomic::AtomicBool,
     stop: tokio::sync::Notify,
     stopped: std::sync::atomic::AtomicBool,
@@ -306,14 +361,14 @@ impl Client {
 
     /// Open (or create) local state in `config.data_dir`. Does no network I/O.
     pub async fn open(config: ClientConfig) -> Result<Client> {
-        let poll_interval = config.poll_interval;
+        let poll_ms = config.poll_interval.as_millis().max(1) as u64;
         let engine = crate::engine::Engine::open(config)?;
         let (tx, _) = tokio::sync::broadcast::channel(4096);
         Ok(Client {
             inner: Arc::new(Inner {
                 engine: tokio::sync::Mutex::new(engine),
                 tx,
-                poll_interval,
+                poll_ms: std::sync::atomic::AtomicU64::new(poll_ms),
                 started: std::sync::atomic::AtomicBool::new(false),
                 stop: tokio::sync::Notify::new(),
                 stopped: std::sync::atomic::AtomicBool::new(false),
@@ -336,7 +391,6 @@ impl Client {
             return;
         }
         let weak = Arc::downgrade(&self.inner);
-        let interval = self.inner.poll_interval;
         tokio::spawn(async move {
             loop {
                 let Some(inner) = weak.upgrade() else { break };
@@ -346,6 +400,7 @@ impl Client {
                 let client = Client { inner };
                 let _ = client.poll_once().await;
                 let inner = client.inner;
+                let interval = Duration::from_millis(inner.poll_ms.load(Ordering::SeqCst));
                 tokio::select! {
                     _ = tokio::time::sleep(interval) => {}
                     _ = inner.stop.notified() => break,
@@ -357,8 +412,26 @@ impl Client {
     /// One full poll pass over every live mailbox; returns the events it produced (they are
     /// also broadcast). Used by tests and by "/poll" in the TUI.
     pub async fn poll_once(&self) -> Result<Vec<Event>> {
+        // C1: fetch every mailbox's first page with the engine lock released, so commands
+        // and queries never wait on the network for a poll. The pass itself then runs from
+        // those pages and only does I/O under the lock when there is something to act on.
+        let jobs = self.inner.engine.lock().await.fetch_plan();
+        let mut set = tokio::task::JoinSet::new();
+        for j in jobs {
+            set.spawn(async move {
+                let r = j.t.fetch(&j.mailbox, j.after, crate::engine::FETCH_LIMIT).await;
+                (j.url, j.mailbox, j.after, r)
+            });
+        }
+        let mut results = Vec::new();
+        while let Some(r) = set.join_next().await {
+            if let Ok(r) = r {
+                results.push(r);
+            }
+        }
         let events = {
             let mut e = self.inner.engine.lock().await;
+            e.apply_prefetch(results);
             e.poll_pass().await;
             e.take_events()
         };
@@ -522,7 +595,7 @@ impl Client {
 
     /// Reset a buffer's unread counter (call when the user views it). Added by core.
     pub async fn mark_read(&self, buffer: &BufferId) {
-        self.inner.engine.lock().await.mark_read(buffer)
+        with_engine!(self, |e| e.mark_read(buffer))
     }
 
     /// `/names`: members of a channel/query/network buffer.
@@ -548,5 +621,75 @@ impl Client {
     /// Resolve a hex prefix (≥ 4 chars) to a message id in a buffer.
     pub async fn resolve_msgid(&self, buffer: &BufferId, hex_prefix: &str) -> Result<MsgId> {
         self.inner.engine.lock().await.resolve_msgid(buffer, hex_prefix)
+    }
+
+    // ----- usability additions (GUI.md §8) -----
+
+    /// C6: up to `limit` lines older than `before` (a [`ChatLine::seq`] or a previous
+    /// [`HistoryPage::before`]); `None` = the newest page. Oldest first.
+    pub async fn history_before(
+        &self,
+        buffer: &BufferId,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<HistoryPage> {
+        self.inner.engine.lock().await.history_before(buffer, before, limit)
+    }
+
+    /// C7 `/search <text>`: case-insensitive substring search over local history, in one
+    /// buffer or all (`None`). Newest match first, at most `limit`.
+    pub async fn search(
+        &self,
+        query: &str,
+        buffer: Option<&BufferId>,
+        limit: usize,
+    ) -> Result<Vec<ChatLine>> {
+        self.inner.engine.lock().await.search(query, buffer, limit)
+    }
+
+    /// C4 `/network leave`: leave a network (and every channel/query in it). Sends a
+    /// self-remove for each group, then drops all local state for the network and emits
+    /// `BufferClosed` for its buffers and finally [`Event::NetworkLeft`].
+    pub async fn leave_network(&self, network: NetworkId) -> Result<()> {
+        with_engine!(self, |e| e.leave_network(network).await)
+    }
+
+    /// C8 `/kick <nick> [#chan] [reason]`: remove a member from a channel. Network ops or
+    /// the channel's creator only (SPEC §8.4a).
+    pub async fn kick(&self, channel: &BufferId, nick: &str, reason: Option<&str>) -> Result<()> {
+        with_engine!(self, |e| e.kick(channel, nick, reason).await)
+    }
+
+    /// C9: network joins still waiting for the inviter (`/network pending`).
+    pub async fn pending_joins(&self) -> Vec<PendingJoinInfo> {
+        self.inner.engine.lock().await.pending_joins()
+    }
+
+    /// C9 `/network cancel <id>`: forget a pending join (the request stays in the drop
+    /// until its TTL, but my client will ignore any Welcome for it).
+    pub async fn cancel_join(&self, id: &str) -> Result<()> {
+        with_engine!(self, |e| e.cancel_join(id))
+    }
+
+    /// C9 `/network invites`: invites I created on a network.
+    pub async fn invites(&self, network: NetworkId) -> Result<Vec<InviteInfo>> {
+        self.inner.engine.lock().await.invites(network)
+    }
+
+    /// C9 `/network revoke <id>`: stop admitting joins on an unused invite.
+    pub async fn revoke_invite(&self, network: NetworkId, id: &str) -> Result<()> {
+        with_engine!(self, |e| e.revoke_invite(network, id))
+    }
+
+    /// C12: mark `from` and every later line in the buffer unread again.
+    pub async fn mark_unread(&self, buffer: &BufferId, from: MsgId) -> Result<()> {
+        with_engine!(self, |e| e.mark_unread(buffer, from))
+    }
+
+    /// C13: change the background poll interval; takes effect after the current sleep.
+    pub fn set_poll_interval(&self, interval: Duration) {
+        self.inner
+            .poll_ms
+            .store(interval.as_millis().max(1) as u64, std::sync::atomic::Ordering::SeqCst);
     }
 }

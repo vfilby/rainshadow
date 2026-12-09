@@ -1,0 +1,325 @@
+// End-to-end UI flows against `vite` + MockBackend (no server, no crypto). GUI.md §9.
+import { expect, test, type Page } from "@playwright/test";
+
+const APP = "/?fresh&botdelay=60&joindelay=400";
+
+async function open(page: Page, url = APP) {
+  await page.goto(url);
+  await expect(page.getByTestId("shell")).toBeVisible();
+}
+
+const composer = (page: Page) => page.getByTestId("composer");
+const lines = (page: Page) => page.getByTestId("messages").getByTestId("line");
+
+async function send(page: Page, text: string) {
+  await composer(page).fill(text);
+  await composer(page).press("Enter");
+}
+
+test.describe("rookery desktop", () => {
+  test("first run: create a network on a new server @webkit", async ({ page }) => {
+    await page.goto("/?fresh&empty");
+    await expect(page.getByTestId("first-run")).toBeVisible();
+    await page.getByTestId("choose-create").click();
+    await page.getByTestId("server-url").fill("http://127.0.0.1:7878");
+    await page.getByTestId("server-token").fill("s3cret-token");
+    await page.getByTestId("network-name").fill("ravenmoot");
+    await page.getByTestId("network-nick").fill("alice");
+    await page.getByTestId("create-network-submit").click();
+    await expect(page.getByTestId("shell")).toBeVisible();
+    await expect(page.getByTestId("buffer-title")).toHaveText("ravenmoot");
+    await expect(page.getByTestId("messages")).toContainText("created network ravenmoot");
+    // the prompt shows my nick
+    await expect(page.locator(".prompt")).toHaveText("[alice]");
+  });
+
+  test("first run: inline errors for a bad server", async ({ page }) => {
+    await page.goto("/?fresh&empty");
+    await page.getByTestId("choose-create").click();
+    await page.getByTestId("server-url").fill("not-a-url");
+    await page.getByTestId("server-token").fill("t");
+    await page.getByTestId("network-name").fill("x");
+    await page.getByTestId("network-nick").fill("y");
+    await page.getByTestId("create-network-submit").click();
+    await expect(page.getByRole("alert")).toContainText("server url must start with");
+    await expect(page.getByTestId("first-run")).toBeVisible();
+  });
+
+  test("send a message and get a threaded bot reply @webkit", async ({ page }) => {
+    await open(page);
+    await expect(page.getByTestId("buffer-title")).toHaveText("#general");
+    await send(page, "anyone awake?");
+    await expect(lines(page).filter({ hasText: "anyone awake?" })).toHaveCount(1);
+    // the bot answers in a thread (question mark) → thread link on my line
+    const mine = lines(page).filter({ hasText: "anyone awake?" });
+    await expect(mine.getByTestId("thread-link")).toHaveText(/1 reply/);
+    await mine.getByTestId("thread-link").click();
+    const panel = page.getByTestId("thread-panel");
+    await expect(panel).toBeVisible();
+    await expect(panel.getByTestId("line")).toHaveCount(2);
+    // reply from the thread composer
+    await page.getByTestId("thread-composer").fill("thanks, raven");
+    await page.getByTestId("thread-composer").press("Enter");
+    await expect(panel.getByTestId("line").filter({ hasText: "thanks, raven" })).toHaveCount(1);
+    await expect(mine.getByTestId("thread-link")).toHaveText(/2 replies/);
+    // Esc closes the thread; the nicklist comes back
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await expect(page.getByTestId("nicklist")).toBeVisible();
+  });
+
+  test("reply via hover action, react, and toggle the reaction off", async ({ page }) => {
+    await open(page);
+    const target = lines(page).filter({ hasText: "mailboxes rotate every epoch" });
+    await target.hover();
+    await target.getByTestId("act-react").click();
+    await expect(page.getByTestId("reaction-picker")).toBeVisible();
+    await page.getByRole("button", { name: "React 👀" }).click();
+    const chip = target.getByTestId("reaction");
+    await expect(chip).toHaveText(/👀\s*1/);
+    await expect(chip).toHaveAttribute("aria-pressed", "true");
+    await chip.click();
+    await expect(target.getByTestId("reaction")).toHaveCount(0);
+
+    await target.hover();
+    await target.getByTestId("act-reply").click();
+    await expect(page.getByTestId("thread-panel")).toBeVisible();
+    await expect(page.getByTestId("thread-composer")).toBeFocused();
+  });
+
+  test("↑ in an empty composer edits my last message", async ({ page }) => {
+    await open(page);
+    await send(page, "teh raven");
+    await expect(lines(page).filter({ hasText: "teh raven" })).toHaveCount(1);
+    await composer(page).press("ArrowUp");
+    await expect(composer(page)).toHaveValue("teh raven");
+    await expect(page.getByText("editing message")).toBeVisible();
+    await composer(page).fill("the raven");
+    await composer(page).press("Enter");
+    const edited = lines(page).filter({ hasText: "the raven" });
+    await expect(edited).toContainText("(edited)");
+    await expect(lines(page).filter({ hasText: "teh raven" })).toHaveCount(0);
+  });
+
+  test("slash commands: autocomplete, /me, usage errors inline", async ({ page }) => {
+    await open(page);
+    await composer(page).fill("/jo");
+    await expect(page.getByTestId("command-ac")).toContainText("/join");
+    await composer(page).press("Tab");
+    await expect(composer(page)).toHaveValue("/join ");
+    await composer(page).fill("/me preens");
+    await composer(page).press("Enter");
+    await expect(lines(page).filter({ hasText: "preens" })).toHaveAttribute("data-kind", "action");
+    await composer(page).fill("/nick");
+    await composer(page).press("Enter");
+    await expect(page.getByTestId("composer-error")).toContainText("usage: /nick");
+  });
+
+  test("tab completes nicks", async ({ page }) => {
+    await open(page);
+    await composer(page).fill("mun");
+    await composer(page).press("Tab");
+    await expect(composer(page)).toHaveValue("muninn: ");
+  });
+
+  test("invite dialog copies the link to the clipboard", async ({ page }) => {
+    await open(page);
+    await page.keyboard.press("ControlOrMeta+i");
+    const dlg = page.getByTestId("invite-dialog");
+    await expect(dlg).toBeVisible();
+    const link = await page.getByTestId("invite-link").inputValue();
+    expect(link).toMatch(/^rookery:\/\/127\.0\.0\.1:7878\/join\?v=1&/);
+    await expect(page.getByTestId("invite-fp")).toHaveText(/^([0-9a-f]{4} ){7}[0-9a-f]{4}$/);
+    await page.getByTestId("copy-invite").click();
+    await expect(page.getByTestId("copy-invite")).toHaveText(/Copied/);
+    const clip = await page.evaluate(() => navigator.clipboard.readText());
+    expect(clip).toBe(link);
+    // the footer names the slash command
+    await expect(dlg).toContainText("/network invite");
+  });
+
+  test("join a network with a pasted (wrapped) invite link", async ({ page }) => {
+    await open(page);
+    await page.keyboard.press("ControlOrMeta+j");
+    await expect(page.getByTestId("join-network-dialog")).toBeVisible();
+    // what a terminal copy of a wrapped link looks like
+    const mangled =
+      "rookery://127.0.0.1:7878/join?v=1&tls=0&tok=37c17752       │\n          │   │ 942e75d8&s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oH   │\n   │ XKp4LPeECH2HAqDA";
+    await page.getByTestId("join-link").fill(mangled);
+    await expect(page.getByTestId("join-network-dialog")).toContainText("127.0.0.1:7878");
+    await page.getByTestId("join-nick").fill("bob");
+    await page.getByTestId("join-submit").click();
+    await expect(page.getByTestId("join-waiting")).toBeVisible();
+    await expect(page.getByTestId("join-fp")).toHaveText(/^([0-9a-f]{4} ){7}[0-9a-f]{4}$/);
+    await expect(page.getByTestId("pending-join")).toBeVisible();
+    // the inviter admits us → dialog closes, we land in the new network
+    await expect(page.getByTestId("join-network-dialog")).toBeHidden();
+    await expect(page.getByTestId("buffer-title")).toHaveText(/^flock-/);
+    await expect(page.getByTestId("pending-join")).toHaveCount(0);
+  });
+
+  test("create a channel from the dialog and with /join", async ({ page }) => {
+    await open(page);
+    await page.keyboard.press("ControlOrMeta+t");
+    await expect(page.getByTestId("new-channel-dialog")).toBeVisible();
+    await page.getByTestId("channel-name").fill("lore");
+    await expect(page.getByTestId("join-instead")).toBeVisible(); // #lore exists
+    await page.getByTestId("channel-name").fill("plans");
+    await page.getByTestId("channel-invite-only").check();
+    await page.getByTestId("create-channel").click();
+    await expect(page.getByTestId("buffer-title")).toContainText("#plans");
+    await expect(page.getByTestId("buf-#plans")).toContainText("🔒");
+
+    await send(page, "/join #rookery");
+    await expect(page.getByTestId("buffer-title")).toHaveText("#rookery");
+    await expect(page.getByTestId("buf-#rookery")).toHaveAttribute("aria-current", "page");
+  });
+
+  test("invite a network member to a channel", async ({ page }) => {
+    await open(page);
+    await page.getByTestId("buf-#nest").click();
+    await expect(page.getByTestId("member-count")).toHaveText("2");
+    await page.getByTestId("invite-to-channel").click();
+    const dlg = page.getByTestId("invite-channel-dialog");
+    await expect(dlg).toContainText("corvus");
+    await dlg.getByRole("listitem").filter({ hasText: "corvus" }).getByRole("button", { name: "Invite" }).click();
+    await expect(dlg).toBeHidden();
+    await expect(page.getByTestId("messages")).toContainText("corvus was invited by huginn");
+    await expect(page.getByTestId("member-count")).toHaveText("3");
+  });
+
+  test("channel directory joins an open channel", async ({ page }) => {
+    await open(page);
+    await send(page, "/list");
+    const dlg = page.getByTestId("directory-dialog");
+    await expect(dlg).toContainText("#lore");
+    await expect(dlg).toContainText("myths, omens");
+    await page.getByTestId("dir-join-#lore").click();
+    await expect(page.getByTestId("buffer-title")).toHaveText("#lore");
+    await expect(page.getByTestId("topic")).toContainText("myths, omens");
+  });
+
+  test("quick switcher, ⌘1..9 and ⌘[ ⌘]", async ({ page }) => {
+    await open(page);
+    await page.keyboard.press("ControlOrMeta+k");
+    await expect(page.getByTestId("switcher")).toBeVisible();
+    await page.getByTestId("switcher-input").fill("wat");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("buffer-title")).toHaveText("#watch");
+    // open a query with someone through the switcher
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.getByTestId("switcher-input").fill("corvus");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("buffer-title")).toHaveText("corvus");
+    await page.keyboard.press("ControlOrMeta+1");
+    await expect(page.getByTestId("buffer-title")).toHaveText("corvidae");
+    await page.keyboard.press("ControlOrMeta+]");
+    await expect(page.getByTestId("buffer-title")).toHaveText("#general");
+    await page.keyboard.press("ControlOrMeta+[");
+    await expect(page.getByTestId("buffer-title")).toHaveText("corvidae");
+  });
+
+  test("unread badges clear when the buffer is opened", async ({ page }) => {
+    await open(page);
+    const q = page.getByTestId("buf-muninn");
+    await expect(q.locator(".badge")).toHaveText("1");
+    await q.click();
+    await expect(page.getByTestId("buffer-title")).toHaveText("muninn");
+    await expect(q.locator(".badge")).toHaveCount(0);
+    await expect(page.getByTestId("new-divider")).toBeVisible();
+  });
+
+  test("scrolling up loads older history until the start", async ({ page }) => {
+    await open(page);
+    await page.getByTestId("buf-#watch").click();
+    await expect(lines(page).last()).toContainText("all quiet on the wall");
+    await expect(page.getByTestId("load-older")).toBeVisible();
+    await expect(lines(page).filter({ hasText: "watch log 1: nothing stirs" })).toHaveCount(0);
+    // scrolling to the top pages in older history (the button does the same)
+    await page.getByTestId("messages").evaluate((el) => el.scrollTo({ top: 0 }));
+    await expect(lines(page).filter({ hasText: "watch log 1: nothing stirs" })).toHaveCount(1);
+    // the view stays where the reader was: the old first line is still near the top
+    await expect(lines(page).filter({ hasText: "watch log 61: nothing stirs" })).toBeInViewport();
+    await expect(page.getByTestId("load-older")).toHaveCount(0);
+    await expect(page.getByTestId("messages")).toContainText("start of #watch");
+  });
+
+  test("theme switching in settings", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await open(page);
+    await page.getByTestId("open-settings").click();
+    await expect(page.getByTestId("settings-dialog")).toBeVisible();
+    await page.getByTestId("theme-light").click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    expect(bg).toBe("rgb(243, 239, 227)");
+    await page.getByTestId("theme-dark").click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.getByTestId("theme-system").click();
+    await expect(page.locator("html")).not.toHaveAttribute("data-theme", /./);
+    await page.getByTestId("font-mono").click();
+    await expect(page.locator("html")).toHaveAttribute("data-font", "monospace");
+    await expect(page.getByTestId("about")).toContainText("mock backend");
+  });
+
+  test("search finds messages and jumps to them", async ({ page }) => {
+    await open(page);
+    await page.keyboard.press("ControlOrMeta+f");
+    await page.getByTestId("search-input").fill("409");
+    await page.getByTestId("search-input").press("Enter");
+    const results = page.getByTestId("search-results");
+    await expect(results).toContainText("quoth the server: 409");
+    await results.getByRole("button").first().click();
+    await expect(page.getByTestId("search-dialog")).toBeHidden();
+    await expect(lines(page).filter({ hasText: "quoth the server: 409" })).toBeInViewport();
+  });
+
+  test("pasting an invite link into a channel offers to join instead of sending", async ({ page }) => {
+    await open(page);
+    await composer(page).fill("rookery://127.0.0.1:7878/join?v=1&tls=0&tok=ab&s=cd&fp=Wsb4oHXKp4LPeECH2HAqDA");
+    await composer(page).press("Enter");
+    await expect(page.getByTestId("invite-hint")).toBeVisible();
+    await expect(lines(page).filter({ hasText: "rookery://" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Join network…" }).click();
+    await expect(page.getByTestId("join-link")).toHaveValue(/^rookery:\/\//);
+  });
+
+  test("data dir locked by another client: blocking screen, then retry", async ({ page }) => {
+    await page.goto("/?fresh&locked");
+    const screen = page.getByTestId("startup-error");
+    await expect(screen).toBeVisible();
+    await expect(screen).toContainText("already open in another rookery client");
+    await page.getByTestId("retry-startup").click();
+    await expect(page.getByTestId("shell")).toBeVisible();
+  });
+
+  test("leave a network from its menu", async ({ page }) => {
+    await open(page);
+    await page.getByTestId("net-night-watch").hover();
+    await page.getByRole("button", { name: "More for night-watch" }).click();
+    await page.getByRole("menuitem", { name: "Leave network…" }).click();
+    await page.getByTestId("confirm-leave").click();
+    await expect(page.getByTestId("net-night-watch")).toHaveCount(0);
+    await expect(page.getByTestId("buf-#watch")).toHaveCount(0);
+  });
+
+  test("menu actions and notification click-through arrive on rookery://app", async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => {
+      const m = (globalThis as unknown as { __rookeryMock: { emitApp: (e: unknown) => void } }).__rookeryMock;
+      m.emitApp({ type: "menu", action: "toggle_nicklist" });
+    });
+    await expect(page.getByTestId("nicklist")).toBeHidden();
+    await page.evaluate(async () => {
+      const m = (globalThis as unknown as { __rookeryMock: { emitApp: (e: unknown) => void; buffers: () => Promise<Array<{ id: unknown; title: string }>> } }).__rookeryMock;
+      const q = (await m.buffers()).find((b) => b.title === "muninn")!;
+      m.emitApp({ type: "open_buffer", buffer: q.id });
+    });
+    await expect(page.getByTestId("buffer-title")).toHaveText("muninn");
+  });
+
+  test("server unreachable shows an offline indicator", async ({ page }) => {
+    await open(page, `${APP}&offline`);
+    await expect(page.getByTestId("offline")).toBeVisible();
+  });
+});

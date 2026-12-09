@@ -18,7 +18,7 @@ use openmls_traits::OpenMlsProvider as _;
 use openmls_traits::types::SignatureScheme;
 use rookery_proto::app::{AppBody, AppMessage, ChannelAnnouncement, NetworkSnapshot};
 use rookery_proto::b64::B64;
-use rookery_proto::ids::{Fingerprint, MemberId, MsgId, Secret32};
+use rookery_proto::ids::{Fingerprint, MailboxId, MemberId, MsgId, Secret32};
 use rookery_proto::invite::InviteLink;
 use rookery_proto::kdf::{self, MailboxKeys};
 use rookery_proto::names;
@@ -35,14 +35,14 @@ use crate::store::{
     ChannelRec, GroupRec, Hist, InviteRec, Kind, MailboxCursor, NetworkRec, Paths, PendingJoin,
     QueryRec, ServerRec, State, StoredLine, now_ms,
 };
-use crate::transport::{AppendOutcome, FetchedEntry, HttpTransport, Transport};
+use crate::transport::{AppendOutcome, FetchPage, FetchedEntry, HttpTransport, Transport, TransportError};
 
 pub(crate) const CS: Ciphersuite = Ciphersuite::MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519;
 const KP_TARGET: u64 = 8;
 const KP_LOW: u64 = 4;
 const PREV_WINDOW_MS: u64 = 60_000;
 const COMMIT_ATTEMPTS: usize = 5;
-const FETCH_LIMIT: u32 = 100;
+pub(crate) const FETCH_LIMIT: u32 = 100;
 const KP_CHECK_MS: u64 = 30_000;
 /// Max pages fetched from one mailbox per sync (a malicious server can't spin us).
 const MAX_PAGES: usize = 50;
@@ -261,6 +261,14 @@ pub(crate) struct Engine {
     /// When each network group was last synced (ms), so channel syncs refresh the
     /// identity binding first without refetching it for every channel.
     net_synced: HashMap<NetworkId, u64>,
+    /// C1: first pages fetched by the poller *without* the engine lock, keyed by
+    /// (mailbox, after). Poll-path fetches consume these instead of doing I/O under the
+    /// lock; cleared at the end of every poll pass.
+    prefetch: HashMap<(MailboxId, u64), std::result::Result<FetchPage, TransportError>>,
+    /// C11: last known reachability per server URL (absent = assumed reachable).
+    server_up: HashMap<String, (bool, Option<u64>)>,
+    /// C5: exclusive lock on `<data_dir>/lock`, held for the engine's lifetime.
+    _lock: std::fs::File,
     /// Test hook (adversarial tests): skip the StateSnapshot after the next network add.
     #[cfg(test)]
     pub(crate) t_skip_snapshot: bool,
@@ -273,6 +281,7 @@ impl Engine {
 
     pub fn open(cfg: ClientConfig) -> Result<Self> {
         crate::store::ensure_private_dir(&cfg.data_dir)?;
+        let lock = crate::store::lock_data_dir(&cfg.data_dir)?;
         let paths = Paths {
             dir: cfg.data_dir.clone(),
         };
@@ -290,6 +299,9 @@ impl Engine {
             prev_errors: HashSet::new(),
             cur_errors: HashSet::new(),
             net_synced: HashMap::new(),
+            prefetch: HashMap::new(),
+            server_up: HashMap::new(),
+            _lock: lock,
             #[cfg(test)]
             t_skip_snapshot: false,
         })
@@ -319,7 +331,19 @@ impl Engine {
     }
 
     fn emit(&mut self, e: Event) {
+        // C2: a new line or topic changes the buffer's sidebar state; follow with
+        // BufferUpdated so UIs never have to re-query `buffers()`.
+        let follow = match &e {
+            Event::Line(l) => Some(l.buffer.clone()),
+            Event::Topic { buffer, .. } => Some(buffer.clone()),
+            _ => None,
+        };
         self.events.push(e);
+        if let Some(b) = follow
+            && let Some(info) = self.buffer_info(&b)
+        {
+            self.events.push(Event::BufferUpdated(info));
+        }
     }
 
     fn report(&mut self, buffer: Option<BufferId>, e: &ClientError) {
@@ -540,6 +564,7 @@ impl Engine {
                 Hist {
                     lines,
                     unread: 0,
+                    mentions: 0,
                     dirty: false,
                 },
             );
@@ -567,7 +592,13 @@ impl Engine {
         counts
     }
 
-    fn render(&self, b: &BufferId, l: &StoredLine, counts: &HashMap<MsgId, usize>) -> ChatLine {
+    fn render(
+        &self,
+        b: &BufferId,
+        seq: usize,
+        l: &StoredLine,
+        counts: &HashMap<MsgId, usize>,
+    ) -> ChatLine {
         let net = b.network();
         let nick_of = |m: &MemberId| match net {
             Some(n) => self.display_nick(n, m),
@@ -601,6 +632,8 @@ impl Engine {
                 })
                 .collect(),
             mine: l.mine,
+            mentions_me: self.mentions_me(b, l),
+            seq: seq as u64,
         }
     }
 
@@ -608,8 +641,8 @@ impl Engine {
         self.ensure_hist(b);
         let h = self.hist.get(b)?;
         let counts = Self::reply_counts(&h.lines);
-        let l = h.lines.iter().find(|l| l.id.as_ref() == Some(id))?;
-        Some(self.render(b, l, &counts))
+        let (seq, l) = h.lines.iter().enumerate().find(|(_, l)| l.id.as_ref() == Some(id))?;
+        Some(self.render(b, seq, l, &counts))
     }
 
     fn push_line(&mut self, b: &BufferId, line: StoredLine) {
@@ -617,18 +650,22 @@ impl Engine {
         let reply_to = line.reply_to;
         let id = line.id;
         let mine = line.mine;
+        let mention = self.mentions_me(b, &line);
         {
             let h = self.hist.get_mut(b).unwrap();
             h.lines.push(line);
             if !mine {
                 h.unread += 1;
             }
+            if mention {
+                h.mentions += 1;
+            }
             h.dirty = true;
         }
         let rendered = {
             let h = &self.hist[b];
             let counts = Self::reply_counts(&h.lines);
-            self.render(b, h.lines.last().unwrap(), &counts)
+            self.render(b, h.lines.len() - 1, h.lines.last().unwrap(), &counts)
         };
         self.emit(Event::Line(rendered));
         // Thread ancestors' reply counts changed.
@@ -696,7 +733,16 @@ impl Engine {
             });
         }
         for b in bufs {
+            if matches!(b, BufferId::Query { .. })
+                && let Some(info) = self.buffer_info(&b)
+            {
+                // The peer's nick (the query's title) may have changed.
+                self.emit(Event::BufferUpdated(info));
+            }
             self.emit(Event::MembersChanged(b));
+        }
+        if let Ok(info) = self.network_info(net) {
+            self.emit(Event::NetworkUpdated(info));
         }
     }
 
@@ -925,7 +971,7 @@ impl Engine {
             let mut cur = self.grec(g)?.cur.clone();
             let mut outcome = Outcome::Normal;
             'pages: for _ in 0..MAX_PAGES {
-                let page = t.fetch(&cur.mailbox, cur.cursor, FETCH_LIMIT).await?;
+                let page = self.fetch_page(&t, &cur.mailbox, cur.cursor).await?;
                 let more = page.more && !page.entries.is_empty();
                 for e in page.entries {
                     let mine = cur.my_seqs.contains(&e.seq);
@@ -971,7 +1017,7 @@ impl Engine {
                 return Ok(());
             }
             for _ in 0..MAX_PAGES {
-                let page = t.fetch(&prev.mailbox, prev.cursor, FETCH_LIMIT).await?;
+                let page = self.fetch_page(&t, &prev.mailbox, prev.cursor).await?;
                 let more = page.more && !page.entries.is_empty();
                 for e in page.entries {
                     let mine = prev.my_seqs.contains(&e.seq);
@@ -1226,12 +1272,10 @@ impl Engine {
         }
         let b = g.buffer();
         match g {
-            GroupRef::Network(_) => {
-                // POC: keep the network record but report.
-                self.emit(Event::Error {
-                    buffer: Some(b),
-                    text: format!("network membership ended: {why}"),
-                });
+            GroupRef::Network(n) => {
+                // Removed from the network: forget it (C4).
+                let name = self.where_name(g);
+                self.drop_network_local(*n, &format!("you are no longer on {name} ({why})"));
                 return Ok(());
             }
             GroupRef::Channel(n, c) => {
@@ -1687,6 +1731,7 @@ impl Engine {
             self.poll_network(n).await;
         }
         self.after_pass_commits().await;
+        self.prefetch.clear();
         self.prev_errors = std::mem::take(&mut self.cur_errors);
         self.save_or_report();
     }
@@ -1695,6 +1740,9 @@ impl Engine {
         let nb = Some(BufferId::Network(net));
         if let Err(e) = self.sync_group(&GroupRef::Network(net)).await {
             self.report(nb.clone(), &e);
+        }
+        if self.net(net).is_err() {
+            return; // left or removed during the sync
         }
         if let Err(e) = self.maintain_network(net).await {
             self.report(nb.clone(), &e);
@@ -1819,7 +1867,7 @@ impl Engine {
         let t = self.transport_for_net(net)?;
         for inv in invites {
             let mut cur = inv.cursor.clone();
-            let page = t.fetch(&cur.mailbox, cur.cursor, FETCH_LIMIT).await?;
+            let page = self.fetch_page(&t, &cur.mailbox, cur.cursor).await?;
             let mut request = None;
             for e in page.entries {
                 let mine = cur.my_seqs.contains(&e.seq);
@@ -1910,7 +1958,7 @@ impl Engine {
         let t = self.transport_for(&pj.server_url)?;
         let mut cur = pj.cursor.clone();
         for _ in 0..MAX_PAGES {
-            let page = t.fetch(&cur.mailbox, cur.cursor, FETCH_LIMIT).await?;
+            let page = self.fetch_page(&t, &cur.mailbox, cur.cursor).await?;
             let more = page.more && !page.entries.is_empty();
             for e in page.entries {
                 let mine = cur.my_seqs.contains(&e.seq);
@@ -2024,7 +2072,7 @@ impl Engine {
         let mut cursor = n.welcome_cursor;
         let t = self.transport_for_net(net)?;
         for _ in 0..MAX_PAGES {
-            let page = t.fetch(&k.mailbox, cursor, FETCH_LIMIT).await?;
+            let page = self.fetch_page(&t, &k.mailbox, cursor).await?;
             let more = page.more && !page.entries.is_empty();
             for e in page.entries {
                 cursor = e.seq;
@@ -2347,6 +2395,7 @@ impl Engine {
         let fp = kdf::fingerprint(&n.sig_pub.0);
         let link = InviteLink::new(&n.server_url, &token, secret, fp)?;
         self.net_mut(net)?.invites.push(InviteRec {
+            created_ms: now_ms(),
             secret,
             cursor: MailboxCursor::new(kdf::invite_keys(&secret)),
             used: false,
@@ -2405,6 +2454,7 @@ impl Engine {
             AppendOutcome::CommitConflict { .. } => {}
         }
         self.state.pending_joins.push(PendingJoin {
+            created_ms: now_ms(),
             server_url: url,
             invite_secret: link.invite_secret,
             inviter_fp: link.inviter_fp,
@@ -3048,7 +3098,11 @@ impl Engine {
 
     fn buffer_info(&mut self, b: &BufferId) -> Option<BufferInfo> {
         self.ensure_hist(b);
-        let unread = self.hist.get(b).map(|h| h.unread).unwrap_or(0);
+        let (unread, mentions, last_activity_ms) = self
+            .hist
+            .get(b)
+            .map(|h| (h.unread, h.mentions, h.lines.last().map(|l| l.ts_ms).unwrap_or(0)))
+            .unwrap_or((0, 0, 0));
         let (title, topic, invite_only) = match b {
             BufferId::Status => ("status".to_string(), None, false),
             BufferId::Network(n) => (self.net(*n).ok()?.name.clone(), None, false),
@@ -3075,6 +3129,8 @@ impl Engine {
             topic,
             unread,
             invite_only,
+            mentions,
+            last_activity_ms,
         })
     }
 
@@ -3105,8 +3161,14 @@ impl Engine {
     }
 
     pub fn mark_read(&mut self, b: &BufferId) {
-        if let Some(h) = self.hist.get_mut(b) {
+        if let Some(h) = self.hist.get_mut(b)
+            && (h.unread != 0 || h.mentions != 0)
+        {
             h.unread = 0;
+            h.mentions = 0;
+            if let Some(info) = self.buffer_info(b) {
+                self.emit(Event::BufferUpdated(info));
+            }
         }
     }
 
@@ -3154,7 +3216,8 @@ impl Engine {
         let start = h.lines.len().saturating_sub(limit);
         Ok(h.lines[start..]
             .iter()
-            .map(|l| self.render(buffer, l, &counts))
+            .enumerate()
+            .map(|(i, l)| self.render(buffer, start + i, l, &counts))
             .collect())
     }
 
@@ -3190,8 +3253,9 @@ impl Engine {
         let counts = Self::reply_counts(&h.lines);
         Ok(h.lines
             .iter()
-            .filter(|l| in_thread(l))
-            .map(|l| self.render(buffer, l, &counts))
+            .enumerate()
+            .filter(|(_, l)| in_thread(l))
+            .map(|(i, l)| self.render(buffer, i, l, &counts))
             .collect())
     }
 
@@ -3218,6 +3282,9 @@ impl Engine {
         }
     }
 }
+
+#[path = "usability.rs"]
+pub(crate) mod usability;
 
 #[cfg(test)]
 #[path = "adversarial_tests.rs"]

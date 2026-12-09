@@ -1,0 +1,308 @@
+// Composer → action. Mirrors the TUI's `App::submit` / `exec`
+// (crates/rookery-tui/src/app.rs): the shared parser (rookery-commands, via the bridge's
+// `parse_command`) produces a Command; we turn it into bridge calls. Where the GUI has a
+// dialog for something (invite, /list, /whois, leave…) the command opens it instead of
+// printing text.
+
+import type { BufferRef } from "./api";
+import { bufferKey, type Command } from "./api";
+import { chanName, cleanLink, hasInviteLink } from "./format";
+import { type AppState, errKind, errText } from "./state/app.svelte";
+
+export interface Target {
+  /** Buffer the composer belongs to (thread panel → the thread's buffer). */
+  buffer: BufferRef;
+  /** Thread root when typing in the thread panel (messages become replies). */
+  threadRoot: string | null;
+}
+
+class Fail extends Error {}
+const fail = (m: string): never => {
+  throw new Fail(m);
+};
+
+function needNet(t: Target): string {
+  if (t.buffer.kind === "status") {
+    return fail("no network here; pick one in the sidebar, or /network create <name> / /network join <link> <nick>");
+  }
+  return t.buffer.network;
+}
+
+function needChat(t: Target): BufferRef {
+  if (t.buffer.kind === "status") return fail("this is the status buffer; switch to a channel or query (⌘K)");
+  if (t.buffer.kind === "network") return fail("this is the network buffer; switch to a channel or query (⌘K)");
+  return t.buffer;
+}
+
+function needChannel(t: Target, name: string | null): BufferRef {
+  if (name) return { kind: "channel", network: needNet(t), name: chanName(name) };
+  if (t.buffer.kind === "channel") return t.buffer;
+  return fail("run it in a channel, or name one: #chan");
+}
+
+/**
+ * Parse and run one composer input. Resolves to null on success or the error text to show
+ * under the composer (usage errors, command failures).
+ */
+export async function submit(app: AppState, input: string, t: Target): Promise<string | null> {
+  let cmd: Command;
+  try {
+    cmd = await app.backend.parseCommand(input);
+  } catch (e) {
+    return errKind(e) === "empty" ? null : errText(e);
+  }
+  try {
+    await exec(app, cmd, t);
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
+async function resolve(app: AppState, b: BufferRef, prefix: string): Promise<string> {
+  return /^[0-9a-f]{64}$/.test(prefix) ? prefix : app.backend.resolveMsgid(b, prefix);
+}
+
+export async function exec(app: AppState, cmd: Command, t: Target): Promise<void> {
+  const be = app.backend;
+  switch (cmd.kind) {
+    case "say": {
+      if (t.buffer.kind === "status" && hasInviteLink(cmd.args)) {
+        return fail("that looks like an invite link; join with /network join <link> <nick> (or ⌘J)");
+      }
+      await be.send(needChat(t), cmd.args, t.threadRoot);
+      return;
+    }
+    case "me":
+      await be.sendAction(needChat(t), cmd.args, t.threadRoot);
+      return;
+    case "server_add": {
+      const s = await be.addServer(cmd.args.url, cmd.args.token);
+      await app.refreshServers();
+      app.info(`server ${s.url} added (messages kept ${Math.round(s.ttl_secs / 86400)} days)`);
+      return;
+    }
+    case "server_list": {
+      const ss = await be.servers();
+      if (ss.length === 0) app.info("no servers; /server add <url> <token>");
+      for (const s of ss) app.info(`server ${s.url}  ttl ${Math.round(s.ttl_secs / 86400)}d`);
+      return;
+    }
+    case "network_create": {
+      const nick = cmd.args.nick ?? app.myNick(t.buffer.kind === "status" ? null : t.buffer.network) ?? "raven";
+      const id = await be.createNetwork(null, cmd.args.name, nick);
+      await app.refreshNetworks();
+      app.goTo({ kind: "network", network: id });
+      app.info(`network ${cmd.args.name} created; /network invite (⌘I) to bring in the flock`, bufferKey({ kind: "network", network: id }));
+      return;
+    }
+    case "network_invite":
+      app.open({ kind: "invite", network: needNet(t) });
+      return;
+    case "network_join": {
+      if (!cmd.args.link) {
+        app.open({ kind: "join_network", nick: cmd.args.nick });
+        return;
+      }
+      await be.joinNetwork(cleanLink(cmd.args.link), cmd.args.nick);
+      app.awaitingJoin = true;
+      await app.refreshPending();
+      app.info("join request left in the drop; waiting for an op's client to admit you…");
+      return;
+    }
+    case "network_list": {
+      const nets = await be.networks();
+      if (nets.length === 0) app.info("no networks");
+      for (const n of nets) app.info(`${n.name}  as ${n.i_am_op ? "@" : ""}${n.my_nick}  (${n.member_count} members, ${n.server_url})`);
+      return;
+    }
+    case "network_leave":
+      app.open({ kind: "leave_network", network: needNet(t) });
+      return;
+    case "network_pending": {
+      const ps = await be.pendingJoins();
+      app.pending = ps;
+      if (ps.length === 0) app.info("no joins waiting for an inviter");
+      for (const p of ps) app.info(`${p.id}  ${p.nick} on ${p.server_url}  inviter ${p.inviter_fingerprint}  (/network cancel ${p.id})`);
+      return;
+    }
+    case "network_cancel":
+      await be.cancelJoin(cmd.args);
+      await app.refreshPending();
+      return;
+    case "network_invites": {
+      const net = needNet(t);
+      const inv = await be.invites(net);
+      if (inv.length === 0) app.info("no invites; /network invite makes one");
+      for (const i of inv) app.info(`${i.id}  ${new Date(i.created_ms).toLocaleString()}  ${i.used ? "used" : "unused (/network revoke " + i.id + ")"}`);
+      return;
+    }
+    case "network_revoke":
+      await be.revokeInvite(needNet(t), cmd.args);
+      app.info(`invite ${cmd.args} revoked`);
+      return;
+    case "nick":
+      await be.setNick(needNet(t), cmd.args);
+      await app.refreshNetworks();
+      return;
+    case "join": {
+      const net = needNet(t);
+      let b: BufferRef;
+      if (cmd.args.invite_only) {
+        b = await be.createChannel(net, cmd.args.channel, true);
+      } else {
+        try {
+          b = await be.joinChannel(net, cmd.args.channel);
+        } catch (e) {
+          if (errKind(e) !== "no_such_channel") throw e;
+          b = await be.createChannel(net, cmd.args.channel, false);
+        }
+      }
+      app.goTo(b);
+      return;
+    }
+    case "invite":
+      await be.invite(needChannel(t, cmd.args.channel), cmd.args.nick);
+      return;
+    case "part": {
+      const b = t.buffer;
+      if (b.kind !== "channel" && b.kind !== "query") return fail("/part works in channels and queries");
+      await be.part(b, cmd.args);
+      return;
+    }
+    case "close": {
+      if (app.thread) {
+        app.closeThread();
+        return;
+      }
+      const b = t.buffer;
+      if (b.kind !== "channel" && b.kind !== "query") return fail("can't close this buffer");
+      await be.part(b, null);
+      return;
+    }
+    case "topic": {
+      if (cmd.args === null) {
+        const topic = app.view(bufferKey(t.buffer))?.dto.topic;
+        app.info(topic ? `topic: ${topic}` : "no topic set");
+        return;
+      }
+      if (t.buffer.kind !== "channel") return fail("/topic works in channels");
+      await be.setTopic(t.buffer, cmd.args);
+      return;
+    }
+    case "list":
+      app.open({ kind: "directory", network: needNet(t) });
+      return;
+    case "names": {
+      const b = needChat(t);
+      const ms = [...(await app.refreshMembers(b))].sort(
+        (a, c) => Number(c.op) - Number(a.op) || a.nick.toLowerCase().localeCompare(c.nick.toLowerCase()),
+      );
+      app.showNicklist = true;
+      app.info(`${ms.length} members: ${ms.map((m) => `[${m.op ? "@" : ""}${m.nick}]`).join(" ")}`);
+      return;
+    }
+    case "whois": {
+      const net = needNet(t);
+      await be.whois(net, cmd.args); // surfaces "no such nick" inline
+      app.open({ kind: "whois", network: net, nick: cmd.args });
+      return;
+    }
+    case "query": {
+      const b = await be.openQuery(needNet(t), cmd.args);
+      app.goTo(b);
+      return;
+    }
+    case "msg": {
+      const net = needNet(t);
+      const b: BufferRef = cmd.args.target.startsWith("#")
+        ? { kind: "channel", network: net, name: chanName(cmd.args.target) }
+        : await be.openQuery(net, cmd.args.target);
+      await be.send(b, cmd.args.text, null);
+      return;
+    }
+    case "reply": {
+      const b = needChat(t);
+      const id = await resolve(app, b, cmd.args.prefix);
+      await be.send(b, cmd.args.text, id);
+      return;
+    }
+    case "thread": {
+      const b = needChat(t);
+      const root = await resolve(app, b, cmd.args);
+      await app.openThread(b, root);
+      return;
+    }
+    case "edit": {
+      const b = needChat(t);
+      const id = await resolve(app, b, cmd.args.prefix);
+      await be.edit(b, id, cmd.args.text);
+      return;
+    }
+    case "react": {
+      const b = needChat(t);
+      const id = await resolve(app, b, cmd.args.prefix);
+      await toggleReaction(app, b, id, cmd.args.emoji);
+      return;
+    }
+    case "mark_unread": {
+      const b = needChat(t);
+      const id = await resolve(app, b, cmd.args);
+      await be.markUnread(b, id);
+      return;
+    }
+    case "search":
+      app.open({ kind: "search", value: cmd.args });
+      return;
+    case "kick":
+      await be.kick(needChannel(t, cmd.args.channel), cmd.args.nick, cmd.args.reason);
+      return;
+    case "op":
+      await be.setOp(needNet(t), cmd.args, true);
+      return;
+    case "deop":
+      await be.setOp(needNet(t), cmd.args, false);
+      return;
+    case "buffer": {
+      const b = app.order[cmd.args - 1];
+      if (!b) return fail(`no buffer ${cmd.args}`);
+      await app.switchTo(bufferKey(b.dto.id));
+      return;
+    }
+    case "poll":
+      await be.pollNow();
+      app.info("polled");
+      return;
+    case "ids":
+      await app.updateSettings({ show_msgids: !app.settings.show_msgids });
+      return;
+    case "help": {
+      if (cmd.args === null) {
+        app.open({ kind: "help" });
+        return;
+      }
+      const h = await be.commandHelp();
+      const hit = h.find(([n]) => n === cmd.args!.replace(/^\//, "").toLowerCase());
+      app.info(hit ? `usage: ${hit[1]}` : `unknown command /${cmd.args} (try /help)`);
+      return;
+    }
+    case "quit": {
+      if (be.kind === "tauri") {
+        const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        await getCurrentWindow().close();
+      } else {
+        app.info("use ⌘Q to quit");
+      }
+      return;
+    }
+  }
+}
+
+/** Toggle my reaction on a line (remove if I already reacted with that emoji). */
+export async function toggleReaction(app: AppState, b: BufferRef, id: string, emoji: string): Promise<void> {
+  const me = b.kind === "status" ? null : app.myNick(b.network);
+  const v = app.view(bufferKey(b));
+  const line = v?.lines.find((l) => l.id === id) ?? app.thread?.lines.find((l) => l.id === id);
+  const already = !!me && !!line?.reactions.some((r) => r.emoji === emoji && r.nicks.includes(me));
+  await app.backend.react(b, id, emoji, already);
+}

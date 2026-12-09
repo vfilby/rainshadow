@@ -1,10 +1,12 @@
-//! UI state and command execution. Rendering lives in `ui`; key handling and event folding
-//! are synchronous, anything that talks to the backend is `async` and awaited by the loop.
+//! UI state and command execution. Rendering lives in `ui`; key/mouse handling and event
+//! folding are synchronous, anything that talks to the backend is `async` and awaited by
+//! the loop.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Rect;
 use rookery_core::{
     BufferId, BufferInfo, ChatLine, ClientError, Event, LineKind, Member, MsgId, NetworkId,
     NetworkInfo,
@@ -13,18 +15,33 @@ use rookery_core::{
 use crate::backend::Backend;
 use crate::banner;
 use crate::command::{self, Command};
-use crate::format::is_highlight;
+use crate::config::{self, Store, TuiConfig};
+use crate::help;
 
-/// History lines loaded per buffer.
-pub const HISTORY: usize = 500;
+/// How long `/network leave` waits for the confirming second `/network leave`.
+const LEAVE_CONFIRM_MS: u64 = 30_000;
+/// How long the title bar flashes after a mention.
+pub const FLASH_MS: u64 = 4_000;
+/// Rows the mouse wheel scrolls.
+const WHEEL_ROWS: usize = 3;
+/// Search results shown at most.
+const SEARCH_LIMIT: usize = 200;
 
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub line: ChatLine,
     /// Local error (red).
     pub error: bool,
-    /// Raw text (banner): rendered verbatim, no time/nick columns.
+    /// Raw text (banner, guide): rendered verbatim, no time/nick columns.
     pub raw: bool,
+    /// Made by this UI (info, errors, banner), not part of the backend's history.
+    pub local: bool,
+}
+
+impl Entry {
+    fn backend(line: ChatLine) -> Entry {
+        Entry { line, error: false, raw: false, local: false }
+    }
 }
 
 #[derive(Debug)]
@@ -32,9 +49,13 @@ pub struct BufView {
     pub info: BufferInfo,
     pub lines: Vec<Entry>,
     pub unread: usize,
+    /// Unread lines that mention me.
+    pub mentions: usize,
     pub highlight: bool,
     /// Rendered rows scrolled up from the bottom.
     pub scroll: usize,
+    /// Nothing older to page in (start of history reached).
+    pub exhausted: bool,
 }
 
 #[derive(Debug)]
@@ -43,6 +64,39 @@ pub struct ThreadView {
     pub root: MsgId,
     pub ids: HashSet<MsgId>,
     pub lines: Vec<ChatLine>,
+}
+
+#[derive(Debug)]
+pub struct SearchView {
+    pub query: String,
+    /// `None` = all buffers.
+    pub scope: Option<BufferId>,
+    /// Newest first.
+    pub results: Vec<ChatLine>,
+}
+
+/// What a rendered chat row shows, for mouse hits.
+#[derive(Clone, Debug, Default)]
+pub struct RowHit {
+    pub id: Option<MsgId>,
+    pub nick: Option<String>,
+    pub buffer: Option<BufferId>,
+}
+
+/// Geometry of the last frame (filled by `ui::draw`), so clicks can be mapped back.
+#[derive(Clone, Debug, Default)]
+pub struct HitMap {
+    pub buflist: Rect,
+    pub chat: Rect,
+    pub nicklist: Option<Rect>,
+    /// One per visible chat row, top to bottom.
+    pub chat_rows: Vec<RowHit>,
+    /// First x of the msgid column, when it's shown.
+    pub id_col_x: Option<u16>,
+    /// x range of the nick column.
+    pub nick_cols: (u16, u16),
+    /// The chat view is scrolled to the top of what's loaded.
+    pub at_top: bool,
 }
 
 pub struct App {
@@ -57,24 +111,42 @@ pub struct App {
     hist_stash: String,
     pub show_ids: bool,
     pub thread: Option<ThreadView>,
+    pub search: Option<SearchView>,
     pub nicklist: Vec<Member>,
     pub nets: Vec<NetworkInfo>,
     pub tz_offset_secs: i32,
     pub quit: bool,
     /// Last rendered chat height (for paging).
     pub chat_height: usize,
+    pub cfg: TuiConfig,
+    store: Store,
+    /// Servers the poller can't reach right now.
+    pub offline: BTreeSet<String>,
+    /// Title-bar flash after a mention: (since ms, text).
+    pub flash: Option<(u64, String)>,
+    /// Ring the terminal bell after the next draw.
+    bell: bool,
+    /// `/set mouse` changed: the loop turns mouse capture on/off.
+    pub mouse_changed: Option<bool>,
+    pub hit: HitMap,
     default_nick: String,
     pending_switch: Option<BufferId>,
     nick_dirty: bool,
     nets_dirty: bool,
     need_history: Vec<BufferId>,
+    need_older: Option<BufferId>,
     /// The current buffer was viewed (switched to, or got lines while shown): tell the backend.
     read_dirty: bool,
+    /// `/unread` was used here: don't mark it read again until the user switches away.
+    unread_hold: Option<BufferId>,
+    /// Remember the current buffer on disk.
+    state_dirty: bool,
     /// `/network join` is pending: switch to the network once it completes.
     awaiting_join: bool,
+    leave_armed: Option<(NetworkId, u64)>,
 }
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -95,6 +167,36 @@ fn local_line(buffer: BufferId, marker: &str, text: &str) -> ChatLine {
         edited: false,
         reactions: vec![],
         mine: false,
+        mentions_me: false,
+        seq: 0,
+    }
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Stable on-disk name of a buffer (for "reopen where I left off").
+pub fn buf_key(id: &BufferId) -> String {
+    match id {
+        BufferId::Status => "status".into(),
+        BufferId::Network(n) => format!("net:{}", hex(&n.0)),
+        BufferId::Channel { network, name } => format!("chan:{}:{name}", hex(&network.0)),
+        BufferId::Query { network, peer } => format!("query:{}:{}", hex(&network.0), peer.to_hex()),
+    }
+}
+
+/// `3m`, `2h`, `4d` since `ms`.
+pub fn ago(ms: u64, now: u64) -> String {
+    if ms == 0 {
+        return "?".into();
+    }
+    let s = now.saturating_sub(ms) / 1000;
+    match s {
+        0..=59 => format!("{s}s"),
+        60..=3599 => format!("{}m", s / 60),
+        3600..=86_399 => format!("{}h", s / 3600),
+        _ => format!("{}d", s / 86_400),
     }
 }
 
@@ -144,10 +246,16 @@ fn err_text(e: &ClientError) -> String {
     e.to_string()
 }
 
+fn in_rect(r: Rect, x: u16, y: u16) -> bool {
+    x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+}
+
 impl App {
-    /// Build the UI state from the backend's current local state.
-    pub async fn new(backend: Arc<dyn Backend>, tz_offset_secs: i32) -> App {
+    /// Build the UI state from the backend's current local state. `store` decides where
+    /// TUI settings live (`None` dir = in memory).
+    pub async fn new(backend: Arc<dyn Backend>, tz_offset_secs: i32, store: Store) -> App {
         let default_nick = std::env::var("USER").unwrap_or_else(|_| "raven".into());
+        let (cfg, warnings) = store.load();
         let mut app = App {
             backend,
             bufs: vec![],
@@ -157,23 +265,64 @@ impl App {
             history: vec![],
             hist_pos: None,
             hist_stash: String::new(),
-            show_ids: true,
+            show_ids: cfg.ids,
             thread: None,
+            search: None,
             nicklist: vec![],
             nets: vec![],
             tz_offset_secs,
             quit: false,
             chat_height: 20,
+            cfg,
+            store,
+            offline: BTreeSet::new(),
+            flash: None,
+            bell: false,
+            mouse_changed: None,
+            hit: HitMap::default(),
             default_nick,
             pending_switch: None,
             nick_dirty: true,
             nets_dirty: false,
             need_history: vec![],
+            need_older: None,
             read_dirty: true,
+            unread_hold: None,
+            state_dirty: false,
             awaiting_join: false,
+            leave_armed: None,
         };
         app.reload().await;
+        for w in warnings {
+            app.push_local(Some(BufferId::Status), "!!", &w, true);
+        }
+        let has_server = !app.backend.servers().await.is_empty();
+        app.show_guide(has_server, !app.nets.is_empty());
+        // Reopen where we left off.
+        if let Some(key) = app.store.last_buffer()
+            && let Some(i) = app.bufs.iter().position(|b| buf_key(&b.info.id) == key)
+        {
+            app.switch_to(i);
+        }
+        app.state_dirty = false;
         app
+    }
+
+    /// First-run steps, in the status buffer, in the banner's colour.
+    fn show_guide(&mut self, has_server: bool, has_network: bool) {
+        let lines = help::guide(has_server, has_network);
+        if lines.is_empty() {
+            return;
+        }
+        let i = self.view_for(&BufferId::Status);
+        self.bufs[i].lines.push(Self::raw_entry(""));
+        for t in lines {
+            self.bufs[i].lines.push(Self::raw_entry(&format!("   {t}")));
+        }
+    }
+
+    fn raw_entry(t: &str) -> Entry {
+        Entry { line: local_line(BufferId::Status, "", t), error: false, raw: true, local: true }
     }
 
     /// Re-read everything from the backend (startup, or after the event stream lagged).
@@ -183,34 +332,37 @@ impl App {
         let infos = self.backend.buffers().await;
         let mut bufs = Vec::new();
         if !infos.iter().any(|b| b.id == BufferId::Status) {
-            bufs.push(self.empty_view(BufferInfo {
+            bufs.push(Self::empty_view(BufferInfo {
                 id: BufferId::Status,
                 title: "status".into(),
                 topic: None,
                 unread: 0,
                 invite_only: false,
+                mentions: 0,
+                last_activity_ms: 0,
             }));
         }
         for info in infos {
-            let lines = self.backend.history(&info.id, HISTORY).await.unwrap_or_default();
-            let unread = info.unread;
-            let mut v = self.empty_view(info);
-            v.unread = unread;
-            v.lines = lines.into_iter().map(|line| Entry { line, error: false, raw: false }).collect();
+            let page = self.backend.history_before(&info.id, None, self.cfg.history).await.ok();
+            let mut v = Self::empty_view(info);
+            v.unread = v.info.unread;
+            v.mentions = v.info.mentions;
+            v.highlight = v.mentions > 0;
+            if let Some(p) = page {
+                v.exhausted = p.before.is_none();
+                v.lines = p.lines.into_iter().map(Entry::backend).collect();
+            }
             bufs.push(v);
         }
         // Keep the banner and local lines of the status buffer across reloads.
         if let Some(old) = self.bufs.iter_mut().find(|b| b.info.id == BufferId::Status) {
             if let Some(new) = bufs.iter_mut().find(|b| b.info.id == BufferId::Status) {
-                let mut kept = std::mem::take(&mut old.lines);
+                let mut kept: Vec<Entry> = std::mem::take(&mut old.lines).into_iter().filter(|e| e.local).collect();
                 kept.extend(std::mem::take(&mut new.lines));
                 new.lines = kept;
             }
         } else if let Some(st) = bufs.iter_mut().find(|b| b.info.id == BufferId::Status) {
-            let mut lines: Vec<Entry> = banner::banner_lines()
-                .into_iter()
-                .map(|t| Entry { line: local_line(BufferId::Status, "", &t), error: false, raw: true })
-                .collect();
+            let mut lines: Vec<Entry> = banner::banner_lines().into_iter().map(|t| Self::raw_entry(&t)).collect();
             lines.append(&mut st.lines);
             st.lines = lines;
         }
@@ -219,13 +371,16 @@ impl App {
         self.cur = cur_id
             .and_then(|id| self.bufs.iter().position(|b| b.info.id == id))
             .unwrap_or(0);
-        self.bufs[self.cur].unread = 0;
+        let b = &mut self.bufs[self.cur];
+        b.unread = 0;
+        b.mentions = 0;
+        b.highlight = false;
         self.nick_dirty = true;
         self.read_dirty = true;
     }
 
-    fn empty_view(&self, info: BufferInfo) -> BufView {
-        BufView { info, lines: vec![], unread: 0, highlight: false, scroll: 0 }
+    fn empty_view(info: BufferInfo) -> BufView {
+        BufView { info, lines: vec![], unread: 0, mentions: 0, highlight: false, scroll: 0, exhausted: false }
     }
 
     // ------------------------------------------------------------------ accessors
@@ -251,6 +406,24 @@ impl App {
         net.and_then(|n| self.net_info(n)).map(|n| n.my_nick.as_str())
     }
 
+    /// Title of a buffer we know (search results show it).
+    pub fn title_of(&self, id: &BufferId) -> String {
+        self.idx_of(id).map(|i| self.bufs[i].info.title.clone()).unwrap_or_else(|| match id {
+            BufferId::Channel { name, .. } => name.clone(),
+            _ => "?".into(),
+        })
+    }
+
+    /// The flash text, if the title bar should flash now.
+    pub fn flash_text(&self) -> Option<&str> {
+        self.flash.as_ref().filter(|(t, _)| now_ms().saturating_sub(*t) < FLASH_MS).map(|(_, s)| s.as_str())
+    }
+
+    /// Ring the terminal bell? (Consumes the request.)
+    pub fn take_bell(&mut self) -> bool {
+        std::mem::take(&mut self.bell)
+    }
+
     fn net_pos(&self, n: NetworkId) -> usize {
         self.nets.iter().position(|x| x.id == n).unwrap_or(usize::MAX / 2)
     }
@@ -271,9 +444,10 @@ impl App {
         bufs.sort_by_cached_key(|b| key(self, b));
         self.bufs = bufs;
         if let Some(id) = cur_id
-            && let Some(i) = self.bufs.iter().position(|b| b.info.id == id) {
-                self.cur = i;
-            }
+            && let Some(i) = self.bufs.iter().position(|b| b.info.id == id)
+        {
+            self.cur = i;
+        }
     }
 
     fn idx_of(&self, id: &BufferId) -> Option<usize> {
@@ -291,23 +465,39 @@ impl App {
             BufferId::Channel { name, .. } => name.clone(),
             BufferId::Query { peer, .. } => peer.to_hex()[..8].to_string(),
         };
-        let v = self.empty_view(BufferInfo { id: id.clone(), title, topic: None, unread: 0, invite_only: false });
+        let v = Self::empty_view(BufferInfo {
+            id: id.clone(),
+            title,
+            topic: None,
+            unread: 0,
+            invite_only: false,
+            mentions: 0,
+            last_activity_ms: 0,
+        });
         self.bufs.push(v);
         self.sort_bufs();
-        self.need_history.push(id.clone());
+        if *id != BufferId::Status {
+            self.need_history.push(id.clone());
+        }
         self.idx_of(id).expect("just added")
     }
 
     pub fn switch_to(&mut self, idx: usize) {
         if idx < self.bufs.len() {
+            if self.cur != idx {
+                self.unread_hold = None;
+            }
             self.cur = idx;
             let b = &mut self.bufs[idx];
             b.unread = 0;
+            b.mentions = 0;
             b.highlight = false;
             b.scroll = 0;
             self.thread = None;
+            self.search = None;
             self.nick_dirty = true;
             self.read_dirty = true;
+            self.state_dirty = true;
         }
     }
 
@@ -315,7 +505,7 @@ impl App {
         let id = buffer.unwrap_or_else(|| self.current_id());
         let i = self.view_for(&id);
         for t in text.lines() {
-            self.bufs[i].lines.push(Entry { line: local_line(id.clone(), marker, t), error, raw: false });
+            self.bufs[i].lines.push(Entry { line: local_line(id.clone(), marker, t), error, raw: false, local: true });
         }
         if i != self.cur && error {
             self.bufs[i].highlight = true;
@@ -338,20 +528,22 @@ impl App {
             Event::Line(l) => self.add_line(l),
             Event::LineUpdated(l) => {
                 if let Some(i) = self.idx_of(&l.buffer)
-                    && let Some(e) = self.bufs[i].lines.iter_mut().find(|e| e.line.id.is_some() && e.line.id == l.id) {
-                        e.line = l.clone();
-                    }
+                    && let Some(e) = self.bufs[i].lines.iter_mut().find(|e| e.line.id.is_some() && e.line.id == l.id)
+                {
+                    e.line = l.clone();
+                }
                 if let Some(t) = self.thread.as_mut()
-                    && let Some(x) = t.lines.iter_mut().find(|x| x.id == l.id) {
-                        *x = l;
-                    }
+                    && let Some(x) = t.lines.iter_mut().find(|x| x.id == l.id)
+                {
+                    *x = l;
+                }
             }
             Event::BufferOpened(info) => {
                 let id = info.id.clone();
                 match self.idx_of(&id) {
                     Some(i) => self.bufs[i].info = info,
                     None => {
-                        self.bufs.push(self.empty_view(info));
+                        self.bufs.push(Self::empty_view(info));
                         self.need_history.push(id.clone());
                         self.sort_bufs();
                     }
@@ -366,21 +558,7 @@ impl App {
                     }
                 }
             }
-            Event::BufferClosed(id) => {
-                if let Some(i) = self.idx_of(&id) {
-                    let cur_id = self.current_id();
-                    self.bufs.remove(i);
-                    if self.thread.as_ref().is_some_and(|t| t.buffer == id) {
-                        self.thread = None;
-                    }
-                    self.cur = if cur_id == id {
-                        i.saturating_sub(1).min(self.bufs.len().saturating_sub(1))
-                    } else {
-                        self.idx_of(&cur_id).unwrap_or(0)
-                    };
-                    self.nick_dirty = true;
-                }
-            }
+            Event::BufferClosed(id) => self.close_view(&id),
             Event::Topic { buffer, topic, .. } => {
                 let i = self.view_for(&buffer);
                 self.bufs[i].info.topic = Some(topic);
@@ -406,6 +584,78 @@ impl App {
             Event::Error { buffer, text } => {
                 self.push_local(Some(buffer.unwrap_or(BufferId::Status)), "!!", &text, true)
             }
+            Event::BufferUpdated(info) => {
+                let Some(i) = self.idx_of(&info.id) else { return };
+                let held = self.unread_hold.as_ref() == Some(&info.id);
+                let b = &mut self.bufs[i];
+                b.info.title = info.title.clone();
+                b.info.topic = info.topic.clone();
+                b.info.invite_only = info.invite_only;
+                b.info.last_activity_ms = info.last_activity_ms;
+                if i != self.cur || held {
+                    b.unread = info.unread;
+                    b.mentions = info.mentions;
+                    b.highlight = info.mentions > 0;
+                } else if info.unread > 0 {
+                    // Counted while I'm looking at it: clear it in the backend too.
+                    self.read_dirty = true;
+                }
+            }
+            Event::NetworkUpdated(info) => {
+                if let Some(n) = self.nets.iter_mut().find(|n| n.id == info.id) {
+                    *n = info.clone();
+                } else {
+                    self.nets.push(info.clone());
+                }
+                if let Some(i) = self.idx_of(&BufferId::Network(info.id)) {
+                    self.bufs[i].info.title = info.name.clone();
+                }
+                self.nick_dirty = true;
+            }
+            Event::NetworkLeft(id) => {
+                // The core already closed the buffers and said why (a Status line); this
+                // just cleans up anything left and shows the guide if nothing is left.
+                let gone: Vec<BufferId> =
+                    self.bufs.iter().filter(|b| b.info.id.network() == Some(id)).map(|b| b.info.id.clone()).collect();
+                for b in gone {
+                    self.close_view(&b);
+                }
+                self.nets.retain(|n| n.id != id);
+                if self.nets.is_empty() {
+                    self.show_guide(true, false);
+                }
+            }
+            Event::ServerStatus { url, reachable, .. } => {
+                if reachable {
+                    if self.offline.remove(&url) {
+                        self.push_local(Some(BufferId::Status), "--", &format!("{url} is reachable again"), false);
+                    }
+                } else if self.offline.insert(url.clone()) {
+                    self.push_local(
+                        Some(BufferId::Status),
+                        "!!",
+                        &format!("can't reach {url}; messages wait in the drop and I'll keep trying"),
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    fn close_view(&mut self, id: &BufferId) {
+        if let Some(i) = self.idx_of(id) {
+            let cur_id = self.current_id();
+            self.bufs.remove(i);
+            if self.thread.as_ref().is_some_and(|t| &t.buffer == id) {
+                self.thread = None;
+            }
+            self.cur = if &cur_id == id {
+                i.saturating_sub(1).min(self.bufs.len().saturating_sub(1))
+            } else {
+                self.idx_of(&cur_id).unwrap_or(0)
+            };
+            self.nick_dirty = true;
+            self.state_dirty = true;
         }
     }
 
@@ -415,52 +665,68 @@ impl App {
             return;
         }
         if let Some(t) = self.thread.as_mut()
-            && t.buffer == l.buffer && l.reply_to.is_some_and(|p| t.ids.contains(&p)) {
-                if let Some(id) = l.id {
-                    t.ids.insert(id);
-                }
-                t.lines.push(l.clone());
+            && t.buffer == l.buffer
+            && l.reply_to.is_some_and(|p| t.ids.contains(&p))
+        {
+            if let Some(id) = l.id {
+                t.ids.insert(id);
             }
-        let hl = !l.mine
-            && l.kind != LineKind::Notice
-            && (matches!(l.buffer, BufferId::Query { .. })
-                || self.my_nick(l.buffer.network()).is_some_and(|n| is_highlight(&l.text, n)));
+            t.lines.push(l.clone());
+        }
+        let counts = !l.mine && l.kind != LineKind::Notice;
+        let mention = counts && l.mentions_me;
+        if mention {
+            if self.cfg.bell.audible() {
+                self.bell = true;
+            }
+            if self.cfg.bell.visual() {
+                let title = self.bufs[i].info.title.clone();
+                let text: String = l.text.chars().take(80).collect();
+                self.flash = Some((now_ms(), format!("{} in {title}: {text}", l.nick)));
+            }
+        }
         let b = &mut self.bufs[i];
         if i != self.cur {
-            if l.kind != LineKind::Notice {
+            if counts {
                 b.unread += 1;
             }
-            b.highlight |= hl;
+            if mention {
+                b.mentions += 1;
+                b.highlight = true;
+            }
         } else {
             self.read_dirty = true;
             if b.scroll > 0 {
                 b.scroll += 1;
             }
         }
-        b.lines.push(Entry { line: l, error: false, raw: false });
+        b.lines.push(Entry::backend(l));
     }
 
-    /// Follow-up work requested by events (network reads). Call once per loop turn.
+    /// Follow-up work requested by events and keys (backend reads). Call once per loop turn.
     pub async fn sync(&mut self) {
         if self.nets_dirty {
             self.nets_dirty = false;
             self.nets = self.backend.networks().await;
             for b in self.bufs.iter_mut() {
                 if let BufferId::Network(n) = b.info.id
-                    && let Some(ni) = self.nets.iter().find(|x| x.id == n) {
-                        b.info.title = ni.name.clone();
-                    }
+                    && let Some(ni) = self.nets.iter().find(|x| x.id == n)
+                {
+                    b.info.title = ni.name.clone();
+                }
             }
             self.sort_bufs();
         }
         for id in std::mem::take(&mut self.need_history) {
-            if let Ok(hist) = self.backend.history(&id, HISTORY).await
-                && let Some(i) = self.idx_of(&id) {
-                    // Backend history is authoritative; keep only our local error lines.
-                    let local: Vec<Entry> = self.bufs[i].lines.drain(..).filter(|e| e.error).collect();
-                    self.bufs[i].lines = hist.into_iter().map(|line| Entry { line, error: false, raw: false }).collect();
-                    self.bufs[i].lines.extend(local);
-                }
+            if let Ok(page) = self.backend.history_before(&id, None, self.cfg.history).await
+                && let Some(i) = self.idx_of(&id)
+            {
+                // Backend history is authoritative; keep only our local lines.
+                let local: Vec<Entry> = self.bufs[i].lines.drain(..).filter(|e| e.local).collect();
+                self.bufs[i].exhausted = page.before.is_none();
+                self.bufs[i].lines = page.lines.into_iter().map(Entry::backend).collect();
+                self.bufs[i].lines.extend(local);
+            }
             // Titles for queries come from the backend.
             if matches!(id, BufferId::Query { .. }) {
                 let infos = self.backend.buffers().await;
@@ -469,9 +735,15 @@ impl App {
                 }
             }
         }
+        if let Some(id) = self.need_older.take() {
+            self.load_older(&id).await;
+        }
         if self.read_dirty && !self.bufs.is_empty() {
             self.read_dirty = false;
-            self.backend.mark_read(&self.current_id()).await;
+            let id = self.current_id();
+            if self.unread_hold.as_ref() != Some(&id) {
+                self.backend.mark_read(&id).await;
+            }
         }
         if self.nick_dirty {
             self.nick_dirty = false;
@@ -484,9 +756,45 @@ impl App {
                 v
             };
         }
+        if std::mem::take(&mut self.state_dirty) && !self.bufs.is_empty() {
+            self.store.save_last_buffer(&buf_key(&self.current_id()));
+        }
     }
 
-    // ------------------------------------------------------------------ keys
+    /// Page older history into `id` (PgUp / wheel at the top).
+    async fn load_older(&mut self, id: &BufferId) {
+        let Some(i) = self.idx_of(id) else { return };
+        if self.bufs[i].exhausted || *id == BufferId::Status {
+            return;
+        }
+        let Some(oldest) = self.bufs[i].lines.iter().find(|e| !e.local).map(|e| e.line.seq) else {
+            self.bufs[i].exhausted = true;
+            return;
+        };
+        if oldest == 0 {
+            self.bufs[i].exhausted = true;
+            return;
+        }
+        match self.backend.history_before(id, Some(oldest), self.cfg.history.min(500)).await {
+            Ok(page) => {
+                let Some(i) = self.idx_of(id) else { return };
+                let step = self.chat_height.saturating_sub(2).max(1);
+                let b = &mut self.bufs[i];
+                b.exhausted = page.before.is_none() || page.lines.is_empty();
+                let n = page.lines.len();
+                let mut older: Vec<Entry> = page.lines.into_iter().map(Entry::backend).collect();
+                older.append(&mut b.lines);
+                b.lines = older;
+                // Move into what was just loaded.
+                if n > 0 {
+                    b.scroll += step;
+                }
+            }
+            Err(e) => self.error(&err_text(&e)),
+        }
+    }
+
+    // ------------------------------------------------------------------ keys and mouse
 
     /// Bracketed paste: insert at the cursor as one piece. Newlines become spaces so a
     /// multi-line paste (e.g. a wrapped invite link) doesn't submit half a command.
@@ -496,10 +804,87 @@ impl App {
             .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
             .filter(|c| !c.is_control())
             .collect();
+        self.insert(&text);
+    }
+
+    fn insert(&mut self, text: &str) {
         let at = self.byte_at(self.cursor);
-        self.input.insert_str(at, &text);
+        self.input.insert_str(at, text);
         self.cursor += text.chars().count();
         self.hist_pos = None;
+    }
+
+    fn scroll_up(&mut self, rows: usize) {
+        if self.thread.is_some() || self.search.is_some() {
+            return;
+        }
+        if self.hit.at_top {
+            self.need_older = Some(self.current_id());
+        }
+        self.bufs[self.cur].scroll += rows;
+    }
+
+    fn scroll_down(&mut self, rows: usize) {
+        let b = &mut self.bufs[self.cur];
+        b.scroll = b.scroll.saturating_sub(rows);
+    }
+
+    /// Mouse: click a buffer to switch, a msgid to start a reply, a nick to insert it,
+    /// a search result to jump to its buffer; the wheel scrolls.
+    pub fn on_mouse(&mut self, m: MouseEvent) {
+        let (x, y) = (m.column, m.row);
+        match m.kind {
+            MouseEventKind::ScrollUp if in_rect(self.hit.chat, x, y) => self.scroll_up(WHEEL_ROWS),
+            MouseEventKind::ScrollDown if in_rect(self.hit.chat, x, y) => self.scroll_down(WHEEL_ROWS),
+            MouseEventKind::Down(MouseButton::Left) => {
+                if in_rect(self.hit.buflist, x, y) {
+                    let i = (y - self.hit.buflist.y) as usize;
+                    if i < self.bufs.len() {
+                        self.switch_to(i);
+                    }
+                } else if in_rect(self.hit.chat, x, y) {
+                    let row = (y - self.hit.chat.y) as usize;
+                    let Some(h) = self.hit.chat_rows.get(row).cloned() else { return };
+                    if self.search.is_some() {
+                        if let Some(b) = h.buffer
+                            && let Some(i) = self.idx_of(&b)
+                        {
+                            self.switch_to(i);
+                        }
+                    } else if let (Some(id), Some(ix)) = (h.id, self.hit.id_col_x)
+                        && x >= ix
+                    {
+                        self.input = format!("/reply {} ", &id.to_hex()[..crate::format::ID_CHARS]);
+                        self.cursor = self.input.chars().count();
+                    } else if let Some(nick) = h.nick
+                        && x >= self.hit.nick_cols.0
+                        && x < self.hit.nick_cols.1
+                    {
+                        self.insert_nick(&nick);
+                    }
+                } else if let Some(r) = self.hit.nicklist
+                    && in_rect(r, x, y)
+                {
+                    let row = (y - r.y) as usize;
+                    if row >= 1
+                        && let Some(n) = self.nicklist.get(row - 1).map(|m| m.nick.clone())
+                    {
+                        self.insert_nick(&n);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn insert_nick(&mut self, nick: &str) {
+        if self.input.is_empty() {
+            self.insert(&format!("{nick}: "));
+        } else {
+            let sep = if self.input.ends_with(' ') { "" } else { " " };
+            self.cursor = self.input.chars().count();
+            self.insert(&format!("{sep}{nick} "));
+        }
     }
 
     /// Handle a key. Returns a submitted input line (Enter) for [`App::submit`].
@@ -567,17 +952,13 @@ impl App {
             KeyCode::End => self.cursor = self.input.chars().count(),
             KeyCode::Up => self.history_step(-1),
             KeyCode::Down => self.history_step(1),
-            KeyCode::PageUp => {
-                let page = self.chat_height.saturating_sub(2).max(1);
-                self.bufs[self.cur].scroll += page;
-            }
-            KeyCode::PageDown => {
-                let page = self.chat_height.saturating_sub(2).max(1);
-                let b = &mut self.bufs[self.cur];
-                b.scroll = b.scroll.saturating_sub(page);
-            }
+            KeyCode::PageUp => self.scroll_up(self.chat_height.saturating_sub(2).max(1)),
+            KeyCode::PageDown => self.scroll_down(self.chat_height.saturating_sub(2).max(1)),
             KeyCode::F(2) => self.show_ids = !self.show_ids,
-            KeyCode::Esc => self.thread = None,
+            KeyCode::Esc => {
+                self.thread = None;
+                self.search = None;
+            }
             KeyCode::Tab => self.complete_nick(),
             KeyCode::Enter => {
                 let line = std::mem::take(&mut self.input);
@@ -642,6 +1023,11 @@ impl App {
 
     /// Execute an input line. Errors are shown in the current buffer.
     pub async fn submit(&mut self, input: &str) {
+        // TUI-only commands first (not part of the shared parser).
+        if let Some(args) = input.strip_prefix("/set").filter(|r| r.is_empty() || r.starts_with(' ')) {
+            self.set(args.trim());
+            return;
+        }
         match command::parse(input) {
             Ok(cmd) => {
                 if let Err(e) = self.exec(cmd).await {
@@ -650,6 +1036,47 @@ impl App {
             }
             Err(msg) if msg.is_empty() => {}
             Err(msg) => self.error(&msg),
+        }
+    }
+
+    /// `/set`, `/set <key>`, `/set <key> <value>`.
+    fn set(&mut self, args: &str) {
+        let (key, value) = match args.split_once(char::is_whitespace) {
+            Some((k, v)) => (k, v.trim()),
+            None => (args, ""),
+        };
+        if key.is_empty() {
+            let where_ = self.store.conf_path().map(|p| p.display().to_string()).unwrap_or_else(|| "in memory".into());
+            self.info(&format!("settings ({where_}):"));
+            for (k, d) in config::KEYS {
+                let v = self.cfg.get(k).unwrap_or_default();
+                self.info(&format!("  {k:<11} = {v:<10}  {d}"));
+            }
+            self.info("change one with /set <key> <value>");
+            return;
+        }
+        if value.is_empty() {
+            match self.cfg.get(key) {
+                Some(v) => self.info(&format!("{key} = {v}  ({})", config::describe(key))),
+                None => self.error(&format!("unknown setting {key:?}; /set lists them")),
+            }
+            return;
+        }
+        let was_mouse = self.cfg.mouse;
+        match self.cfg.set(key, value) {
+            Ok(v) => {
+                if key == "ids" {
+                    self.show_ids = self.cfg.ids;
+                }
+                if self.cfg.mouse != was_mouse {
+                    self.mouse_changed = Some(self.cfg.mouse);
+                }
+                match self.store.save(&self.cfg) {
+                    Ok(()) => self.info(&format!("{key} = {v} (saved)")),
+                    Err(e) => self.error(&format!("{key} = {v}, but saving failed: {e}")),
+                }
+            }
+            Err(e) => self.error(&e),
         }
     }
 
@@ -670,6 +1097,16 @@ impl App {
                 "this is the status buffer; switch to a network, channel or query (Ctrl-N)".into(),
             )),
             b => Ok(b),
+        }
+    }
+
+    fn chan_target(&self, net: NetworkId, channel: Option<String>, usage: &str) -> Result<BufferId, ClientError> {
+        match channel {
+            Some(name) => Ok(BufferId::Channel { network: net, name }),
+            None => match self.target_buffer() {
+                b @ BufferId::Channel { .. } => Ok(b),
+                _ => Err(ClientError::Invalid(format!("{usage} (or run it in the channel)"))),
+            },
         }
     }
 
@@ -694,6 +1131,9 @@ impl App {
             Command::ServerAdd { url, token } => {
                 let s = be.add_server(&url, &token).await?;
                 self.info(&format!("server {} added (messages kept {} days)", s.url, s.ttl_secs / 86400));
+                if self.nets.is_empty() {
+                    self.info("next: /network create <name> <nick>, or /network join <link> <nick>");
+                }
             }
             Command::ServerList => {
                 let servers = be.servers().await;
@@ -701,7 +1141,8 @@ impl App {
                     self.info("no servers; /server add <url> <token>");
                 }
                 for s in servers {
-                    self.info(&format!("server {}  ttl {}d", s.url, s.ttl_secs / 86400));
+                    let state = if self.offline.contains(&s.url) { "  (unreachable)" } else { "" };
+                    self.info(&format!("server {}  ttl {}d{state}", s.url, s.ttl_secs / 86400));
                 }
             }
             Command::NetworkCreate { name, nick } => {
@@ -728,7 +1169,11 @@ impl App {
                 } else {
                     self.info("send this invite link to them privately; they run:  /network join <link> <nick>");
                 }
-                self.info("single-use; keep this client running until they're admitted.");
+                self.info("single-use; keep this client running until they're admitted. /network invites lists yours.");
+                if let Some(n) = self.net_info(net) {
+                    let fp = n.my_fingerprint.grouped();
+                    self.info(&format!("their client checks the admission came from you: your fingerprint is {fp}"));
+                }
                 self.info(&link);
             }
             Command::NetworkJoin { link, nick } => {
@@ -750,7 +1195,7 @@ impl App {
                     e => e,
                 })?;
                 self.awaiting_join = true;
-                self.info("join request left in the drop; waiting for an op's client to admit you…");
+                self.info("join request left in the drop; waiting for an op's client to admit you… (/network pending)");
             }
             Command::NetworkList => {
                 let nets = be.networks().await;
@@ -764,6 +1209,68 @@ impl App {
                         n.name, n.my_nick, n.member_count, n.server_url
                     ));
                 }
+            }
+            Command::NetworkLeave => {
+                let net = self.need_net()?;
+                let name = self.net_info(net).map(|n| n.name.clone()).unwrap_or_else(|| net.to_string());
+                let now = now_ms();
+                match self.leave_armed {
+                    Some((n, t)) if n == net && now.saturating_sub(t) < LEAVE_CONFIRM_MS => {
+                        self.leave_armed = None;
+                        be.leave_network(net).await?;
+                    }
+                    _ => {
+                        self.leave_armed = Some((net, now));
+                        self.info(&format!(
+                            "this leaves {name}: you're removed from every channel and query in it, and its local history is deleted."
+                        ));
+                        self.info("run /network leave again within 30 seconds to confirm.");
+                    }
+                }
+            }
+            Command::NetworkPending => {
+                let pj = be.pending_joins().await;
+                if pj.is_empty() {
+                    self.info("no joins waiting for an inviter");
+                } else {
+                    let now = now_ms();
+                    self.info(&format!("{} join(s) waiting for the inviter to admit you:", pj.len()));
+                    for p in pj {
+                        self.info(&format!(
+                            "  {}  as {:<12} {}  inviter {}  waiting {}",
+                            p.id,
+                            p.nick,
+                            p.server_url,
+                            p.inviter_fingerprint.grouped(),
+                            ago(p.since_ms, now)
+                        ));
+                    }
+                    self.info("stop waiting with /network cancel <id>");
+                }
+            }
+            Command::NetworkCancel(id) => {
+                be.cancel_join(&id).await?;
+                self.info(&format!("stopped waiting on join {id}"));
+            }
+            Command::NetworkInvites => {
+                let net = self.need_net()?;
+                let inv = be.invites(net).await?;
+                if inv.is_empty() {
+                    self.info("you haven't made any invites here; /network invite makes one");
+                } else {
+                    let now = now_ms();
+                    self.info("invites you made on this network:");
+                    for i in inv {
+                        let state = if i.used { "used" } else { "open" };
+                        self.info(&format!("  {}  {state:<4}  made {} ago", i.id, ago(i.created_ms, now)));
+                    }
+                    self.info("stop an open one with /network revoke <id>");
+                }
+            }
+            Command::NetworkRevoke(id) => {
+                let net = self.need_net()?;
+                be.revoke_invite(net, &id).await?;
+                self.info(&format!("invite {id} revoked; joins on it won't be admitted"));
             }
             Command::Nick(nick) => {
                 let net = self.need_net()?;
@@ -785,14 +1292,13 @@ impl App {
             }
             Command::Invite { nick, channel } => {
                 let net = self.need_net()?;
-                let b = match channel {
-                    Some(name) => BufferId::Channel { network: net, name },
-                    None => match self.target_buffer() {
-                        b @ BufferId::Channel { .. } => b,
-                        _ => return Err(ClientError::Invalid("/invite <nick> #chan (or run it in the channel)".into())),
-                    },
-                };
+                let b = self.chan_target(net, channel, "/invite <nick> #chan")?;
                 be.invite(&b, &nick).await?;
+            }
+            Command::Kick { nick, channel, reason } => {
+                let net = self.need_net()?;
+                let b = self.chan_target(net, channel, "/kick <nick> #chan [reason]")?;
+                be.kick(&b, &nick, reason.as_deref()).await?;
             }
             Command::Part(reason) => {
                 let b = self.current_id();
@@ -804,8 +1310,9 @@ impl App {
                 }
             }
             Command::Close => {
-                if self.thread.is_some() {
+                if self.thread.is_some() || self.search.is_some() {
                     self.thread = None;
+                    self.search = None;
                 } else {
                     let b = self.current_id();
                     match b {
@@ -830,15 +1337,23 @@ impl App {
             }
             Command::List => {
                 let net = self.need_net()?;
-                let chans = be.list_channels(net).await?;
+                let name = self.net_info(net).map(|n| n.name.clone()).unwrap_or_default();
+                let mut chans = be.list_channels(net).await?;
                 if chans.is_empty() {
                     self.info("no channels yet; /join #name creates one");
-                }
-                for c in chans {
-                    let joined = if c.joined { "*" } else { " " };
-                    let mode = if c.invite_only { "+i" } else { "  " };
-                    let n = c.member_count.map(|n| format!("{n:>3}")).unwrap_or_else(|| "  -".into());
-                    self.info(&format!("{joined} {:<16} {mode} {n}  {}", c.name, c.topic));
+                } else {
+                    chans.sort_by(|a, b| b.joined.cmp(&a.joined).then(a.name.cmp(&b.name)));
+                    let w = chans.iter().map(|c| c.name.chars().count()).max().unwrap_or(8).max(7);
+                    self.info(&format!("channels on {name} ({}):", chans.len()));
+                    self.info(&format!("    {:<w$}  mode  users  topic", "channel"));
+                    for c in chans {
+                        let joined = if c.joined { "*" } else { " " };
+                        let mode = if c.invite_only { "+i" } else { "  " };
+                        let n = c.member_count.map(|n| n.to_string()).unwrap_or_else(|| "-".into());
+                        let topic = crate::format::truncate(&crate::format::clean(&c.topic), 40);
+                        self.info(&format!("  {joined} {:<w$}  {mode}   {n:>5}  {topic}", c.name));
+                    }
+                    self.info("* = joined · /join #name joins (or creates) · +i channels are never listed to non-members");
                 }
             }
             Command::Names => {
@@ -880,6 +1395,7 @@ impl App {
                 let root = be.resolve_msgid(&b, &prefix).await?;
                 let lines = be.thread(&b, root).await?;
                 let ids = lines.iter().filter_map(|l| l.id).collect();
+                self.search = None;
                 self.thread = Some(ThreadView { buffer: b, root, ids, lines });
             }
             Command::Edit { prefix, text } => {
@@ -896,6 +1412,31 @@ impl App {
                     .and_then(|i| self.bufs[i].lines.iter().find(|e| e.line.id == Some(id)))
                     .is_some_and(|e| e.line.reactions.iter().any(|r| r.emoji == emoji && r.nicks.contains(&me)));
                 be.react(&b, id, &emoji, already).await?;
+            }
+            Command::Search(q) => {
+                let (scope, q) = match q.strip_prefix("-here") {
+                    Some(rest) if rest.is_empty() || rest.starts_with(' ') => {
+                        (Some(self.need_chat()?), rest.trim().to_string())
+                    }
+                    _ => (None, q),
+                };
+                if q.is_empty() {
+                    return Err(ClientError::Invalid("/search <text>".into()));
+                }
+                let results = be.search(&q, scope.as_ref(), SEARCH_LIMIT).await?;
+                if results.is_empty() {
+                    self.info(&format!("no matches for {q:?}"));
+                } else {
+                    self.thread = None;
+                    self.search = Some(SearchView { query: q, scope, results });
+                }
+            }
+            Command::MarkUnread(prefix) => {
+                let b = self.need_chat()?;
+                let id = be.resolve_msgid(&b, &prefix).await?;
+                be.mark_unread(&b, id).await?;
+                self.unread_hold = Some(b);
+                self.info(&format!("marked unread from {prefix}; it stays unread until you come back to it"));
             }
             Command::Op(nick) => {
                 let net = self.need_net()?;
@@ -917,16 +1458,36 @@ impl App {
             }
             Command::Ids => self.show_ids = !self.show_ids,
             Command::Help(None) => {
-                self.info("commands:");
-                for (_, u) in command::HELP {
-                    self.info(&format!("  {u}"));
+                for l in help::all() {
+                    self.help_line(&l);
                 }
-                self.info("keys: Alt-1..9 / Ctrl-N/P buffers · PgUp/PgDn scroll · Tab nick · F2 ids · Esc close thread");
             }
-            Command::Help(Some(c)) => self.info(&command::usage(&c)),
+            Command::Help(Some(c)) if c == "start" => {
+                let has_server = !be.servers().await.is_empty();
+                for l in help::guide(has_server, false) {
+                    self.info(&l);
+                }
+            }
+            Command::Help(Some(c)) => match help::one(&c) {
+                Some(lines) => {
+                    for l in lines {
+                        self.info(&l);
+                    }
+                }
+                None => self.info(&command::usage(&c)),
+            },
             Command::Quit => self.quit = true,
         }
         Ok(())
+    }
+
+    /// Group titles get their own marker; entries are indented.
+    fn help_line(&mut self, l: &str) {
+        if l.starts_with(' ') {
+            self.info(l);
+        } else {
+            self.push_local(None, "==", l, false);
+        }
     }
 
     /// Switch to `b` now if we have it, else as soon as its BufferOpened arrives.

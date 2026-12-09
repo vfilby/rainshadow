@@ -19,6 +19,7 @@
     "@tauri-apps/plugin-notification": "^2.8.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tauri-apps/cli": "^2.13.0",
     "@tsconfig/svelte": "^5.0.9",

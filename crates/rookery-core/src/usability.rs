@@ -1,0 +1,458 @@
+//! Usability additions for the GUI and TUI (GUI.md §8, C1–C13). A child module of
+//! `engine` so it can reach the engine's private state.
+
+use super::*;
+use crate::api::{HistoryPage, InviteInfo, PendingJoinInfo};
+use crate::store::secret_handle;
+
+/// One mailbox fetch the poller does *without* holding the engine lock (C1).
+pub(crate) struct FetchJob {
+    pub t: Arc<dyn Transport>,
+    pub url: String,
+    pub mailbox: MailboxId,
+    pub after: u64,
+}
+
+/// The result of a [`FetchJob`], handed back to [`Engine::apply_prefetch`].
+pub(crate) type FetchResult = (String, MailboxId, u64, std::result::Result<FetchPage, TransportError>);
+
+/// Word-boundary, case-insensitive match of `nick` in `text` (C3).
+pub(crate) fn mentions_nick(text: &str, nick: &str) -> bool {
+    let nick = nick.trim().to_lowercase();
+    if nick.is_empty() {
+        return false;
+    }
+    let text = text.to_lowercase();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut from = 0;
+    while let Some(i) = text[from..].find(&nick) {
+        let start = from + i;
+        let end = start + nick.len();
+        let before_ok = text[..start].chars().next_back().is_none_or(|c| !word(c));
+        let after_ok = text[end..].chars().next().is_none_or(|c| !word(c));
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + text[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+impl Engine {
+    // ===================================================================================
+    // C1: poll without holding the engine lock across network I/O
+    // ===================================================================================
+
+    /// Every mailbox the next poll pass will read first, with its cursor. Built under the
+    /// lock (cheap); the caller fetches them with the lock released and hands the results
+    /// to [`Engine::apply_prefetch`] before running [`Engine::poll_pass`].
+    pub(crate) fn fetch_plan(&mut self) -> Vec<FetchJob> {
+        let mut jobs = Vec::new();
+        let pjs: Vec<(String, MailboxId, u64)> = self
+            .state
+            .pending_joins
+            .iter()
+            .map(|p| (p.server_url.clone(), p.cursor.mailbox, p.cursor.cursor))
+            .collect();
+        for (url, mailbox, after) in pjs {
+            if let Ok(t) = self.transport_for(&url) {
+                jobs.push(FetchJob { t, url, mailbox, after });
+            }
+        }
+        let now = now_ms();
+        let nets: Vec<NetworkId> = self.state.networks.iter().map(|n| n.id.into()).collect();
+        for net in nets {
+            let Ok(t) = self.transport_for_net(net) else { continue };
+            let Ok(n) = self.net(net) else { continue };
+            let url = n.server_url.clone();
+            let mut cursors: Vec<(MailboxId, u64)> = Vec::new();
+            let group = |g: &GroupRec, out: &mut Vec<(MailboxId, u64)>| {
+                out.push((g.cur.mailbox, g.cur.cursor));
+                if let Some(p) = &g.prev
+                    && now <= g.prev_until_ms
+                {
+                    out.push((p.mailbox, p.cursor));
+                }
+            };
+            // A joiner without the snapshot reads its network log live (prescan).
+            if let Some(secret) = n.network_secret {
+                group(&n.group, &mut cursors);
+                let k = kdf::welcome_keys(&secret, &n.my_member);
+                cursors.push((k.mailbox, n.welcome_cursor));
+            }
+            for i in n.invites.iter().filter(|i| !i.used) {
+                cursors.push((i.cursor.mailbox, i.cursor.cursor));
+            }
+            for c in &n.channels {
+                group(&c.group, &mut cursors);
+            }
+            for q in &n.queries {
+                group(&q.group, &mut cursors);
+            }
+            for (mailbox, after) in cursors {
+                jobs.push(FetchJob { t: t.clone(), url: url.clone(), mailbox, after });
+            }
+        }
+        jobs
+    }
+
+    /// Stash prefetched pages for the coming poll pass and update server reachability
+    /// (C11: emits [`Event::ServerStatus`] when it changes).
+    pub(crate) fn apply_prefetch(&mut self, results: Vec<FetchResult>) {
+        let now = now_ms();
+        let mut seen: HashMap<String, (bool, bool)> = HashMap::new(); // url -> (any ok, any network error)
+        for (url, mailbox, after, r) in results {
+            let e = seen.entry(url).or_default();
+            match &r {
+                Ok(_) => e.0 = true,
+                Err(TransportError::Network(_)) => e.1 = true,
+                Err(_) => {}
+            }
+            self.prefetch.insert((mailbox, after), r);
+        }
+        for (url, (any_ok, any_net_err)) in seen {
+            let reachable = any_ok || !any_net_err;
+            let prev = self.server_up.get(&url).copied().unwrap_or((true, None));
+            let last_ok = if any_ok { Some(now) } else { prev.1 };
+            self.server_up.insert(url.clone(), (reachable, last_ok));
+            if prev.0 != reachable {
+                self.emit(Event::ServerStatus { url, reachable, last_ok_ms: last_ok });
+            }
+        }
+    }
+
+    /// A poll-path fetch: use the page the poller prefetched without the lock if there is
+    /// one for exactly this (mailbox, cursor); otherwise fetch now.
+    pub(super) async fn fetch_page(
+        &mut self,
+        t: &Arc<dyn Transport>,
+        mailbox: &MailboxId,
+        after: u64,
+    ) -> Result<FetchPage> {
+        match self.prefetch.remove(&(*mailbox, after)) {
+            Some(r) => Ok(r?),
+            None => Ok(t.fetch(mailbox, after, FETCH_LIMIT).await?),
+        }
+    }
+
+    // ===================================================================================
+    // C3: mentions
+    // ===================================================================================
+
+    pub(super) fn mentions_me(&self, b: &BufferId, l: &StoredLine) -> bool {
+        if l.mine || l.kind == Kind::Notice {
+            return false;
+        }
+        match b {
+            BufferId::Status => false,
+            BufferId::Query { .. } => true,
+            BufferId::Network(net) | BufferId::Channel { network: net, .. } => self
+                .net(*net)
+                .map(|n| mentions_nick(&l.text, &n.my_nick))
+                .unwrap_or(false),
+        }
+    }
+
+    // ===================================================================================
+    // C6 / C7 / C12: history
+    // ===================================================================================
+
+    pub fn history_before(
+        &mut self,
+        buffer: &BufferId,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<HistoryPage> {
+        self.ensure_hist(buffer);
+        let h = &self.hist[buffer];
+        let len = h.lines.len();
+        let end = before.map_or(len, |b| (b as usize).min(len));
+        let start = end.saturating_sub(limit);
+        let counts = Self::reply_counts(&h.lines);
+        let lines = h.lines[start..end]
+            .iter()
+            .enumerate()
+            .map(|(i, l)| self.render(buffer, start + i, l, &counts))
+            .collect();
+        Ok(HistoryPage {
+            lines,
+            before: (start > 0).then_some(start as u64),
+        })
+    }
+
+    pub fn search(
+        &mut self,
+        query: &str,
+        buffer: Option<&BufferId>,
+        limit: usize,
+    ) -> Result<Vec<ChatLine>> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return Err(ClientError::Invalid("search for what?".into()));
+        }
+        let ids: Vec<BufferId> = match buffer {
+            Some(b) => vec![b.clone()],
+            None => self.buffers().into_iter().map(|i| i.id).collect(),
+        };
+        let mut hits = Vec::new();
+        for b in ids {
+            self.ensure_hist(&b);
+            let h = &self.hist[&b];
+            let counts = Self::reply_counts(&h.lines);
+            for (i, l) in h.lines.iter().enumerate() {
+                if l.kind != Kind::Notice && l.text.to_lowercase().contains(&q) {
+                    hits.push(self.render(&b, i, l, &counts));
+                }
+            }
+        }
+        hits.sort_by(|a, b| b.ts_ms.cmp(&a.ts_ms).then(b.seq.cmp(&a.seq)));
+        hits.truncate(limit);
+        Ok(hits)
+    }
+
+    pub fn mark_unread(&mut self, buffer: &BufferId, from: MsgId) -> Result<()> {
+        self.ensure_hist(buffer);
+        let h = &self.hist[buffer];
+        let idx = h
+            .lines
+            .iter()
+            .position(|l| l.id == Some(from))
+            .ok_or_else(|| ClientError::NoSuchMsgId(from.to_hex()[..6].to_string()))?;
+        let unread = h.lines[idx..].iter().filter(|l| !l.mine).count();
+        let mentions = h.lines[idx..]
+            .iter()
+            .filter(|l| self.mentions_me(buffer, l))
+            .count();
+        let h = self.hist.get_mut(buffer).expect("loaded above");
+        h.unread = unread;
+        h.mentions = mentions;
+        if let Some(info) = self.buffer_info(buffer) {
+            self.emit(Event::BufferUpdated(info));
+        }
+        Ok(())
+    }
+
+    // ===================================================================================
+    // C4: leave a network
+    // ===================================================================================
+
+    /// Best effort: propose my own removal from a group (the remaining members commit it,
+    /// SPEC §8.4a). No-op if I'm the only member.
+    async fn self_remove(&mut self, g: &GroupRef) -> Result<()> {
+        let net = g.net();
+        let t = self.transport_for_net(net)?;
+        let signer = self.signer(net)?;
+        let rec = self.grec(g)?.clone();
+        let mut group = self.load_group(&rec.group_id.0)?;
+        if group.members().count() > 1 {
+            let prop = group.leave_group(&self.provider, &signer).map_err(mls)?;
+            let sealed = seal::seal(&rec.cur.seal, &rec.cur.mailbox, &Payload::Mls(to_bytes(&prop)?))?;
+            t.append(&rec.cur.mailbox, sealed, false).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn leave_network(&mut self, net: NetworkId) -> Result<()> {
+        let n = self.net(net)?;
+        let chans: Vec<String> = n.channels.iter().map(|c| c.name.clone()).collect();
+        let peers: Vec<MemberId> = n.queries.iter().map(|q| q.peer).collect();
+        let name = n.name.clone();
+        for c in chans {
+            let b = BufferId::Channel { network: net, name: c };
+            if let Err(e) = self.part(&b, Some("left the network")).await {
+                self.report(Some(b), &e);
+            }
+        }
+        for p in peers {
+            let g = GroupRef::Query(net, p);
+            if let Err(e) = self.self_remove(&g).await {
+                self.report(Some(g.buffer()), &e);
+            }
+        }
+        if let Err(e) = self.self_remove(&GroupRef::Network(net)).await {
+            self.report(Some(BufferId::Network(net)), &e);
+        }
+        self.drop_network_local(net, &format!("you left {name}"));
+        Ok(())
+    }
+
+    /// Forget everything about a network locally: its MLS groups, history files and
+    /// record. Emits `BufferClosed` for each of its buffers, then `NetworkLeft`.
+    pub(super) fn drop_network_local(&mut self, net: NetworkId, why: &str) {
+        let Ok(n) = self.net(net) else { return };
+        let mut groups: Vec<GroupRef> = n
+            .channels
+            .iter()
+            .map(|c| GroupRef::Channel(net, c.name.clone()))
+            .collect();
+        groups.extend(n.queries.iter().map(|q| GroupRef::Query(net, q.peer)));
+        for g in &groups {
+            let _ = self.drop_group_quiet(g);
+            let b = g.buffer();
+            self.forget_history(&b);
+            self.emit(Event::BufferClosed(b));
+        }
+        if let Ok(gid) = self.grec(&GroupRef::Network(net)).map(|g| g.group_id.0.clone())
+            && let Ok(mut grp) = self.load_group(&gid)
+        {
+            let _ = grp.delete(self.provider.storage());
+        }
+        let nb = BufferId::Network(net);
+        self.forget_history(&nb);
+        self.state.networks.retain(|n| NetworkId::from(n.id) != net);
+        self.net_synced.remove(&net);
+        self.dirty = true;
+        self.emit(Event::BufferClosed(nb));
+        self.emit(Event::Status {
+            buffer: BufferId::Status,
+            text: why.to_string(),
+        });
+        self.emit(Event::NetworkLeft(net));
+    }
+
+    fn forget_history(&mut self, b: &BufferId) {
+        self.hist.remove(b);
+        let _ = std::fs::remove_file(self.paths.history(b));
+    }
+
+    // ===================================================================================
+    // C8: kick
+    // ===================================================================================
+
+    pub async fn kick(
+        &mut self,
+        channel: &BufferId,
+        nick: &str,
+        reason: Option<&str>,
+    ) -> Result<()> {
+        let BufferId::Channel { network: net, name } = channel else {
+            return Err(ClientError::Invalid("/kick works in channels".into()));
+        };
+        let net = *net;
+        self.channel(net, name).ok_or(ClientError::NoSuchBuffer)?;
+        let target = self.member_by_nick(net, nick)?;
+        if target == self.my_member(net)? {
+            return Err(ClientError::Invalid("use /part to leave a channel".into()));
+        }
+        let g = GroupRef::Channel(net, name.clone());
+        self.sync_group(&g).await?;
+        if !member_ids(&self.load_gref(&g)?).contains(&target) {
+            return Err(ClientError::Invalid(format!("{nick} is not in {name}")));
+        }
+        let who = self.display_nick(net, &target);
+        // Tell the channel (the kicked member included) before the removal lands. The
+        // removal itself is checked by our own policy before it is sent (SPEC §8.4a).
+        let reason = reason
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(|r| r.chars().take(names::MAX_REASON_LEN).collect::<String>());
+        let text = match &reason {
+            Some(r) => format!("kicked {who} ({r})"),
+            None => format!("kicked {who}"),
+        };
+        self.send_app(&g, AppBody::Action { text, reply_to: None }).await?;
+        let removed = self
+            .commit_with(&g, |grp, p, s| {
+                let idx: Vec<LeafNodeIndex> = grp
+                    .members()
+                    .filter(|m| member_id_of(&m.credential) == Some(target))
+                    .map(|m| m.index)
+                    .collect();
+                if idx.is_empty() {
+                    return Ok(None);
+                }
+                let (c, w, _) = grp.remove_members(p, s, &idx).map_err(mls)?;
+                Ok(Some((c, w)))
+            })
+            .await?;
+        if removed.is_none() {
+            return Err(ClientError::Invalid(format!("{nick} is not in {name}")));
+        }
+        Ok(())
+    }
+
+    // ===================================================================================
+    // C9: pending joins and invites
+    // ===================================================================================
+
+    pub fn pending_joins(&self) -> Vec<PendingJoinInfo> {
+        self.state
+            .pending_joins
+            .iter()
+            .map(|p| PendingJoinInfo {
+                id: secret_handle(&p.invite_secret),
+                server_url: p.server_url.clone(),
+                inviter_fingerprint: p.inviter_fp,
+                nick: p.nick.clone(),
+                since_ms: p.created_ms,
+            })
+            .collect()
+    }
+
+    pub fn cancel_join(&mut self, id: &str) -> Result<()> {
+        let id = id.trim().to_ascii_lowercase();
+        let before = self.state.pending_joins.len();
+        self.state
+            .pending_joins
+            .retain(|p| secret_handle(&p.invite_secret) != id);
+        if self.state.pending_joins.len() == before {
+            return Err(ClientError::Invalid(format!("no pending join {id}")));
+        }
+        self.dirty = true;
+        self.emit(Event::Status {
+            buffer: BufferId::Status,
+            text: format!("cancelled pending join {id}"),
+        });
+        Ok(())
+    }
+
+    pub fn invites(&self, net: NetworkId) -> Result<Vec<InviteInfo>> {
+        Ok(self
+            .net(net)?
+            .invites
+            .iter()
+            .map(|i| InviteInfo {
+                id: secret_handle(&i.secret),
+                created_ms: i.created_ms,
+                used: i.used,
+            })
+            .collect())
+    }
+
+    pub fn revoke_invite(&mut self, net: NetworkId, id: &str) -> Result<()> {
+        let id = id.trim().to_ascii_lowercase();
+        let n = self.net_mut(net)?;
+        let Some(pos) = n.invites.iter().position(|i| secret_handle(&i.secret) == id) else {
+            return Err(ClientError::Invalid(format!("no invite {id}")));
+        };
+        if n.invites[pos].used {
+            return Err(ClientError::NotPermitted("that invite was already used".into()));
+        }
+        n.invites.remove(pos);
+        self.dirty = true;
+        self.emit(Event::Status {
+            buffer: BufferId::Network(net),
+            text: format!("revoked invite {id}; joins on that link will be ignored"),
+        });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mentions_nick;
+
+    #[test]
+    fn nick_mentions_need_word_boundaries() {
+        assert!(mentions_nick("hey bob, look", "bob"));
+        assert!(mentions_nick("BOB!", "bob"));
+        assert!(mentions_nick("@bob: hi", "Bob"));
+        assert!(mentions_nick("thanks bob", "bob"));
+        assert!(!mentions_nick("bobby tables", "bob"));
+        assert!(!mentions_nick("kebob", "bob"));
+        assert!(!mentions_nick("bob_2 is here", "bob"));
+        assert!(mentions_nick("bobby and bob", "bob"));
+        assert!(mentions_nick("ünï bob", "bob"));
+        assert!(!mentions_nick("anything", ""));
+    }
+}

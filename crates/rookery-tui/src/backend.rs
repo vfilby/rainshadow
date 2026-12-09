@@ -3,8 +3,8 @@
 
 use async_trait::async_trait;
 use rookery_core::{
-    BufferId, BufferInfo, ChannelInfo, ChatLine, Client, Event, Member, MsgId, NetworkId,
-    NetworkInfo, Result, ServerEntry,
+    BufferId, BufferInfo, ChannelInfo, ChatLine, Client, Event, HistoryPage, InviteInfo, Member,
+    MsgId, NetworkId, NetworkInfo, PendingJoinInfo, Result, ServerEntry,
 };
 use tokio::sync::broadcast;
 
@@ -47,9 +47,21 @@ pub trait Backend: Send + Sync {
     async fn mark_read(&self, buffer: &BufferId);
     async fn names(&self, buffer: &BufferId) -> Result<Vec<Member>>;
     async fn whois(&self, network: NetworkId, nick: &str) -> Result<Member>;
-    async fn history(&self, buffer: &BufferId, limit: usize) -> Result<Vec<ChatLine>>;
     async fn thread(&self, buffer: &BufferId, root: MsgId) -> Result<Vec<ChatLine>>;
     async fn resolve_msgid(&self, buffer: &BufferId, hex_prefix: &str) -> Result<MsgId>;
+
+    /// Up to `limit` lines older than `before` (a `ChatLine::seq`); `None` = newest page.
+    async fn history_before(&self, buffer: &BufferId, before: Option<u64>, limit: usize)
+    -> Result<HistoryPage>;
+    /// Case-insensitive search of local history; newest match first.
+    async fn search(&self, query: &str, buffer: Option<&BufferId>, limit: usize) -> Result<Vec<ChatLine>>;
+    async fn leave_network(&self, network: NetworkId) -> Result<()>;
+    async fn kick(&self, channel: &BufferId, nick: &str, reason: Option<&str>) -> Result<()>;
+    async fn pending_joins(&self) -> Vec<PendingJoinInfo>;
+    async fn cancel_join(&self, id: &str) -> Result<()>;
+    async fn invites(&self, network: NetworkId) -> Result<Vec<InviteInfo>>;
+    async fn revoke_invite(&self, network: NetworkId, id: &str) -> Result<()>;
+    async fn mark_unread(&self, buffer: &BufferId, from: MsgId) -> Result<()>;
 }
 
 #[async_trait]
@@ -156,13 +168,42 @@ impl Backend for Client {
     async fn whois(&self, network: NetworkId, nick: &str) -> Result<Member> {
         Client::whois(self, network, nick).await
     }
-    async fn history(&self, buffer: &BufferId, limit: usize) -> Result<Vec<ChatLine>> {
-        Client::history(self, buffer, limit).await
-    }
     async fn thread(&self, buffer: &BufferId, root: MsgId) -> Result<Vec<ChatLine>> {
         Client::thread(self, buffer, root).await
     }
     async fn resolve_msgid(&self, buffer: &BufferId, hex_prefix: &str) -> Result<MsgId> {
         Client::resolve_msgid(self, buffer, hex_prefix).await
+    }
+    async fn history_before(
+        &self,
+        buffer: &BufferId,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<HistoryPage> {
+        Client::history_before(self, buffer, before, limit).await
+    }
+    async fn search(&self, query: &str, buffer: Option<&BufferId>, limit: usize) -> Result<Vec<ChatLine>> {
+        Client::search(self, query, buffer, limit).await
+    }
+    async fn leave_network(&self, network: NetworkId) -> Result<()> {
+        Client::leave_network(self, network).await
+    }
+    async fn kick(&self, channel: &BufferId, nick: &str, reason: Option<&str>) -> Result<()> {
+        Client::kick(self, channel, nick, reason).await
+    }
+    async fn pending_joins(&self) -> Vec<PendingJoinInfo> {
+        Client::pending_joins(self).await
+    }
+    async fn cancel_join(&self, id: &str) -> Result<()> {
+        Client::cancel_join(self, id).await
+    }
+    async fn invites(&self, network: NetworkId) -> Result<Vec<InviteInfo>> {
+        Client::invites(self, network).await
+    }
+    async fn revoke_invite(&self, network: NetworkId, id: &str) -> Result<()> {
+        Client::revoke_invite(self, network, id).await
+    }
+    async fn mark_unread(&self, buffer: &BufferId, from: MsgId) -> Result<()> {
+        Client::mark_unread(self, buffer, from).await
     }
 }

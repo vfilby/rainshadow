@@ -1,0 +1,183 @@
+<!-- Settings (⌘,; GUI.md §4.9) with the About box. Stored by the backend (set_settings). -->
+<script lang="ts">
+  import { copyText, type ThemeDto } from "../../lib/api";
+  import { useApp } from "../../lib/state/context";
+  import Dialog from "../Dialog.svelte";
+  import Raven from "../Raven.svelte";
+
+  const app = useApp();
+  // svelte-ignore state_referenced_locally
+  let poll = $state(String(app.settings.poll_ms));
+
+  const THEMES: Array<[ThemeDto, string]> = [
+    ["system", "System"],
+    ["light", "Light"],
+    ["dark", "Dark"],
+  ];
+
+  function applyPoll() {
+    const ms = Number(poll);
+    if (Number.isFinite(ms)) void app.updateSettings({ poll_ms: Math.round(ms) }).then(() => (poll = String(app.settings.poll_ms)));
+  }
+</script>
+
+<Dialog title="Settings" onclose={() => app.close()} testid="settings-dialog" width={520}>
+  <section>
+    <h3>Appearance</h3>
+    <div class="seg" role="radiogroup" aria-label="Theme">
+      {#each THEMES as [v, label] (v)}
+        <button
+          role="radio"
+          aria-checked={app.settings.theme === v}
+          class:on={app.settings.theme === v}
+          data-testid="theme-{v}"
+          onclick={() => app.updateSettings({ theme: v })}>{label}</button
+        >
+      {/each}
+    </div>
+    <div class="seg" role="radiogroup" aria-label="Message font">
+      <button role="radio" aria-checked={!app.settings.monospace} class:on={!app.settings.monospace} onclick={() => app.updateSettings({ monospace: false })}>Proportional</button>
+      <button role="radio" aria-checked={app.settings.monospace} class:on={app.settings.monospace} onclick={() => app.updateSettings({ monospace: true })} data-testid="font-mono">Monospace</button>
+    </div>
+    <label class="field size">
+      <span>Message size</span>
+      <div class="row">
+        <input
+          type="range"
+          min="11"
+          max="18"
+          step="1"
+          value={app.settings.font_size}
+          aria-label="Message font size"
+          onchange={(e) => app.updateSettings({ font_size: Number(e.currentTarget.value) })}
+        />
+        <span class="mono dim">{app.settings.font_size}px</span>
+      </div>
+    </label>
+    <label class="check">
+      <input type="checkbox" checked={app.settings.show_msgids} onchange={(e) => app.updateSettings({ show_msgids: e.currentTarget.checked })} />
+      Always show message ids
+    </label>
+  </section>
+
+  <section>
+    <h3>Notifications</h3>
+    <label class="check">
+      <input type="checkbox" checked={app.settings.notifications} onchange={(e) => app.updateSettings({ notifications: e.currentTarget.checked })} />
+      Notify me about mentions and queries
+    </label>
+    <label class="check">
+      <input
+        type="checkbox"
+        checked={app.settings.notification_body}
+        disabled={!app.settings.notifications}
+        onchange={(e) => app.updateSettings({ notification_body: e.currentTarget.checked })}
+      />
+      Include the message text (off: just “nick in #chan”)
+    </label>
+  </section>
+
+  <section>
+    <h3>Network</h3>
+    <label class="field">
+      <span>Poll interval (ms)</span>
+      <div class="row">
+        <input class="input mono" bind:value={poll} inputmode="numeric" style="width: 110px" aria-label="Poll interval in milliseconds" />
+        <button class="btn" onclick={applyPoll}>Apply</button>
+      </div>
+      <small>How often mailboxes are checked (minimum 250 ms). Applies immediately.</small>
+    </label>
+    <label class="field">
+      <span>Data directory</span>
+      <div class="row">
+        <code class="path">{app.dataDir}</code>
+        <button class="btn ghost" onclick={() => copyText(app.backend, app.dataDir).then((ok) => ok && app.toast("path copied"))}>Copy</button>
+      </div>
+      <small>Shared with the TUI (same identity). Only one rookery client can open it at a time.</small>
+    </label>
+  </section>
+
+  <section class="about" data-testid="about">
+    <Raven size={64} />
+    <div>
+      <div class="brand">rookery</div>
+      <div class="dim">version {app.version} · {app.backend.kind === "mock" ? "mock backend (no server, no crypto)" : "rookery-core"}</div>
+      <div class="dim small">MLS with X-Wing (ML-KEM-768 + X25519). The server stores sealed blobs in anonymous mailboxes; it never sees names.</div>
+    </div>
+  </section>
+</Dialog>
+
+<style>
+  section {
+    padding: 4px 0 14px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 12px;
+  }
+  section:last-child {
+    border-bottom: 0;
+    margin-bottom: 0;
+  }
+  h3 {
+    margin: 0 0 10px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--fg-faint);
+  }
+  .seg {
+    display: inline-flex;
+    margin: 0 8px 10px 0;
+    padding: 2px;
+    border-radius: var(--radius);
+    background: var(--bg-sunk);
+    border: 1px solid var(--border);
+  }
+  .seg button {
+    height: 26px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--fg-dim);
+  }
+  .seg button.on {
+    background: var(--bg-raised);
+    color: var(--fg-strong);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  }
+  .size {
+    margin-bottom: 4px;
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .path {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .about {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+  }
+  .brand {
+    font-size: 16px;
+    letter-spacing: 0.25em;
+    font-weight: 300;
+  }
+  .small {
+    font-size: 11.5px;
+    margin-top: 4px;
+  }
+</style>

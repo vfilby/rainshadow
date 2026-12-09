@@ -1,0 +1,91 @@
+<!--
+  Create a network (GUI.md §4.1/4.3): pick a server (or add one: URL + write token, verified
+  by add_server), network name, nick. Used by the first-run screen and the dialog.
+-->
+<script lang="ts">
+  import { errText } from "../../lib/state/app.svelte";
+  import { useApp } from "../../lib/state/context";
+
+  let { oncreated, submitLabel = "Create network" }: { oncreated: (id: string) => void; submitLabel?: string } = $props();
+  const app = useApp();
+
+  const ADD = "__add__";
+  let server = $state(app.servers[0]?.url ?? ADD);
+  let url = $state("http://127.0.0.1:7878");
+  let token = $state("");
+  let name = $state("");
+  let nick = $state(app.networks[0]?.my_nick ?? "");
+  let error = $state<string | null>(null);
+  let busy = $state(false);
+
+  const adding = $derived(server === ADD || app.servers.length === 0);
+
+  async function create(e: SubmitEvent) {
+    e.preventDefault();
+    error = null;
+    if (!name.trim()) return (error = "give the network a name");
+    if (!nick.trim()) return (error = "pick a nick");
+    busy = true;
+    try {
+      let serverUrl = server;
+      if (adding) {
+        const s = await app.backend.addServer(url.trim(), token.trim());
+        await app.refreshServers();
+        serverUrl = s.url;
+      }
+      const id = await app.backend.createNetwork(serverUrl, name.trim(), nick.trim());
+      await app.refreshNetworks();
+      oncreated(id);
+    } catch (err) {
+      error = errText(err);
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<form onsubmit={create} data-testid="create-network-form">
+  {#if app.servers.length > 0}
+    <label class="field">
+      <span>Server</span>
+      <select class="input" bind:value={server} aria-label="Server">
+        {#each app.servers as s (s.url)}
+          <option value={s.url}>{s.url}</option>
+        {/each}
+        <option value={ADD}>Add a server…</option>
+      </select>
+    </label>
+  {/if}
+  {#if adding}
+    <label class="field">
+      <span>Server URL</span>
+      <input class="input mono" bind:value={url} placeholder="https://rookery.example" autocomplete="off" data-testid="server-url" />
+    </label>
+    <label class="field">
+      <span>Write token</span>
+      <input class="input mono" bind:value={token} placeholder="from rookery-server's first start" autocomplete="off" data-testid="server-token" />
+      <small>The server prints it once on first start (<code>rookery-server --show-token</code> prints it again).</small>
+    </label>
+  {/if}
+  <label class="field">
+    <span>Network name</span>
+    <input class="input" bind:value={name} placeholder="ravenmoot" autocomplete="off" data-testid="network-name" />
+    <small>Only members ever see it; the server stores no names.</small>
+  </label>
+  <label class="field">
+    <span>Your nick</span>
+    <input class="input" bind:value={nick} placeholder="huginn" autocomplete="off" data-testid="network-nick" />
+  </label>
+  {#if error}<p class="error-text" role="alert">{error}</p>{/if}
+  <div class="submit">
+    <button class="btn primary" type="submit" disabled={busy} data-testid="create-network-submit">{busy ? "Creating…" : submitLabel}</button>
+  </div>
+</form>
+
+<style>
+  .submit {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 4px;
+  }
+</style>

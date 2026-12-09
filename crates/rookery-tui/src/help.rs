@@ -1,0 +1,170 @@
+//! `/help` text (grouped, with examples) and first-run guidance for the status buffer.
+
+pub struct Entry {
+    pub name: &'static str,
+    pub usage: &'static str,
+    pub what: &'static str,
+    pub example: &'static str,
+}
+
+const fn e(name: &'static str, usage: &'static str, what: &'static str, example: &'static str) -> Entry {
+    Entry { name, usage, what, example }
+}
+
+pub const GROUPS: &[(&str, &[Entry])] = &[
+    (
+        "getting started",
+        &[
+            e("server", "/server add <url> <token> · /server list", "register a dead-drop server", "/server add http://127.0.0.1:7878 3f9c…"),
+            e("network", "/network create <name> [nick]", "start a new encrypted network (you become its op)", "/network create ravenmoot alice"),
+            e("invite", "/network invite", "make a single-use invite link (copied to the clipboard)", "/network invite"),
+            e("join-network", "/network join [<link>] <nick>", "join from an invite link (no link: read the clipboard)", "/network join bob"),
+        ],
+    ),
+    (
+        "channels and queries",
+        &[
+            e("join", "/join #chan [+i]", "join an open channel, or create one (+i = invite-only, never listed)", "/join #general"),
+            e("list", "/list", "the network's channel directory", "/list"),
+            e("invite-chan", "/invite <nick> [#chan]", "add a network member to a channel you're in", "/invite bob #nest"),
+            e("query", "/query <nick> · /msg <nick|#chan> <text>", "private conversation (2-member group)", "/query bob"),
+            e("part", "/part [reason] · /close", "leave the channel or close the query", "/part flying south"),
+            e("topic", "/topic [text]", "show or set the channel topic", "/topic nevermore"),
+            e("names", "/names · /whois <nick>", "members; fingerprints for safety-number checks", "/whois bob"),
+        ],
+    ),
+    (
+        "messages and threads",
+        &[
+            e("me", "/me <text>", "action line", "/me caws"),
+            e("reply", "/reply <msgid> <text>", "reply in a thread (msgids are the dim hex at the right; click one)", "/reply 3fa9 agreed"),
+            e("thread", "/thread <msgid>", "open a thread view (Esc closes; typing there replies)", "/thread 3fa9"),
+            e("edit", "/edit <msgid> <text>", "edit your own message", "/edit 77b0 fixed typo"),
+            e("react", "/react <msgid> <emoji>", "toggle a reaction", "/react 3fa9 🪶"),
+            e("search", "/search <text> · /search -here <text>", "search local history (all buffers, or this one)", "/search groupinfo"),
+        ],
+    ),
+    (
+        "moderation and membership",
+        &[
+            e("op", "/op <nick> · /deop <nick>", "grant or drop network op (@)", "/op bob"),
+            e("kick", "/kick <nick> [#chan] [reason]", "remove someone from a channel (ops, or the channel's creator)", "/kick mallory #general spam"),
+            e("nick", "/nick <nick>", "change your nick on this network", "/nick huginn"),
+            e("pending", "/network pending · /network cancel <id>", "joins waiting for an inviter; stop waiting", "/network cancel 9a1f…"),
+            e("invites", "/network invites · /network revoke <id>", "invite links you made; stop an unused one", "/network revoke 51c2…"),
+            e("leave", "/network leave [name]", "leave the network and delete its local history (asks to confirm)", "/network leave ravenmoot"),
+            e("networks", "/network list", "networks you're on", "/network list"),
+        ],
+    ),
+    (
+        "client",
+        &[
+            e("set", "/set [<key> <value>]", "show or change TUI settings (saved in tui.conf)", "/set timestamp %H:%M:%S"),
+            e("buffer", "/buffer <n>", "switch buffer (also Alt-1..9, Ctrl-N/P, or click)", "/buffer 3"),
+            e("ids", "/ids", "toggle the msgid column (also F2)", "/ids"),
+            e("poll", "/poll", "check the drops now instead of waiting", "/poll"),
+            e("help", "/help [command] · /help start", "this help; the first-steps guide", "/help kick"),
+            e("quit", "/quit", "exit (Ctrl-C too)", "/quit"),
+        ],
+    ),
+];
+
+pub const KEYS: &[(&str, &str)] = &[
+    ("Alt-1..9 · Ctrl-N/P · Alt-←/→", "switch buffer"),
+    ("PgUp/PgDn · mouse wheel", "scroll; PgUp at the top loads older history"),
+    ("Tab", "complete a nick"),
+    ("Up/Down", "input history"),
+    ("F2", "toggle msgids"),
+    ("Esc", "close the thread or search view"),
+    ("click", "buffer: switch · msgid: start a reply · nick: insert it"),
+    ("Shift-drag (Option in iTerm2)", "select text while the mouse is on; /set mouse off to disable"),
+];
+
+/// Usage column width; longer usages put the description on the next line.
+const COL: usize = 30;
+
+fn row(out: &mut Vec<String>, left: &str, right: &str) {
+    if left.chars().count() <= COL {
+        out.push(format!("  {left:<COL$}  {right}"));
+    } else {
+        out.push(format!("  {left}"));
+        out.push(format!("  {:<COL$}  {right}", ""));
+    }
+}
+
+/// The whole grouped help, as lines. Group titles are unindented, entries indented.
+pub fn all() -> Vec<String> {
+    let mut out = vec![];
+    for (title, entries) in GROUPS {
+        out.push(title.to_string());
+        for en in entries.iter() {
+            row(&mut out, en.usage, en.what);
+        }
+    }
+    out.push("keys".into());
+    for (k, d) in KEYS {
+        row(&mut out, k, d);
+    }
+    out.push("/help <command> shows an example · /help start shows the first steps".into());
+    out
+}
+
+/// Help for one command (by name, alias or group entry).
+pub fn one(cmd: &str) -> Option<Vec<String>> {
+    let cmd = cmd.trim_start_matches('/');
+    let hit = GROUPS.iter().flat_map(|(_, es)| es.iter()).find(|e| {
+        e.name == cmd || e.usage.split(" · ").any(|u| u.trim_start_matches('/').split(' ').next() == Some(cmd))
+    })?;
+    Some(vec![
+        hit.usage.to_string(),
+        format!("  {}", hit.what),
+        format!("  e.g. {}", hit.example),
+    ])
+}
+
+/// What the user should do next, given what's set up. Empty once they're on a network.
+pub fn guide(has_server: bool, has_network: bool) -> Vec<String> {
+    if has_network {
+        return vec![];
+    }
+    let mark = |done: bool| if done { "✓" } else { "→" };
+    let mut v = vec![
+        "first steps".to_string(),
+        format!(
+            " {} 1. add a server:            /server add <url> <token>",
+            mark(has_server)
+        ),
+        "        (the server's operator gives you both; for a local demo run scripts/demo.sh)".into(),
+        format!(" {} 2. start or join a network: /network create <name> <nick>", mark(false)),
+        "        or, with an invite link:   /network join <link> <nick>".into(),
+        "   3. bring others in:        /network invite   (copies a single-use link)".into(),
+        "   4. talk:                   /join #general, then just type".into(),
+    ];
+    if has_server {
+        v.push("server added; step 2 next".into());
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_is_grouped_and_lookups_work() {
+        let a = all();
+        assert!(a.iter().any(|l| l == "getting started"));
+        assert!(a.iter().any(|l| l.contains("/kick <nick> [#chan] [reason]")));
+        let k = one("kick").unwrap();
+        assert!(k[2].contains("e.g. /kick mallory"));
+        assert!(one("/deop").unwrap()[0].contains("/op <nick>"));
+        assert!(one("frob").is_none());
+    }
+
+    #[test]
+    fn guide_tracks_progress() {
+        assert!(guide(false, false)[1].contains("→ 1."));
+        assert!(guide(true, false)[1].contains("✓ 1."));
+        assert!(guide(true, true).is_empty());
+    }
+}

@@ -2,14 +2,23 @@
 // Same canned world as the TUI's FakeBackend (crates/rookery-tui/src/fake.rs): you are
 // "huginn" on two networks; bots answer your messages (threaded if they end in "?").
 //
-// Fidelity rules: event ordering and error kinds match the real bridge (BufferOpened before
-// a switch, local echo as a Line event, LineUpdated on the parent when reply_count changes).
-// The slash-command parser here is a small approximation of rookery-commands; the real one
-// runs in Rust under Tauri.
+// Fidelity rules (match the real bridge / core):
+// * BufferOpened before a switch; local echo as a Line event; LineUpdated on the parent
+//   (and ancestors) when reply_count changes.
+// * BufferUpdated after every Line and Topic, and after every mark_read / mark_unread.
+// * leave_network: BufferClosed for each of its buffers, then a status line, then NetworkLeft.
+// * mentions_me: whole word, case-insensitive; every incoming query line counts.
+// * seq: per-buffer position (0 = oldest); history_before's `before` is exclusive.
+// * kick: ops / channel creator only; shows as a /me from the kicker.
+// * ServerStatus only on change (servers start assumed reachable).
+// * startup_error (data dir locked): every core call fails with kind "startup" until
+//   retry_startup succeeds.
+// The slash-command parser here approximates rookery-commands; the real one runs in Rust.
 
 import type { Backend, Unsubscribe } from "./backend";
 import { bufferKey } from "./backend";
 import type {
+  AppEventDto,
   AppInfoDto,
   BufferDto,
   BufferRef,
@@ -18,10 +27,14 @@ import type {
   Command,
   ErrorDto,
   EventDto,
+  HistoryPageDto,
+  InviteDto,
   LineKindDto,
   MemberDto,
   NetworkDto,
+  PendingJoinDto,
   ServerDto,
+  SettingsDto,
 } from "./bindings";
 
 const SERVER = "http://127.0.0.1:7878";
@@ -33,25 +46,55 @@ const BOT_LINES = [
   "the mailbox rotated; read you on the next epoch",
 ];
 
+export const LOCKED_MESSAGE =
+  "~/Library/Application Support/rookery is already open in another rookery client (pid 4242); quit it or use a different data dir";
+
+export const DEFAULT_SETTINGS: SettingsDto = {
+  theme: "system",
+  font_size: 13,
+  monospace: false,
+  notifications: true,
+  notification_body: true,
+  show_msgids: false,
+  nicklist_visible: true,
+  poll_ms: 2000,
+};
+
+const SETTINGS_KEY = "rookery.mock.settings.v1";
+
 function err(kind: string, message: string): ErrorDto {
   return { kind, message };
 }
 
+/** Round-robin counter for picking bots and canned replies. */
 let seq = 0;
+function rand(n: number): Uint8Array {
+  return crypto.getRandomValues(new Uint8Array(n));
+}
 function hex(n: number): string {
-  let s = "";
-  for (let i = 0; i < n; i++) s += ((seq * 7919 + i * 104729 + Date.now()) % 16).toString(16);
   seq++;
-  return s;
+  return [...rand(n)].map((b) => (b & 15).toString(16)).join("");
 }
 function fp(): string {
   return hex(32).match(/.{4}/g)!.join(" ");
+}
+/** base64url string of `n` chars (fake invite secrets / fingerprints). */
+function b64(n: number): string {
+  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  seq++;
+  return [...rand(n)].map((b) => abc[b & 63]).join("");
+}
+
+function mentionRe(nick: string): RegExp {
+  const e = nick.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^\\p{L}\\p{N}_\\-\\[\\]\\\\\`^{}|~])${e}($|[^\\p{L}\\p{N}_\\-\\[\\]\\\\\`^{}|~])`, "iu");
 }
 
 interface Net {
   dto: NetworkDto;
   members: MemberDto[];
   channels: ChannelDto[];
+  invites: Array<InviteDto & { link: string }>;
 }
 
 export interface MockOptions {
@@ -59,22 +102,75 @@ export interface MockOptions {
   botDelayMs?: number;
   /** Start with no servers or networks (first-run flow). */
   empty?: boolean;
+  /** Delay before an inviter admits a join (ms). Defaults to botDelayMs. */
+  joinDelayMs?: number;
+  /** Simulate the data dir being open in another client (startup_error until retry). */
+  locked?: boolean;
+  /** Report the server as unreachable. */
+  offline?: boolean;
+  /** Persist settings in localStorage (dev); tests keep them in memory. */
+  persistSettings?: boolean;
 }
+
+/** Calls that work while startup failed (they don't need the core). */
+const NO_CORE = new Set([
+  "appInfo",
+  "retryStartup",
+  "onEvent",
+  "onAppEvent",
+  "parseCommand",
+  "commandHelp",
+  "getSettings",
+  "setSettings",
+  "setViewState",
+  "emitApp",
+  "setReachable",
+]);
 
 export class MockBackend implements Backend {
   readonly kind = "mock" as const;
   private listeners = new Set<(e: EventDto) => void>();
+  private appListeners = new Set<(e: AppEventDto) => void>();
   private servers_: ServerDto[] = [];
   private nets = new Map<string, Net>();
   private bufs = new Map<string, BufferDto>();
   private lines = new Map<string, ChatLineDto[]>();
+  private pending: PendingJoinDto[] = [];
+  private usedLinks = new Map<string, string>();
   private botDelay: number;
+  private joinDelay: number;
+  private settings: SettingsDto;
+  private persist: boolean;
   private now = Date.now() - 3_600_000;
+  private startupError: string | null;
+  /** Last buffer the UI said it's showing (tests read it). */
+  viewing: BufferRef | null = null;
 
   constructor(opts: MockOptions = {}) {
     this.botDelay = opts.botDelayMs ?? 700;
+    this.joinDelay = opts.joinDelayMs ?? this.botDelay;
+    this.persist = opts.persistSettings ?? false;
+    this.settings = this.loadSettings();
+    this.startupError = opts.locked ? LOCKED_MESSAGE : null;
     this.openBuffer({ kind: "status" }, "status", null, false);
     if (!opts.empty) this.seed();
+    if (opts.offline) {
+      setTimeout(() => {
+        if (this.servers_.length > 0) this.emit({ type: "server_status", url: SERVER, reachable: false, last_ok_ms: null });
+      }, 0);
+    }
+    // While startup failed, every core call rejects with kind "startup".
+    return new Proxy(this, {
+      get(t, p, r) {
+        const v = Reflect.get(t, p, r);
+        if (typeof v === "function" && typeof p === "string" && !NO_CORE.has(p) && t.startupError && p !== "constructor") {
+          return async () => {
+            throw err("startup", t.startupError!);
+          };
+        }
+        return v;
+      },
+    });
   }
 
   // ----- events -----
@@ -84,8 +180,23 @@ export class MockBackend implements Backend {
     return () => this.listeners.delete(handler);
   }
 
+  async onAppEvent(handler: (e: AppEventDto) => void): Promise<Unsubscribe> {
+    this.appListeners.add(handler);
+    return () => this.appListeners.delete(handler);
+  }
+
   private emit(e: EventDto) {
     for (const l of this.listeners) l(e);
+  }
+
+  /** Test hook: send a native UI event (menu action, notification click). */
+  emitApp(e: AppEventDto) {
+    for (const l of this.appListeners) l(e);
+  }
+
+  /** Test hook: flip the server's reachability. */
+  setReachable(reachable: boolean) {
+    this.emit({ type: "server_status", url: SERVER, reachable, last_ok_ms: reachable ? Date.now() : Date.now() - 60_000 });
   }
 
   // ----- world building -----
@@ -110,6 +221,7 @@ export class MockBackend implements Backend {
       },
       members: [me, ...others],
       channels: [],
+      invites: [],
     };
     this.nets.set(id, net);
     this.openBuffer({ kind: "network", network: id }, name, null, false);
@@ -120,16 +232,34 @@ export class MockBackend implements Backend {
     const k = bufferKey(id);
     let b = this.bufs.get(k);
     if (!b) {
-      b = { id, title, topic, unread: 0, invite_only: inviteOnly };
+      b = { id, title, topic, unread: 0, invite_only: inviteOnly, mentions: 0, last_activity_ms: 0 };
       this.bufs.set(k, b);
       this.lines.set(k, []);
-      this.emit({ type: "buffer_opened", buffer: b });
+      this.emit({ type: "buffer_opened", buffer: { ...b } });
     }
     return b;
   }
 
+  private netDto(n: Net): NetworkDto {
+    return { ...n.dto, member_count: n.members.length };
+  }
+
+  private networkUpdated(n: Net) {
+    this.emit({ type: "network_updated", network: this.netDto(n) });
+  }
+
+  private bufferUpdated(b: BufferDto) {
+    this.emit({ type: "buffer_updated", buffer: { ...b } });
+  }
+
   private push(buffer: BufferRef, from: MemberDto | null, nick: string, kind: LineKindDto, text: string, replyTo: string | null): ChatLineDto {
     this.now += 37_000;
+    const mine = from?.is_me ?? false;
+    const myNick = buffer.kind === "status" ? null : this.nets.get(buffer.network)?.dto.my_nick ?? null;
+    const mentionsMe =
+      !mine && kind !== "notice" && (buffer.kind === "query" || (myNick !== null && mentionRe(myNick).test(text)));
+    const k = bufferKey(buffer);
+    const ls = this.lines.get(k)!;
     const line: ChatLineDto = {
       id: kind === "notice" ? null : hex(64),
       buffer,
@@ -142,20 +272,26 @@ export class MockBackend implements Backend {
       reply_count: 0,
       edited: false,
       reactions: [],
-      mine: from?.is_me ?? false,
+      mine,
+      mentions_me: mentionsMe,
+      seq: ls.length,
     };
-    const k = bufferKey(buffer);
-    this.lines.get(k)!.push(line);
+    ls.push(line);
     const b = this.bufs.get(k)!;
-    if (!line.mine) b.unread++;
-    this.emit({ type: "line", line });
+    if (!mine && kind !== "notice") {
+      b.unread++;
+      if (mentionsMe) b.mentions++;
+    }
+    b.last_activity_ms = line.ts_ms;
+    this.emit({ type: "line", line: { ...line } });
+    this.bufferUpdated(b);
     // reply counts up the ancestor chain
     let parent = replyTo;
     while (parent) {
-      const p = this.lines.get(k)!.find((l) => l.id === parent);
+      const p = ls.find((l) => l.id === parent);
       if (!p) break;
       p.reply_count++;
-      this.emit({ type: "line_updated", line: p });
+      this.emit({ type: "line_updated", line: { ...p } });
       parent = p.reply_to;
     }
     return line;
@@ -175,7 +311,7 @@ export class MockBackend implements Backend {
     const nid = corv.dto.id;
     corv.channels = [
       { name: "#general", topic: "Nevermore · be kind to the flock", invite_only: false, joined: true, member_count: 5 },
-      { name: "#lore", topic: "myths, omens, Odin's ravens", invite_only: false, joined: false, member_count: null },
+      { name: "#lore", topic: "myths, omens, Odin's ravens", invite_only: false, joined: false, member_count: 3 },
       { name: "#nest", topic: "ops only", invite_only: true, joined: true, member_count: 2 },
     ];
     this.notice({ kind: "network", network: nid }, "--", "network corvidae: 5 members, you are an op");
@@ -206,7 +342,14 @@ export class MockBackend implements Backend {
     nw.channels = [{ name: "#watch", topic: "all quiet", invite_only: false, joined: true, member_count: 2 }];
     const w: BufferRef = { kind: "channel", network: nw.dto.id, name: "#watch" };
     this.openBuffer(w, "#watch", "all quiet", false);
+    // A long night's log, so scrollback has to page ("load older").
+    const save = this.now;
+    this.now = Date.now() - 2 * 86_400_000;
+    for (let i = 1; i <= 260; i++) this.push(w, sent, "sentinel", "privmsg", `watch log ${i}: nothing stirs`, null);
+    this.now = save;
     this.push(w, sent, "sentinel", "privmsg", "all quiet on the wall", null);
+    const wb = this.buf(w);
+    wb.unread = 1;
   }
 
   // ----- helpers -----
@@ -231,16 +374,31 @@ export class MockBackend implements Backend {
     const bot = buffer.kind === "query" ? bots.find((m) => m.id === buffer.peer) : bots[seq % bots.length];
     if (!bot) return;
     const reply = BOT_LINES[seq % BOT_LINES.length]!;
-    setTimeout(
-      () => this.push(buffer, bot, bot.nick, "privmsg", reply, text.trim().endsWith("?") ? mine.id : null),
-      this.botDelay,
-    );
+    setTimeout(() => {
+      if (!this.bufs.has(bufferKey(buffer))) return;
+      this.push(buffer, bot, bot.nick, "privmsg", reply, text.trim().endsWith("?") ? mine.id : null);
+    }, this.botDelay);
+  }
+  private loadSettings(): SettingsDto {
+    if (!this.persist) return { ...DEFAULT_SETTINGS };
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      return raw ? { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<SettingsDto>) } : { ...DEFAULT_SETTINGS };
+    } catch {
+      return { ...DEFAULT_SETTINGS };
+    }
   }
 
-  // ----- Backend -----
+  // ----- app -----
 
   async appInfo(): Promise<AppInfoDto> {
-    return { version: "0.0.1-mock", data_dir: "(in-memory mock)", poll_ms: 2000 };
+    return { version: "0.0.1-mock", data_dir: "(in-memory mock)", poll_ms: this.settings.poll_ms, startup_error: this.startupError };
+  }
+
+  async retryStartup(): Promise<AppInfoDto> {
+    // In the mock the "other client" has quit by the time you press Retry.
+    this.startupError = null;
+    return this.appInfo();
   }
 
   async parseCommand(input: string): Promise<Command> {
@@ -253,12 +411,38 @@ export class MockBackend implements Backend {
 
   async pollNow(): Promise<void> {}
 
+  async getSettings(): Promise<SettingsDto> {
+    return { ...this.settings };
+  }
+
+  async setSettings(s: SettingsDto): Promise<SettingsDto> {
+    this.settings = {
+      ...s,
+      poll_ms: Math.max(250, Math.round(s.poll_ms)),
+      font_size: Math.min(22, Math.max(10, Math.round(s.font_size))),
+    };
+    if (this.persist) {
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings));
+      } catch {
+        // ignore
+      }
+    }
+    return { ...this.settings };
+  }
+
+  async setViewState(focusedBuffer: BufferRef | null): Promise<void> {
+    this.viewing = focusedBuffer;
+  }
+
+  // ----- servers -----
+
   async servers() {
     return [...this.servers_];
   }
 
   async addServer(url: string, token: string): Promise<ServerDto> {
-    if (!/^https?:\/\//.test(url)) throw err("invalid", "invalid input: server url must start with http:// or https://");
+    if (!/^https?:\/\/[^\s/]+/.test(url)) throw err("invalid", "invalid input: server url must start with http:// or https://");
     if (!token.trim()) throw err("invalid", "invalid input: write token required");
     const s = { url: url.replace(/\/$/, ""), ttl_secs: 14 * 86400 };
     if (!this.servers_.some((x) => x.url === s.url)) this.servers_.push(s);
@@ -266,12 +450,16 @@ export class MockBackend implements Backend {
     return s;
   }
 
+  // ----- networks -----
+
   async networks() {
-    return [...this.nets.values()].map((n) => ({ ...n.dto, member_count: n.members.length }));
+    return [...this.nets.values()].map((n) => this.netDto(n));
   }
 
   async createNetwork(_serverUrl: string | null, name: string, nick: string): Promise<string> {
     if (this.servers_.length === 0) throw err("no_server", "no server configured; use /server add <url> <token>");
+    if (!name.trim()) throw err("invalid", "invalid input: network name required");
+    if (!nick.trim()) throw err("invalid", "invalid input: nick required");
     const n = this.addNet(name, nick, true, []);
     this.notice({ kind: "network", network: n.dto.id }, "--", `created network ${name}; you are ${nick} (@)`);
     return n.dto.id;
@@ -280,18 +468,83 @@ export class MockBackend implements Backend {
   async createInvite(network: string): Promise<string> {
     const n = this.net(network);
     if (!n.dto.i_am_op) throw err("not_permitted", "not permitted: only ops can invite to the network");
-    return `rookery://127.0.0.1:7878/join?v=1&tls=0&tok=${hex(32)}&s=${hex(43)}&fp=${hex(22)}`;
+    const link = `rookery://127.0.0.1:7878/join?v=1&tls=0&tok=${hex(32)}&s=${b64(43)}&fp=${b64(22)}`;
+    n.invites.push({ id: hex(16), created_ms: Date.now(), used: false, link });
+    return link;
   }
 
   async joinNetwork(link: string, nick: string): Promise<void> {
-    const clean = link.replace(/[\s─-╿]/g, "");
+    const at = link.indexOf("rookery://");
+    const clean = (at >= 0 ? link.slice(at) : link).replace(/[\s─-╿]/g, "");
     if (!clean.startsWith("rookery://")) throw err("protocol", "protocol: not rookery://");
+    if (!/[?&]fp=[A-Za-z0-9_-]{22}/.test(clean)) throw err("protocol", "protocol: invite link is missing its fingerprint");
     if (!nick.trim()) throw err("invalid", "invalid input: nick required");
+    const already = this.usedLinks.get(clean);
+    if (already) throw err("invalid", `invalid input: you're already on ${already} (this invite is from inviter)`);
+    for (const n of this.nets.values()) {
+      if (n.invites.some((i) => i.link === clean)) {
+        throw err("invalid", `invalid input: you're already on ${n.dto.name} (this invite is from ${n.dto.my_nick})`);
+      }
+    }
+    if (this.usedLinks.has(`pending:${clean}`)) {
+      throw err("invalid", "invalid input: a join for this network is already waiting for the inviter to accept");
+    }
+    this.usedLinks.set(`pending:${clean}`, "");
+    const host = /^rookery:\/\/([^/?#]+)/.exec(clean)?.[1] ?? "?";
+    const pj: PendingJoinDto = {
+      id: hex(16),
+      server_url: `${/[?&]tls=1/.test(clean) ? "https" : "http"}://${host}`,
+      inviter_fingerprint: fp(),
+      nick,
+      since_ms: Date.now(),
+    };
+    this.pending.push(pj);
     this.emit({ type: "status", buffer: { kind: "status" }, text: "join request sent; waiting for the inviter to accept" });
     setTimeout(() => {
+      if (!this.pending.some((p) => p.id === pj.id)) return; // cancelled
+      this.pending = this.pending.filter((p) => p.id !== pj.id);
+      this.usedLinks.delete(`pending:${clean}`);
       const n = this.addNet(`flock-${hex(3)}`, nick, false, [this.member("inviter", true, false)]);
-      this.emit({ type: "network_joined", network: n.dto });
-    }, this.botDelay);
+      this.usedLinks.set(clean, n.dto.name);
+      this.notice({ kind: "network", network: n.dto.id }, "-->", `${nick} joined ${n.dto.name}`);
+      this.emit({ type: "network_joined", network: this.netDto(n) });
+    }, this.joinDelay);
+  }
+
+  async leaveNetwork(network: string): Promise<void> {
+    const n = this.net(network);
+    for (const [k, b] of [...this.bufs.entries()]) {
+      if (b.id.kind !== "status" && b.id.network === network) {
+        this.bufs.delete(k);
+        this.lines.delete(k);
+        this.emit({ type: "buffer_closed", buffer: b.id });
+      }
+    }
+    this.nets.delete(network);
+    this.emit({ type: "status", buffer: { kind: "status" }, text: `left network ${n.dto.name}` });
+    this.emit({ type: "network_left", network });
+  }
+
+  async pendingJoins(): Promise<PendingJoinDto[]> {
+    return [...this.pending];
+  }
+
+  async cancelJoin(id: string): Promise<void> {
+    if (!this.pending.some((p) => p.id === id)) throw err("invalid", "invalid input: no such pending join");
+    this.pending = this.pending.filter((p) => p.id !== id);
+    this.emit({ type: "status", buffer: { kind: "status" }, text: "join cancelled" });
+  }
+
+  async invites(network: string): Promise<InviteDto[]> {
+    return this.net(network).invites.map(({ id, created_ms, used }) => ({ id, created_ms, used }));
+  }
+
+  async revokeInvite(network: string, id: string): Promise<void> {
+    const n = this.net(network);
+    const inv = n.invites.find((i) => i.id === id);
+    if (!inv) throw err("invalid", "invalid input: no such invite");
+    if (inv.used) throw err("invalid", "invalid input: that invite was already used");
+    n.invites = n.invites.filter((i) => i.id !== id);
   }
 
   async setNick(network: string, nick: string) {
@@ -302,6 +555,7 @@ export class MockBackend implements Backend {
     n.dto.my_nick = nick;
     this.notice({ kind: "network", network }, "--", `${old} is now known as ${nick}`);
     this.emit({ type: "members_changed", buffer: { kind: "network", network } });
+    this.networkUpdated(n);
   }
 
   async setOp(network: string, nick: string, grant: boolean) {
@@ -312,15 +566,19 @@ export class MockBackend implements Backend {
     m.op = grant;
     this.notice({ kind: "network", network }, "--", `mode ${grant ? "+o" : "-o"} ${nick} by ${n.dto.my_nick}`);
     this.emit({ type: "members_changed", buffer: { kind: "network", network } });
+    this.networkUpdated(n);
   }
 
+  // ----- channels -----
+
   async listChannels(network: string) {
-    return this.net(network).channels.filter((c) => !c.invite_only || c.joined);
+    return this.net(network).channels.filter((c) => !c.invite_only || c.joined).map((c) => ({ ...c }));
   }
 
   async createChannel(network: string, name: string, inviteOnly: boolean): Promise<BufferRef> {
     const n = this.net(network);
     const chan = name.startsWith("#") ? name.toLowerCase() : `#${name.toLowerCase()}`;
+    if (!/^#[\p{L}\p{N}_-]{1,32}$/u.test(chan)) throw err("invalid", `invalid input: bad channel name ${chan}`);
     if (n.channels.some((c) => c.name === chan)) throw err("invalid", `invalid input: ${chan} already exists`);
     n.channels.push({ name: chan, topic: "", invite_only: inviteOnly, joined: true, member_count: 1 });
     const id: BufferRef = { kind: "channel", network, name: chan };
@@ -347,7 +605,22 @@ export class MockBackend implements Backend {
     if (channel.kind !== "channel") throw err("invalid", "invalid input: /invite needs a channel");
     const n = this.net(channel.network);
     if (!n.members.some((m) => m.nick === nick)) throw err("no_such_nick", `no such nick ${nick}`);
+    const c = n.channels.find((x) => x.name === channel.name);
+    if (c && c.member_count !== null) c.member_count = Math.min(n.members.length, c.member_count + 1);
     this.notice(channel, "-->", `${nick} was invited by ${n.dto.my_nick}`);
+    this.emit({ type: "members_changed", buffer: channel });
+  }
+
+  async kick(channel: BufferRef, nick: string, reason: string | null): Promise<void> {
+    if (channel.kind !== "channel") throw err("invalid", "invalid input: /kick works in channels");
+    const n = this.net(channel.network);
+    if (!n.dto.i_am_op) throw err("not_permitted", "not permitted: only ops or the channel creator can kick");
+    const m = n.members.find((x) => x.nick === nick);
+    if (!m) throw err("no_such_nick", `no such nick ${nick}`);
+    if (m.is_me) throw err("invalid", "invalid input: use /part to leave");
+    const c = n.channels.find((x) => x.name === channel.name);
+    if (c && c.member_count !== null) c.member_count = Math.max(1, c.member_count - 1);
+    this.push(channel, this.me(n), n.dto.my_nick, "action", `kicked ${nick}${reason ? ` (${reason})` : ""}`, null);
     this.emit({ type: "members_changed", buffer: channel });
   }
 
@@ -369,8 +642,10 @@ export class MockBackend implements Backend {
     const n = this.net(channel.network);
     const c = n.channels.find((x) => x.name === channel.name);
     if (c) c.topic = topic;
-    this.buf(channel).topic = topic;
+    const b = this.buf(channel);
+    b.topic = topic;
     this.emit({ type: "topic", buffer: channel, topic, by: n.dto.my_nick });
+    this.bufferUpdated(b);
     this.notice(channel, "--", `${n.dto.my_nick} set the topic: ${topic}`);
   }
 
@@ -384,8 +659,11 @@ export class MockBackend implements Backend {
     return id;
   }
 
+  // ----- messages -----
+
   private sendLine(buffer: BufferRef, text: string, replyTo: string | null, kind: LineKindDto): string {
     if (buffer.kind === "status") throw err("invalid", "invalid input: can't send to status");
+    if (buffer.kind === "network") throw err("invalid", "invalid input: this is the network buffer; pick a channel or query");
     this.buf(buffer);
     const n = this.net(buffer.network);
     const line = this.push(buffer, this.me(n), n.dto.my_nick, kind, text, replyTo);
@@ -407,7 +685,7 @@ export class MockBackend implements Backend {
     if (!l.mine) throw err("not_permitted", "not permitted: you can only edit your own messages");
     l.text = text;
     l.edited = true;
-    this.emit({ type: "line_updated", line: l });
+    this.emit({ type: "line_updated", line: { ...l } });
   }
 
   async react(buffer: BufferRef, target: string, emoji: string, remove: boolean) {
@@ -423,8 +701,10 @@ export class MockBackend implements Backend {
       if (!r) l.reactions.push((r = { emoji, nicks: [] }));
       if (!r.nicks.includes(me)) r.nicks.push(me);
     }
-    this.emit({ type: "line_updated", line: l });
+    this.emit({ type: "line_updated", line: { ...l, reactions: l.reactions.map((x) => ({ ...x, nicks: [...x.nicks] })) } });
   }
+
+  // ----- local state -----
 
   async buffers() {
     return [...this.bufs.values()].map((b) => ({ ...b }));
@@ -432,7 +712,22 @@ export class MockBackend implements Backend {
 
   async markRead(buffer: BufferRef) {
     const b = this.bufs.get(bufferKey(buffer));
-    if (b) b.unread = 0;
+    if (b) {
+      b.unread = 0;
+      b.mentions = 0;
+      this.bufferUpdated(b);
+    }
+  }
+
+  async markUnread(buffer: BufferRef, from: string): Promise<void> {
+    const b = this.buf(buffer);
+    const ls = this.lines.get(bufferKey(buffer)) ?? [];
+    const i = ls.findIndex((l) => l.id === from);
+    if (i < 0) throw err("no_such_msgid", `no message matches "${from.slice(0, 6)}"`);
+    const after = ls.slice(i).filter((l) => !l.mine && l.kind !== "notice");
+    b.unread = after.length;
+    b.mentions = after.filter((l) => l.mentions_me).length;
+    this.bufferUpdated(b);
   }
 
   async names(buffer: BufferRef): Promise<MemberDto[]> {
@@ -455,7 +750,29 @@ export class MockBackend implements Backend {
   async history(buffer: BufferRef, limit: number) {
     const ls = this.lines.get(bufferKey(buffer));
     if (!ls) throw err("no_such_buffer", "no such buffer");
-    return ls.slice(-limit);
+    return ls.slice(-limit).map((l) => ({ ...l }));
+  }
+
+  async historyBefore(buffer: BufferRef, before: number | null, limit: number): Promise<HistoryPageDto> {
+    const ls = this.lines.get(bufferKey(buffer));
+    if (!ls) throw err("no_such_buffer", "no such buffer");
+    const older = before === null ? ls : ls.filter((l) => l.seq < before);
+    const page = older.slice(-limit);
+    const more = older.length > page.length;
+    return { lines: page.map((l) => ({ ...l })), before: more && page[0] ? page[0].seq : null };
+  }
+
+  async search(query: string, buffer: BufferRef | null, limit: number): Promise<ChatLineDto[]> {
+    const q = query.toLowerCase().trim();
+    if (!q) throw err("invalid", "invalid input: empty search");
+    const keys = buffer ? [bufferKey(buffer)] : [...this.lines.keys()];
+    const hits: ChatLineDto[] = [];
+    for (const k of keys) {
+      for (const l of this.lines.get(k) ?? []) {
+        if (l.kind !== "notice" && l.text.toLowerCase().includes(q)) hits.push({ ...l });
+      }
+    }
+    return hits.sort((a, b) => b.ts_ms - a.ts_ms).slice(0, limit);
   }
 
   async thread(buffer: BufferRef, root: string) {
@@ -465,7 +782,7 @@ export class MockBackend implements Backend {
     for (const l of ls) {
       if ((l.id && ids.has(l.id)) || (l.reply_to && ids.has(l.reply_to))) {
         if (l.id) ids.add(l.id);
-        out.push(l);
+        out.push({ ...l });
       }
     }
     if (out.length === 0) throw err("no_such_msgid", `no message matches "${root.slice(0, 6)}"`);
@@ -485,10 +802,11 @@ export class MockBackend implements Backend {
 
 const MOCK_HELP: Array<[string, string]> = [
   ["server", "/server add <url> <token> | /server list"],
-  ["network", "/network create <name> [nick] | invite | join [<link>] <nick> | list"],
+  ["network", "/network create <name> [nick] | invite | join [<link>] <nick> | list | leave | pending | cancel <id> | invites | revoke <id>"],
   ["nick", "/nick <nick>"],
   ["join", "/join #chan [+i]"],
   ["invite", "/invite <nick> [#chan]"],
+  ["kick", "/kick <nick> [#chan] [reason]"],
   ["part", "/part [reason]"],
   ["topic", "/topic [text]"],
   ["list", "/list"],
@@ -501,9 +819,16 @@ const MOCK_HELP: Array<[string, string]> = [
   ["thread", "/thread <msgid-prefix>"],
   ["edit", "/edit <msgid-prefix> <text>"],
   ["react", "/react <msgid-prefix> <emoji>"],
+  ["unread", "/unread <msgid-prefix>"],
+  ["search", "/search <text>"],
   ["op", "/op <nick>"],
   ["deop", "/deop <nick>"],
+  ["buffer", "/buffer <n>"],
+  ["close", "/close"],
+  ["poll", "/poll"],
+  ["ids", "/ids"],
   ["help", "/help [command]"],
+  ["quit", "/quit"],
 ];
 
 function chan(s: string): string {
@@ -516,7 +841,7 @@ export function parseMock(input: string): Command {
   if (!line.trim()) throw err("empty", "");
   if (!line.startsWith("/")) return { kind: "say", args: line };
   if (line.startsWith("//")) return { kind: "say", args: line.slice(1) };
-  const [rawName = "", ...rest] = line.slice(1).split(/\s+/);
+  const [rawName = ""] = line.slice(1).split(/\s+/);
   const name = rawName.toLowerCase();
   const args = line.slice(1 + rawName.length).trim();
   const usage = () => err("usage", `usage: ${MOCK_HELP.find(([n]) => n === name)?.[1] ?? `unknown command /${name} (try /help)`}`);
@@ -554,6 +879,16 @@ export function parseMock(input: string): Command {
       return { kind: "deop", args: one() };
     case "thread":
       return { kind: "thread", args: one() };
+    case "unread":
+      return { kind: "mark_unread", args: one() };
+    case "search":
+      if (!args) throw usage();
+      return { kind: "search", args };
+    case "kick": {
+      const m = /^(\S+)(?:\s+(#\S+))?(?:\s+(.+))?$/.exec(args);
+      if (!m) throw usage();
+      return { kind: "kick", args: { nick: m[1]!, channel: m[2] ? chan(m[2]) : null, reason: m[3] ?? null } };
+    }
     case "list":
       return { kind: "list" };
     case "names":
@@ -581,14 +916,34 @@ export function parseMock(input: string): Command {
     }
     case "help":
       return { kind: "help", args: args || null };
+    case "close":
+      return { kind: "close" };
+    case "poll":
+      return { kind: "poll" };
+    case "ids":
+      return { kind: "ids" };
+    case "quit":
+      return { kind: "quit" };
+    case "buffer": {
+      const n = Number(one());
+      if (!Number.isInteger(n) || n < 1) throw usage();
+      return { kind: "buffer", args: n };
+    }
     case "network": {
       const [sub = "", ...r] = args.split(/\s+/);
-      if (sub === "invite") return { kind: "network_invite" };
-      if (sub === "list" || sub === "") return { kind: "network_list" };
+      if (sub === "invite" && r.length === 0) return { kind: "network_invite" };
+      if ((sub === "list" || sub === "") && r.length === 0) return { kind: "network_list" };
+      if (sub === "leave" && r.length === 0) return { kind: "network_leave" };
+      if (sub === "pending" && r.length === 0) return { kind: "network_pending" };
+      if (sub === "invites" && r.length === 0) return { kind: "network_invites" };
+      if (sub === "cancel" && r.length === 1) return { kind: "network_cancel", args: r[0]! };
+      if (sub === "revoke" && r.length === 1) return { kind: "network_revoke", args: r[0]! };
       if (sub === "create" && r[0]) return { kind: "network_create", args: { name: r[0], nick: r[1] ?? null } };
       if (sub === "join" && r.length >= 1) {
         const nick = r[r.length - 1]!;
         const link = r.slice(0, -1).join(" ");
+        if (nick.includes("rookery://")) throw usage();
+        if (link && !link.includes("rookery://")) throw usage();
         return { kind: "network_join", args: { link: link || null, nick } };
       }
       throw usage();

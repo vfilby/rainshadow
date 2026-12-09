@@ -52,6 +52,39 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::rename(&tmp, path).map_err(storage_err)
 }
 
+/// C5: take an exclusive advisory lock on `<dir>/lock` so two rookery clients (TUI and
+/// desktop default to the same dir) never write the same state. Held until the returned
+/// file is dropped. The file records the holder's pid for the error message.
+pub fn lock_data_dir(dir: &Path) -> Result<std::fs::File> {
+    use std::io::{Read, Seek, Write};
+    let path = dir.join("lock");
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(storage_err)?;
+    match f.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let mut pid = String::new();
+            let _ = f.read_to_string(&mut pid);
+            let pid = pid.trim();
+            let who = if pid.is_empty() { String::new() } else { format!(" (pid {pid})") };
+            return Err(ClientError::Locked(format!(
+                "{} is already open in another rookery client{who}; quit it or use a different data dir",
+                dir.display()
+            )));
+        }
+        Err(std::fs::TryLockError::Error(e)) => return Err(storage_err(e)),
+    }
+    f.set_len(0).map_err(storage_err)?;
+    f.rewind().map_err(storage_err)?;
+    let _ = write!(f, "{}", std::process::id());
+    Ok(f)
+}
+
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -126,6 +159,9 @@ pub struct QueryRec {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InviteRec {
+    /// ms since epoch; 0 for invites made before this field existed.
+    #[serde(default)]
+    pub created_ms: u64,
     pub secret: Secret32,
     pub cursor: MailboxCursor,
     pub used: bool,
@@ -179,6 +215,9 @@ impl From<NetworkIdS> for NetworkId {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PendingJoin {
+    /// When the join request was sent (ms); 0 for joins made before this field existed.
+    #[serde(default)]
+    pub created_ms: u64,
     pub server_url: String,
     pub invite_secret: Secret32,
     pub inviter_fp: Fingerprint,
@@ -228,6 +267,8 @@ pub struct StoredLine {
 pub struct Hist {
     pub lines: Vec<StoredLine>,
     pub unread: usize,
+    /// Unread lines that mention me (C2).
+    pub mentions: usize,
     pub dirty: bool,
 }
 
@@ -241,6 +282,13 @@ pub fn buffer_key(b: &BufferId) -> String {
     };
     let d = Sha256::digest(canon.as_bytes());
     hex(&d[..16])
+}
+
+/// Opaque 16-hex handle for an invite secret (pending joins, invites). One-way, so the
+/// handle can be shown and logged without revealing the secret.
+pub fn secret_handle(s: &Secret32) -> String {
+    let d = Sha256::digest([b"rookery/v1/handle".as_slice(), s.0.as_slice()].concat());
+    hex(&d[..8])
 }
 
 pub fn hex(b: &[u8]) -> String {

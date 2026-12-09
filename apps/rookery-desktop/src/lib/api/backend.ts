@@ -9,6 +9,7 @@
 // with an ErrorDto ({ kind, message }).
 
 import type {
+  AppEventDto,
   AppInfoDto,
   BufferDto,
   BufferRef,
@@ -16,9 +17,13 @@ import type {
   ChatLineDto,
   Command,
   EventDto,
+  HistoryPageDto,
+  InviteDto,
   MemberDto,
   NetworkDto,
+  PendingJoinDto,
   ServerDto,
+  SettingsDto,
 } from "./bindings";
 
 export type * from "./bindings";
@@ -29,15 +34,25 @@ export interface Backend {
   /** "tauri" or "mock" – shown in the About box and used by tests. */
   readonly kind: "tauri" | "mock";
 
-  /** Subscribe to core events. Call the returned function to stop. */
+  /** Subscribe to core events ("rookery://event"). Call the returned function to stop. */
   onEvent(handler: (e: EventDto) => void): Promise<Unsubscribe>;
+  /** Native UI events ("rookery://app"): menu actions, notification click-through. */
+  onAppEvent(handler: (e: AppEventDto) => void): Promise<Unsubscribe>;
 
   // app
+  /** Call first: `startup_error` set → every other core call fails with kind "startup". */
   appInfo(): Promise<AppInfoDto>;
+  /** Try opening the data dir again (after the other client quit). */
+  retryStartup(): Promise<AppInfoDto>;
   /** Shared slash-command parser (rookery-commands). Rejects {kind:"usage"|"empty"}. */
   parseCommand(input: string): Promise<Command>;
   commandHelp(): Promise<Array<[string, string]>>;
   pollNow(): Promise<void>;
+  /** GUI-only settings (app config dir). `setSettings` returns what was stored (clamped). */
+  getSettings(): Promise<SettingsDto>;
+  setSettings(settings: SettingsDto): Promise<SettingsDto>;
+  /** The buffer on screen (null while a dialog covers it): no notifications for it. */
+  setViewState(focusedBuffer: BufferRef | null): Promise<void>;
 
   // servers
   servers(): Promise<ServerDto[]>;
@@ -48,6 +63,11 @@ export interface Backend {
   createNetwork(serverUrl: string | null, name: string, nick: string): Promise<string>;
   createInvite(network: string): Promise<string>;
   joinNetwork(link: string, nick: string): Promise<void>;
+  leaveNetwork(network: string): Promise<void>;
+  pendingJoins(): Promise<PendingJoinDto[]>;
+  cancelJoin(id: string): Promise<void>;
+  invites(network: string): Promise<InviteDto[]>;
+  revokeInvite(network: string, id: string): Promise<void>;
   setNick(network: string, nick: string): Promise<void>;
   setOp(network: string, nick: string, grant: boolean): Promise<void>;
 
@@ -56,6 +76,7 @@ export interface Backend {
   createChannel(network: string, name: string, inviteOnly: boolean): Promise<BufferRef>;
   joinChannel(network: string, name: string): Promise<BufferRef>;
   invite(channel: BufferRef, nick: string): Promise<void>;
+  kick(channel: BufferRef, nick: string, reason: string | null): Promise<void>;
   part(buffer: BufferRef, reason: string | null): Promise<void>;
   setTopic(channel: BufferRef, topic: string): Promise<void>;
 
@@ -71,9 +92,15 @@ export interface Backend {
   // local state
   buffers(): Promise<BufferDto[]>;
   markRead(buffer: BufferRef): Promise<void>;
+  /** Mark unread from message `from` (full msgid) on. */
+  markUnread(buffer: BufferRef, from: string): Promise<void>;
   names(buffer: BufferRef): Promise<MemberDto[]>;
   whois(network: string, nick: string): Promise<MemberDto>;
   history(buffer: BufferRef, limit: number): Promise<ChatLineDto[]>;
+  /** Older lines strictly before `before` (a seq; null = newest page). `before: null` in the result = start. */
+  historyBefore(buffer: BufferRef, before: number | null, limit: number): Promise<HistoryPageDto>;
+  /** Local history search, newest first; notices skipped; empty query rejected. */
+  search(query: string, buffer: BufferRef | null, limit: number): Promise<ChatLineDto[]>;
   thread(buffer: BufferRef, root: string): Promise<ChatLineDto[]>;
   resolveMsgid(buffer: BufferRef, prefix: string): Promise<string>;
 }

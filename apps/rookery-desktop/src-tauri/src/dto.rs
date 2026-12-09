@@ -9,8 +9,8 @@
 //!   fails if the committed file is stale.
 
 use rookery_core::{
-    BufferId, BufferInfo, ChannelInfo, ChatLine, ClientError, Event, LineKind, Member,
-    NetworkId, NetworkInfo, Reaction, ServerEntry,
+    BufferId, BufferInfo, ChannelInfo, ChatLine, ClientError, Event, HistoryPage, InviteInfo,
+    LineKind, Member, NetworkId, NetworkInfo, PendingJoinInfo, Reaction, ServerEntry,
 };
 use rookery_proto::ids::{MemberId, MsgId};
 use serde::{Deserialize, Serialize};
@@ -109,6 +109,10 @@ pub struct BufferDto {
     pub topic: Option<String>,
     pub unread: usize,
     pub invite_only: bool,
+    /// Unread lines that mention me; every unread line in a query counts. Reset by `mark_read`.
+    pub mentions: usize,
+    /// Newest line's timestamp (ms since epoch); 0 if the buffer is empty.
+    pub last_activity_ms: u64,
 }
 
 impl From<&BufferInfo> for BufferDto {
@@ -119,6 +123,8 @@ impl From<&BufferInfo> for BufferDto {
             topic: b.topic.clone(),
             unread: b.unread,
             invite_only: b.invite_only,
+            mentions: b.mentions,
+            last_activity_ms: b.last_activity_ms,
         }
     }
 }
@@ -262,6 +268,13 @@ pub struct ChatLineDto {
     pub edited: bool,
     pub reactions: Vec<ReactionDto>,
     pub mine: bool,
+    /// Highlight: mentions my nick in that network (word boundary, case-insensitive), or is
+    /// any incoming line in a query. Never true for my own lines or notices. From core, so
+    /// the TUI highlights the same lines.
+    pub mentions_me: bool,
+    /// Position in the buffer's local history (0 = oldest). Stable: use it to dedupe lines
+    /// and as the `before` cursor for `history_before`.
+    pub seq: u64,
 }
 
 impl From<&ChatLine> for ChatLineDto {
@@ -279,7 +292,69 @@ impl From<&ChatLine> for ChatLineDto {
             edited: l.edited,
             reactions: l.reactions.iter().map(Into::into).collect(),
             mine: l.mine,
+            mentions_me: l.mentions_me,
+            seq: l.seq,
         }
+    }
+}
+
+/// One page of history, oldest first (`history_before`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct HistoryPageDto {
+    pub lines: Vec<ChatLineDto>,
+    /// Pass back as `before` for the next older page; `null` = start of history reached.
+    pub before: Option<u64>,
+}
+
+impl From<&HistoryPage> for HistoryPageDto {
+    fn from(p: &HistoryPage) -> Self {
+        HistoryPageDto { lines: p.lines.iter().map(Into::into).collect(), before: p.before }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Pending joins and invites
+// ---------------------------------------------------------------------------------------
+
+/// A network join waiting for the inviter's client to admit me.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct PendingJoinDto {
+    /// Opaque handle for `cancel_join` (16 hex chars; not the invite secret).
+    pub id: String,
+    pub server_url: String,
+    /// Inviter's fingerprint from the link, grouped hex. Show it so the user can compare.
+    pub inviter_fingerprint: String,
+    pub nick: String,
+    /// When the request was sent (ms since epoch; 0 if unknown).
+    pub since_ms: u64,
+}
+
+impl From<&PendingJoinInfo> for PendingJoinDto {
+    fn from(p: &PendingJoinInfo) -> Self {
+        PendingJoinDto {
+            id: p.id.clone(),
+            server_url: p.server_url.clone(),
+            inviter_fingerprint: p.inviter_fingerprint.grouped(),
+            nick: p.nick.clone(),
+            since_ms: p.since_ms,
+        }
+    }
+}
+
+/// An invite link I created (the link itself is never stored for display).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct InviteDto {
+    /// Opaque handle for `revoke_invite` (16 hex chars; not the invite secret).
+    pub id: String,
+    /// ms since epoch; 0 if unknown.
+    pub created_ms: u64,
+    /// Someone was admitted with it; used invites can't be revoked.
+    pub used: bool,
+}
+
+impl From<&InviteInfo> for InviteDto {
+    fn from(i: &InviteInfo) -> Self {
+        InviteDto { id: i.id.clone(), created_ms: i.created_ms, used: i.used }
     }
 }
 
@@ -301,6 +376,15 @@ pub enum EventDto {
     DirectoryChanged { network: String },
     Status { buffer: BufferRef, text: String },
     Error { buffer: Option<BufferRef>, text: String },
+    /// A buffer's unread/mention counts, topic, title or last activity changed. Replace it
+    /// in the sidebar.
+    BufferUpdated { buffer: BufferDto },
+    /// A network's name, my nick/op status or member count changed.
+    NetworkUpdated { network: NetworkDto },
+    /// I left (or was removed from) a network. Its `buffer_closed` events come first.
+    NetworkLeft { network: String },
+    /// A server's reachability changed (only sent on change).
+    ServerStatus { url: String, reachable: bool, last_ok_ms: Option<u64> },
     /// The event stream lagged and dropped events: re-query everything.
     Resync,
 }
@@ -324,6 +408,14 @@ impl From<&Event> for EventDto {
             Event::Error { buffer, text } => EventDto::Error {
                 buffer: buffer.as_ref().map(Into::into),
                 text: text.clone(),
+            },
+            Event::BufferUpdated(b) => EventDto::BufferUpdated { buffer: b.into() },
+            Event::NetworkUpdated(n) => EventDto::NetworkUpdated { network: n.into() },
+            Event::NetworkLeft(n) => EventDto::NetworkLeft { network: network_to_str(n) },
+            Event::ServerStatus { url, reachable, last_ok_ms } => EventDto::ServerStatus {
+                url: url.clone(),
+                reachable: *reachable,
+                last_ok_ms: *last_ok_ms,
             },
         }
     }
@@ -365,6 +457,7 @@ impl From<ClientError> for ErrorDto {
             ClientError::Proto(_) => "protocol",
             ClientError::Mls(_) => "mls",
             ClientError::Storage(_) => "storage",
+            ClientError::Locked(_) => "locked",
         };
         ErrorDto { kind: kind.into(), message: e.to_string() }
     }
@@ -375,6 +468,81 @@ pub struct AppInfoDto {
     pub version: String,
     pub data_dir: String,
     pub poll_ms: u64,
+    /// Set when the core could not open the data dir (e.g. another rookery client has it
+    /// open). Every other core command then fails with kind `startup`; show this message
+    /// with a Retry button that calls `retry_startup`.
+    pub startup_error: Option<String>,
+}
+
+// ---------------------------------------------------------------------------------------
+// App events (on the `rookery://app` channel): native UI → webview
+// ---------------------------------------------------------------------------------------
+
+/// Menu bar actions. The menu item id is the snake_case name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuAction {
+    Settings,
+    NewNetwork,
+    JoinNetwork,
+    Invite,
+    NewChannel,
+    ToggleNicklist,
+    ToggleMsgids,
+    ThemeSystem,
+    ThemeDark,
+    ThemeLight,
+    StatusBuffer,
+    QuickSwitcher,
+    PrevBuffer,
+    NextBuffer,
+    NextUnread,
+    PrevUnread,
+    Find,
+}
+
+impl MenuAction {
+    pub const ALL: [MenuAction; 17] = [
+        MenuAction::Settings,
+        MenuAction::NewNetwork,
+        MenuAction::JoinNetwork,
+        MenuAction::Invite,
+        MenuAction::NewChannel,
+        MenuAction::ToggleNicklist,
+        MenuAction::ToggleMsgids,
+        MenuAction::ThemeSystem,
+        MenuAction::ThemeDark,
+        MenuAction::ThemeLight,
+        MenuAction::StatusBuffer,
+        MenuAction::QuickSwitcher,
+        MenuAction::PrevBuffer,
+        MenuAction::NextBuffer,
+        MenuAction::NextUnread,
+        MenuAction::PrevUnread,
+        MenuAction::Find,
+    ];
+
+    /// The menu item id (= the serde name).
+    pub fn id(self) -> String {
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::String(s)) => s,
+            _ => unreachable!("unit variants serialize to strings"),
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<MenuAction> {
+        serde_json::from_value(serde_json::Value::String(id.to_string())).ok()
+    }
+}
+
+/// Native-side events for the webview on [`crate::bridge::APP_CHANNEL`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AppEventDto {
+    /// A menu item (or its keyboard shortcut) was chosen.
+    Menu { action: MenuAction },
+    /// Switch to this buffer (the user activated the app right after a notification for it).
+    OpenBuffer { buffer: BufferRef },
 }
 
 // ---------------------------------------------------------------------------------------
@@ -397,9 +565,16 @@ pub fn bindings() -> String {
         LineKindDto::decl(&cfg),
         ReactionDto::decl(&cfg),
         ChatLineDto::decl(&cfg),
+        HistoryPageDto::decl(&cfg),
+        PendingJoinDto::decl(&cfg),
+        InviteDto::decl(&cfg),
         EventDto::decl(&cfg),
         ErrorDto::decl(&cfg),
         AppInfoDto::decl(&cfg),
+        MenuAction::decl(&cfg),
+        AppEventDto::decl(&cfg),
+        crate::settings::ThemeDto::decl(&cfg),
+        crate::settings::SettingsDto::decl(&cfg),
         rookery_commands::Command::decl(&cfg),
     ];
     let mut out = String::from(
@@ -453,5 +628,148 @@ mod tests {
             serde_json::to_string(&e).unwrap(),
             r#"{"type":"buffer_closed","buffer":{"kind":"status"}}"#
         );
+    }
+
+    const NET: NetworkId = NetworkId([7; 16]);
+
+    fn chan() -> BufferId {
+        BufferId::Channel { network: NET, name: "#general".into() }
+    }
+
+    fn info() -> BufferInfo {
+        BufferInfo {
+            id: chan(),
+            title: "#general".into(),
+            topic: Some("caw".into()),
+            unread: 4,
+            invite_only: false,
+            mentions: 2,
+            last_activity_ms: 1_700_000_000_000,
+        }
+    }
+
+    fn line() -> ChatLine {
+        ChatLine {
+            id: Some(MsgId([9; 32])),
+            buffer: chan(),
+            from: Some(MemberId([3; 16])),
+            nick: "muninn".into(),
+            ts_ms: 5,
+            kind: LineKind::Action,
+            text: "caws".into(),
+            reply_to: Some(MsgId([8; 32])),
+            reply_count: 1,
+            edited: true,
+            reactions: vec![Reaction { emoji: "🪶".into(), nicks: vec!["huginn".into()] }],
+            mine: false,
+            mentions_me: true,
+            seq: 42,
+        }
+    }
+
+    fn net() -> NetworkInfo {
+        NetworkInfo {
+            id: NET,
+            name: "corvidae".into(),
+            server_url: "http://127.0.0.1:7878".into(),
+            my_member: MemberId([1; 16]),
+            my_nick: "alice".into(),
+            my_fingerprint: rookery_core::Fingerprint([0xab; 16]),
+            i_am_op: true,
+            member_count: 3,
+        }
+    }
+
+    fn tag(e: &EventDto) -> String {
+        serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()
+    }
+
+    /// Every core event variant has a real DTO (no catch-all to `resync`), with the right tag.
+    #[test]
+    fn every_core_event_converts() {
+        let cases: Vec<(Event, &str)> = vec![
+            (Event::Line(line()), "line"),
+            (Event::LineUpdated(line()), "line_updated"),
+            (Event::BufferOpened(info()), "buffer_opened"),
+            (Event::BufferClosed(chan()), "buffer_closed"),
+            (Event::Topic { buffer: chan(), topic: "t".into(), by: Some("alice".into()) }, "topic"),
+            (Event::MembersChanged(chan()), "members_changed"),
+            (Event::NetworkJoined(net()), "network_joined"),
+            (Event::DirectoryChanged(NET), "directory_changed"),
+            (Event::Status { buffer: BufferId::Status, text: "s".into() }, "status"),
+            (Event::Error { buffer: None, text: "e".into() }, "error"),
+            (Event::BufferUpdated(info()), "buffer_updated"),
+            (Event::NetworkUpdated(net()), "network_updated"),
+            (Event::NetworkLeft(NET), "network_left"),
+            (
+                Event::ServerStatus { url: "http://x".into(), reachable: false, last_ok_ms: Some(1) },
+                "server_status",
+            ),
+        ];
+        for (ev, want) in cases {
+            assert_eq!(tag(&EventDto::from(&ev)), want, "{ev:?}");
+        }
+        assert_eq!(
+            EventDto::from(&Event::NetworkLeft(NET)),
+            EventDto::NetworkLeft { network: "07".repeat(16) }
+        );
+        assert_eq!(
+            EventDto::from(&Event::ServerStatus { url: "u".into(), reachable: true, last_ok_ms: None }),
+            EventDto::ServerStatus { url: "u".into(), reachable: true, last_ok_ms: None }
+        );
+    }
+
+    #[test]
+    fn line_and_buffer_fields_map() {
+        let l = ChatLineDto::from(&line());
+        assert_eq!(l.id.as_deref(), Some("09".repeat(32).as_str()));
+        assert_eq!(l.reply_to.as_deref(), Some("08".repeat(32).as_str()));
+        assert_eq!(l.kind, LineKindDto::Action);
+        assert!(l.mentions_me && l.edited && !l.mine);
+        assert_eq!((l.seq, l.reply_count, l.ts_ms), (42, 1, 5));
+        assert_eq!(l.reactions, vec![ReactionDto { emoji: "🪶".into(), nicks: vec!["huginn".into()] }]);
+
+        let b = BufferDto::from(&info());
+        assert_eq!((b.unread, b.mentions, b.last_activity_ms), (4, 2, 1_700_000_000_000));
+        assert_eq!(b.id, BufferRef::Channel { network: "07".repeat(16), name: "#general".into() });
+
+        let n = NetworkDto::from(&net());
+        assert_eq!(n.my_fingerprint, rookery_core::Fingerprint([0xab; 16]).grouped());
+        assert_eq!(n.id, "07".repeat(16));
+    }
+
+    #[test]
+    fn paging_pending_and_invites_map() {
+        let p = HistoryPageDto::from(&HistoryPage { lines: vec![line()], before: Some(41) });
+        assert_eq!((p.lines.len(), p.before), (1, Some(41)));
+
+        let j = PendingJoinDto::from(&PendingJoinInfo {
+            id: "00112233aabbccdd".into(),
+            server_url: "http://x".into(),
+            inviter_fingerprint: rookery_core::Fingerprint([0xcd; 16]),
+            nick: "bob".into(),
+            since_ms: 7,
+        });
+        assert_eq!(j.inviter_fingerprint, rookery_core::Fingerprint([0xcd; 16]).grouped());
+        assert_eq!((j.id.as_str(), j.nick.as_str(), j.since_ms), ("00112233aabbccdd", "bob", 7));
+
+        let i = InviteDto::from(&InviteInfo { id: "ffeeddccbbaa9988".into(), created_ms: 3, used: true });
+        assert_eq!(i, InviteDto { id: "ffeeddccbbaa9988".into(), created_ms: 3, used: true });
+    }
+
+    #[test]
+    fn errors_have_stable_kinds() {
+        assert_eq!(ErrorDto::from(ClientError::Locked("busy (pid 1)".into())).kind, "locked");
+        assert_eq!(ErrorDto::from(ClientError::NoSuchNick("x".into())).kind, "no_such_nick");
+        let e = ErrorDto::from(ClientError::Locked("already open by another rookery client".into()));
+        assert_eq!(e.message, "already open by another rookery client");
+    }
+
+    #[test]
+    fn app_events_serialize() {
+        let m = AppEventDto::Menu { action: MenuAction::QuickSwitcher };
+        assert_eq!(serde_json::to_string(&m).unwrap(), r#"{"type":"menu","action":"quick_switcher"}"#);
+        let o = AppEventDto::OpenBuffer { buffer: BufferRef::Status };
+        assert_eq!(serde_json::to_string(&o).unwrap(), r#"{"type":"open_buffer","buffer":{"kind":"status"}}"#);
     }
 }

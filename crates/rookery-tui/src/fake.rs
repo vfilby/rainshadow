@@ -8,16 +8,47 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rookery_core::{
-    BufferId, BufferInfo, ChannelInfo, ChatLine, ClientError, Event, Fingerprint, LineKind,
-    Member, MemberId, MsgId, NetworkId, NetworkInfo, Reaction, Result, ServerEntry,
+    BufferId, BufferInfo, ChannelInfo, ChatLine, ClientError, Event, Fingerprint, HistoryPage,
+    InviteInfo, LineKind, Member, MemberId, MsgId, NetworkId, NetworkInfo, PendingJoinInfo,
+    Reaction, Result, ServerEntry,
 };
 use tokio::sync::broadcast;
 
 use crate::backend::Backend;
 
+/// Lines of old chatter in night-watch's #watch (more than one startup page).
+pub const WATCH_BACKLOG: usize = 800;
+
+/// Does `text` mention `nick` as a word (case-insensitive)? The real client gets this from
+/// the core (`ChatLine::mentions_me`); the fake computes it the same way.
+pub fn is_highlight(text: &str, nick: &str) -> bool {
+    if nick.is_empty() {
+        return false;
+    }
+    let t = text.to_lowercase();
+    let n = nick.to_lowercase();
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let mut start = 0;
+    while let Some(i) = t[start..].find(&n) {
+        let at = start + i;
+        let before = t[..at].chars().next_back();
+        let after = t[at + n.len()..].chars().next();
+        if !word(before) && !word(after) {
+            return true;
+        }
+        start = at + n.len();
+    }
+    false
+}
+
+fn hex16(seed: u64) -> String {
+    bytes::<8>(seed).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 struct Chan {
     info: ChannelInfo,
     members: Vec<MemberId>,
+    creator: Option<MemberId>,
 }
 
 struct Net {
@@ -31,6 +62,8 @@ struct State {
     nets: Vec<Net>,
     buffers: Vec<BufferInfo>,
     lines: BTreeMap<BufferId, Vec<ChatLine>>,
+    pending: Vec<PendingJoinInfo>,
+    invites: BTreeMap<NetworkId, Vec<InviteInfo>>,
     counter: u64,
     now_ms: u64,
     /// Interactive (`--fake`): new lines use wall-clock time. Tests keep a fixed clock.
@@ -132,15 +165,47 @@ impl State {
         if let Some(b) = self.buffers.iter().find(|b| b.id == id) {
             return b.clone();
         }
-        let info = BufferInfo { title: self.title_of(&id), id: id.clone(), topic, unread: 0, invite_only };
+        let info = BufferInfo { title: self.title_of(&id), id: id.clone(), topic, unread: 0, invite_only, mentions: 0, last_activity_ms: 0 };
         self.buffers.push(info.clone());
         self.lines.entry(id).or_default();
         info
     }
 
-    fn push_line(&mut self, l: ChatLine) -> ChatLine {
-        self.lines.entry(l.buffer.clone()).or_default().push(l.clone());
+    /// Append, assigning the buffer-local `seq` like the core does.
+    fn push_line(&mut self, mut l: ChatLine) -> ChatLine {
+        let v = self.lines.entry(l.buffer.clone()).or_default();
+        l.seq = v.last().map(|x| x.seq + 1).unwrap_or(0);
+        v.push(l.clone());
+        if let Some(b) = self.buffers.iter_mut().find(|b| b.id == l.buffer) {
+            b.last_activity_ms = l.ts_ms;
+        }
         l
+    }
+
+    /// Count an incoming line as unread (and a mention) like the core's counters.
+    fn bump(&mut self, l: &ChatLine) -> Option<BufferInfo> {
+        if l.mine || l.kind == LineKind::Notice {
+            return None;
+        }
+        let b = self.buffers.iter_mut().find(|b| b.id == l.buffer)?;
+        b.unread += 1;
+        if l.mentions_me {
+            b.mentions += 1;
+        }
+        Some(b.clone())
+    }
+
+    fn mentions_me(&self, buffer: &BufferId, from: &Member, text: &str) -> bool {
+        if from.is_me {
+            return false;
+        }
+        if matches!(buffer, BufferId::Query { .. }) {
+            return true;
+        }
+        buffer
+            .network()
+            .and_then(|n| self.me(n).ok())
+            .is_some_and(|me| is_highlight(text, &me.nick))
     }
 
     fn notice(&mut self, buffer: &BufferId, marker: &str, text: &str) -> ChatLine {
@@ -158,6 +223,8 @@ impl State {
             edited: false,
             reactions: vec![],
             mine: false,
+            mentions_me: false,
+            seq: 0,
         })
     }
 
@@ -172,6 +239,7 @@ impl State {
     ) -> (ChatLine, Vec<ChatLine>) {
         let id = self.next_id();
         let ts = self.tick();
+        let mentions_me = self.mentions_me(buffer, from, text);
         let line = self.push_line(ChatLine {
             id: Some(id),
             buffer: buffer.clone(),
@@ -185,6 +253,8 @@ impl State {
             edited: false,
             reactions: vec![],
             mine: from.is_me,
+            mentions_me,
+            seq: 0,
         });
         let mut updated = Vec::new();
         let mut cur = reply_to;
@@ -220,6 +290,8 @@ impl FakeBackend {
             nets: vec![],
             buffers: vec![],
             lines: BTreeMap::new(),
+            pending: vec![],
+            invites: BTreeMap::new(),
             counter: 0,
             now_ms: start_ms,
             live: false,
@@ -256,6 +328,7 @@ impl FakeBackend {
                         member_count: Some(5),
                     },
                     members: ids(&[&me, &mun, &corvus, &poe, &lenore]),
+                    creator: Some(mun.id),
                 },
                 Chan {
                     info: ChannelInfo {
@@ -266,6 +339,7 @@ impl FakeBackend {
                         member_count: None,
                     },
                     members: ids(&[&mun, &poe]),
+                    creator: Some(mun.id),
                 },
                 Chan {
                     info: ChannelInfo {
@@ -276,6 +350,7 @@ impl FakeBackend {
                         member_count: Some(2),
                     },
                     members: ids(&[&me, &mun]),
+                    creator: Some(me.id),
                 },
             ],
         });
@@ -335,19 +410,83 @@ impl FakeBackend {
                     member_count: Some(2),
                 },
                 members: vec![me2.id, sent.id],
+                creator: Some(sent.id),
             }],
         });
         st.open_buffer(BufferId::Network(nw), None, false);
         let w = BufferId::Channel { network: nw, name: "#watch".into() };
         st.open_buffer(w.clone(), Some("all quiet".into()), false);
+        // A long backlog, so paging older history (PgUp at the top) has something to load.
+        for n in 1..=WATCH_BACKLOG {
+            let who = if n % 3 == 0 { &me2 } else { &sent };
+            st.message(&w, who, LineKind::Privmsg, &format!("watch log {n}: nothing stirs on the wall"), None);
+        }
         st.message(&w, &sent, LineKind::Privmsg, "all quiet on the wall", None);
+
+        // Something waiting for you: a mention in #general and an unread query.
+        for b in st.buffers.iter_mut() {
+            if b.id == general {
+                b.unread = 2;
+                b.mentions = 1;
+            }
+        }
+        let ws = st.now_ms;
+        st.pending.push(PendingJoinInfo {
+            id: "9a1f03c2b7d4e6f0".into(),
+            server_url: "http://127.0.0.1:7878".into(),
+            inviter_fingerprint: Fingerprint(bytes(31337)),
+            nick: "huginn".into(),
+            since_ms: ws.saturating_sub(5 * 60_000),
+        });
+        st.invites.insert(
+            corv,
+            vec![
+                InviteInfo { id: "51c2a0e9d3b4f718".into(), created_ms: ws.saturating_sub(86_400_000), used: true },
+                InviteInfo { id: "c0ffee4b1d2a3e5f".into(), created_ms: ws.saturating_sub(3_600_000), used: false },
+            ],
+        );
 
         st.live = bots;
         FakeBackend { st: Arc::new(Mutex::new(st)), tx, bots }
     }
 
+    /// First run: no servers, no networks (`rookery --fake-empty`).
+    pub fn empty(start_ms: u64, bots: bool) -> Self {
+        let (tx, _) = broadcast::channel(1024);
+        let mut st = State {
+            servers: vec![],
+            nets: vec![],
+            buffers: vec![],
+            lines: BTreeMap::new(),
+            pending: vec![],
+            invites: BTreeMap::new(),
+            counter: 0,
+            now_ms: start_ms,
+            live: bots,
+        };
+        st.open_buffer(BufferId::Status, None, false);
+        FakeBackend { st: Arc::new(Mutex::new(st)), tx, bots }
+    }
+
     fn emit(&self, e: Event) {
         let _ = self.tx.send(e);
+    }
+
+    /// Someone else says `text` in `buffer`.
+    #[cfg(test)]
+    pub fn inject(&self, buffer: &BufferId, nick: &str, text: &str) {
+        let Some(net) = buffer.network() else { return };
+        let (line, info) = {
+            let mut st = self.lock();
+            let Ok(from) = st.member_by_nick(net, nick) else { return };
+            let (line, _) = st.message(buffer, &from, LineKind::Privmsg, text, None);
+            let info = st.bump(&line);
+            (line, info)
+        };
+        self.emit(Event::Line(line));
+        if let Some(i) = info {
+            self.emit(Event::BufferUpdated(i));
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -399,13 +538,18 @@ impl FakeBackend {
             };
             let (who, msg) = reply;
             let threaded = text.ends_with('?');
-            let (line, ups) = {
+            let (line, ups, info) = {
                 let mut st = this.lock();
-                st.message(&buffer, &who, LineKind::Privmsg, msg, threaded.then_some(parent))
+                let (line, ups) = st.message(&buffer, &who, LineKind::Privmsg, msg, threaded.then_some(parent));
+                let info = st.bump(&line);
+                (line, ups, info)
             };
             this.emit(Event::Line(line));
             for u in ups {
                 this.emit(Event::LineUpdated(u));
+            }
+            if let Some(i) = info {
+                this.emit(Event::BufferUpdated(i));
             }
         });
     }
@@ -475,11 +619,14 @@ impl Backend for FakeBackend {
     }
 
     async fn create_invite(&self, network: NetworkId) -> Result<String> {
-        let st = self.lock();
-        let n = st.net(network)?;
-        if !n.info.i_am_op {
+        let mut st = self.lock();
+        if !st.net(network)?.info.i_am_op {
             return Err(ClientError::NotPermitted("only ops can invite to the network".into()));
         }
+        st.counter += 1;
+        let (c, now) = (st.counter, st.now_ms);
+        st.invites.entry(network).or_default().push(InviteInfo { id: hex16(8800 + c), created_ms: now, used: false });
+        let n = st.net(network)?;
         let tok = MsgId(bytes(4242 + st.counter)).to_hex();
         Ok(format!(
             "rookery://127.0.0.1:7878/i/{}?k={}#fp={}",
@@ -589,6 +736,7 @@ impl Backend for FakeBackend {
                     member_count: Some(1),
                 },
                 members: vec![me.id],
+                creator: Some(me.id),
             });
             let b = BufferId::Channel { network, name: name.into() };
             let buf = st.open_buffer(b.clone(), None, invite_only);
@@ -767,7 +915,19 @@ impl Backend for FakeBackend {
         Ok(())
     }
 
-    async fn mark_read(&self, _buffer: &BufferId) {}
+    async fn mark_read(&self, buffer: &BufferId) {
+        let info = {
+            let mut st = self.lock();
+            let Some(b) = st.buffers.iter_mut().find(|b| &b.id == buffer) else { return };
+            if b.unread == 0 && b.mentions == 0 {
+                return;
+            }
+            b.unread = 0;
+            b.mentions = 0;
+            b.clone()
+        };
+        self.emit(Event::BufferUpdated(info));
+    }
 
     async fn buffers(&self) -> Vec<BufferInfo> {
         self.lock().buffers.clone()
@@ -789,12 +949,6 @@ impl Backend for FakeBackend {
 
     async fn whois(&self, network: NetworkId, nick: &str) -> Result<Member> {
         self.lock().member_by_nick(network, nick)
-    }
-
-    async fn history(&self, buffer: &BufferId, limit: usize) -> Result<Vec<ChatLine>> {
-        let st = self.lock();
-        let v = st.lines.get(buffer).ok_or(ClientError::NoSuchBuffer)?;
-        Ok(v[v.len().saturating_sub(limit)..].to_vec())
     }
 
     async fn thread(&self, buffer: &BufferId, root: MsgId) -> Result<Vec<ChatLine>> {
@@ -830,5 +984,137 @@ impl Backend for FakeBackend {
             [] => Err(ClientError::NoSuchMsgId(hex_prefix.into())),
             _ => Err(ClientError::AmbiguousMsgId(hex_prefix.into())),
         }
+    }
+
+    async fn history_before(&self, buffer: &BufferId, before: Option<u64>, limit: usize) -> Result<HistoryPage> {
+        let st = self.lock();
+        let v = st.lines.get(buffer).ok_or(ClientError::NoSuchBuffer)?;
+        let older: Vec<&ChatLine> = v.iter().filter(|l| before.is_none_or(|b| l.seq < b)).collect();
+        let page: Vec<ChatLine> = older[older.len().saturating_sub(limit)..].iter().map(|l| (*l).clone()).collect();
+        let before = page.first().map(|l| l.seq).filter(|s| *s > 0);
+        Ok(HistoryPage { lines: page, before })
+    }
+
+    async fn search(&self, query: &str, buffer: Option<&BufferId>, limit: usize) -> Result<Vec<ChatLine>> {
+        let q = query.to_lowercase();
+        let st = self.lock();
+        let mut hits: Vec<ChatLine> = st
+            .lines
+            .iter()
+            .filter(|(b, _)| buffer.is_none_or(|x| x == *b))
+            .flat_map(|(_, v)| v.iter())
+            .filter(|l| l.kind != LineKind::Notice && l.text.to_lowercase().contains(&q))
+            .cloned()
+            .collect();
+        hits.sort_by(|a, b| b.ts_ms.cmp(&a.ts_ms));
+        hits.truncate(limit);
+        Ok(hits)
+    }
+
+    async fn leave_network(&self, network: NetworkId) -> Result<()> {
+        let closed = {
+            let mut st = self.lock();
+            st.net(network)?;
+            st.nets.retain(|n| n.info.id != network);
+            let closed: Vec<BufferId> =
+                st.buffers.iter().filter(|b| b.id.network() == Some(network)).map(|b| b.id.clone()).collect();
+            st.buffers.retain(|b| b.id.network() != Some(network));
+            st.lines.retain(|b, _| b.network() != Some(network));
+            st.invites.remove(&network);
+            closed
+        };
+        // Channels and queries first, the network buffer last, then NetworkLeft (as core).
+        let (net_bufs, rest): (Vec<_>, Vec<_>) = closed.into_iter().partition(|b| matches!(b, BufferId::Network(_)));
+        for b in rest.into_iter().chain(net_bufs) {
+            self.emit(Event::BufferClosed(b));
+        }
+        self.emit(Event::NetworkLeft(network));
+        Ok(())
+    }
+
+    async fn kick(&self, channel: &BufferId, nick: &str, reason: Option<&str>) -> Result<()> {
+        let BufferId::Channel { network, name } = channel else {
+            return Err(ClientError::Invalid("/kick needs a channel".into()));
+        };
+        let note = {
+            let mut st = self.lock();
+            let me = st.me(*network)?;
+            let target = st.member_by_nick(*network, nick)?;
+            let i_am_op = st.net(*network)?.info.i_am_op;
+            let n = st.net_mut(*network)?;
+            let c = n
+                .chans
+                .iter_mut()
+                .find(|c| &c.info.name == name)
+                .ok_or_else(|| ClientError::NoSuchChannel(name.clone()))?;
+            if !i_am_op && c.creator != Some(me.id) {
+                return Err(ClientError::NotPermitted("only ops or the channel's creator can kick".into()));
+            }
+            if target.is_me {
+                return Err(ClientError::Invalid("use /part to leave".into()));
+            }
+            if !c.members.contains(&target.id) {
+                return Err(ClientError::Invalid(format!("{nick} is not in {name}")));
+            }
+            c.members.retain(|m| *m != target.id);
+            c.info.member_count = Some(c.members.len());
+            let why = reason.map(|r| format!(" ({r})")).unwrap_or_default();
+            st.notice(channel, "<--", &format!("{} was kicked from {name} by {}{why}", target.nick, me.nick))
+        };
+        self.emit(Event::Line(note));
+        self.emit(Event::MembersChanged(channel.clone()));
+        Ok(())
+    }
+
+    async fn pending_joins(&self) -> Vec<PendingJoinInfo> {
+        self.lock().pending.clone()
+    }
+
+    async fn cancel_join(&self, id: &str) -> Result<()> {
+        let mut st = self.lock();
+        let before = st.pending.len();
+        st.pending.retain(|p| !p.id.starts_with(id));
+        if st.pending.len() == before {
+            return Err(ClientError::Invalid(format!("no pending join {id}")));
+        }
+        Ok(())
+    }
+
+    async fn invites(&self, network: NetworkId) -> Result<Vec<InviteInfo>> {
+        let st = self.lock();
+        st.net(network)?;
+        Ok(st.invites.get(&network).cloned().unwrap_or_default())
+    }
+
+    async fn revoke_invite(&self, network: NetworkId, id: &str) -> Result<()> {
+        let mut st = self.lock();
+        let v = st.invites.get_mut(&network).ok_or_else(|| ClientError::Invalid(format!("no invite {id}")))?;
+        let i = v
+            .iter()
+            .position(|x| x.id.starts_with(id))
+            .ok_or_else(|| ClientError::Invalid(format!("no invite {id}")))?;
+        if v[i].used {
+            return Err(ClientError::Invalid("that invite was already used".into()));
+        }
+        v.remove(i);
+        Ok(())
+    }
+
+    async fn mark_unread(&self, buffer: &BufferId, from: MsgId) -> Result<()> {
+        let info = {
+            let mut st = self.lock();
+            let v = st.lines.get(buffer).ok_or(ClientError::NoSuchBuffer)?;
+            let pos = v
+                .iter()
+                .position(|l| l.id == Some(from))
+                .ok_or_else(|| ClientError::NoSuchMsgId(from.to_hex()[..6].into()))?;
+            let tail: Vec<ChatLine> = v[pos..].iter().filter(|l| !l.mine && l.kind != LineKind::Notice).cloned().collect();
+            let b = st.buffers.iter_mut().find(|b| &b.id == buffer).ok_or(ClientError::NoSuchBuffer)?;
+            b.unread = tail.len();
+            b.mentions = tail.iter().filter(|l| l.mentions_me).count();
+            b.clone()
+        };
+        self.emit(Event::BufferUpdated(info));
+        Ok(())
     }
 }

@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Backend, Unsubscribe } from "./backend";
 import type {
+  AppEventDto,
   AppInfoDto,
   BufferDto,
   BufferRef,
@@ -12,12 +13,17 @@ import type {
   ChatLineDto,
   Command,
   EventDto,
+  HistoryPageDto,
+  InviteDto,
   MemberDto,
   NetworkDto,
+  PendingJoinDto,
   ServerDto,
+  SettingsDto,
 } from "./bindings";
 
 export const EVENT_CHANNEL = "rookery://event";
+export const APP_CHANNEL = "rookery://app";
 
 export class TauriBackend implements Backend {
   readonly kind = "tauri" as const;
@@ -26,10 +32,18 @@ export class TauriBackend implements Backend {
     return listen<EventDto>(EVENT_CHANNEL, (msg) => handler(msg.payload));
   }
 
+  async onAppEvent(handler: (e: AppEventDto) => void): Promise<Unsubscribe> {
+    return listen<AppEventDto>(APP_CHANNEL, (msg) => handler(msg.payload));
+  }
+
   appInfo = () => invoke<AppInfoDto>("app_info");
+  retryStartup = () => invoke<AppInfoDto>("retry_startup");
   parseCommand = (input: string) => invoke<Command>("parse_command", { input });
   commandHelp = () => invoke<Array<[string, string]>>("command_help");
   pollNow = () => invoke<void>("poll_now");
+  getSettings = () => invoke<SettingsDto>("get_settings");
+  setSettings = (settings: SettingsDto) => invoke<SettingsDto>("set_settings", { settings });
+  setViewState = (focusedBuffer: BufferRef | null) => invoke<void>("set_view_state", { focusedBuffer });
 
   servers = () => invoke<ServerDto[]>("servers");
   addServer = (url: string, token: string) =>
@@ -40,6 +54,11 @@ export class TauriBackend implements Backend {
     invoke<string>("create_network", { serverUrl, name, nick });
   createInvite = (network: string) => invoke<string>("create_invite", { network });
   joinNetwork = (link: string, nick: string) => invoke<void>("join_network", { link, nick });
+  leaveNetwork = (network: string) => invoke<void>("leave_network", { network });
+  pendingJoins = () => invoke<PendingJoinDto[]>("pending_joins");
+  cancelJoin = (id: string) => invoke<void>("cancel_join", { id });
+  invites = (network: string) => invoke<InviteDto[]>("invites", { network });
+  revokeInvite = (network: string, id: string) => invoke<void>("revoke_invite", { network, id });
   setNick = (network: string, nick: string) => invoke<void>("set_nick", { network, nick });
   setOp = (network: string, nick: string, grant: boolean) =>
     invoke<void>("set_op", { network, nick, grant });
@@ -51,6 +70,8 @@ export class TauriBackend implements Backend {
   joinChannel = (network: string, name: string) =>
     invoke<BufferRef>("join_channel", { network, name });
   invite = (channel: BufferRef, nick: string) => invoke<void>("invite", { channel, nick });
+  kick = (channel: BufferRef, nick: string, reason: string | null) =>
+    invoke<void>("kick", { channel, nick, reason });
   part = (buffer: BufferRef, reason: string | null) => invoke<void>("part", { buffer, reason });
   setTopic = (channel: BufferRef, topic: string) => invoke<void>("set_topic", { channel, topic });
 
@@ -67,11 +88,16 @@ export class TauriBackend implements Backend {
 
   buffers = () => invoke<BufferDto[]>("buffers");
   markRead = (buffer: BufferRef) => invoke<void>("mark_read", { buffer });
+  markUnread = (buffer: BufferRef, from: string) => invoke<void>("mark_unread", { buffer, from });
   names = (buffer: BufferRef) => invoke<MemberDto[]>("names", { buffer });
   whois = (network: string, nick: string) =>
     invoke<MemberDto>("whois", { network, nick });
   history = (buffer: BufferRef, limit: number) =>
     invoke<ChatLineDto[]>("history", { buffer, limit });
+  historyBefore = (buffer: BufferRef, before: number | null, limit: number) =>
+    invoke<HistoryPageDto>("history_before", { buffer, before, limit });
+  search = (query: string, buffer: BufferRef | null, limit: number) =>
+    invoke<ChatLineDto[]>("search", { query, buffer, limit });
   thread = (buffer: BufferRef, root: string) =>
     invoke<ChatLineDto[]>("thread", { buffer, root });
   resolveMsgid = (buffer: BufferRef, prefix: string) =>

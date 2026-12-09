@@ -1,0 +1,446 @@
+//! GUI.md §8 usability additions (C1–C13), multi-client against a shared `MemTransport`.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use rookery_core::transport::{AppendOutcome, FetchPage, MemTransport, Transport, TransportError};
+use rookery_proto::api::ServerInfo;
+use rookery_core::{BufferId, Client, ClientConfig, ClientError, Event, LineKind, NetworkId};
+use rookery_proto::ids::MailboxId;
+
+/// Wraps `MemTransport`; can simulate a dead server or a slow one.
+struct Flaky {
+    inner: Arc<MemTransport>,
+    down: AtomicBool,
+    slow_fetch: AtomicBool,
+}
+
+impl Flaky {
+    fn new(inner: Arc<MemTransport>) -> Arc<Self> {
+        Arc::new(Flaky { inner, down: AtomicBool::new(false), slow_fetch: AtomicBool::new(false) })
+    }
+    fn check(&self) -> Result<(), TransportError> {
+        if self.down.load(Ordering::SeqCst) {
+            Err(TransportError::Network("connection refused".into()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[async_trait]
+impl Transport for Flaky {
+    async fn info(&self) -> Result<ServerInfo, TransportError> {
+        self.check()?;
+        self.inner.info().await
+    }
+    async fn append(&self, mb: &MailboxId, sealed: Vec<u8>, commit: bool) -> Result<AppendOutcome, TransportError> {
+        self.check()?;
+        self.inner.append(mb, sealed, commit).await
+    }
+    async fn fetch(&self, mb: &MailboxId, after: u64, limit: u32) -> Result<FetchPage, TransportError> {
+        if self.slow_fetch.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        }
+        self.check()?;
+        self.inner.fetch(mb, after, limit).await
+    }
+    async fn put_slot(&self, slot: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError> {
+        self.check()?;
+        self.inner.put_slot(slot, sealed).await
+    }
+    async fn get_slot(&self, slot: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+        self.check()?;
+        self.inner.get_slot(slot).await
+    }
+    async fn kp_deposit(&self, store: &MailboxId, kps: Vec<Vec<u8>>) -> Result<u64, TransportError> {
+        self.check()?;
+        self.inner.kp_deposit(store, kps).await
+    }
+    async fn kp_claim(&self, store: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+        self.check()?;
+        self.inner.kp_claim(store).await
+    }
+    async fn kp_count(&self, store: &MailboxId) -> Result<u64, TransportError> {
+        self.check()?;
+        self.inner.kp_count(store).await
+    }
+}
+
+fn cfg(t: Arc<dyn Transport>, dir: &Path) -> ClientConfig {
+    let mut c = ClientConfig::new(dir.to_path_buf());
+    c.transport_factory = Some(Arc::new(move |_url: &str, _tok: &str| t.clone()));
+    c
+}
+
+async fn client(t: Arc<dyn Transport>, dir: &Path) -> Client {
+    Client::open(cfg(t, dir)).await.unwrap()
+}
+
+async fn poll(cs: &[&Client]) {
+    for _ in 0..3 {
+        for c in cs {
+            for e in c.poll_once().await.unwrap() {
+                if let Event::Error { text, .. } = &e {
+                    panic!("unexpected error event: {text}");
+                }
+            }
+        }
+    }
+}
+
+fn chan(net: NetworkId, name: &str) -> BufferId {
+    BufferId::Channel { network: net, name: name.to_string() }
+}
+
+struct Net {
+    t: Arc<MemTransport>,
+    dirs: Vec<tempfile::TempDir>,
+    alice: Client,
+    bob: Client,
+    carol: Client,
+    net: NetworkId,
+}
+
+/// alice creates "fnet" and invites bob and carol; all three join #general.
+async fn setup() -> Net {
+    let t = Arc::new(MemTransport::new());
+    let dirs: Vec<tempfile::TempDir> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let alice = client(t.clone(), dirs[0].path()).await;
+    let bob = client(t.clone(), dirs[1].path()).await;
+    let carol = client(t.clone(), dirs[2].path()).await;
+    alice.add_server("http://mem.test:7878", "tok").await.unwrap();
+    let net = alice.create_network(None, "fnet", "alice").await.unwrap();
+    for (c, nick) in [(&bob, "bob"), (&carol, "carol")] {
+        let link = alice.create_invite(net).await.unwrap();
+        c.join_network(&link, nick).await.unwrap();
+        alice.poll_once().await.unwrap();
+        c.poll_once().await.unwrap();
+    }
+    poll(&[&alice, &bob, &carol]).await;
+    let general = alice.create_channel(net, "#general", false).await.unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    bob.join_channel(net, "#general").await.unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    carol.join_channel(net, "#general").await.unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    assert_eq!(alice.names(&general).await.unwrap().len(), 3);
+    Net { t, dirs, alice, bob, carol, net }
+}
+
+#[tokio::test]
+async fn mentions_activity_and_buffer_updates() {
+    let n = setup().await;
+    let general = chan(n.net, "#general");
+    n.alice.mark_read(&general).await;
+    n.bob.send(&general, "hey Alice, look at this", None).await.unwrap();
+    n.bob.send(&general, "malice aforethought", None).await.unwrap();
+    let evs = n.alice.poll_once().await.unwrap();
+    let lines: Vec<_> = evs
+        .iter()
+        .filter_map(|e| match e {
+            Event::Line(l) if l.buffer == general => Some(l.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines.len(), 2, "{evs:?}");
+    assert!(lines[0].mentions_me);
+    assert!(!lines[1].mentions_me, "substring is not a mention");
+    let upd = evs
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::BufferUpdated(b) if b.id == general => Some(b.clone()),
+            _ => None,
+        })
+        .expect("BufferUpdated after new lines");
+    assert_eq!((upd.unread, upd.mentions), (2, 1));
+    assert!(upd.last_activity_ms >= lines[1].ts_ms);
+    // my own lines never mention me
+    let own = n.alice.history(&general, 100).await.unwrap();
+    assert!(own.iter().filter(|l| l.mine).all(|l| !l.mentions_me));
+
+    // mark_read resets both and broadcasts the update
+    let mut rx = n.alice.subscribe();
+    n.alice.mark_read(&general).await;
+    let mut saw = false;
+    while let Ok(e) = rx.try_recv() {
+        if let Event::BufferUpdated(b) = e
+            && b.id == general
+        {
+            assert_eq!((b.unread, b.mentions), (0, 0));
+            saw = true;
+        }
+    }
+    assert!(saw, "mark_read must broadcast BufferUpdated");
+
+    // every incoming query line counts as a mention
+    let q = n.bob.open_query(n.net, "alice").await.unwrap();
+    n.bob.send(&q, "psst", None).await.unwrap();
+    poll(&[&n.alice, &n.bob]).await;
+    let aq = n
+        .alice
+        .buffers()
+        .await
+        .into_iter()
+        .find(|b| matches!(b.id, BufferId::Query { .. }))
+        .expect("alice has the query");
+    assert_eq!(aq.mentions, 1);
+    let ql = n.alice.history(&aq.id, 10).await.unwrap();
+    assert!(ql.iter().any(|l| l.text == "psst" && l.mentions_me));
+}
+
+#[tokio::test]
+async fn history_paging_and_seq() {
+    let n = setup().await;
+    let general = chan(n.net, "#general");
+    for i in 0..25 {
+        n.alice.send(&general, &format!("m{i}"), None).await.unwrap();
+    }
+    let total = n.alice.history(&general, 1000).await.unwrap();
+    for (i, l) in total.iter().enumerate() {
+        assert_eq!(l.seq, i as u64, "seq is the history position");
+    }
+    let len = total.len() as u64;
+    let p1 = n.alice.history_before(&general, None, 10).await.unwrap();
+    assert_eq!(p1.lines.len(), 10);
+    assert_eq!(p1.lines.last().unwrap().text, "m24");
+    assert_eq!(p1.before, Some(len - 10));
+    let p2 = n.alice.history_before(&general, p1.before, 10).await.unwrap();
+    assert_eq!(p2.lines.last().unwrap().seq, len - 11);
+    assert_eq!(p2.lines.last().unwrap().text, "m14");
+    let mut before = p2.before;
+    let mut pages = 2;
+    while let Some(b) = before {
+        let p = n.alice.history_before(&general, Some(b), 10).await.unwrap();
+        assert!(!p.lines.is_empty());
+        before = p.before;
+        pages += 1;
+    }
+    assert_eq!(pages, (len as usize).div_ceil(10));
+    // the cursor may also be any line's seq
+    let p = n.alice.history_before(&general, Some(total[3].seq), 10).await.unwrap();
+    assert_eq!(p.lines.len(), 3);
+    assert_eq!(p.before, None);
+}
+
+#[tokio::test]
+async fn search_local_history() {
+    let n = setup().await;
+    let general = chan(n.net, "#general");
+    n.alice.send(&general, "the Raven flies at midnight", None).await.unwrap();
+    n.bob.send(&general, "ravens are corvids", None).await.unwrap();
+    n.bob.send(&general, "unrelated", None).await.unwrap();
+    poll(&[&n.alice, &n.bob]).await;
+    let hits = n.alice.search("RAVEN", None, 10).await.unwrap();
+    let texts: Vec<_> = hits.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(texts, vec!["ravens are corvids", "the Raven flies at midnight"], "newest first");
+    let one = n.alice.search("raven", Some(&general), 1).await.unwrap();
+    assert_eq!(one.len(), 1);
+    assert!(n.alice.search("  ", None, 10).await.is_err());
+    // notices are not searched
+    assert!(n.alice.search("has joined", None, 10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn mark_unread_from_a_line() {
+    let n = setup().await;
+    let general = chan(n.net, "#general");
+    let a = n.bob.send(&general, "one", None).await.unwrap();
+    n.bob.send(&general, "two alice", None).await.unwrap();
+    n.alice.send(&general, "mine", None).await.unwrap();
+    poll(&[&n.alice, &n.bob]).await;
+    n.alice.mark_read(&general).await;
+    n.alice.mark_unread(&general, a).await.unwrap();
+    let b = n.alice.buffers().await.into_iter().find(|b| b.id == general).unwrap();
+    assert_eq!((b.unread, b.mentions), (2, 1), "my own line is not unread");
+}
+
+#[tokio::test]
+async fn leave_network_cleans_up_everywhere() {
+    let n = setup().await;
+    let general = chan(n.net, "#general");
+    let q = n.bob.open_query(n.net, "carol").await.unwrap();
+    n.bob.send(&q, "hi", None).await.unwrap();
+    poll(&[&n.alice, &n.bob, &n.carol]).await;
+
+    let mut rx = n.bob.subscribe();
+    n.bob.leave_network(n.net).await.unwrap();
+    let mut closed = vec![];
+    let mut left = false;
+    while let Ok(e) = rx.try_recv() {
+        match e {
+            Event::BufferClosed(b) => {
+                assert!(!left, "BufferClosed comes before NetworkLeft");
+                closed.push(b);
+            }
+            Event::NetworkLeft(id) => {
+                assert_eq!(id, n.net);
+                left = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(left);
+    assert!(closed.contains(&general) && closed.contains(&BufferId::Network(n.net)), "{closed:?}");
+    assert!(n.bob.networks().await.is_empty());
+    assert_eq!(n.bob.buffers().await.len(), 1, "only status remains");
+    // history files for the network are gone
+    let hist_dir = n.dirs[1].path().join("history");
+    let left_files = std::fs::read_dir(&hist_dir).map(|d| d.count()).unwrap_or(0);
+    assert!(left_files <= 1, "only the status buffer's history may remain");
+
+    poll(&[&n.alice, &n.carol]).await;
+    poll(&[&n.alice, &n.carol]).await;
+    assert_eq!(n.alice.names(&BufferId::Network(n.net)).await.unwrap().len(), 2);
+    assert_eq!(n.alice.names(&general).await.unwrap().len(), 2);
+    // bob can still be part of nothing, and joining again works with a fresh invite
+    let link = n.alice.create_invite(n.net).await.unwrap();
+    n.bob.join_network(&link, "bob2").await.unwrap();
+    n.alice.poll_once().await.unwrap();
+    n.bob.poll_once().await.unwrap();
+    poll(&[&n.alice, &n.bob, &n.carol]).await;
+    assert_eq!(n.bob.networks().await.len(), 1);
+}
+
+#[tokio::test]
+async fn kick_needs_op_or_creator() {
+    let n = setup().await;
+    let general = chan(n.net, "#general");
+    // carol is neither an op nor the creator of #general
+    let e = n.carol.kick(&general, "bob", None).await.unwrap_err();
+    assert!(matches!(e, ClientError::NotPermitted(_)), "{e}");
+    poll(&[&n.alice, &n.bob, &n.carol]).await;
+    assert!(n.alice.kick(&general, "alice", None).await.is_err(), "can't kick yourself");
+    n.alice.kick(&general, "bob", Some("too noisy")).await.unwrap();
+    let mut bob_closed = false;
+    for _ in 0..3 {
+        for e in n.bob.poll_once().await.unwrap() {
+            if e == Event::BufferClosed(general.clone()) {
+                bob_closed = true;
+            }
+        }
+        n.carol.poll_once().await.unwrap();
+        n.alice.poll_once().await.unwrap();
+    }
+    assert!(bob_closed, "the kicked member's client closes the channel");
+    assert_eq!(n.alice.names(&general).await.unwrap().len(), 2);
+    assert_eq!(n.carol.names(&general).await.unwrap().len(), 2);
+    let carol_lines = n.carol.history(&general, 100).await.unwrap();
+    assert!(carol_lines
+        .iter()
+        .any(|l| l.kind == LineKind::Action && l.text == "kicked bob (too noisy)"));
+    assert!(n.alice.kick(&general, "bob", None).await.is_err(), "bob is no longer there");
+}
+
+#[tokio::test]
+async fn pending_joins_and_invites() {
+    let n = setup().await;
+    let dave_dir = tempfile::tempdir().unwrap();
+    let dave = client(n.t.clone(), dave_dir.path()).await;
+
+    let link = n.alice.create_invite(n.net).await.unwrap();
+    let invs = n.alice.invites(n.net).await.unwrap();
+    let open: Vec<_> = invs.iter().filter(|i| !i.used).collect();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].id.len(), 16);
+    assert!(open[0].created_ms > 0);
+    assert!(!link.contains(&open[0].id), "the handle is not the secret");
+    // used invites (bob's, carol's) can't be revoked
+    let used = invs.iter().find(|i| i.used).unwrap();
+    assert!(n.alice.revoke_invite(n.net, &used.id).await.is_err());
+    n.alice.revoke_invite(n.net, &open[0].id).await.unwrap();
+    assert!(n.alice.invites(n.net).await.unwrap().iter().all(|i| i.used));
+
+    dave.join_network(&link, "dave").await.unwrap();
+    let pj = dave.pending_joins().await;
+    assert_eq!(pj.len(), 1);
+    assert_eq!(pj[0].nick, "dave");
+    assert!(pj[0].since_ms > 0);
+    for _ in 0..3 {
+        n.alice.poll_once().await.unwrap();
+        dave.poll_once().await.unwrap();
+    }
+    assert!(dave.networks().await.is_empty(), "revoked invite admits nobody");
+    assert!(dave.cancel_join("0000000000000000").await.is_err());
+    dave.cancel_join(&pj[0].id).await.unwrap();
+    assert!(dave.pending_joins().await.is_empty());
+}
+
+#[tokio::test]
+async fn data_dir_is_locked_while_open() {
+    let t: Arc<dyn Transport> = Arc::new(MemTransport::new());
+    let dir = tempfile::tempdir().unwrap();
+    let c = client(t.clone(), dir.path()).await;
+    let Err(e) = Client::open(cfg(t.clone(), dir.path())).await else {
+        panic!("second open of the same data dir must fail");
+    };
+    assert!(matches!(e, ClientError::Locked(_)), "{e}");
+    assert!(e.to_string().contains("already open"), "{e}");
+    assert!(e.to_string().contains(&std::process::id().to_string()), "names the pid: {e}");
+    drop(c);
+    let _again = client(t, dir.path()).await;
+}
+
+#[tokio::test]
+async fn server_status_events_on_change() {
+    let mem = Arc::new(MemTransport::new());
+    let flaky = Flaky::new(mem);
+    let dir = tempfile::tempdir().unwrap();
+    let c = client(flaky.clone(), dir.path()).await;
+    c.add_server("http://mem.test:7878", "tok").await.unwrap();
+    c.create_network(None, "solo", "me").await.unwrap();
+    let status = |evs: &[Event]| {
+        evs.iter()
+            .filter_map(|e| match e {
+                Event::ServerStatus { reachable, .. } => Some(*reachable),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(status(&c.poll_once().await.unwrap()).is_empty(), "no event while nothing changes");
+    flaky.down.store(true, Ordering::SeqCst);
+    assert_eq!(status(&c.poll_once().await.unwrap()), vec![false]);
+    assert!(status(&c.poll_once().await.unwrap()).is_empty(), "only on change");
+    flaky.down.store(false, Ordering::SeqCst);
+    assert_eq!(status(&c.poll_once().await.unwrap()), vec![true]);
+}
+
+#[tokio::test]
+async fn polling_does_not_hold_the_lock_during_fetches() {
+    let mem = Arc::new(MemTransport::new());
+    let flaky = Flaky::new(mem);
+    let dir = tempfile::tempdir().unwrap();
+    let c = client(flaky.clone(), dir.path()).await;
+    c.add_server("http://mem.test:7878", "tok").await.unwrap();
+    let net = c.create_network(None, "solo", "me").await.unwrap();
+    c.create_channel(net, "#a", false).await.unwrap();
+    flaky.slow_fetch.store(true, Ordering::SeqCst);
+    let poller = {
+        let c = c.clone();
+        tokio::spawn(async move { c.poll_once().await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The poll is stuck in slow fetches; queries must not wait for it.
+    let t0 = std::time::Instant::now();
+    let bufs = tokio::time::timeout(Duration::from_millis(300), c.buffers()).await;
+    assert!(bufs.is_ok(), "buffers() blocked behind the poller's network I/O");
+    assert!(t0.elapsed() < Duration::from_millis(300));
+    let hist = tokio::time::timeout(Duration::from_millis(300), c.history(&chan(net, "#a"), 10)).await;
+    assert!(hist.is_ok());
+    poller.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn poll_interval_is_live() {
+    let t: Arc<dyn Transport> = Arc::new(MemTransport::new());
+    let dir = tempfile::tempdir().unwrap();
+    let c = client(t, dir.path()).await;
+    c.set_poll_interval(Duration::from_millis(50));
+    c.start();
+    c.set_poll_interval(Duration::from_secs(5));
+    c.shutdown().await.unwrap();
+}

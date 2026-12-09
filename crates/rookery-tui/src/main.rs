@@ -1,33 +1,38 @@
 //! rookery: weechat-style terminal client (SPEC.md §10).
 //!
-//! `rookery --fake` runs against canned data (no server, no crypto) for UI work.
+//! `rookery --fake` runs against canned data (no server, no crypto) for UI work;
+//! `--fake-empty` starts that fake with nothing set up (first-run view).
 
 mod app;
 mod backend;
 mod banner;
 mod command;
+mod config;
 mod fake;
 mod format;
+mod help;
 mod ui;
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Context;
 use clap::Parser;
 use crossterm::event::{Event as TermEvent, EventStream};
 use futures::StreamExt;
-use rookery_core::{Client, ClientConfig};
+use rookery_core::{Client, ClientConfig, ClientError};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::app::App;
 use crate::backend::Backend;
+use crate::config::Store;
 
 #[derive(Parser, Debug)]
 #[command(name = "rookery", version, about = "rookery: E2EE dead-drop chat, IRC style")]
 struct Args {
-    /// Local state directory (default: ~/Library/Application Support/rookery).
+    /// Local state directory (default: ~/Library/Application Support/rookery). The TUI's
+    /// own settings live there too, in tui.conf.
     #[arg(long)]
     data_dir: Option<PathBuf>,
     /// Mailbox poll interval in milliseconds.
@@ -36,36 +41,72 @@ struct Args {
     /// Run against an in-memory fake flock (no server, no crypto). For UI development.
     #[arg(long)]
     fake: bool,
+    /// Like --fake, but with nothing set up yet (the first-run view).
+    #[arg(long)]
+    fake_empty: bool,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
 
-    let backend: Arc<dyn Backend> = if args.fake {
+    let fake = args.fake || args.fake_empty;
+    let backend: Arc<dyn Backend> = if fake {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
-        Arc::new(fake::FakeBackend::new(now - 3_600_000, true))
+        if args.fake_empty {
+            Arc::new(fake::FakeBackend::empty(now, true))
+        } else {
+            Arc::new(fake::FakeBackend::new(now - 3_600_000, true))
+        }
     } else {
-        let mut cfg = ClientConfig::new(args.data_dir.unwrap_or_else(ClientConfig::default_data_dir));
+        let dir = args.data_dir.clone().unwrap_or_else(ClientConfig::default_data_dir);
+        let mut cfg = ClientConfig::new(dir.clone());
         cfg.poll_interval = Duration::from_millis(args.poll_ms);
-        let client = Client::open(cfg).await.context("opening local state")?;
-        Arc::new(client)
+        match Client::open(cfg).await {
+            Ok(c) => Arc::new(c),
+            Err(e) => {
+                // Before raw mode, so this is a normal message on the terminal. The core's
+                // Locked message already says which pid holds it and what to do.
+                match e {
+                    ClientError::Locked(msg) => eprintln!("rookery: {msg}"),
+                    e => eprintln!("rookery: can't open {}: {e}", dir.display()),
+                }
+                std::process::exit(1);
+            }
+        }
+    };
+    // Settings: the data dir for real use; the fake only persists with an explicit --data-dir.
+    let store = match (fake, &args.data_dir) {
+        (true, None) => Store::new(None),
+        (_, Some(d)) => Store::new(Some(d.clone())),
+        (false, None) => Store::new(Some(ClientConfig::default_data_dir())),
     };
 
     let tz = chrono::Local::now().offset().local_minus_utc();
     let mut rx = backend.subscribe();
     backend.start();
-    let mut app = App::new(backend.clone(), tz).await;
+    let mut app = App::new(backend.clone(), tz, store).await;
 
     let mut term = ratatui::init();
     // Bracketed paste: a pasted invite link arrives as one event instead of keystrokes,
     // so embedded newlines don't submit the line early.
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste).ok();
+    set_mouse(app.cfg.mouse);
     let res = run(&mut term, &mut app, &mut rx).await;
+    set_mouse(false);
     crossterm::execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste).ok();
     ratatui::restore();
     backend.shutdown().await.ok();
     res
+}
+
+fn set_mouse(on: bool) {
+    let mut out = std::io::stdout();
+    let _ = if on {
+        crossterm::execute!(out, crossterm::event::EnableMouseCapture)
+    } else {
+        crossterm::execute!(out, crossterm::event::DisableMouseCapture)
+    };
 }
 
 async fn run(
@@ -79,6 +120,14 @@ async fn run(
     loop {
         app.sync().await;
         term.draw(|f| ui::draw(f, app))?;
+        if app.take_bell() {
+            // BEL: the terminal beeps or flags it (tmux shows `!` on the window).
+            let mut out = std::io::stdout();
+            let _ = out.write_all(b"\x07").and_then(|_| out.flush());
+        }
+        if let Some(on) = app.mouse_changed.take() {
+            set_mouse(on);
+        }
         tokio::select! {
             ev = keys.next() => match ev {
                 Some(Ok(TermEvent::Key(k))) => {
@@ -88,6 +137,7 @@ async fn run(
                     }
                 }
                 Some(Ok(TermEvent::Paste(text))) => app.on_paste(&text),
+                Some(Ok(TermEvent::Mouse(m))) => app.on_mouse(m),
                 Some(Ok(_)) => {}
                 Some(Err(e)) => return Err(e.into()),
                 None => break,

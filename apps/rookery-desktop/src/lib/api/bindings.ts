@@ -7,7 +7,15 @@ export type BufferDto = { id: BufferRef,
 /**
  * `status`, network name, `#chan`, or peer nick.
  */
-title: string, topic: string | null, unread: number, invite_only: boolean, };
+title: string, topic: string | null, unread: number, invite_only: boolean, 
+/**
+ * Unread lines that mention me; every unread line in a query counts. Reset by `mark_read`.
+ */
+mentions: number, 
+/**
+ * Newest line's timestamp (ms since epoch); 0 if the buffer is empty.
+ */
+last_activity_ms: number, };
 
 export type ServerDto = { url: string, ttl_secs: number, };
 
@@ -45,9 +53,54 @@ nick: string,
 /**
  * Sender-claimed ms since the Unix epoch (local time for notices).
  */
-ts_ms: number, kind: LineKindDto, text: string, reply_to: string | null, reply_count: number, edited: boolean, reactions: Array<ReactionDto>, mine: boolean, };
+ts_ms: number, kind: LineKindDto, text: string, reply_to: string | null, reply_count: number, edited: boolean, reactions: Array<ReactionDto>, mine: boolean, 
+/**
+ * Highlight: mentions my nick in that network (word boundary, case-insensitive), or is
+ * any incoming line in a query. Never true for my own lines or notices. From core, so
+ * the TUI highlights the same lines.
+ */
+mentions_me: boolean, 
+/**
+ * Position in the buffer's local history (0 = oldest). Stable: use it to dedupe lines
+ * and as the `before` cursor for `history_before`.
+ */
+seq: number, };
 
-export type EventDto = { "type": "line", line: ChatLineDto, } | { "type": "line_updated", line: ChatLineDto, } | { "type": "buffer_opened", buffer: BufferDto, } | { "type": "buffer_closed", buffer: BufferRef, } | { "type": "topic", buffer: BufferRef, topic: string, by: string | null, } | { "type": "members_changed", buffer: BufferRef, } | { "type": "network_joined", network: NetworkDto, } | { "type": "directory_changed", network: string, } | { "type": "status", buffer: BufferRef, text: string, } | { "type": "error", buffer: BufferRef | null, text: string, } | { "type": "resync" };
+export type HistoryPageDto = { lines: Array<ChatLineDto>, 
+/**
+ * Pass back as `before` for the next older page; `null` = start of history reached.
+ */
+before: number | null, };
+
+export type PendingJoinDto = { 
+/**
+ * Opaque handle for `cancel_join` (16 hex chars; not the invite secret).
+ */
+id: string, server_url: string, 
+/**
+ * Inviter's fingerprint from the link, grouped hex. Show it so the user can compare.
+ */
+inviter_fingerprint: string, nick: string, 
+/**
+ * When the request was sent (ms since epoch; 0 if unknown).
+ */
+since_ms: number, };
+
+export type InviteDto = { 
+/**
+ * Opaque handle for `revoke_invite` (16 hex chars; not the invite secret).
+ */
+id: string, 
+/**
+ * ms since epoch; 0 if unknown.
+ */
+created_ms: number, 
+/**
+ * Someone was admitted with it; used invites can't be revoked.
+ */
+used: boolean, };
+
+export type EventDto = { "type": "line", line: ChatLineDto, } | { "type": "line_updated", line: ChatLineDto, } | { "type": "buffer_opened", buffer: BufferDto, } | { "type": "buffer_closed", buffer: BufferRef, } | { "type": "topic", buffer: BufferRef, topic: string, by: string | null, } | { "type": "members_changed", buffer: BufferRef, } | { "type": "network_joined", network: NetworkDto, } | { "type": "directory_changed", network: string, } | { "type": "status", buffer: BufferRef, text: string, } | { "type": "error", buffer: BufferRef | null, text: string, } | { "type": "buffer_updated", buffer: BufferDto, } | { "type": "network_updated", network: NetworkDto, } | { "type": "network_left", network: string, } | { "type": "server_status", url: string, reachable: boolean, last_ok_ms: number | null, } | { "type": "resync" };
 
 export type ErrorDto = { 
 /**
@@ -59,6 +112,40 @@ kind: string,
  */
 message: string, };
 
-export type AppInfoDto = { version: string, data_dir: string, poll_ms: number, };
+export type AppInfoDto = { version: string, data_dir: string, poll_ms: number, 
+/**
+ * Set when the core could not open the data dir (e.g. another rookery client has it
+ * open). Every other core command then fails with kind `startup`; show this message
+ * with a Retry button that calls `retry_startup`.
+ */
+startup_error: string | null, };
 
-export type Command = { "kind": "say", "args": string } | { "kind": "server_add", "args": { url: string, token: string, } } | { "kind": "server_list" } | { "kind": "network_create", "args": { name: string, nick: string | null, } } | { "kind": "network_invite" } | { "kind": "network_join", "args": { link: string | null, nick: string, } } | { "kind": "network_list" } | { "kind": "nick", "args": string } | { "kind": "join", "args": { channel: string, invite_only: boolean, } } | { "kind": "invite", "args": { nick: string, channel: string | null, } } | { "kind": "part", "args": string | null } | { "kind": "topic", "args": string | null } | { "kind": "list" } | { "kind": "names" } | { "kind": "whois", "args": string } | { "kind": "query", "args": string } | { "kind": "msg", "args": { target: string, text: string, } } | { "kind": "me", "args": string } | { "kind": "reply", "args": { prefix: string, text: string, } } | { "kind": "thread", "args": string } | { "kind": "edit", "args": { prefix: string, text: string, } } | { "kind": "react", "args": { prefix: string, emoji: string, } } | { "kind": "op", "args": string } | { "kind": "deop", "args": string } | { "kind": "buffer", "args": number } | { "kind": "close" } | { "kind": "poll" } | { "kind": "ids" } | { "kind": "help", "args": string | null } | { "kind": "quit" };
+export type MenuAction = "settings" | "new_network" | "join_network" | "invite" | "new_channel" | "toggle_nicklist" | "toggle_msgids" | "theme_system" | "theme_dark" | "theme_light" | "status_buffer" | "quick_switcher" | "prev_buffer" | "next_buffer" | "next_unread" | "prev_unread" | "find";
+
+export type AppEventDto = { "type": "menu", action: MenuAction, } | { "type": "open_buffer", buffer: BufferRef, };
+
+export type ThemeDto = "system" | "dark" | "light";
+
+export type SettingsDto = { theme: ThemeDto, 
+/**
+ * Message-pane font size in px.
+ */
+font_size: number, 
+/**
+ * Monospace message pane (IRC look) instead of the proportional UI font.
+ */
+monospace: boolean, 
+/**
+ * Native notifications for mentions and queries.
+ */
+notifications: boolean, 
+/**
+ * Include the message text in notifications (off = "nick in #chan" only).
+ */
+notification_body: boolean, show_msgids: boolean, nicklist_visible: boolean, 
+/**
+ * Mailbox poll interval in ms (applied live). `ROOKERY_POLL_MS` overrides it at launch.
+ */
+poll_ms: number, };
+
+export type Command = { "kind": "say", "args": string } | { "kind": "server_add", "args": { url: string, token: string, } } | { "kind": "server_list" } | { "kind": "network_create", "args": { name: string, nick: string | null, } } | { "kind": "network_invite" } | { "kind": "network_join", "args": { link: string | null, nick: string, } } | { "kind": "network_list" } | { "kind": "network_leave" } | { "kind": "network_pending" } | { "kind": "network_cancel", "args": string } | { "kind": "network_invites" } | { "kind": "network_revoke", "args": string } | { "kind": "nick", "args": string } | { "kind": "join", "args": { channel: string, invite_only: boolean, } } | { "kind": "invite", "args": { nick: string, channel: string | null, } } | { "kind": "part", "args": string | null } | { "kind": "topic", "args": string | null } | { "kind": "list" } | { "kind": "names" } | { "kind": "whois", "args": string } | { "kind": "query", "args": string } | { "kind": "msg", "args": { target: string, text: string, } } | { "kind": "me", "args": string } | { "kind": "reply", "args": { prefix: string, text: string, } } | { "kind": "thread", "args": string } | { "kind": "edit", "args": { prefix: string, text: string, } } | { "kind": "react", "args": { prefix: string, emoji: string, } } | { "kind": "op", "args": string } | { "kind": "deop", "args": string } | { "kind": "kick", "args": { nick: string, channel: string | null, reason: string | null, } } | { "kind": "search", "args": string } | { "kind": "mark_unread", "args": string } | { "kind": "buffer", "args": number } | { "kind": "close" } | { "kind": "poll" } | { "kind": "ids" } | { "kind": "help", "args": string | null } | { "kind": "quit" };

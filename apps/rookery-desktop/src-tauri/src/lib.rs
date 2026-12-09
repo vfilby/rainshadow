@@ -1,43 +1,64 @@
 //! rookery desktop: a Tauri 2 shell around `rookery-core` (GUI.md).
 //!
 //! The core runs in-process; keys and MLS state never leave Rust. The webview gets display
-//! DTOs through the commands in [`bridge`] and core events on [`bridge::EVENT_CHANNEL`].
+//! DTOs through the commands in [`bridge`], core events on [`bridge::EVENT_CHANNEL`] and
+//! native UI events (menu, notification click-through) on [`bridge::APP_CHANNEL`].
 //!
-//! Configuration (until a settings store exists):
+//! Configuration:
 //! * `ROOKERY_DATA_DIR` – local state directory (default `~/Library/Application Support/rookery`,
-//!   the same as the TUI, so both clients can share one identity – but never run both at once).
-//! * `ROOKERY_POLL_MS` – poll interval (default 2000).
+//!   the same as the TUI, so both clients share one identity; core's data-dir lock stops
+//!   them running at once and the app shows that as a startup error with Retry).
+//! * `ROOKERY_POLL_MS` – poll interval override; otherwise Settings (default 2000).
+//! * GUI settings: `settings.json` in the app config dir (`~/Library/Application Support/co.filby.rookery`).
 
+pub mod attention;
 pub mod bridge;
 pub mod dto;
+pub mod native;
+pub mod settings;
 
 use std::path::PathBuf;
-use std::time::Duration;
 
-use rookery_core::{Client, ClientConfig};
-use tauri::Manager;
+use rookery_core::ClientConfig;
+use tauri::{Manager, WindowEvent};
 
 pub fn run() {
     let data_dir = std::env::var_os("ROOKERY_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(ClientConfig::default_data_dir);
-    let poll_ms: u64 = std::env::var("ROOKERY_POLL_MS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(2000);
+    let poll_override: Option<u64> = std::env::var("ROOKERY_POLL_MS").ok().and_then(|s| s.parse().ok());
 
     let app = tauri::Builder::default()
+        // Must be first: a second launch focuses the running window and exits.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .menu(native::build_menu)
+        .on_menu_event(|app, ev| native::on_menu_event(app, ev.id().as_ref()))
+        .on_window_event(|window, ev| {
+            if let WindowEvent::Focused(f) = ev {
+                native::on_focus_changed(window.app_handle(), *f);
+            }
+        })
         .setup(move |app| {
-            let mut cfg = ClientConfig::new(data_dir.clone());
-            cfg.poll_interval = Duration::from_millis(poll_ms);
-            let client = tauri::async_runtime::block_on(Client::open(cfg))?;
-            bridge::spawn_event_forwarder(app.handle().clone(), &client);
-            // `start` spawns the poller on the current tokio runtime.
-            tauri::async_runtime::block_on(async { client.start() });
-            // TODO(bridge/packaging, TEAM-GUI.md): mention/query notifications, dock badge.
-            app.manage(bridge::AppState { client, data_dir: data_dir.clone(), poll_ms });
+            let config_dir = app
+                .path()
+                .app_config_dir()
+                .unwrap_or_else(|_| data_dir.join("desktop"));
+            app.manage(bridge::AppState::new(data_dir.clone(), config_dir, poll_override));
+            let handle = app.handle().clone();
+            let state = app.state::<bridge::AppState>();
+            // A locked data dir (TUI running) is not fatal: the UI shows the error + Retry.
+            if let Err(e) = tauri::async_runtime::block_on(state.start(&handle)) {
+                eprintln!("rookery: core not started: {e}");
+            }
             Ok(())
         })
         .invoke_handler(bridge_handlers!())
@@ -48,7 +69,7 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event
             && let Some(state) = handle.try_state::<bridge::AppState>()
         {
-            let _ = tauri::async_runtime::block_on(state.client.shutdown());
+            tauri::async_runtime::block_on(state.shutdown());
         }
     });
 }

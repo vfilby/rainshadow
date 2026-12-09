@@ -1,4 +1,5 @@
-/* Theme tokens (GUI.md §6). Palette from assets/raven.svg: night sky, moon, raven ink. */
+/* Theme tokens (GUI.md §6). Palette from assets/raven.svg: night sky, moon, raven ink.
+   Dark is the default; light is moon paper with ink. `data-theme` absent = follow macOS. */
 :root {
   --sky-top: #232b4d;
   --sky-bottom: #0c1022;
@@ -8,43 +9,149 @@
 
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --font-msg: var(--font-ui);
+
+  --radius: 7px;
+  --radius-lg: 12px;
+  --sidebar-w: 220px;
+  --panel-w: 240px;
+  --nick-col: 9.5em;
+  --titlebar-h: 0px;
 
   /* dark (default) */
-  --bg: var(--sky-bottom);
-  --bg-raised: #141a33;
-  --bg-sidebar: #101528;
+  color-scheme: dark;
+  --bg: #0e1328;
+  --bg-chat: #0c1022;
+  --bg-raised: #161c38;
+  --bg-sunk: #090c1a;
+  --bg-sidebar: #0a0e1f;
+  --bg-hover: #1a2142;
+  --bg-active: #232b4d;
   --fg: var(--moon);
+  --fg-strong: #fbf8ef;
   --fg-dim: #9a97a8;
+  --fg-faint: #6a6b82;
   --accent: #8f9cf3;
+  --accent-fg: #0c1022;
+  --accent-soft: rgba(143, 156, 243, 0.16);
   --mention: #e0a96d;
+  --mention-soft: rgba(224, 169, 109, 0.12);
   --danger: #e57373;
+  --danger-soft: rgba(229, 115, 115, 0.14);
+  --ok: #7fc8a0;
   --border: #232a45;
+  --border-strong: #343d63;
+  --shadow: 0 18px 50px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+  --focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+
+  /* nick colours: 12 slots, same hash as the TUI (format.ts nickColorIndex) */
+  --nick-0: #6fd3e0;  /* cyan */
+  --nick-1: #7fcf8a;  /* green */
+  --nick-2: #e6cf6a;  /* yellow */
+  --nick-3: #d98be0;  /* magenta */
+  --nick-4: #f08f86;  /* light red */
+  --nick-5: #a6e3a1;  /* light green */
+  --nick-6: #f2e29b;  /* light yellow */
+  --nick-7: #8fb6f5;  /* light blue */
+  --nick-8: #e9a8f0;  /* light magenta */
+  --nick-9: #9eeaf0;  /* light cyan */
+  --nick-10: #f5a25d; /* orange (208) */
+  --nick-11: #b4a0f5; /* purple (141) */
 }
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --bg: #f7f4ec;
+    color-scheme: light;
+    --bg: #f3efe3;
+    --bg-chat: #faf8f1;
     --bg-raised: #ffffff;
-    --bg-sidebar: #ece6d3;
+    --bg-sunk: #ece6d3;
+    --bg-sidebar: #e9e2cd;
+    --bg-hover: #e1d9c0;
+    --bg-active: #d6cdb1;
     --fg: #14182b;
+    --fg-strong: #07080c;
     --fg-dim: #5d6075;
+    --fg-faint: #8b8c9c;
     --accent: #3d4aa8;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(61, 74, 168, 0.12);
     --mention: #a0591c;
+    --mention-soft: rgba(196, 120, 40, 0.12);
     --danger: #b3261e;
+    --danger-soft: rgba(179, 38, 30, 0.1);
+    --ok: #2e7d4f;
     --border: #d9d2bd;
+    --border-strong: #c4bba0;
+    --shadow: 0 18px 50px rgba(40, 30, 10, 0.18), 0 2px 8px rgba(40, 30, 10, 0.1);
+
+    --nick-0: #0f7f8c;
+    --nick-1: #2f7d3a;
+    --nick-2: #8a6d00;
+    --nick-3: #9b3ea6;
+    --nick-4: #b8433a;
+    --nick-5: #3d8a35;
+    --nick-6: #8f7400;
+    --nick-7: #2f5fb8;
+    --nick-8: #a3459e;
+    --nick-9: #13808a;
+    --nick-10: #b35a10;
+    --nick-11: #6146c4;
   }
 }
 
 :root[data-theme="light"] {
-  --bg: #f7f4ec;
+  color-scheme: light;
+  --bg: #f3efe3;
+  --bg-chat: #faf8f1;
   --bg-raised: #ffffff;
-  --bg-sidebar: #ece6d3;
+  --bg-sunk: #ece6d3;
+  --bg-sidebar: #e9e2cd;
+  --bg-hover: #e1d9c0;
+  --bg-active: #d6cdb1;
   --fg: #14182b;
+  --fg-strong: #07080c;
   --fg-dim: #5d6075;
+  --fg-faint: #8b8c9c;
   --accent: #3d4aa8;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(61, 74, 168, 0.12);
   --mention: #a0591c;
+  --mention-soft: rgba(196, 120, 40, 0.12);
   --danger: #b3261e;
+  --danger-soft: rgba(179, 38, 30, 0.1);
+  --ok: #2e7d4f;
   --border: #d9d2bd;
+  --border-strong: #c4bba0;
+  --shadow: 0 18px 50px rgba(40, 30, 10, 0.18), 0 2px 8px rgba(40, 30, 10, 0.1);
+
+  --nick-0: #0f7f8c;
+  --nick-1: #2f7d3a;
+  --nick-2: #8a6d00;
+  --nick-3: #9b3ea6;
+  --nick-4: #b8433a;
+  --nick-5: #3d8a35;
+  --nick-6: #8f7400;
+  --nick-7: #2f5fb8;
+  --nick-8: #a3459e;
+  --nick-9: #13808a;
+  --nick-10: #b35a10;
+  --nick-11: #6146c4;
+}
+
+:root[data-font="monospace"] {
+  --font-msg: var(--font-mono);
+}
+
+/* The real app draws under a transparent title bar (titleBarStyle Overlay). */
+:root.tauri {
+  --titlebar-h: 28px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
 html,
@@ -55,8 +162,187 @@ body {
   color: var(--fg);
   font-family: var(--font-ui);
   font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
 }
 
 #app {
   height: 100%;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus {
+  outline: none;
+}
+
+:focus-visible {
+  box-shadow: var(--focus);
+  border-radius: var(--radius);
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.dim {
+  color: var(--fg-dim);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---- shared controls ---- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-raised);
+  color: var(--fg);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.btn:hover {
+  background: var(--bg-hover);
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+.btn.primary:hover {
+  filter: brightness(1.08);
+}
+.btn.danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+}
+.btn.big {
+  height: 40px;
+  padding: 0 20px;
+  font-size: 14px;
+  border-radius: var(--radius-lg);
+}
+.btn.ghost {
+  background: transparent;
+  border-color: transparent;
+}
+.btn.ghost:hover {
+  background: var(--bg-hover);
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 14px;
+  line-height: 1;
+}
+.icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 14px;
+}
+.field > span {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-dim);
+}
+.field small {
+  color: var(--fg-faint);
+}
+.input {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-sunk);
+  color: var(--fg);
+}
+textarea.input {
+  height: auto;
+  padding: 8px 10px;
+  resize: vertical;
+}
+.input:focus-visible {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-radius: var(--radius);
+}
+.input.invalid {
+  border-color: var(--danger);
+}
+.error-text {
+  color: var(--danger);
+  font-size: 12px;
+}
+
+kbd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-sunk);
+  color: var(--fg-dim);
+}
+
+code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-sunk);
+}
+
+.scroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
 }

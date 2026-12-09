@@ -1,5 +1,6 @@
 //! The bridge contract (GUI.md §7): Tauri commands that mirror `rookery_core::api`, plus
-//! forwarding of core events to the webview on one channel, [`EVENT_CHANNEL`].
+//! forwarding of core events to the webview on one channel, [`EVENT_CHANNEL`], and native
+//! UI events (menu, notification click-through) on [`APP_CHANNEL`].
 //!
 //! * Commands are thin: convert DTOs → core types, call the [`Client`], convert back.
 //!   No business logic lives here; anything both clients need belongs in `rookery-core`
@@ -7,27 +8,119 @@
 //! * JS names are the Rust names (snake_case); arguments are camelCase on the JS side
 //!   (Tauri's default), e.g. `invoke("send", { buffer, text, replyTo })`.
 //! * Every command returns `Result<T, ErrorDto>`.
+//! * If the core failed to open (e.g. the data dir is locked by the TUI), the app still
+//!   runs: `app_info.startup_error` says why, core commands fail with kind `startup`, and
+//!   `retry_startup` tries again.
 //!
 //! Changing anything here is a contract change: update `src/lib/api/backend.ts`, the mock,
 //! and regenerate bindings (see `dto.rs`).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
 
 use rookery_commands::Command;
-use rookery_core::{BufferId, Client};
-use tauri::{AppHandle, Emitter, State};
+use rookery_core::{BufferId, Client, ClientConfig, Event};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::RwLock;
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::attention::{Attention, ViewState};
 use crate::dto::*;
+use crate::native;
+use crate::settings::{self, MIN_POLL_MS, SettingsDto};
 
-/// The single event channel the webview listens on (`listen("rookery://event", …)`).
+/// Core events (`listen("rookery://event", …)`), payload [`EventDto`].
 pub const EVENT_CHANNEL: &str = "rookery://event";
+/// Native UI events (`listen("rookery://app", …)`), payload [`AppEventDto`].
+pub const APP_CHANNEL: &str = "rookery://app";
 
 /// Managed Tauri state.
 pub struct AppState {
-    pub client: Client,
+    client: RwLock<Option<Client>>,
+    startup_error: Mutex<Option<String>>,
     pub data_dir: PathBuf,
-    pub poll_ms: u64,
+    /// GUI settings live here (not in the core data dir).
+    pub config_dir: PathBuf,
+    /// `ROOKERY_POLL_MS` at launch; overrides the setting until changed in Settings.
+    pub poll_override: Option<u64>,
+    pub settings: Mutex<SettingsDto>,
+    pub attention: Mutex<Attention>,
+    /// Last known counts per buffer, for the dock badge (fed by `buffer_updated`).
+    pub badge_buffers: Mutex<HashMap<BufferId, BufferDto>>,
+}
+
+impl AppState {
+    pub fn new(data_dir: PathBuf, config_dir: PathBuf, poll_override: Option<u64>) -> Self {
+        let settings = settings::load(&config_dir);
+        AppState {
+            client: RwLock::new(None),
+            startup_error: Mutex::new(None),
+            data_dir,
+            config_dir,
+            poll_override,
+            settings: Mutex::new(settings),
+            attention: Mutex::new(Attention::default()),
+            badge_buffers: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The running client, or a `startup` error saying why there isn't one.
+    pub async fn client(&self) -> R<Client> {
+        if let Some(c) = self.client.read().await.as_ref() {
+            return Ok(c.clone());
+        }
+        let msg = self
+            .startup_error
+            .lock()
+            .expect("startup lock")
+            .clone()
+            .unwrap_or_else(|| "rookery is still starting".into());
+        Err(ErrorDto { kind: "startup".into(), message: msg })
+    }
+
+    fn poll_ms(&self) -> u64 {
+        self.poll_override
+            .unwrap_or_else(|| self.settings.lock().expect("settings lock").poll_ms)
+            .max(MIN_POLL_MS)
+    }
+
+    /// Open the core client, start polling and event forwarding. On failure (typically
+    /// `ClientError::Locked`) record the message for the UI instead of crashing.
+    pub async fn start(&self, app: &AppHandle) -> Result<(), String> {
+        let mut slot = self.client.write().await;
+        if slot.is_some() {
+            return Ok(());
+        }
+        let mut cfg = ClientConfig::new(self.data_dir.clone());
+        cfg.poll_interval = Duration::from_millis(self.poll_ms());
+        match Client::open(cfg).await {
+            Ok(client) => {
+                spawn_event_forwarder(app.clone(), &client);
+                client.start();
+                let bufs: HashMap<_, _> =
+                    client.buffers().await.iter().map(|b| (b.id.clone(), BufferDto::from(b))).collect();
+                *self.badge_buffers.lock().expect("badge lock") = bufs;
+                *slot = Some(client);
+                *self.startup_error.lock().expect("startup lock") = None;
+                drop(slot);
+                native::refresh_badge(app);
+                Ok(())
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                *self.startup_error.lock().expect("startup lock") = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        if let Some(c) = self.client.write().await.take() {
+            let _ = c.shutdown().await;
+        }
+    }
 }
 
 type R<T> = Result<T, ErrorDto>;
@@ -36,20 +129,56 @@ fn buf(b: &BufferRef) -> R<BufferId> {
     BufferId::try_from(b)
 }
 
-/// Forward every core event to the webview until the client shuts down.
-/// On lag (receiver fell behind) emit `Resync` so the UI re-queries state.
+/// Forward every core event to the webview until the client shuts down, and drive the
+/// native side effects (notifications, dock badge). On lag emit `Resync` so the UI
+/// re-queries state.
 pub fn spawn_event_forwarder(app: AppHandle, client: &Client) {
     let mut rx = client.subscribe();
+    let client = client.clone();
     tauri::async_runtime::spawn(async move {
         loop {
-            let dto = match rx.recv().await {
-                Ok(ev) => EventDto::from(&ev),
-                Err(RecvError::Lagged(_)) => EventDto::Resync,
+            match rx.recv().await {
+                Ok(ev) => {
+                    let _ = app.emit(EVENT_CHANNEL, EventDto::from(&ev));
+                    on_core_event(&app, &ev);
+                }
+                Err(RecvError::Lagged(_)) => {
+                    let _ = app.emit(EVENT_CHANNEL, EventDto::Resync);
+                    resync_badge(&app, &client).await;
+                }
                 Err(RecvError::Closed) => break,
-            };
-            let _ = app.emit(EVENT_CHANNEL, dto);
+            }
         }
     });
+}
+
+fn on_core_event(app: &AppHandle, ev: &Event) {
+    let Some(state) = app.try_state::<AppState>() else { return };
+    let badge_changed = match ev {
+        Event::Line(l) => {
+            native::maybe_notify(app, l);
+            false
+        }
+        Event::BufferUpdated(b) | Event::BufferOpened(b) => {
+            state.badge_buffers.lock().expect("badge lock").insert(b.id.clone(), b.into());
+            true
+        }
+        Event::BufferClosed(b) => {
+            state.badge_buffers.lock().expect("badge lock").remove(b);
+            true
+        }
+        _ => false,
+    };
+    if badge_changed {
+        native::refresh_badge(app);
+    }
+}
+
+async fn resync_badge(app: &AppHandle, client: &Client) {
+    let Some(state) = app.try_state::<AppState>() else { return };
+    let bufs: HashMap<_, _> = client.buffers().await.iter().map(|b| (b.id.clone(), BufferDto::from(b))).collect();
+    *state.badge_buffers.lock().expect("badge lock") = bufs;
+    native::refresh_badge(app);
 }
 
 // ----- app -----
@@ -59,8 +188,16 @@ pub async fn app_info(state: State<'_, AppState>) -> R<AppInfoDto> {
     Ok(AppInfoDto {
         version: env!("CARGO_PKG_VERSION").into(),
         data_dir: state.data_dir.display().to_string(),
-        poll_ms: state.poll_ms,
+        poll_ms: state.poll_ms(),
+        startup_error: state.startup_error.lock().expect("startup lock").clone(),
     })
+}
+
+/// Try opening the core again (after the user closed the other rookery client).
+#[tauri::command]
+pub async fn retry_startup(app: AppHandle, state: State<'_, AppState>) -> R<AppInfoDto> {
+    let _ = state.start(&app).await;
+    app_info(state).await
 }
 
 /// Parse a composer line with the shared slash-command parser (same as the TUI).
@@ -85,7 +222,38 @@ pub async fn command_help() -> R<Vec<(String, String)>> {
 /// Run one poll pass now (the background poller runs anyway).
 #[tauri::command]
 pub async fn poll_now(state: State<'_, AppState>) -> R<()> {
-    state.client.poll_once().await?;
+    state.client().await?.poll_once().await?;
+    Ok(())
+}
+
+/// GUI settings (theme, font, notifications, msgids, nicklist, poll interval).
+#[tauri::command]
+pub async fn get_settings(state: State<'_, AppState>) -> R<SettingsDto> {
+    Ok(state.settings.lock().expect("settings lock").clone())
+}
+
+/// Save settings and apply what the native side owns (poll interval) immediately.
+/// Returns the stored value (poll_ms is clamped to ≥ 250).
+#[tauri::command]
+pub async fn set_settings(state: State<'_, AppState>, settings: SettingsDto) -> R<SettingsDto> {
+    let mut s = settings;
+    s.poll_ms = s.poll_ms.max(MIN_POLL_MS);
+    settings::save(&state.config_dir, &s)?;
+    *state.settings.lock().expect("settings lock") = s.clone();
+    if let Ok(c) = state.client().await {
+        c.set_poll_interval(Duration::from_millis(s.poll_ms));
+    }
+    Ok(s)
+}
+
+/// Tell the native side which buffer the main pane shows (null = none / a dialog), so
+/// notifications for it are suppressed while the window is focused. Call on every
+/// buffer switch. Window focus itself is tracked natively.
+#[tauri::command]
+pub async fn set_view_state(state: State<'_, AppState>, focused_buffer: Option<BufferRef>) -> R<()> {
+    let focused = focused_buffer.as_ref().map(buf).transpose()?;
+    let mut att = state.attention.lock().expect("attention lock");
+    att.view = ViewState { focused, window_focused: att.view.window_focused };
     Ok(())
 }
 
@@ -93,19 +261,19 @@ pub async fn poll_now(state: State<'_, AppState>) -> R<()> {
 
 #[tauri::command]
 pub async fn servers(state: State<'_, AppState>) -> R<Vec<ServerDto>> {
-    Ok(state.client.servers().await.iter().map(Into::into).collect())
+    Ok(state.client().await?.servers().await.iter().map(Into::into).collect())
 }
 
 #[tauri::command]
 pub async fn add_server(state: State<'_, AppState>, url: String, token: String) -> R<ServerDto> {
-    Ok((&state.client.add_server(url.trim(), token.trim()).await?).into())
+    Ok((&state.client().await?.add_server(url.trim(), token.trim()).await?).into())
 }
 
 // ----- networks -----
 
 #[tauri::command]
 pub async fn networks(state: State<'_, AppState>) -> R<Vec<NetworkDto>> {
-    Ok(state.client.networks().await.iter().map(Into::into).collect())
+    Ok(state.client().await?.networks().await.iter().map(Into::into).collect())
 }
 
 #[tauri::command]
@@ -116,7 +284,8 @@ pub async fn create_network(
     nick: String,
 ) -> R<String> {
     let id = state
-        .client
+        .client()
+        .await?
         .create_network(server_url.as_deref(), &name, &nick)
         .await?;
     Ok(network_to_str(&id))
@@ -125,26 +294,67 @@ pub async fn create_network(
 /// Returns the `rookery://` link. The webview shows it with a Copy button.
 #[tauri::command]
 pub async fn create_invite(state: State<'_, AppState>, network: String) -> R<String> {
-    Ok(state.client.create_invite(network_from_str(&network)?).await?)
+    Ok(state.client().await?.create_invite(network_from_str(&network)?).await?)
 }
 
 /// Tolerant of pasted, wrapped links (whitespace and box-drawing characters are stripped).
 #[tauri::command]
 pub async fn join_network(state: State<'_, AppState>, link: String, nick: String) -> R<()> {
     let link = rookery_commands::clean_link(&link);
-    state.client.join_network(&link, nick.trim()).await?;
+    state.client().await?.join_network(&link, nick.trim()).await?;
+    Ok(())
+}
+
+/// `/network leave`: leave a network and every channel/query in it. Expect
+/// `buffer_closed` events, then `network_left`.
+#[tauri::command]
+pub async fn leave_network(state: State<'_, AppState>, network: String) -> R<()> {
+    state.client().await?.leave_network(network_from_str(&network)?).await?;
+    Ok(())
+}
+
+/// Network joins still waiting for the inviter (`/network pending`).
+#[tauri::command]
+pub async fn pending_joins(state: State<'_, AppState>) -> R<Vec<PendingJoinDto>> {
+    Ok(state.client().await?.pending_joins().await.iter().map(Into::into).collect())
+}
+
+/// `/network cancel <id>`.
+#[tauri::command]
+pub async fn cancel_join(state: State<'_, AppState>, id: String) -> R<()> {
+    state.client().await?.cancel_join(&id).await?;
+    Ok(())
+}
+
+/// Invites I created on a network (`/network invites`).
+#[tauri::command]
+pub async fn invites(state: State<'_, AppState>, network: String) -> R<Vec<InviteDto>> {
+    Ok(state
+        .client()
+        .await?
+        .invites(network_from_str(&network)?)
+        .await?
+        .iter()
+        .map(Into::into)
+        .collect())
+}
+
+/// `/network revoke <id>`: stop admitting joins on an unused invite.
+#[tauri::command]
+pub async fn revoke_invite(state: State<'_, AppState>, network: String, id: String) -> R<()> {
+    state.client().await?.revoke_invite(network_from_str(&network)?, &id).await?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn set_nick(state: State<'_, AppState>, network: String, nick: String) -> R<()> {
-    state.client.set_nick(network_from_str(&network)?, &nick).await?;
+    state.client().await?.set_nick(network_from_str(&network)?, &nick).await?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn set_op(state: State<'_, AppState>, network: String, nick: String, grant: bool) -> R<()> {
-    state.client.set_op(network_from_str(&network)?, &nick, grant).await?;
+    state.client().await?.set_op(network_from_str(&network)?, &nick, grant).await?;
     Ok(())
 }
 
@@ -153,7 +363,8 @@ pub async fn set_op(state: State<'_, AppState>, network: String, nick: String, g
 #[tauri::command]
 pub async fn list_channels(state: State<'_, AppState>, network: String) -> R<Vec<ChannelDto>> {
     Ok(state
-        .client
+        .client()
+        .await?
         .list_channels(network_from_str(&network)?)
         .await?
         .iter()
@@ -169,7 +380,8 @@ pub async fn create_channel(
     invite_only: bool,
 ) -> R<BufferRef> {
     let b = state
-        .client
+        .client()
+        .await?
         .create_channel(network_from_str(&network)?, &name, invite_only)
         .await?;
     Ok((&b).into())
@@ -177,25 +389,32 @@ pub async fn create_channel(
 
 #[tauri::command]
 pub async fn join_channel(state: State<'_, AppState>, network: String, name: String) -> R<BufferRef> {
-    let b = state.client.join_channel(network_from_str(&network)?, &name).await?;
+    let b = state.client().await?.join_channel(network_from_str(&network)?, &name).await?;
     Ok((&b).into())
 }
 
 #[tauri::command]
 pub async fn invite(state: State<'_, AppState>, channel: BufferRef, nick: String) -> R<()> {
-    state.client.invite(&buf(&channel)?, &nick).await?;
+    state.client().await?.invite(&buf(&channel)?, &nick).await?;
+    Ok(())
+}
+
+/// `/kick <nick> [#chan] [reason]`: network ops or the channel's creator only.
+#[tauri::command]
+pub async fn kick(state: State<'_, AppState>, channel: BufferRef, nick: String, reason: Option<String>) -> R<()> {
+    state.client().await?.kick(&buf(&channel)?, &nick, reason.as_deref()).await?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn part(state: State<'_, AppState>, buffer: BufferRef, reason: Option<String>) -> R<()> {
-    state.client.part(&buf(&buffer)?, reason.as_deref()).await?;
+    state.client().await?.part(&buf(&buffer)?, reason.as_deref()).await?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn set_topic(state: State<'_, AppState>, channel: BufferRef, topic: String) -> R<()> {
-    state.client.set_topic(&buf(&channel)?, &topic).await?;
+    state.client().await?.set_topic(&buf(&channel)?, &topic).await?;
     Ok(())
 }
 
@@ -203,7 +422,7 @@ pub async fn set_topic(state: State<'_, AppState>, channel: BufferRef, topic: St
 
 #[tauri::command]
 pub async fn open_query(state: State<'_, AppState>, network: String, nick: String) -> R<BufferRef> {
-    let b = state.client.open_query(network_from_str(&network)?, &nick).await?;
+    let b = state.client().await?.open_query(network_from_str(&network)?, &nick).await?;
     Ok((&b).into())
 }
 
@@ -218,7 +437,7 @@ pub async fn send(
     reply_to: Option<String>,
 ) -> R<String> {
     let reply_to = reply_to.as_deref().map(msgid_from_str).transpose()?;
-    Ok(state.client.send(&buf(&buffer)?, &text, reply_to).await?.to_hex())
+    Ok(state.client().await?.send(&buf(&buffer)?, &text, reply_to).await?.to_hex())
 }
 
 #[tauri::command]
@@ -229,12 +448,12 @@ pub async fn send_action(
     reply_to: Option<String>,
 ) -> R<String> {
     let reply_to = reply_to.as_deref().map(msgid_from_str).transpose()?;
-    Ok(state.client.send_action(&buf(&buffer)?, &text, reply_to).await?.to_hex())
+    Ok(state.client().await?.send_action(&buf(&buffer)?, &text, reply_to).await?.to_hex())
 }
 
 #[tauri::command]
 pub async fn edit(state: State<'_, AppState>, buffer: BufferRef, target: String, text: String) -> R<()> {
-    state.client.edit(&buf(&buffer)?, msgid_from_str(&target)?, &text).await?;
+    state.client().await?.edit(&buf(&buffer)?, msgid_from_str(&target)?, &text).await?;
     Ok(())
 }
 
@@ -247,7 +466,8 @@ pub async fn react(
     remove: bool,
 ) -> R<()> {
     state
-        .client
+        .client()
+        .await?
         .react(&buf(&buffer)?, msgid_from_str(&target)?, &emoji, remove)
         .await?;
     Ok(())
@@ -257,30 +477,70 @@ pub async fn react(
 
 #[tauri::command]
 pub async fn buffers(state: State<'_, AppState>) -> R<Vec<BufferDto>> {
-    Ok(state.client.buffers().await.iter().map(Into::into).collect())
+    Ok(state.client().await?.buffers().await.iter().map(Into::into).collect())
 }
 
 #[tauri::command]
 pub async fn mark_read(state: State<'_, AppState>, buffer: BufferRef) -> R<()> {
-    state.client.mark_read(&buf(&buffer)?).await;
+    state.client().await?.mark_read(&buf(&buffer)?).await;
+    Ok(())
+}
+
+/// "Mark unread from here": `from` and every later line become unread again.
+#[tauri::command]
+pub async fn mark_unread(state: State<'_, AppState>, buffer: BufferRef, from: String) -> R<()> {
+    state.client().await?.mark_unread(&buf(&buffer)?, msgid_from_str(&from)?).await?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn names(state: State<'_, AppState>, buffer: BufferRef) -> R<Vec<MemberDto>> {
-    Ok(state.client.names(&buf(&buffer)?).await?.iter().map(Into::into).collect())
+    Ok(state.client().await?.names(&buf(&buffer)?).await?.iter().map(Into::into).collect())
 }
 
 #[tauri::command]
 pub async fn whois(state: State<'_, AppState>, network: String, nick: String) -> R<MemberDto> {
-    Ok((&state.client.whois(network_from_str(&network)?, &nick).await?).into())
+    Ok((&state.client().await?.whois(network_from_str(&network)?, &nick).await?).into())
 }
 
 #[tauri::command]
 pub async fn history(state: State<'_, AppState>, buffer: BufferRef, limit: usize) -> R<Vec<ChatLineDto>> {
     Ok(state
-        .client
+        .client()
+        .await?
         .history(&buf(&buffer)?, limit)
+        .await?
+        .iter()
+        .map(Into::into)
+        .collect())
+}
+
+/// Scrollback paging: up to `limit` lines older than `before` (a line's `seq` or a previous
+/// page's `before`); `null` = newest page. Oldest first.
+#[tauri::command]
+pub async fn history_before(
+    state: State<'_, AppState>,
+    buffer: BufferRef,
+    before: Option<u64>,
+    limit: usize,
+) -> R<HistoryPageDto> {
+    Ok((&state.client().await?.history_before(&buf(&buffer)?, before, limit).await?).into())
+}
+
+/// Case-insensitive substring search over local history, in one buffer or all (`null`).
+/// Newest match first.
+#[tauri::command]
+pub async fn search(
+    state: State<'_, AppState>,
+    query: String,
+    buffer: Option<BufferRef>,
+    limit: usize,
+) -> R<Vec<ChatLineDto>> {
+    let b = buffer.as_ref().map(buf).transpose()?;
+    Ok(state
+        .client()
+        .await?
+        .search(&query, b.as_ref(), limit)
         .await?
         .iter()
         .map(Into::into)
@@ -290,7 +550,8 @@ pub async fn history(state: State<'_, AppState>, buffer: BufferRef, limit: usize
 #[tauri::command]
 pub async fn thread(state: State<'_, AppState>, buffer: BufferRef, root: String) -> R<Vec<ChatLineDto>> {
     Ok(state
-        .client
+        .client()
+        .await?
         .thread(&buf(&buffer)?, msgid_from_str(&root)?)
         .await?
         .iter()
@@ -301,7 +562,7 @@ pub async fn thread(state: State<'_, AppState>, buffer: BufferRef, root: String)
 /// Resolve a hex prefix (≥ 4 chars) to a full msgid.
 #[tauri::command]
 pub async fn resolve_msgid(state: State<'_, AppState>, buffer: BufferRef, prefix: String) -> R<String> {
-    Ok(state.client.resolve_msgid(&buf(&buffer)?, &prefix).await?.to_hex())
+    Ok(state.client().await?.resolve_msgid(&buf(&buffer)?, &prefix).await?.to_hex())
 }
 
 /// Every command, for `tauri::Builder::invoke_handler`.
@@ -310,21 +571,31 @@ macro_rules! bridge_handlers {
     () => {
         tauri::generate_handler![
             $crate::bridge::app_info,
+            $crate::bridge::retry_startup,
             $crate::bridge::parse_command,
             $crate::bridge::command_help,
             $crate::bridge::poll_now,
+            $crate::bridge::get_settings,
+            $crate::bridge::set_settings,
+            $crate::bridge::set_view_state,
             $crate::bridge::servers,
             $crate::bridge::add_server,
             $crate::bridge::networks,
             $crate::bridge::create_network,
             $crate::bridge::create_invite,
             $crate::bridge::join_network,
+            $crate::bridge::leave_network,
+            $crate::bridge::pending_joins,
+            $crate::bridge::cancel_join,
+            $crate::bridge::invites,
+            $crate::bridge::revoke_invite,
             $crate::bridge::set_nick,
             $crate::bridge::set_op,
             $crate::bridge::list_channels,
             $crate::bridge::create_channel,
             $crate::bridge::join_channel,
             $crate::bridge::invite,
+            $crate::bridge::kick,
             $crate::bridge::part,
             $crate::bridge::set_topic,
             $crate::bridge::open_query,
@@ -334,9 +605,12 @@ macro_rules! bridge_handlers {
             $crate::bridge::react,
             $crate::bridge::buffers,
             $crate::bridge::mark_read,
+            $crate::bridge::mark_unread,
             $crate::bridge::names,
             $crate::bridge::whois,
             $crate::bridge::history,
+            $crate::bridge::history_before,
+            $crate::bridge::search,
             $crate::bridge::thread,
             $crate::bridge::resolve_msgid,
         ]
