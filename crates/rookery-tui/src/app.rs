@@ -677,6 +677,11 @@ impl App {
         let be = self.backend.clone();
         match cmd {
             Command::Say(text) => {
+                if self.target_buffer() == BufferId::Status && text.contains("rookery://") {
+                    return Err(ClientError::Invalid(
+                        "that looks like an invite link; join with:  /network join <link> <nick>".into(),
+                    ));
+                }
                 let b = self.need_chat()?;
                 let reply_to = self.thread.as_ref().map(|t| t.root);
                 be.send(&b, &text, reply_to).await?;
@@ -738,10 +743,11 @@ impl App {
                         }
                     },
                 };
-                be.join_network(&link, &nick).await.map_err(|e| {
-                    ClientError::Invalid(format!(
+                be.join_network(&link, &nick).await.map_err(|e| match e {
+                    ClientError::Proto(_) => ClientError::Invalid(format!(
                         "{e} (the invite link looks incomplete or mangled; ask for it again and paste it whole: /network join <link> <nick>)"
-                    ))
+                    )),
+                    e => e,
                 })?;
                 self.awaiting_join = true;
                 self.info("join request left in the drop; waiting for an op's client to admit you…");

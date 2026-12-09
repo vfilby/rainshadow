@@ -93,6 +93,21 @@ async fn setup() -> Net {
 }
 
 #[tokio::test]
+async fn joining_a_network_twice_is_refused() {
+    let n = setup().await;
+    // A member re-using a fresh invite from the same inviter.
+    let link = n.alice.create_invite(n.net).await.unwrap();
+    let err = n.bob.join_network(&link, "bobnick").await.unwrap_err();
+    assert!(err.to_string().contains("already on fnet-network"), "{err}");
+    // The inviter's own link, too.
+    let err = n.alice.join_network(&link, "again").await.unwrap_err();
+    assert!(err.to_string().contains("already on"), "{err}");
+    // Nothing was admitted: still three members.
+    poll(&[&n.alice, &n.bob, &n.carol]).await;
+    assert_eq!(n.alice.names(&BufferId::Network(n.net)).await.unwrap().len(), 3);
+}
+
+#[tokio::test]
 async fn network_invite_join_and_nicks() {
     let n = setup().await;
     for c in [&n.alice, &n.bob, &n.carol] {

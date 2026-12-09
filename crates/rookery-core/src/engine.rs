@@ -18,7 +18,7 @@ use openmls_traits::OpenMlsProvider as _;
 use openmls_traits::types::SignatureScheme;
 use rookery_proto::app::{AppBody, AppMessage, ChannelAnnouncement, NetworkSnapshot};
 use rookery_proto::b64::B64;
-use rookery_proto::ids::{MemberId, MsgId, Secret32};
+use rookery_proto::ids::{Fingerprint, MemberId, MsgId, Secret32};
 use rookery_proto::invite::InviteLink;
 use rookery_proto::kdf::{self, MailboxKeys};
 use rookery_proto::names;
@@ -1036,6 +1036,18 @@ impl Engine {
         )))
     }
 
+    /// If an invite's inviter fingerprint belongs to a member of a network we're already on,
+    /// return (network name, inviter's nick). Lets us refuse a duplicate join locally; the
+    /// link deliberately carries no network ID.
+    fn network_with_inviter(&self, fp: &Fingerprint) -> Option<(String, String)> {
+        self.state.networks.iter().find_map(|n| {
+            let net: NetworkId = n.id.into();
+            let b = self.binding(net).ok()?;
+            let (m, _) = b.iter().find(|(_, k)| kdf::fingerprint(k) == *fp)?;
+            Some((n.name.clone(), Self::display_nick_in(n, m)))
+        })
+    }
+
     fn leaf_bound(&self, net: NetworkId, l: &LeafId) -> Bound {
         match self.binding(net) {
             Ok(b) => policy::bound(&b, l),
@@ -1643,6 +1655,22 @@ impl Engine {
 
     pub async fn poll_pass(&mut self) {
         self.cur_errors.clear();
+        // Drop pending joins for networks we're already on (made before the duplicate check
+        // existed, or the first join completed while a second was waiting).
+        let dups: Vec<(Secret32, String)> = self
+            .state
+            .pending_joins
+            .iter()
+            .filter_map(|p| Some((p.invite_secret, self.network_with_inviter(&p.inviter_fp)?.0)))
+            .collect();
+        for (secret, name) in dups {
+            self.state.pending_joins.retain(|p| p.invite_secret != secret);
+            self.dirty = true;
+            self.emit(Event::Status {
+                buffer: BufferId::Status,
+                text: format!("dropped a pending join: you're already on {name}"),
+            });
+        }
         let pjs: Vec<Secret32> = self
             .state
             .pending_joins
@@ -2330,6 +2358,16 @@ impl Engine {
     pub async fn join_network(&mut self, link: &str, nick: &str) -> Result<()> {
         names::validate_nick(nick)?;
         let link = InviteLink::parse(link)?;
+        if let Some((name, inviter)) = self.network_with_inviter(&link.inviter_fp) {
+            return Err(ClientError::Invalid(format!(
+                "you're already on {name} (this invite is from {inviter})"
+            )));
+        }
+        if self.state.pending_joins.iter().any(|p| p.inviter_fp == link.inviter_fp) {
+            return Err(ClientError::Invalid(
+                "a join for this network is already waiting for the inviter to accept".into(),
+            ));
+        }
         let url = link.server_url();
         if !self.state.servers.iter().any(|s| s.url == url) {
             self.add_server(&url, &link.write_token).await?;
