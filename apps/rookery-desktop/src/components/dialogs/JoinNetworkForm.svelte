@@ -19,6 +19,21 @@
   let error = $state<string | null>(null);
   let busy = $state(false);
   let waiting = $state(false);
+  let since = $state(0);
+  let now = $state(Date.now());
+
+  $effect(() => {
+    if (!waiting) return;
+    const t = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(t);
+  });
+
+  function elapsed(ms: number): string {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+  }
 
   const clean = $derived(cleanLink(link));
   const fp = $derived(link.includes("rookery://") ? inviteFingerprint(link) : null);
@@ -35,6 +50,8 @@
       await app.backend.joinNetwork(clean, nick.trim());
       app.awaitingJoin = true;
       waiting = true;
+      since = Date.now();
+      now = since;
       await app.refreshPending();
     } catch (err) {
       error = errText(err);
@@ -61,12 +78,20 @@
   <div class="waiting" data-testid="join-waiting" role="status">
     <div class="spinner" aria-hidden="true"></div>
     <p><b>Join request left in the drop.</b> Waiting for the inviter's rookery to admit you…</p>
+    <p class="elapsed mono" data-testid="join-elapsed">waiting {elapsed(now - since)}</p>
+    <p class="dim small">
+      The inviter's rookery app or TUI has to be <b>running</b> to let you in; there's no server
+      that can do it for them. If they're offline, it happens as soon as they open rookery.
+    </p>
     {#if fp}
       <p class="dim">The inviter's fingerprint from the link:</p>
       <p class="fp mono" data-testid="join-fp">{fp}</p>
       <p class="dim small">They can confirm it on their side (it's shown in their invite dialog).</p>
     {/if}
-    <p class="dim small">You can close this; it keeps waiting in the background.</p>
+    <p class="dim small">
+      You can close this window or quit rookery: the join resumes automatically the next time
+      rookery runs, and the network appears in the sidebar when you're in.
+    </p>
     {#if pendingId}
       <button class="btn" onclick={cancel}>Cancel join</button>
     {/if}
@@ -107,6 +132,10 @@
     display: flex;
     justify-content: flex-end;
     margin-top: 4px;
+  }
+  .elapsed {
+    color: var(--fg-dim);
+    font-size: 12px;
   }
   .waiting {
     display: flex;

@@ -994,3 +994,66 @@ async fn network_join_notice_uses_nick() {
     );
     let _ = chan(n.net, "#x");
 }
+
+/// A line that arrives before its sender's Nick is rendered with a raw member ID. When the
+/// Nick lands, the line must be re-sent (LineUpdated) with the nick, not only fixed on
+/// reload (G3 bug a).
+#[tokio::test]
+async fn line_before_nick_is_refreshed_when_nick_arrives() {
+    let n = setup().await;
+    let mut e = n.alice.inner.engine.lock().await;
+    let stranger = MemberId::random();
+    let b = BufferId::Network(n.net);
+    let reacted = MsgId::random();
+    e.push_line(
+        &b,
+        StoredLine {
+            id: Some(MsgId::random()),
+            from: Some(stranger),
+            nick: short_hex(&stranger),
+            ts_ms: 1,
+            kind: Kind::Privmsg,
+            text: "hi from a latecomer".into(),
+            reply_to: None,
+            edited: false,
+            reactions: vec![],
+            mine: false,
+        },
+    );
+    e.push_line(
+        &b,
+        StoredLine {
+            id: Some(reacted),
+            from: None,
+            nick: "x".into(),
+            ts_ms: 2,
+            kind: Kind::Privmsg,
+            text: "react to me".into(),
+            reply_to: None,
+            edited: false,
+            reactions: vec![("🪶".into(), vec![stranger])],
+            mine: true,
+        },
+    );
+    let early = e.take_events();
+    assert!(
+        early.iter().any(|ev| matches!(ev, Event::Line(l) if l.nick == short_hex(&stranger))),
+        "precondition: line first shown by member ID: {early:?}"
+    );
+    e.apply_network_body(n.net, stranger, AppBody::Nick { nick: "latecomer".into() });
+    let evs = e.take_events();
+    assert!(
+        evs.iter().any(|ev| matches!(ev,
+            Event::LineUpdated(l) if l.nick == "latecomer" && l.text == "hi from a latecomer")),
+        "line not refreshed with the nick: {evs:?}"
+    );
+    assert!(
+        evs.iter().any(|ev| matches!(ev,
+            Event::LineUpdated(l) if l.id == Some(reacted)
+                && l.reactions.iter().any(|r| r.nicks == vec!["latecomer".to_string()]))),
+        "reaction nick not refreshed: {evs:?}"
+    );
+    // Re-announcing the same nick changes nothing, so nothing is re-sent.
+    e.apply_network_body(n.net, stranger, AppBody::Nick { nick: "latecomer".into() });
+    assert!(!e.take_events().iter().any(|ev| matches!(ev, Event::LineUpdated(_))));
+}

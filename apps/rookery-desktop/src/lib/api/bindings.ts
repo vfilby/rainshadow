@@ -29,7 +29,11 @@ export type ChannelDto = {
 /**
  * With leading `#`.
  */
-name: string, topic: string, invite_only: boolean, joined: boolean, member_count: number | null, };
+name: string, topic: string, invite_only: boolean, joined: boolean, member_count: number | null, 
+/**
+ * I created this channel, so I may kick here without being a network op.
+ */
+i_created: boolean, };
 
 export type MemberDto = { id: string, nick: string, op: boolean, 
 /**
@@ -112,7 +116,11 @@ kind: string,
  */
 message: string, };
 
-export type AppInfoDto = { version: string, data_dir: string, poll_ms: number, 
+export type AppInfoDto = { version: string, data_dir: string, 
+/**
+ * `ROOKERY_DATA_DIR` pins the data dir (the UI can't switch it).
+ */
+data_dir_from_env: boolean, poll_ms: number, 
 /**
  * Set when the core could not open the data dir (e.g. another rookery client has it
  * open). Every other core command then fails with kind `startup`; show this message
@@ -125,6 +133,8 @@ export type MenuAction = "settings" | "new_network" | "join_network" | "invite" 
 export type AppEventDto = { "type": "menu", action: MenuAction, } | { "type": "open_buffer", buffer: BufferRef, };
 
 export type ThemeDto = "system" | "dark" | "light";
+
+export type NotificationDetail = "name_and_text" | "name_only" | "hidden";
 
 export type SettingsDto = { theme: ThemeDto, 
 /**
@@ -140,12 +150,21 @@ monospace: boolean,
  */
 notifications: boolean, 
 /**
- * Include the message text in notifications (off = "nick in #chan" only).
+ * What notifications reveal (see [`NotificationDetail`]).
  */
-notification_body: boolean, show_msgids: boolean, nicklist_visible: boolean, 
+notification_detail: NotificationDetail, 
+/**
+ * Nick column width in characters (6..=24), like the TUI's `nick_width`.
+ */
+nick_width: number, show_msgids: boolean, nicklist_visible: boolean, 
 /**
  * Mailbox poll interval in ms (applied live). `ROOKERY_POLL_MS` overrides it at launch.
  */
-poll_ms: number, };
+poll_ms: number, 
+/**
+ * Core data dir chosen in the app (None = the default shared with the TUI).
+ * `ROOKERY_DATA_DIR` overrides it.
+ */
+data_dir?: string, };
 
 export type Command = { "kind": "say", "args": string } | { "kind": "server_add", "args": { url: string, token: string, } } | { "kind": "server_list" } | { "kind": "network_create", "args": { name: string, nick: string | null, } } | { "kind": "network_invite" } | { "kind": "network_join", "args": { link: string | null, nick: string, } } | { "kind": "network_list" } | { "kind": "network_leave" } | { "kind": "network_pending" } | { "kind": "network_cancel", "args": string } | { "kind": "network_invites" } | { "kind": "network_revoke", "args": string } | { "kind": "nick", "args": string } | { "kind": "join", "args": { channel: string, invite_only: boolean, } } | { "kind": "invite", "args": { nick: string, channel: string | null, } } | { "kind": "part", "args": string | null } | { "kind": "topic", "args": string | null } | { "kind": "list" } | { "kind": "names" } | { "kind": "whois", "args": string } | { "kind": "query", "args": string } | { "kind": "msg", "args": { target: string, text: string, } } | { "kind": "me", "args": string } | { "kind": "reply", "args": { prefix: string, text: string, } } | { "kind": "thread", "args": string } | { "kind": "edit", "args": { prefix: string, text: string, } } | { "kind": "react", "args": { prefix: string, emoji: string, } } | { "kind": "op", "args": string } | { "kind": "deop", "args": string } | { "kind": "kick", "args": { nick: string, channel: string | null, reason: string | null, } } | { "kind": "search", "args": string } | { "kind": "mark_unread", "args": string } | { "kind": "buffer", "args": number } | { "kind": "close" } | { "kind": "poll" } | { "kind": "ids" } | { "kind": "help", "args": string | null } | { "kind": "quit" };

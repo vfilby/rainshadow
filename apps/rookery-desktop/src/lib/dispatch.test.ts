@@ -90,11 +90,12 @@ describe("dispatch", () => {
     expect(await submit(app, "/whois nobody", here())).toMatch(/no such nick/);
   });
 
-  it("/kick shows as a /me from the kicker; /unread marks unread", async () => {
+  it("/kick shows a removal notice, then the reason; /unread marks unread", async () => {
     const { app, here } = await boot();
     expect(await submit(app, "/kick poe spamming", here())).toBeNull();
     await tick();
-    expect(app.current!.lines.at(-1)).toMatchObject({ kind: "action", text: "kicked poe (spamming)", mine: true });
+    expect(app.current!.lines.at(-2)).toMatchObject({ kind: "notice", text: "poe was removed from #general by huginn" });
+    expect(app.current!.lines.at(-1)).toMatchObject({ kind: "action", text: "removed poe: spamming", mine: true });
     const theirs = app.current!.lines.find((l) => l.nick === "muninn" && l.kind === "privmsg")!;
     app.open({ kind: "settings" }); // stop auto mark-read while we check
     expect(await submit(app, `/unread ${shortId(theirs.id!)}`, here())).toBeNull();

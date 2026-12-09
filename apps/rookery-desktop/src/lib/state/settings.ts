@@ -13,4 +13,6 @@ export function applySettings(s: SettingsDto, root?: HTMLElement): void {
   else root.dataset.theme = s.theme;
   root.dataset.font = s.monospace ? "monospace" : "proportional";
   root.style.setProperty("--msg-size", `${s.font_size}px`);
+  // Nick column in characters, like the TUI's nick_width (longer nicks are truncated).
+  root.style.setProperty("--nick-col", `${s.nick_width}ch`);
 }

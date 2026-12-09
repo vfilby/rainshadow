@@ -16,6 +16,7 @@
     buffer,
     parent = undefined,
     inThread = false,
+    quote = true,
     onjump,
   }: {
     line: UiLine;
@@ -23,6 +24,8 @@
     /** The replied-to line, if loaded. */
     parent?: UiLine | undefined;
     inThread?: boolean;
+    /** Show the one-line parent quote (false when the line above already shows it). */
+    quote?: boolean;
     onjump?: (id: string) => void;
   } = $props();
 
@@ -107,7 +110,7 @@
   data-kind={line.kind}
   data-msgid={line.id ?? ""}
 >
-  {#if line.reply_to && !inThread}
+  {#if line.reply_to && !inThread && quote}
     <button class="quote" onclick={() => line.reply_to && onjump?.(line.reply_to)} title="Jump to the original message">
       <span aria-hidden="true">↳</span>
       {#if parent}
@@ -148,7 +151,14 @@
           </div>
         </form>
       {:else}
-        <span class="text">{@render text(line.text)}{#if line.edited}<span class="edited"> (edited)</span>{/if}</span>
+        <span class="text"
+          >{#if line.reply_to && !inThread && !quote}<button
+              class="reply-mark"
+              title="reply in the same thread"
+              aria-label="reply, jump to the original message"
+              onclick={() => line.reply_to && onjump?.(line.reply_to)}>↳</button
+            >{/if}{@render text(line.text)}{#if line.edited}<span class="edited"> (edited)</span>{/if}</span
+        >
       {/if}
     {/if}
 
@@ -227,6 +237,24 @@
   .ts {
     font-size: 11px;
     color: var(--fg-faint);
+  }
+  /* Remote strings are isolated so bidi controls (already stripped by the bridge) or RTL
+     text can't reorder the surrounding line. */
+  .nick,
+  .text,
+  .quote b,
+  .action-text b {
+    unicode-bidi: isolate;
+  }
+  .reply-mark {
+    border: 0;
+    padding: 0 4px 0 0;
+    background: transparent;
+    color: var(--fg-faint);
+    font: inherit;
+  }
+  .reply-mark:hover {
+    color: var(--fg);
   }
   .nick {
     text-align: right;

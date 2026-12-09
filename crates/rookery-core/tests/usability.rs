@@ -8,7 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rookery_core::transport::{AppendOutcome, FetchPage, MemTransport, Transport, TransportError};
 use rookery_proto::api::ServerInfo;
-use rookery_core::{BufferId, Client, ClientConfig, ClientError, Event, LineKind, NetworkId};
+use rookery_core::{BufferId, ChannelInfo, Client, ClientConfig, ClientError, Event, LineKind, NetworkId};
 use rookery_proto::ids::MailboxId;
 
 /// Wraps `MemTransport`; can simulate a dead server or a slow one.
@@ -311,28 +311,60 @@ async fn kick_needs_op_or_creator() {
     let n = setup().await;
     let general = chan(n.net, "#general");
     // carol is neither an op nor the creator of #general
-    let e = n.carol.kick(&general, "bob", None).await.unwrap_err();
+    let created = |cs: Vec<ChannelInfo>| cs.iter().find(|c| c.name == "#general").unwrap().i_created;
+    assert!(created(n.alice.list_channels(n.net).await.unwrap()), "alice created #general");
+    assert!(!created(n.carol.list_channels(n.net).await.unwrap()));
+    let e = n.carol.kick(&general, "bob", Some("spite")).await.unwrap_err();
     assert!(matches!(e, ClientError::NotPermitted(_)), "{e}");
     poll(&[&n.alice, &n.bob, &n.carol]).await;
+    // A refused kick sends nothing: no announcement anyone could mistake for a kick.
+    let bob_lines = n.bob.history(&general, 100).await.unwrap();
+    assert!(
+        !bob_lines.iter().any(|l| l.text.contains("spite") || l.text.contains("kick")),
+        "refused kick leaked into the channel: {bob_lines:?}"
+    );
     assert!(n.alice.kick(&general, "alice", None).await.is_err(), "can't kick yourself");
     n.alice.kick(&general, "bob", Some("too noisy")).await.unwrap();
     let mut bob_closed = false;
+    let mut bob_status = Vec::new();
     for _ in 0..3 {
         for e in n.bob.poll_once().await.unwrap() {
-            if e == Event::BufferClosed(general.clone()) {
-                bob_closed = true;
+            match e {
+                Event::BufferClosed(b) if b == general => bob_closed = true,
+                Event::Status { text, .. } => bob_status.push(text),
+                Event::Line(l) => bob_status.push(l.text),
+                _ => {}
             }
         }
         n.carol.poll_once().await.unwrap();
         n.alice.poll_once().await.unwrap();
     }
     assert!(bob_closed, "the kicked member's client closes the channel");
+    assert!(
+        bob_status.iter().any(|t| t.contains("removed by alice")),
+        "bob is told who removed him: {bob_status:?}"
+    );
+    // ...in a buffer that still exists (the channel's closed), so it stays visible.
+    let bob_net = n.bob.history(&BufferId::Network(n.net), 100).await.unwrap();
+    assert!(
+        bob_net.iter().any(|l| l.text == "left #general (you were removed by alice)"),
+        "{bob_net:?}"
+    );
     assert_eq!(n.alice.names(&general).await.unwrap().len(), 2);
     assert_eq!(n.carol.names(&general).await.unwrap().len(), 2);
-    let carol_lines = n.carol.history(&general, 100).await.unwrap();
-    assert!(carol_lines
-        .iter()
-        .any(|l| l.kind == LineKind::Action && l.text == "kicked bob (too noisy)"));
+    // Others see the removal as a notice derived from the commit (authenticated), and the
+    // reason as ordinary chat after it.
+    for c in [&n.carol, &n.alice] {
+        let lines = c.history(&general, 100).await.unwrap();
+        let notice = lines.iter().position(|l| {
+            l.kind == LineKind::Notice && l.text == "bob was removed from #general by alice"
+        });
+        let reason = lines
+            .iter()
+            .position(|l| l.kind == LineKind::Action && l.text == "removed bob: too noisy");
+        assert!(notice.is_some() && reason.is_some(), "{lines:?}");
+        assert!(notice < reason, "the reason comes after the removal");
+    }
     assert!(n.alice.kick(&general, "bob", None).await.is_err(), "bob is no longer there");
 }
 

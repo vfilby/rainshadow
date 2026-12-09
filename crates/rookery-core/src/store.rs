@@ -55,16 +55,28 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// C5: take an exclusive advisory lock on `<dir>/lock` so two rookery clients (TUI and
 /// desktop default to the same dir) never write the same state. Held until the returned
 /// file is dropped. The file records the holder's pid for the error message.
+///
+/// The lock is a `flock`, which the kernel drops when the holder exits for any reason, so
+/// a `lock` file left behind by a crash is not stale: the next client simply takes it.
+/// The pid is only read while someone actually holds the lock. The file is owner-only.
 pub fn lock_data_dir(dir: &Path) -> Result<std::fs::File> {
     use std::io::{Read, Seek, Write};
+    ensure_private_dir(dir)?;
     let path = dir.join("lock");
-    let mut f = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(storage_err)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&path).map_err(storage_err)?;
+    // Tighten a lock file created by an older build (0644).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
     match f.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
@@ -354,4 +366,45 @@ impl Paths {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(p: &Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn leftover_lock_file_is_taken_and_made_private() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("lock");
+        // What an older build or a crashed client leaves behind: a world-readable file
+        // naming a dead pid, with no one holding the flock.
+        std::fs::write(&p, "999999").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let held = lock_data_dir(d.path()).expect("stale lock file must not block");
+        assert_eq!(mode(&p), 0o600);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), std::process::id().to_string());
+        drop(held);
+    }
+
+    #[test]
+    fn held_lock_refuses_with_pid_then_frees_on_drop() {
+        let d = tempfile::tempdir().unwrap();
+        let held = lock_data_dir(d.path()).unwrap();
+        assert_eq!(mode(&d.path().join("lock")), 0o600);
+        match lock_data_dir(d.path()) {
+            Err(ClientError::Locked(m)) => {
+                assert!(m.contains(&format!("pid {}", std::process::id())), "{m}")
+            }
+            other => panic!("expected Locked, got {other:?}"),
+        }
+        drop(held);
+        lock_data_dir(d.path()).expect("lock is free after the holder drops it");
+    }
+    // The SIGKILL case lives in tests/data_dir_lock.rs: spawning a process from this test
+    // binary would let the child briefly inherit other tests' lock fds (fork before exec).
 }

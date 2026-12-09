@@ -14,7 +14,9 @@
 pub mod attention;
 pub mod bridge;
 pub mod dto;
+pub mod e2e;
 pub mod native;
+pub mod secret_clip;
 pub mod settings;
 
 use std::path::PathBuf;
@@ -23,9 +25,7 @@ use rookery_core::ClientConfig;
 use tauri::{Manager, WindowEvent};
 
 pub fn run() {
-    let data_dir = std::env::var_os("ROOKERY_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(ClientConfig::default_data_dir);
+    let env_data_dir = std::env::var_os("ROOKERY_DATA_DIR").map(PathBuf::from);
     let poll_override: Option<u64> = std::env::var("ROOKERY_POLL_MS").ok().and_then(|s| s.parse().ok());
 
     let app = tauri::Builder::default()
@@ -51,9 +51,11 @@ pub fn run() {
             let config_dir = app
                 .path()
                 .app_config_dir()
-                .unwrap_or_else(|_| data_dir.join("desktop"));
-            app.manage(bridge::AppState::new(data_dir.clone(), config_dir, poll_override));
+                .unwrap_or_else(|_| ClientConfig::default_data_dir().join("desktop"));
+            settings::tighten(&config_dir);
+            app.manage(bridge::AppState::new(env_data_dir.clone(), config_dir, poll_override));
             let handle = app.handle().clone();
+            e2e::maybe_spawn_stdin_driver(&handle);
             let state = app.state::<bridge::AppState>();
             // A locked data dir (TUI running) is not fatal: the UI shows the error + Retry.
             if let Err(e) = tauri::async_runtime::block_on(state.start(&handle)) {
@@ -70,6 +72,8 @@ pub fn run() {
             && let Some(state) = handle.try_state::<bridge::AppState>()
         {
             tauri::async_runtime::block_on(state.shutdown());
+            // The window-state plugin has just written its file with default permissions.
+            settings::tighten(&state.config_dir);
         }
     });
 }

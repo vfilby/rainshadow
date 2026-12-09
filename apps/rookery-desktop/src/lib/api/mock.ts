@@ -54,7 +54,8 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   font_size: 13,
   monospace: false,
   notifications: true,
-  notification_body: true,
+  notification_detail: "name_only",
+  nick_width: 10,
   show_msgids: false,
   nicklist_visible: true,
   poll_ms: 2000,
@@ -116,6 +117,8 @@ export interface MockOptions {
 const NO_CORE = new Set([
   "appInfo",
   "retryStartup",
+  "revealDataDir",
+  "useDataDir",
   "onEvent",
   "onAppEvent",
   "parseCommand",
@@ -310,9 +313,9 @@ export class MockBackend implements Backend {
     const corv = this.addNet("corvidae", "huginn", true, [mun, corvus, poe, lenore]);
     const nid = corv.dto.id;
     corv.channels = [
-      { name: "#general", topic: "Nevermore · be kind to the flock", invite_only: false, joined: true, member_count: 5 },
-      { name: "#lore", topic: "myths, omens, Odin's ravens", invite_only: false, joined: false, member_count: 3 },
-      { name: "#nest", topic: "ops only", invite_only: true, joined: true, member_count: 2 },
+      { name: "#general", topic: "Nevermore · be kind to the flock", invite_only: false, joined: true, member_count: 5, i_created: false },
+      { name: "#lore", topic: "myths, omens, Odin's ravens", invite_only: false, joined: false, member_count: 3, i_created: false },
+      { name: "#nest", topic: "ops only", invite_only: true, joined: true, member_count: 2, i_created: true },
     ];
     this.notice({ kind: "network", network: nid }, "--", "network corvidae: 5 members, you are an op");
 
@@ -339,7 +342,7 @@ export class MockBackend implements Backend {
 
     const sent = this.member("sentinel", true, false);
     const nw = this.addNet("night-watch", "huginn", false, [sent]);
-    nw.channels = [{ name: "#watch", topic: "all quiet", invite_only: false, joined: true, member_count: 2 }];
+    nw.channels = [{ name: "#watch", topic: "all quiet", invite_only: false, joined: true, member_count: 2, i_created: false }];
     const w: BufferRef = { kind: "channel", network: nw.dto.id, name: "#watch" };
     this.openBuffer(w, "#watch", "all quiet", false);
     // A long night's log, so scrollback has to page ("load older").
@@ -392,7 +395,26 @@ export class MockBackend implements Backend {
   // ----- app -----
 
   async appInfo(): Promise<AppInfoDto> {
-    return { version: "0.0.1-mock", data_dir: "(in-memory mock)", poll_ms: this.settings.poll_ms, startup_error: this.startupError };
+    return {
+      version: "0.0.1-mock",
+      data_dir: this.dataDir,
+      data_dir_from_env: false,
+      poll_ms: this.settings.poll_ms,
+      startup_error: this.startupError,
+    };
+  }
+
+  private dataDir = "(in-memory mock)";
+
+  async revealDataDir(): Promise<void> {}
+
+  async useDataDir(path: string | null): Promise<AppInfoDto> {
+    if (path !== null && !path.startsWith("/") && !path.startsWith("~/")) {
+      throw err("invalid", "use a full path, e.g. ~/rookery-gui");
+    }
+    this.dataDir = path ?? "(in-memory mock)";
+    this.startupError = null; // a different dir isn't locked
+    return this.appInfo();
   }
 
   async retryStartup(): Promise<AppInfoDto> {
@@ -580,7 +602,7 @@ export class MockBackend implements Backend {
     const chan = name.startsWith("#") ? name.toLowerCase() : `#${name.toLowerCase()}`;
     if (!/^#[\p{L}\p{N}_-]{1,32}$/u.test(chan)) throw err("invalid", `invalid input: bad channel name ${chan}`);
     if (n.channels.some((c) => c.name === chan)) throw err("invalid", `invalid input: ${chan} already exists`);
-    n.channels.push({ name: chan, topic: "", invite_only: inviteOnly, joined: true, member_count: 1 });
+    n.channels.push({ name: chan, topic: "", invite_only: inviteOnly, joined: true, member_count: 1, i_created: true });
     const id: BufferRef = { kind: "channel", network, name: chan };
     this.openBuffer(id, chan, null, inviteOnly);
     this.notice(id, "-->", `${n.dto.my_nick} created ${chan}${inviteOnly ? " (+i)" : ""}`);
@@ -614,13 +636,16 @@ export class MockBackend implements Backend {
   async kick(channel: BufferRef, nick: string, reason: string | null): Promise<void> {
     if (channel.kind !== "channel") throw err("invalid", "invalid input: /kick works in channels");
     const n = this.net(channel.network);
-    if (!n.dto.i_am_op) throw err("not_permitted", "not permitted: only ops or the channel creator can kick");
+    const created = n.channels.find((x) => x.name === channel.name)?.i_created ?? false;
+    if (!n.dto.i_am_op && !created) throw err("not_permitted", "not permitted: only network ops or the channel's creator can kick");
     const m = n.members.find((x) => x.nick === nick);
     if (!m) throw err("no_such_nick", `no such nick ${nick}`);
     if (m.is_me) throw err("invalid", "invalid input: use /part to leave");
     const c = n.channels.find((x) => x.name === channel.name);
     if (c && c.member_count !== null) c.member_count = Math.max(1, c.member_count - 1);
-    this.push(channel, this.me(n), n.dto.my_nick, "action", `kicked ${nick}${reason ? ` (${reason})` : ""}`, null);
+    // Like core: an authenticated removal notice, then the reason as ordinary chat.
+    this.notice(channel, "<--", `${nick} was removed from ${channel.name} by ${n.dto.my_nick}`);
+    if (reason) this.push(channel, this.me(n), n.dto.my_nick, "action", `removed ${nick}: ${reason}`, null);
     this.emit({ type: "members_changed", buffer: channel });
   }
 
@@ -882,6 +907,7 @@ export function parseMock(input: string): Command {
     case "unread":
       return { kind: "mark_unread", args: one() };
     case "search":
+    case "find":
       if (!args) throw usage();
       return { kind: "search", args };
     case "kick": {
@@ -933,7 +959,7 @@ export function parseMock(input: string): Command {
       const [sub = "", ...r] = args.split(/\s+/);
       if (sub === "invite" && r.length === 0) return { kind: "network_invite" };
       if ((sub === "list" || sub === "") && r.length === 0) return { kind: "network_list" };
-      if (sub === "leave" && r.length === 0) return { kind: "network_leave" };
+      if ((sub === "leave" || sub === "part") && r.length === 0) return { kind: "network_leave" };
       if (sub === "pending" && r.length === 0) return { kind: "network_pending" };
       if (sub === "invites" && r.length === 0) return { kind: "network_invites" };
       if (sub === "cancel" && r.length === 1) return { kind: "network_cancel", args: r[0]! };

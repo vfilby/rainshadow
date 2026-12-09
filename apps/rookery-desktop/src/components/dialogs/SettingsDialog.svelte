@@ -1,6 +1,6 @@
 <!-- Settings (⌘,; GUI.md §4.9) with the About box. Stored by the backend (set_settings). -->
 <script lang="ts">
-  import { copyText, type ThemeDto } from "../../lib/api";
+  import { copyText, type NotificationDetail, type ThemeDto } from "../../lib/api";
   import { useApp } from "../../lib/state/context";
   import Dialog from "../Dialog.svelte";
   import Raven from "../Raven.svelte";
@@ -14,6 +14,20 @@
     ["light", "Light"],
     ["dark", "Dark"],
   ];
+
+  const DETAILS: Array<[NotificationDetail, string, string]> = [
+    ["name_only", "Name only", "“alice in #general”: who and where, never what was said."],
+    ["name_and_text", "Name and text", "Also shows the message. Convenient, but anyone who can see your screen (or a mirrored device) can read it."],
+    ["hidden", "Nothing", "Just “rookery · new message”: not even who it's from."],
+  ];
+
+  async function reveal() {
+    try {
+      await app.backend.revealDataDir();
+    } catch {
+      app.toast("couldn't open Finder");
+    }
+  }
 
   function applyPoll() {
     const ms = Number(poll);
@@ -54,6 +68,22 @@
         <span class="mono dim">{app.settings.font_size}px</span>
       </div>
     </label>
+    <label class="field size">
+      <span>Nick column</span>
+      <div class="row">
+        <input
+          type="range"
+          min="6"
+          max="24"
+          step="1"
+          value={app.settings.nick_width}
+          aria-label="Nick column width in characters"
+          data-testid="nick-width"
+          onchange={(e) => app.updateSettings({ nick_width: Number(e.currentTarget.value) })}
+        />
+        <span class="mono dim">{app.settings.nick_width} ch</span>
+      </div>
+    </label>
     <label class="check">
       <input type="checkbox" checked={app.settings.show_msgids} onchange={(e) => app.updateSettings({ show_msgids: e.currentTarget.checked })} />
       Always show message ids
@@ -66,15 +96,22 @@
       <input type="checkbox" checked={app.settings.notifications} onchange={(e) => app.updateSettings({ notifications: e.currentTarget.checked })} />
       Notify me about mentions and queries
     </label>
-    <label class="check">
-      <input
-        type="checkbox"
-        checked={app.settings.notification_body}
-        disabled={!app.settings.notifications}
-        onchange={(e) => app.updateSettings({ notification_body: e.currentTarget.checked })}
-      />
-      Include the message text (off: just “nick in #chan”)
-    </label>
+    <fieldset class="detail" disabled={!app.settings.notifications} data-testid="notification-detail">
+      <legend>What notifications show</legend>
+      {#each DETAILS as [v, label, help] (v)}
+        <label class="radio">
+          <input
+            type="radio"
+            name="notification-detail"
+            value={v}
+            checked={app.settings.notification_detail === v}
+            onchange={() => app.updateSettings({ notification_detail: v })}
+          />
+          <span><b>{label}</b><small>{help}</small></span>
+        </label>
+      {/each}
+      <small class="note">Notifications are shown by macOS outside rookery's encryption: they can appear on the lock screen and in Notification Center history.</small>
+    </fieldset>
   </section>
 
   <section>
@@ -92,6 +129,7 @@
       <div class="row">
         <code class="path">{app.dataDir}</code>
         <button class="btn ghost" onclick={() => copyText(app.backend, app.dataDir).then((ok) => ok && app.toast("path copied"))}>Copy</button>
+        <button class="btn ghost" onclick={reveal} data-testid="reveal-data-dir">Show in Finder</button>
       </div>
       <small>Shared with the TUI (same identity). Only one rookery client can open it at a time.</small>
     </label>
@@ -153,6 +191,37 @@
     align-items: center;
     gap: 8px;
     margin-top: 8px;
+  }
+  .detail {
+    border: 0;
+    margin: 10px 0 0;
+    padding: 0;
+  }
+  .detail:disabled {
+    opacity: 0.55;
+  }
+  .detail legend {
+    padding: 0;
+    margin-bottom: 4px;
+    color: var(--fg-dim);
+  }
+  .radio {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 6px 0;
+  }
+  .radio span {
+    display: flex;
+    flex-direction: column;
+  }
+  .radio small,
+  .note {
+    color: var(--fg-faint);
+  }
+  .note {
+    display: block;
+    margin-top: 6px;
   }
   .row {
     display: flex;

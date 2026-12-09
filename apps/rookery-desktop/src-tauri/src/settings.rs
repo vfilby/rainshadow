@@ -19,6 +19,20 @@ pub enum ThemeDto {
     Light,
 }
 
+/// How much a native notification reveals. Notifications can show on a locked screen and
+/// are mirrored to other devices, so the default keeps message text out of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationDetail {
+    /// Title "nick in #chan", body = message text.
+    NameAndText,
+    /// Title "nick in #chan", no body.
+    #[default]
+    NameOnly,
+    /// Title "rookery", body "new message": no names, no text.
+    Hidden,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct SettingsDto {
@@ -29,15 +43,23 @@ pub struct SettingsDto {
     pub monospace: bool,
     /// Native notifications for mentions and queries.
     pub notifications: bool,
-    /// Include the message text in notifications (off = "nick in #chan" only).
-    pub notification_body: bool,
+    /// What notifications reveal (see [`NotificationDetail`]).
+    pub notification_detail: NotificationDetail,
+    /// Nick column width in characters (6..=24), like the TUI's `nick_width`.
+    pub nick_width: u32,
     pub show_msgids: bool,
     pub nicklist_visible: bool,
     /// Mailbox poll interval in ms (applied live). `ROOKERY_POLL_MS` overrides it at launch.
     pub poll_ms: u64,
+    /// Core data dir chosen in the app (None = the default shared with the TUI).
+    /// `ROOKERY_DATA_DIR` overrides it.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_dir: Option<String>,
 }
 
 pub const MIN_POLL_MS: u64 = 250;
+pub const NICK_WIDTH: std::ops::RangeInclusive<u32> = 6..=24;
 
 impl Default for SettingsDto {
     fn default() -> Self {
@@ -46,10 +68,12 @@ impl Default for SettingsDto {
             font_size: 13,
             monospace: true,
             notifications: true,
-            notification_body: true,
+            notification_detail: NotificationDetail::NameOnly,
+            nick_width: 10,
             show_msgids: false,
             nicklist_visible: true,
             poll_ms: 2000,
+            data_dir: None,
         }
     }
 }
@@ -60,22 +84,89 @@ pub fn path_in(dir: &Path) -> PathBuf {
     dir.join(FILE_NAME)
 }
 
-/// Load settings; a missing or unreadable file gives the defaults.
+/// Load settings; a missing or unreadable file gives the defaults. Files from before
+/// `notification_detail` carry `notification_body: bool`; an explicit `true` keeps text in
+/// notifications, `false` maps to name-only.
 pub fn load(dir: &Path) -> SettingsDto {
-    std::fs::read(path_in(dir))
+    let Some(v) = std::fs::read(path_in(dir))
         .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+    else {
+        return SettingsDto::default();
+    };
+    let mut s: SettingsDto = serde_json::from_value(v.clone()).unwrap_or_default();
+    if v.get("notification_detail").is_none()
+        && let Some(body) = v.get("notification_body").and_then(|b| b.as_bool())
+    {
+        s.notification_detail =
+            if body { NotificationDetail::NameAndText } else { NotificationDetail::NameOnly };
+    }
+    s.clamp();
+    s
+}
+
+impl SettingsDto {
+    /// Keep values in range whatever the file or the frontend sent.
+    pub fn clamp(&mut self) {
+        self.poll_ms = self.poll_ms.max(MIN_POLL_MS);
+        self.nick_width = self.nick_width.clamp(*NICK_WIDTH.start(), *NICK_WIDTH.end());
+        self.font_size = self.font_size.clamp(9, 32);
+    }
 }
 
 /// Save atomically (write a temp file, then rename).
 pub fn save(dir: &Path, s: &SettingsDto) -> Result<(), ErrorDto> {
     let io = |e: std::io::Error| ErrorDto { kind: "storage".into(), message: format!("saving settings: {e}") };
-    std::fs::create_dir_all(dir).map_err(io)?;
+    private_dir(dir).map_err(io)?;
     let tmp = dir.join(format!("{FILE_NAME}.tmp"));
     let body = serde_json::to_vec_pretty(s).map_err(|e| ErrorDto::invalid(e.to_string()))?;
-    std::fs::write(&tmp, body).map_err(io)?;
+    let _ = std::fs::remove_file(&tmp);
+    write_private(&tmp, &body).map_err(io)?;
     std::fs::rename(&tmp, path_in(dir)).map_err(io)
+}
+
+/// Create `dir` if needed and make it owner-only (0700): it also holds the window-state
+/// file, which the window-state plugin writes with default permissions.
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Make the app config dir 0700 and every file in it 0600 (best effort). Covers files we
+/// don't write ourselves, like the window-state plugin's `.window-state.json`.
+pub fn tighten(dir: &Path) {
+    if private_dir(dir).is_err() {
+        return;
+    }
+    #[cfg(unix)]
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        use std::os::unix::fs::PermissionsExt;
+        for e in rd.flatten() {
+            if e.file_type().is_ok_and(|t| t.is_file()) {
+                let _ = std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+}
+
+/// Write a new file owner-only (0600) from the start.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o.open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
 }
 
 #[cfg(test)]
@@ -98,6 +189,42 @@ mod tests {
         let s = load(dir.path());
         assert_eq!(s.theme, ThemeDto::Dark);
         assert_eq!(s.font_size, SettingsDto::default().font_size);
+    }
+
+    #[test]
+    fn old_notification_body_migrates() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(path_in(dir.path()), r#"{"notification_body":true}"#).unwrap();
+        assert_eq!(load(dir.path()).notification_detail, NotificationDetail::NameAndText);
+        std::fs::write(path_in(dir.path()), r#"{"notification_body":false}"#).unwrap();
+        assert_eq!(load(dir.path()).notification_detail, NotificationDetail::NameOnly);
+        std::fs::write(
+            path_in(dir.path()),
+            r#"{"notification_body":true,"notification_detail":"hidden"}"#,
+        )
+        .unwrap();
+        assert_eq!(load(dir.path()).notification_detail, NotificationDetail::Hidden);
+        assert_eq!(SettingsDto::default().notification_detail, NotificationDetail::NameOnly);
+    }
+
+    #[test]
+    fn values_are_clamped() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(path_in(dir.path()), r#"{"nick_width":99,"poll_ms":1,"font_size":2}"#).unwrap();
+        let s = load(dir.path());
+        assert_eq!((s.nick_width, s.poll_ms, s.font_size), (24, MIN_POLL_MS, 9));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_privately() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("cfg");
+        save(&sub, &SettingsDto::default()).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path_in(&sub)), 0o600);
+        assert_eq!(mode(&sub), 0o700);
     }
 
     #[test]

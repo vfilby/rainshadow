@@ -8,6 +8,15 @@
 
   let { message, fatal = false }: { message: string; fatal?: boolean } = $props();
   const app = useApp();
+
+  let other = $state(false);
+  let path = $state("~/rookery-gui");
+  let otherError = $state<string | null>(null);
+
+  async function useOther(e: Event) {
+    e.preventDefault();
+    otherError = await app.useDataDir(path);
+  }
 </script>
 
 <div class="blocked" role="alertdialog" tabindex="-1" aria-labelledby="startup-title" aria-describedby="startup-msg" data-testid="startup-error" data-tauri-drag-region>
@@ -15,11 +24,32 @@
   <h1 id="startup-title">{fatal ? "rookery couldn't start" : "rookery is already open elsewhere"}</h1>
   <p id="startup-msg" class="msg">{message}</p>
   {#if !fatal}
-    <p class="dim">Only one rookery client can use a data directory at a time, so the TUI and this app never write over each other. Quit the other one, then retry.</p>
+    <p class="dim">
+      Another rookery client, most likely the <b>rookery</b> TUI in a terminal, has this data
+      directory open. Only one client can use a data directory at a time, so they never write
+      over each other. Quit the other one and press Retry.
+    </p>
   {/if}
   <button class="btn primary big" onclick={() => (fatal ? app.init() : app.retry())} disabled={app.retrying} data-testid="retry-startup">
     {app.retrying ? "Retrying…" : "Retry"}
   </button>
+  {#if !fatal && !app.dataDirPinned}
+    {#if !other}
+      <button class="btn ghost" onclick={() => (other = true)} data-testid="other-data-dir">Use a different data dir…</button>
+    {:else}
+      <form class="other" onsubmit={useOther}>
+        <p class="dim small">
+          A different data dir is a separate rookery identity: you'll need to join your networks
+          again from it. The choice is remembered.
+        </p>
+        <div class="row">
+          <input class="input mono" bind:value={path} aria-label="Data directory path" data-testid="other-data-dir-path" />
+          <button class="btn" type="submit" disabled={app.retrying}>Open</button>
+        </div>
+        {#if otherError}<p class="error-text" role="alert">{otherError}</p>{/if}
+      </form>
+    {/if}
+  {/if}
 </div>
 
 <style>
@@ -46,6 +76,20 @@
     font-family: var(--font-mono);
     font-size: 12px;
     word-break: break-word;
+  }
+  .other {
+    max-width: 520px;
+    margin-top: 10px;
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+  }
+  .row .input {
+    flex: 1;
+  }
+  .small {
+    font-size: 12px;
   }
   p {
     max-width: 520px;

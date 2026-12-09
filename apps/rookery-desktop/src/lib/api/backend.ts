@@ -44,6 +44,10 @@ export interface Backend {
   appInfo(): Promise<AppInfoDto>;
   /** Try opening the data dir again (after the other client quit). */
   retryStartup(): Promise<AppInfoDto>;
+  /** Show the core data dir in Finder. */
+  revealDataDir(): Promise<void>;
+  /** Switch to another data dir (null = default) and start; only while startup failed. */
+  useDataDir(path: string | null): Promise<AppInfoDto>;
   /** Shared slash-command parser (rookery-commands). Rejects {kind:"usage"|"empty"}. */
   parseCommand(input: string): Promise<Command>;
   commandHelp(): Promise<Array<[string, string]>>;

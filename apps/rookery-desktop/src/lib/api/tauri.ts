@@ -38,6 +38,8 @@ export class TauriBackend implements Backend {
 
   appInfo = () => invoke<AppInfoDto>("app_info");
   retryStartup = () => invoke<AppInfoDto>("retry_startup");
+  revealDataDir = () => invoke<void>("reveal_data_dir");
+  useDataDir = (path: string | null) => invoke<AppInfoDto>("use_data_dir", { path });
   parseCommand = (input: string) => invoke<Command>("parse_command", { input });
   commandHelp = () => invoke<Array<[string, string]>>("command_help");
   pollNow = () => invoke<void>("poll_now");

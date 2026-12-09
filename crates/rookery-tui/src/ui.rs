@@ -719,7 +719,8 @@ mod tests {
         app.submit("/kick poe flapping").await;
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "poe was kicked from #general by huginn (flapping)"), "{}", s.join("\n"));
+        assert!(find(&s, "poe was removed from #general by huginn"), "{}", s.join("\n"));
+        assert!(find(&s, "removed poe: flapping"), "{}", s.join("\n"));
         assert!(!app.nicklist.iter().any(|m| m.nick == "poe"), "poe left the nick list");
 
         app.submit("/network pending").await;

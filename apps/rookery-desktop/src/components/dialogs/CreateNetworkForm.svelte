@@ -57,6 +57,14 @@
     </label>
   {/if}
   {#if adding}
+    <div class="explain" data-testid="server-explainer">
+      <b>You need a rookery server.</b>
+      It only relays sealed, anonymous blobs: it never sees names, nicks or messages, so you can
+      run your own or use one a friend runs. To start one on this Mac:
+      <pre class="mono">cargo run --release -p rookery-server</pre>
+      It prints a <b>write token</b> on first start; paste it below with the server's URL. Everyone
+      on a network uses the same server. Details: <i>README → Quick start → Server</i>.
+    </div>
     <label class="field">
       <span>Server URL</span>
       <input class="input mono" bind:value={url} placeholder="https://rookery.example" autocomplete="off" data-testid="server-url" />
@@ -83,6 +91,23 @@
 </form>
 
 <style>
+  .explain {
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    border-radius: var(--radius);
+    background: var(--bg-sunk);
+    color: var(--fg-dim);
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  .explain b {
+    color: var(--fg);
+  }
+  .explain pre {
+    margin: 6px 0;
+    font-size: 11.5px;
+    white-space: pre-wrap;
+  }
   .submit {
     display: flex;
     justify-content: flex-end;

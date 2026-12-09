@@ -139,6 +139,8 @@ pub struct ChannelInfo {
     pub joined: bool,
     /// Known only for joined channels.
     pub member_count: Option<usize>,
+    /// I created it (listed channels only): I may kick here even without op.
+    pub i_created: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

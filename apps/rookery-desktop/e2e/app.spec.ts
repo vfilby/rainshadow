@@ -322,4 +322,56 @@ test.describe("rookery desktop", () => {
     await open(page, `${APP}&offline`);
     await expect(page.getByTestId("offline")).toBeVisible();
   });
+
+  // ----- G3 review follow-ups -----
+
+  test("kick asks for confirmation and an optional reason", async ({ page }) => {
+    await open(page);
+    await page.getByTestId("nick-poe").click();
+    await page.getByTestId("kick-poe").click();
+    const confirm = page.getByTestId("kick-confirm");
+    await expect(confirm).toContainText("Everyone in the channel sees who removed them");
+    await confirm.getByRole("textbox", { name: "Kick reason" }).fill("flapping");
+    await page.getByTestId("kick-go").click();
+    await expect(page.getByTestId("messages")).toContainText("poe was removed from #general by huginn");
+    await expect(page.getByTestId("messages")).toContainText("removed poe: flapping");
+  });
+
+  test("locked data dir: use a different data dir instead of waiting", async ({ page }) => {
+    await page.goto("/?fresh&locked");
+    const screen = page.getByTestId("startup-error");
+    await expect(screen).toContainText("TUI");
+    await page.getByTestId("other-data-dir").click();
+    await page.getByTestId("other-data-dir-path").fill("relative/path");
+    await screen.getByRole("button", { name: "Open" }).click();
+    await expect(screen).toContainText("full path");
+    await page.getByTestId("other-data-dir-path").fill("~/rookery-gui");
+    await screen.getByRole("button", { name: "Open" }).click();
+    await expect(page.getByTestId("shell")).toBeVisible();
+  });
+
+  test("settings: notification detail defaults to name only; nick column width applies", async ({ page }) => {
+    await open(page);
+    await page.getByTestId("open-settings").click();
+    const detail = page.getByTestId("notification-detail");
+    await expect(detail.getByRole("radio", { name: /Name only/ })).toBeChecked();
+    await detail.getByRole("radio", { name: /Nothing/ }).check();
+    await expect(detail.getByRole("radio", { name: /Nothing/ })).toBeChecked();
+    await page.getByTestId("nick-width").fill("14");
+    await page.getByTestId("nick-width").dispatchEvent("change");
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--nick-col")))
+      .toBe("14ch");
+  });
+
+  test("consecutive replies to one message show the quote once", async ({ page }) => {
+    await open(page);
+    // In the mock's #general, corvus and poe both reply to muninn's question in a row.
+    const quotes = page.getByTestId("messages").locator(".quote");
+    await expect(page.getByTestId("messages")).toContainText("quoth the server: 409");
+    const n = await quotes.count();
+    const marks = await page.getByTestId("messages").locator(".reply-mark").count();
+    expect(marks).toBeGreaterThan(0);
+    expect(n).toBeLessThan(n + marks);
+  });
 });

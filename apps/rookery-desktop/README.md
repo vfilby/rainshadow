@@ -76,3 +76,23 @@ notarize and staple. Out of scope for the prototype.
 | Notifications | mentions and query messages, unless the window is focused on that buffer. Clicking one activates the app; if that happens within 30 s the app opens that buffer (`open_buffer` event). |
 | Dock badge | unread mentions + unread query lines. |
 | Single instance | a second launch focuses the running window. |
+| Notification detail | Settings → Notifications: **name only** (default: "alice in #general"), name and text, or nothing ("rookery · new message"). Notifications live outside rookery's encryption (lock screen, Notification Center). |
+| Clipboard | invite links are copied natively, marked `org.nspasteboard.ConcealedType` (clipboard managers skip them) and cleared after 2 minutes unless you copied something else since. |
+| Files | GUI settings and window state live in `~/Library/Application Support/co.filby.rookery/` (0700, files 0600), separate from the core data dir. |
+
+## Smoke-testing the real app
+
+WebDriver can't drive WKWebView, so debug builds have a small stdin driver (`src-tauri/src/e2e.rs`):
+with `ROOKERY_E2E_STDIN=1`, every stdin line is evaluated as JS in the main window, and the
+page reports back with `window.__TAURI_INTERNALS__.invoke("e2e_report", { text })`, printed
+as `E2E <text>` on stdout. Release builds don't include the driver.
+
+```sh
+pnpm tauri build --debug --bundles app
+mkfifo /tmp/rk-in; sleep 1000000 > /tmp/rk-in &           # keep stdin open
+ROOKERY_E2E_STDIN=1 ROOKERY_DATA_DIR=/tmp/rk-alice \
+  ../../target/debug/bundle/macos/rookery.app/Contents/MacOS/rookery-desktop < /tmp/rk-in &
+echo 'window.__TAURI_INTERNALS__.invoke("e2e_report", { text: document.title })' > /tmp/rk-in
+```
+
+Pair it with a `rookery-server` on a spare port and a `rookery` TUI (in tmux) as the other user.

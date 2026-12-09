@@ -15,6 +15,33 @@
   );
   const net = $derived(buffer.kind === "status" ? undefined : app.net(buffer.network));
   let open = $state<string | null>(null);
+  /** Member whose kick is being confirmed, and the optional reason. */
+  let kicking = $state<string | null>(null);
+  let reason = $state("");
+  /** I created this channel: core lets the creator kick even without op. */
+  let iCreated = $state(false);
+
+  $effect(() => {
+    const b = buffer;
+    iCreated = false;
+    if (b.kind !== "channel") return;
+    void app.backend
+      .listChannels(b.network)
+      .then((cs) => {
+        if (buffer === b) iCreated = cs.some((c) => c.name === b.name && c.i_created);
+      })
+      .catch(() => {});
+  });
+  const canKick = $derived(buffer.kind === "channel" && (!!net?.i_am_op || iCreated));
+
+  async function kick(m: MemberDto) {
+    if (buffer.kind !== "channel") return;
+    const chan = buffer;
+    const r = reason.trim() || null;
+    await act(() => app.backend.kick(chan, m.nick, r));
+    kicking = null;
+    reason = "";
+  }
 
   async function act(fn: () => Promise<unknown>) {
     try {
@@ -41,7 +68,10 @@
           class="nick"
           class:me={m.is_me}
           aria-expanded={open === m.id}
-          onclick={() => (open = open === m.id ? null : m.id)}
+          onclick={() => {
+            open = open === m.id ? null : m.id;
+            kicking = null;
+          }}
           data-testid="nick-{m.nick}"
         >
           <span class="op">{m.op ? "@" : ""}</span><span style:color={nickColorVar(m.nick)}>{m.nick}</span>
@@ -63,12 +93,30 @@
               {#if net?.i_am_op && !m.is_me && buffer.kind !== "status"}
                 {@const network = buffer.network}
                 <button class="btn" onclick={() => act(() => app.backend.setOp(network, m.nick, !m.op))}>{m.op ? "Deop" : "Op"}</button>
-                {#if buffer.kind === "channel"}
-                  {@const chan = buffer}
-                  <button class="btn danger" onclick={() => act(() => app.backend.kick(chan, m.nick, null))}>Kick</button>
-                {/if}
+              {/if}
+              {#if canKick && !m.is_me && kicking !== m.id}
+                <button class="btn danger" onclick={() => (kicking = m.id)} data-testid="kick-{m.nick}">Kick…</button>
               {/if}
             </div>
+            {#if kicking === m.id && buffer.kind === "channel"}
+              <form
+                class="confirm"
+                onsubmit={(e) => {
+                  e.preventDefault();
+                  void kick(m);
+                }}
+                data-testid="kick-confirm"
+              >
+                <p class="small">
+                  Remove <b>{m.nick}</b> from {buffer.name}? Everyone in the channel sees who removed them.
+                </p>
+                <input class="input" bind:value={reason} placeholder="reason (optional, shown to the channel)" aria-label="Kick reason" maxlength="390" />
+                <div class="row">
+                  <button type="button" class="btn ghost" onclick={() => (kicking = null)}>Cancel</button>
+                  <button type="submit" class="btn danger" data-testid="kick-go">Remove {m.nick}</button>
+                </div>
+              </form>
+            {/if}
           </div>
         {/if}
       </li>
@@ -77,6 +125,17 @@
 </aside>
 
 <style>
+  .confirm {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .confirm p {
+    margin: 0;
+  }
   .nicklist {
     width: var(--panel-w);
     flex: none;
@@ -122,12 +181,11 @@
     color: var(--accent);
     font-family: var(--font-mono);
   }
+  /* Inline under the nick, not floated to the left: the nicklist is a scroll container,
+     so anything positioned outside it is clipped (invisible, and clicks fall through to
+     the message pane). */
   .pop {
-    position: absolute;
-    z-index: 20;
-    right: calc(100% + 6px);
-    top: 0;
-    width: 260px;
+    margin: 4px 0 8px;
     padding: 12px;
     border-radius: var(--radius-lg);
     border: 1px solid var(--border-strong);

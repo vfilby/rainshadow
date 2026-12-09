@@ -171,6 +171,26 @@ fn summarize(before: &MlsGroup, sc: &StagedCommit, sender: &Sender) -> Result<Co
     })
 }
 
+/// (removed member, remover) for every Remove in a commit that someone other than the
+/// removed member proposed (or committed inline). Self-removes, committed by whoever came
+/// next, are left out: those members left on their own.
+fn removals_by_others(before: &MlsGroup, sc: &StagedCommit, sender: &Sender) -> Vec<(MemberId, MemberId)> {
+    let Ok(s) = summarize(before, sc, sender) else { return vec![] };
+    let committer = match &s.committer {
+        policy::Committer::Member(l) | policy::Committer::External(l) => l.member,
+    };
+    s.props
+        .iter()
+        .filter_map(|p| match p {
+            policy::Prop::Remove { removed, proposer } => {
+                let by = proposer.as_ref().map(|l| l.member).unwrap_or(committer);
+                (by != removed.member).then_some((removed.member, by))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 fn leaf_of(g: &MlsGroup, m: &MemberId) -> Option<LeafNodeIndex> {
     g.members()
@@ -717,6 +737,58 @@ impl Engine {
         }
     }
 
+    /// Display nick of every member with a known nick (collision suffixes included).
+    fn nick_map(&self, net: NetworkId) -> HashMap<MemberId, String> {
+        match self.net(net) {
+            Ok(n) => n
+                .nicks
+                .iter()
+                .map(|(m, _)| (*m, Self::display_nick_in(n, m)))
+                .collect(),
+            Err(_) => HashMap::new(),
+        }
+    }
+
+    /// After nicks changed, re-send recent lines whose sender or reactors now display
+    /// differently. Lines are rendered with the nick known at the time, so a line that
+    /// arrived before its sender's Nick showed a raw member ID until reload.
+    fn refresh_nicks(&mut self, net: NetworkId, before: &HashMap<MemberId, String>) {
+        const RECENT: usize = 500;
+        let after = self.nick_map(net);
+        let changed: std::collections::HashSet<MemberId> = after
+            .iter()
+            .filter(|(m, d)| before.get(m) != Some(d))
+            .map(|(m, _)| *m)
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        let touches = |l: &StoredLine| {
+            l.id.is_some()
+                && (l.from.is_some_and(|f| changed.contains(&f))
+                    || l.reactions.iter().any(|(_, who)| who.iter().any(|w| changed.contains(w))))
+        };
+        let mut out = Vec::new();
+        for (b, h) in &self.hist {
+            if b.network() != Some(net) {
+                continue;
+            }
+            let start = h.lines.len().saturating_sub(RECENT);
+            if !h.lines[start..].iter().any(touches) {
+                continue;
+            }
+            let counts = Self::reply_counts(&h.lines);
+            for (seq, l) in h.lines.iter().enumerate().skip(start) {
+                if touches(l) {
+                    out.push(self.render(b, seq, l, &counts));
+                }
+            }
+        }
+        for cl in out {
+            self.emit(Event::LineUpdated(cl));
+        }
+    }
+
     fn members_changed_all(&mut self, net: NetworkId) {
         let Ok(n) = self.net(net) else { return };
         let mut bufs = vec![BufferId::Network(net)];
@@ -1213,12 +1285,26 @@ impl Engine {
                 if let Err(why) = self.check_staged(g, &group, &sc, &sender) {
                     return Ok(Outcome::Invalid(format!("rejected commit: {why}")));
                 }
+                let kicks = removals_by_others(&group, &sc, &sender);
                 let removed = sc.self_removed();
                 group.merge_staged_commit(&self.provider, *sc).map_err(mls)?;
                 self.dirty = true;
+                let net = g.net();
+                let me = self.my_member(net).ok();
                 if removed || !group.is_active() {
-                    self.drop_group_local(g, "you were removed")?;
+                    let why = match kicks.iter().find(|(r, _)| Some(*r) == me) {
+                        Some((_, by)) => format!("you were removed by {}", self.display_nick(net, by)),
+                        None => "you were removed".to_string(),
+                    };
+                    self.drop_group_local(g, &why)?;
                     return Ok(Outcome::Removed);
+                }
+                // Removals by someone else, as the verified commit states them (the commit's
+                // signer is the remover); not forgeable chat text.
+                let where_ = self.where_name(g);
+                for (r, by) in &kicks {
+                    let (who, by) = (self.display_nick(net, r), self.display_nick(net, by));
+                    self.notice(&g.buffer(), "<--", format!("{who} was removed from {where_} by {by}"));
                 }
                 let after = member_ids(&group);
                 self.membership_notices(g, &before, &after);
@@ -1240,6 +1326,10 @@ impl Engine {
         let where_ = self.where_name(g);
         for m in &joined {
             if Some(*m) == me {
+                continue;
+            }
+            // Opening a query adds the peer; "bob has joined query with bob" is noise.
+            if let GroupRef::Query(..) = g {
                 continue;
             }
             // A new network member has no nick yet; its `Nick` message announces the join.
@@ -1271,6 +1361,7 @@ impl Engine {
             let _ = grp.delete(self.provider.storage());
         }
         let b = g.buffer();
+        let where_ = self.where_name(g);
         match g {
             GroupRef::Network(n) => {
                 // Removed from the network: forget it (C4).
@@ -1286,8 +1377,13 @@ impl Engine {
             }
         }
         self.dirty = true;
-        self.notice(&b, "<--", format!("left {} ({why})", self.where_name(g)));
+        self.notice(&b, "<--", format!("left {where_} ({why})"));
         self.emit(Event::BufferClosed(b));
+        // The channel's buffer just closed, so a removal would go unseen: say it where the
+        // user still looks.
+        if why.starts_with("you were removed") {
+            self.notice(&BufferId::Network(g.net()), "<--", format!("left {where_} ({why})"));
+        }
         Ok(())
     }
 
@@ -1589,6 +1685,7 @@ impl Engine {
                 }
                 let had = n.nicks.iter().any(|(m, _)| *m == sender);
                 let old = self.display_nick(net, &sender);
+                let before = self.nick_map(net);
                 {
                     let n = self.net_mut(net).unwrap();
                     n.nicks.retain(|(m, _)| *m != sender);
@@ -1604,6 +1701,7 @@ impl Engine {
                 } else if had && old != new {
                     self.notice(&b, "--", format!("{old} is now known as {new}"));
                 }
+                self.refresh_nicks(net, &before);
                 self.members_changed_all(net);
             }
             AppBody::ChannelAnnounce(a) => {
@@ -1674,6 +1772,7 @@ impl Engine {
                 if name.trim().is_empty() {
                     name = "(unnamed network)".into();
                 }
+                let before = self.nick_map(net);
                 let n = self.net_mut(net).unwrap();
                 n.name = name;
                 n.network_secret = Some(s.network_secret);
@@ -1687,6 +1786,7 @@ impl Engine {
                 n.ops = s.ops;
                 n.directory = s.channels;
                 self.emit(Event::DirectoryChanged(net));
+                self.refresh_nicks(net, &before);
                 self.members_changed_all(net);
             }
             _ => {}
@@ -2531,6 +2631,7 @@ impl Engine {
 
     pub fn list_channels(&mut self, net: NetworkId) -> Result<Vec<ChannelInfo>> {
         let n = self.net(net)?;
+        let me = n.my_member;
         let mut out: Vec<ChannelInfo> = Vec::new();
         for d in &n.directory {
             let joined = n.channels.iter().find(|c| c.name == d.name);
@@ -2544,6 +2645,10 @@ impl Engine {
                         .ok()
                         .map(|g| g.members().count())
                 }),
+                // Same test as kick and the commit policy: the directory entry for this
+                // exact group names me as creator.
+                i_created: d.created_by == me
+                    && joined.is_some_and(|c| c.group.group_id.0 == d.group_id),
             });
         }
         for c in &n.channels {
@@ -2559,6 +2664,7 @@ impl Engine {
                     .load_group(&c.group.group_id.0)
                     .ok()
                     .map(|g| g.members().count()),
+                i_created: false,
             });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));

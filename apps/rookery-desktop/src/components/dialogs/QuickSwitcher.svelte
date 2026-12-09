@@ -191,6 +191,13 @@
     color: inherit;
     opacity: 0.8;
   }
+  /* On the accent-filled row the normal badge (bg-active on accent) was unreadable:
+     invert it so it keeps full contrast in both themes. */
+  li.sel .badge {
+    background: var(--accent-fg);
+    color: var(--accent);
+    font-weight: 700;
+  }
   .label {
     font-weight: 600;
   }

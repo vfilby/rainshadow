@@ -40,7 +40,11 @@ pub const APP_CHANNEL: &str = "rookery://app";
 pub struct AppState {
     client: RwLock<Option<Client>>,
     startup_error: Mutex<Option<String>>,
-    pub data_dir: PathBuf,
+    /// Core data dir: `ROOKERY_DATA_DIR` if set, else the Settings choice, else the default
+    /// shared with the TUI. Changeable at runtime only while no client is running.
+    data_dir: Mutex<PathBuf>,
+    /// `ROOKERY_DATA_DIR` was set: the dir can't be changed from the UI.
+    pub data_dir_from_env: bool,
     /// GUI settings live here (not in the core data dir).
     pub config_dir: PathBuf,
     /// `ROOKERY_POLL_MS` at launch; overrides the setting until changed in Settings.
@@ -52,12 +56,17 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(data_dir: PathBuf, config_dir: PathBuf, poll_override: Option<u64>) -> Self {
+    pub fn new(env_data_dir: Option<PathBuf>, config_dir: PathBuf, poll_override: Option<u64>) -> Self {
         let settings = settings::load(&config_dir);
+        let data_dir_from_env = env_data_dir.is_some();
+        let data_dir = env_data_dir
+            .or_else(|| settings.data_dir.as_ref().map(PathBuf::from))
+            .unwrap_or_else(ClientConfig::default_data_dir);
         AppState {
             client: RwLock::new(None),
             startup_error: Mutex::new(None),
-            data_dir,
+            data_dir: Mutex::new(data_dir),
+            data_dir_from_env,
             config_dir,
             poll_override,
             settings: Mutex::new(settings),
@@ -80,6 +89,10 @@ impl AppState {
         Err(ErrorDto { kind: "startup".into(), message: msg })
     }
 
+    pub fn data_dir(&self) -> PathBuf {
+        self.data_dir.lock().expect("data dir lock").clone()
+    }
+
     fn poll_ms(&self) -> u64 {
         self.poll_override
             .unwrap_or_else(|| self.settings.lock().expect("settings lock").poll_ms)
@@ -93,7 +106,7 @@ impl AppState {
         if slot.is_some() {
             return Ok(());
         }
-        let mut cfg = ClientConfig::new(self.data_dir.clone());
+        let mut cfg = ClientConfig::new(self.data_dir());
         cfg.poll_interval = Duration::from_millis(self.poll_ms());
         match Client::open(cfg).await {
             Ok(client) => {
@@ -187,7 +200,8 @@ async fn resync_badge(app: &AppHandle, client: &Client) {
 pub async fn app_info(state: State<'_, AppState>) -> R<AppInfoDto> {
     Ok(AppInfoDto {
         version: env!("CARGO_PKG_VERSION").into(),
-        data_dir: state.data_dir.display().to_string(),
+        data_dir: state.data_dir().display().to_string(),
+        data_dir_from_env: state.data_dir_from_env,
         poll_ms: state.poll_ms(),
         startup_error: state.startup_error.lock().expect("startup lock").clone(),
     })
@@ -198,6 +212,88 @@ pub async fn app_info(state: State<'_, AppState>) -> R<AppInfoDto> {
 pub async fn retry_startup(app: AppHandle, state: State<'_, AppState>) -> R<AppInfoDto> {
     let _ = state.start(&app).await;
     app_info(state).await
+}
+
+/// Copy a secret (an invite link): concealed from clipboard managers and cleared after
+/// two minutes unless something else was copied since (see `secret_clip`).
+#[tauri::command]
+pub async fn copy_secret(app: AppHandle, text: String) -> R<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::secret_clip;
+        let io = |m: &str| ErrorDto { kind: "io".into(), message: m.into() };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        // AppKit wants the pasteboard on the main thread.
+        app.run_on_main_thread(move || {
+            let _ = tx.send(secret_clip::copy_concealed(&secret_clip::general(), &text));
+        })
+        .map_err(|_| io("clipboard unavailable"))?;
+        let count = rx.await.ok().flatten().ok_or_else(|| io("couldn't write the clipboard"))?;
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(secret_clip::CLEAR_AFTER).await;
+            let _ = app.run_on_main_thread(move || {
+                secret_clip::clear_if_unchanged(&secret_clip::general(), count);
+            });
+        });
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, text);
+        Err(ErrorDto::invalid("copy_secret is macOS-only; use the clipboard plugin"))
+    }
+}
+
+/// Show the core data dir in Finder.
+#[tauri::command]
+pub async fn reveal_data_dir(state: State<'_, AppState>) -> R<()> {
+    let dir = state.data_dir();
+    std::process::Command::new("open")
+        .arg(&dir)
+        .status()
+        .map_err(|e| ErrorDto { kind: "io".into(), message: format!("opening {}: {e}", dir.display()) })
+        .map(|_| ())
+}
+
+/// Switch to another core data dir and start (the locked-screen "use a different data
+/// dir" path). Only while no client is running, and not when `ROOKERY_DATA_DIR` pins it.
+/// The choice is saved in Settings; `None` goes back to the default dir.
+#[tauri::command]
+pub async fn use_data_dir(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> R<AppInfoDto> {
+    if state.data_dir_from_env {
+        return Err(ErrorDto::invalid("the data dir is set by ROOKERY_DATA_DIR"));
+    }
+    if state.client.read().await.is_some() {
+        return Err(ErrorDto::invalid("quit and reopen rookery to change the data dir"));
+    }
+    let dir = match path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => {
+            let p = expand_home(p);
+            if !p.is_absolute() {
+                return Err(ErrorDto::invalid("use a full path, e.g. ~/rookery-gui"));
+            }
+            Some(p)
+        }
+        None => None,
+    };
+    let mut s = state.settings.lock().expect("settings lock").clone();
+    s.data_dir = dir.as_ref().map(|p| p.display().to_string());
+    settings::save(&state.config_dir, &s)?;
+    *state.settings.lock().expect("settings lock") = s;
+    *state.data_dir.lock().expect("data dir lock") = dir.unwrap_or_else(ClientConfig::default_data_dir);
+    let _ = state.start(&app).await;
+    app_info(state).await
+}
+
+fn expand_home(p: &str) -> PathBuf {
+    match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(p),
+    }
 }
 
 /// Parse a composer line with the shared slash-command parser (same as the TUI).
@@ -237,7 +333,7 @@ pub async fn get_settings(state: State<'_, AppState>) -> R<SettingsDto> {
 #[tauri::command]
 pub async fn set_settings(state: State<'_, AppState>, settings: SettingsDto) -> R<SettingsDto> {
     let mut s = settings;
-    s.poll_ms = s.poll_ms.max(MIN_POLL_MS);
+    s.clamp();
     settings::save(&state.config_dir, &s)?;
     *state.settings.lock().expect("settings lock") = s.clone();
     if let Ok(c) = state.client().await {
@@ -578,6 +674,10 @@ macro_rules! bridge_handlers {
             $crate::bridge::get_settings,
             $crate::bridge::set_settings,
             $crate::bridge::set_view_state,
+            $crate::bridge::reveal_data_dir,
+            $crate::bridge::copy_secret,
+            $crate::e2e::e2e_report,
+            $crate::bridge::use_data_dir,
             $crate::bridge::servers,
             $crate::bridge::add_server,
             $crate::bridge::networks,

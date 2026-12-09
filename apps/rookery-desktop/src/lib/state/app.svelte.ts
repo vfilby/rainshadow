@@ -17,6 +17,8 @@ import { bufferKey, DEFAULT_SETTINGS, sameBuffer } from "../api";
 import { applySettings } from "./settings";
 
 export const PAGE = 200;
+/** Most lines one view keeps in memory; older ones are dropped and re-paged on demand. */
+export const MAX_LINES = 3000;
 
 /** A line as held by the UI: the DTO plus a stable render key (core `seq`, or local). */
 export type UiLine = ChatLineDto & { _k: string; local?: boolean };
@@ -24,6 +26,10 @@ export type UiLine = ChatLineDto & { _k: string; local?: boolean };
 export interface BufView {
   dto: BufferDto;
   lines: UiLine[];
+  /** Render keys of `lines`, for O(1) dedupe. Keep in sync via the helpers below. */
+  keys: Set<string>;
+  /** Lines that arrived while the first page was loading; merged by seq when it lands. */
+  pending: UiLine[];
   loaded: boolean;
   loading: boolean;
   /** Paging cursor for historyBefore; null = start of history reached. */
@@ -89,6 +95,33 @@ export function errKind(e: unknown): string | null {
 }
 
 let localCounter = 0;
+
+/** Core lines in seq order, local info lines kept after them in arrival order. */
+function mergeLines(a: UiLine[], b: UiLine[]): { lines: UiLine[]; keys: Set<string> } {
+  const keys = new Set<string>();
+  const core: UiLine[] = [];
+  const local: UiLine[] = [];
+  for (const l of [...a, ...b]) {
+    if (keys.has(l._k)) continue;
+    keys.add(l._k);
+    (l.local ? local : core).push(l);
+  }
+  core.sort((x, y) => x.seq - y.seq);
+  return { lines: [...core, ...local], keys };
+}
+
+/** Drop the oldest lines beyond `max`; paging (historyBefore) brings them back. */
+export function capView(v: BufView, max: number = MAX_LINES): void {
+  const excess = v.lines.length - max;
+  if (excess <= 0) return;
+  const dropped = v.lines.splice(0, excess);
+  for (const l of dropped) v.keys.delete(l._k);
+  const first = v.lines.find((l) => !l.local);
+  if (first) {
+    v.before = first.seq;
+    v.hasOlder = true;
+  }
+}
 export function keyed(l: ChatLineDto): UiLine {
   const u = l as UiLine;
   if (!u._k) u._k = `s${l.seq}`;
@@ -106,6 +139,8 @@ export class AppState {
 
   version = $state("");
   dataDir = $state("");
+  /** ROOKERY_DATA_DIR pins the data dir: the locked screen can't offer another one. */
+  dataDirPinned = $state(false);
   pollMs = $state(2000);
 
   servers = $state<ServerDto[]>([]);
@@ -221,6 +256,7 @@ export class AppState {
       const info = await this.backend.appInfo();
       this.version = info.version;
       this.dataDir = info.data_dir;
+      this.dataDirPinned = info.data_dir_from_env;
       this.pollMs = info.poll_ms;
       this.startupError = info.startup_error;
       if (info.startup_error) return;
@@ -241,6 +277,22 @@ export class AppState {
       if (!info.startup_error) await this.start();
     } catch (e) {
       this.startupError = errText(e);
+    } finally {
+      this.retrying = false;
+    }
+  }
+
+  /** Locked screen: run on another data dir (a separate identity) instead of waiting. */
+  async useDataDir(path: string | null): Promise<string | null> {
+    this.retrying = true;
+    try {
+      const info = await this.backend.useDataDir(path);
+      this.startupError = info.startup_error;
+      this.dataDir = info.data_dir;
+      if (!info.startup_error) await this.start();
+      return null;
+    } catch (e) {
+      return errText(e);
     } finally {
       this.retrying = false;
     }
@@ -281,7 +333,33 @@ export class AppState {
   }
 
   private newView(dto: BufferDto): BufView {
-    return { dto, lines: [], loaded: false, loading: false, before: null, hasOlder: false, dividerKey: null, banner: null };
+    return {
+      dto,
+      lines: [],
+      keys: new Set(),
+      pending: [],
+      loaded: false,
+      loading: false,
+      before: null,
+      hasOlder: false,
+      dividerKey: null,
+      banner: null,
+    };
+  }
+
+  /** Title for a view first seen through one of its lines (before its BufferOpened). */
+  private titleFor(line: UiLine): string {
+    const b = line.buffer;
+    switch (b.kind) {
+      case "channel":
+        return b.name;
+      case "query":
+        return line.mine ? "query" : line.nick;
+      case "network":
+        return this.networks.find((n) => n.id === b.network)?.name ?? "network";
+      default:
+        return "status";
+    }
   }
 
   async refreshPending(): Promise<void> {
@@ -436,7 +514,7 @@ export class AppState {
     if (!v) {
       v = this.newView({
         id: line.buffer,
-        title: line.buffer.kind === "query" ? line.nick : k,
+        title: this.titleFor(line),
         topic: null,
         unread: 0,
         invite_only: false,
@@ -445,9 +523,15 @@ export class AppState {
       });
       this.bufs.push(v);
     }
-    if (v.loaded && !v.lines.some((l) => l._k === line._k)) {
-      // keep local info lines at the end in arrival order; core lines by seq
-      v.lines.push(line);
+    if (v.loaded) {
+      if (!v.keys.has(line._k)) {
+        v.lines.push(line);
+        v.keys.add(line._k);
+        capView(v);
+      }
+    } else if (v.loading) {
+      // The first page is in flight and may or may not include this line: merge later.
+      v.pending.push(line);
     }
     v.dto = { ...v.dto, last_activity_ms: line.ts_ms };
     if (!line.mine && line.kind !== "notice") {
@@ -479,6 +563,8 @@ export class AppState {
   info(text: string, key: string = this.currentKey): void {
     const v = this.view(key) ?? this.view("status");
     if (!v) return;
+    const lk = `local${++localCounter}`;
+    v.keys.add(lk);
     v.lines.push({
       id: null,
       buffer: v.dto.id,
@@ -494,9 +580,10 @@ export class AppState {
       mine: false,
       mentions_me: false,
       seq: -1,
-      _k: `local${++localCounter}`,
+      _k: lk,
       local: true,
     });
+    capView(v);
   }
 
   toast(text: string): void {
@@ -513,6 +600,8 @@ export class AppState {
     const v = this.view(key);
     if (!v) return;
     if (this.thread && bufferKey(this.thread.buffer) !== key) this.thread = null;
+    const left = this.view(this.currentKey);
+    if (left && left !== v) this.trimToNewest(left);
     this.currentKey = key;
     v.dividerKey = null;
     const unread = v.dto.unread;
@@ -599,12 +688,20 @@ export class AppState {
 
   // ----- history -----
 
+  /** A view we left keeps only its newest page; scrolling up re-pages the rest. */
+  private trimToNewest(v: BufView): void {
+    if (v.loaded && v.lines.length > PAGE) capView(v, PAGE);
+  }
+
   private async load(v: BufView): Promise<void> {
     v.loading = true;
+    v.pending = [];
     try {
       const page = await this.backend.historyBefore(v.dto.id, null, PAGE);
       const local = v.lines.filter((l) => l.local);
-      v.lines = [...page.lines.map((l) => keyed(l)), ...local];
+      const merged = mergeLines(page.lines.map((l) => keyed(l)), [...v.pending, ...local]);
+      v.lines = merged.lines;
+      v.keys = merged.keys;
       v.before = page.before;
       v.hasOlder = page.before !== null;
       v.loaded = true;
@@ -612,6 +709,7 @@ export class AppState {
       v.banner = errText(e);
       v.loaded = true;
     } finally {
+      v.pending = [];
       v.loading = false;
     }
   }
@@ -622,8 +720,8 @@ export class AppState {
     v.loading = true;
     try {
       const page = await this.backend.historyBefore(v.dto.id, v.before, PAGE);
-      const have = new Set(v.lines.map((l) => l._k));
-      const older = page.lines.map((l) => keyed(l)).filter((l) => !have.has(l._k));
+      const older = page.lines.map((l) => keyed(l)).filter((l) => !v.keys.has(l._k));
+      for (const l of older) v.keys.add(l._k);
       v.lines = [...older, ...v.lines];
       v.before = page.before;
       v.hasOlder = page.before !== null;

@@ -9,7 +9,7 @@ import { MockBackend } from "./mock";
 import { TauriBackend } from "./tauri";
 
 export * from "./backend";
-export { copyText } from "./clipboard";
+export { copySecret, copyText, SECRET_CLEAR_SECS } from "./clipboard";
 export { MockBackend, parseMock, LOCKED_MESSAGE, DEFAULT_SETTINGS } from "./mock";
 export { TauriBackend, EVENT_CHANNEL, APP_CHANNEL } from "./tauri";
 

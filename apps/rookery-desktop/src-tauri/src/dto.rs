@@ -66,6 +66,14 @@ pub enum BufferRef {
     Query { network: String, peer: String },
 }
 
+/// Every string that can come from another network member (text, nicks, topics, channel
+/// and network names, reactions, part reasons inside notices) goes through this before it
+/// reaches the webview: control and bidi/format characters are removed, as in the TUI.
+/// Svelte escapes HTML, so this is about spoofing (RLO, zero-width), not injection.
+fn clean(s: &str) -> String {
+    rookery_core::strip_unsafe(s)
+}
+
 impl From<&BufferId> for BufferRef {
     fn from(b: &BufferId) -> Self {
         match b {
@@ -119,8 +127,8 @@ impl From<&BufferInfo> for BufferDto {
     fn from(b: &BufferInfo) -> Self {
         BufferDto {
             id: (&b.id).into(),
-            title: b.title.clone(),
-            topic: b.topic.clone(),
+            title: clean(&b.title),
+            topic: b.topic.as_deref().map(clean),
             unread: b.unread,
             invite_only: b.invite_only,
             mentions: b.mentions,
@@ -162,10 +170,10 @@ impl From<&NetworkInfo> for NetworkDto {
     fn from(n: &NetworkInfo) -> Self {
         NetworkDto {
             id: network_to_str(&n.id),
-            name: n.name.clone(),
+            name: clean(&n.name),
             server_url: n.server_url.clone(),
             my_member: n.my_member.to_b64(),
-            my_nick: n.my_nick.clone(),
+            my_nick: clean(&n.my_nick),
             my_fingerprint: n.my_fingerprint.grouped(),
             i_am_op: n.i_am_op,
             member_count: n.member_count,
@@ -181,16 +189,19 @@ pub struct ChannelDto {
     pub invite_only: bool,
     pub joined: bool,
     pub member_count: Option<usize>,
+    /// I created this channel, so I may kick here without being a network op.
+    pub i_created: bool,
 }
 
 impl From<&ChannelInfo> for ChannelDto {
     fn from(c: &ChannelInfo) -> Self {
         ChannelDto {
-            name: c.name.clone(),
-            topic: c.topic.clone(),
+            name: clean(&c.name),
+            topic: clean(&c.topic),
             invite_only: c.invite_only,
             joined: c.joined,
             member_count: c.member_count,
+            i_created: c.i_created,
         }
     }
 }
@@ -209,7 +220,7 @@ impl From<&Member> for MemberDto {
     fn from(m: &Member) -> Self {
         MemberDto {
             id: m.id.to_b64(),
-            nick: m.nick.clone(),
+            nick: clean(&m.nick),
             op: m.op,
             fingerprint: m.fingerprint.grouped(),
             is_me: m.is_me,
@@ -247,7 +258,7 @@ pub struct ReactionDto {
 
 impl From<&Reaction> for ReactionDto {
     fn from(r: &Reaction) -> Self {
-        ReactionDto { emoji: r.emoji.clone(), nicks: r.nicks.clone() }
+        ReactionDto { emoji: clean(&r.emoji), nicks: r.nicks.iter().map(|n| clean(n)).collect() }
     }
 }
 
@@ -283,10 +294,10 @@ impl From<&ChatLine> for ChatLineDto {
             id: l.id.map(|m| m.to_hex()),
             buffer: (&l.buffer).into(),
             from: l.from.map(|m| m.to_b64()),
-            nick: l.nick.clone(),
+            nick: clean(&l.nick),
             ts_ms: l.ts_ms,
             kind: l.kind.into(),
-            text: l.text.clone(),
+            text: clean(&l.text),
             reply_to: l.reply_to.map(|m| m.to_hex()),
             reply_count: l.reply_count,
             edited: l.edited,
@@ -335,7 +346,7 @@ impl From<&PendingJoinInfo> for PendingJoinDto {
             id: p.id.clone(),
             server_url: p.server_url.clone(),
             inviter_fingerprint: p.inviter_fingerprint.grouped(),
-            nick: p.nick.clone(),
+            nick: clean(&p.nick),
             since_ms: p.since_ms,
         }
     }
@@ -398,16 +409,16 @@ impl From<&Event> for EventDto {
             Event::BufferClosed(b) => EventDto::BufferClosed { buffer: b.into() },
             Event::Topic { buffer, topic, by } => EventDto::Topic {
                 buffer: buffer.into(),
-                topic: topic.clone(),
-                by: by.clone(),
+                topic: clean(topic),
+                by: by.as_deref().map(clean),
             },
             Event::MembersChanged(b) => EventDto::MembersChanged { buffer: b.into() },
             Event::NetworkJoined(n) => EventDto::NetworkJoined { network: n.into() },
             Event::DirectoryChanged(n) => EventDto::DirectoryChanged { network: network_to_str(n) },
-            Event::Status { buffer, text } => EventDto::Status { buffer: buffer.into(), text: text.clone() },
+            Event::Status { buffer, text } => EventDto::Status { buffer: buffer.into(), text: clean(text) },
             Event::Error { buffer, text } => EventDto::Error {
                 buffer: buffer.as_ref().map(Into::into),
-                text: text.clone(),
+                text: clean(text),
             },
             Event::BufferUpdated(b) => EventDto::BufferUpdated { buffer: b.into() },
             Event::NetworkUpdated(n) => EventDto::NetworkUpdated { network: n.into() },
@@ -467,6 +478,8 @@ impl From<ClientError> for ErrorDto {
 pub struct AppInfoDto {
     pub version: String,
     pub data_dir: String,
+    /// `ROOKERY_DATA_DIR` pins the data dir (the UI can't switch it).
+    pub data_dir_from_env: bool,
     pub poll_ms: u64,
     /// Set when the core could not open the data dir (e.g. another rookery client has it
     /// open). Every other core command then fails with kind `startup`; show this message
@@ -574,6 +587,7 @@ pub fn bindings() -> String {
         MenuAction::decl(&cfg),
         AppEventDto::decl(&cfg),
         crate::settings::ThemeDto::decl(&cfg),
+        crate::settings::NotificationDetail::decl(&cfg),
         crate::settings::SettingsDto::decl(&cfg),
         rookery_commands::Command::decl(&cfg),
     ];
@@ -665,6 +679,82 @@ mod tests {
             mentions_me: true,
             seq: 42,
         }
+    }
+
+    /// Inputs the GUI's mock parser (src/lib/api/mock.ts `parseMock`) must parse exactly like
+    /// rookery-commands. The expected results are generated from the real parser into
+    /// `commands.fixture.json`; a vitest checks the mock against it (review L5).
+    const PARSE_CASES: &[&str] = &[
+        "", "   ", "hello flock", "//not a command", "/me caws", "/me",
+        "/server add http://h:7878 tok", "/server add http://h:7878", "/server list", "/server",
+        "/network create ravenmoot", "/network create ravenmoot alice", "/network invite",
+        "/network join rookery://h/join?v=1 bob", "/network join bob", "/network join",
+        "/network list", "/network", "/network leave", "/network part", "/network pending",
+        "/network cancel 0123456789abcdef", "/network invites", "/network revoke 0123456789abcdef",
+        "/network bogus", "/nick huginn", "/nick", "/join #general", "/join general",
+        "/join #Ops +i", "/join", "/invite bob", "/invite bob #ops", "/invite", "/part",
+        "/part bye all", "/topic", "/topic new topic here", "/list", "/names", "/whois bob",
+        "/whois", "/query muninn", "/query", "/msg bob hi there", "/msg #general hi", "/msg bob",
+        "/reply a64a yes", "/reply a64a", "/thread a64a", "/thread", "/edit a64a fixed",
+        "/edit a64a", "/react a64a 🪶", "/react a64a", "/op bob", "/deop bob", "/op",
+        "/kick bob", "/kick bob #general", "/kick bob #general too noisy", "/kick bob too noisy",
+        "/kick", "/search raven", "/find raven", "/search", "/unread a64a", "/unread",
+        "/buffer 3", "/buffer", "/close", "/poll", "/ids", "/help", "/help kick", "/quit",
+        "/frobnicate", "/QUERY Muninn",
+    ];
+
+    fn parse_fixture() -> String {
+        let cases: Vec<serde_json::Value> = PARSE_CASES
+            .iter()
+            .map(|input| match rookery_commands::parse(input) {
+                Ok(c) => serde_json::json!({ "input": input, "ok": c }),
+                Err(m) => serde_json::json!({
+                    "input": input,
+                    "error": if m.is_empty() { "empty" } else { "usage" },
+                }),
+            })
+            .collect();
+        let mut s = serde_json::to_string_pretty(&cases).unwrap();
+        s.push('\n');
+        s
+    }
+
+    #[test]
+    fn command_fixture_is_up_to_date() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/lib/api/commands.fixture.json");
+        let want = parse_fixture();
+        if std::env::var_os("UPDATE_BINDINGS").is_some() {
+            std::fs::write(&path, &want).unwrap();
+            return;
+        }
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            have == want,
+            "commands.fixture.json is stale: UPDATE_BINDINGS=1 cargo test -p rookery-desktop fixture"
+        );
+    }
+
+    #[test]
+    fn remote_strings_are_stripped_of_spoofing_chars() {
+        let mut l = line();
+        l.nick = "mal\u{202e}lory".into();
+        l.text = "pay \u{202e}0001\u{200b} now\u{7}".into();
+        l.reactions = vec![Reaction { emoji: "🪶\u{202e}".into(), nicks: vec!["x\u{2066}y".into()] }];
+        let d = ChatLineDto::from(&l);
+        assert_eq!(d.nick, "mallory");
+        assert_eq!(d.text, "pay 0001 now");
+        assert_eq!(d.reactions[0].emoji, "🪶");
+        assert_eq!(d.reactions[0].nicks, vec!["xy".to_string()]);
+        let ev = EventDto::from(&Event::Topic {
+            buffer: chan(),
+            topic: "t\u{202e}opic".into(),
+            by: Some("a\u{200f}b".into()),
+        });
+        let EventDto::Topic { topic, by, .. } = ev else { panic!() };
+        assert_eq!((topic.as_str(), by.as_deref()), ("topic", Some("ab")));
+        let mut n = net();
+        n.name = "corv\u{202e}idae".into();
+        assert_eq!(NetworkDto::from(&n).name, "corvidae");
     }
 
     fn net() -> NetworkInfo {

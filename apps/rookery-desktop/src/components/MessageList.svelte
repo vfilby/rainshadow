@@ -24,6 +24,8 @@
   let lastCount = 0;
   let lastFirst: string | undefined;
   let loadingOlder = false;
+  /** Screen-reader announcement: only new incoming lines, never history pages. */
+  let announce = $state("");
 
   function onscroll() {
     const el = scroller;
@@ -59,8 +61,12 @@
         const div = view.dividerKey ? el.querySelector<HTMLElement>(".divider") : null;
         if (div) div.scrollIntoView({ block: "center" });
         else el.scrollTop = el.scrollHeight;
-      } else if (count > lastCount && first === lastFirst && atBottom) {
-        el.scrollTop = el.scrollHeight;
+      } else if (count > lastCount && first === lastFirst) {
+        if (atBottom) el.scrollTop = el.scrollHeight;
+        const last = view.lines[count - 1];
+        if (last && !last.mine && !last.local) {
+          announce = last.kind === "notice" ? last.text : `${last.nick}: ${last.text}`;
+        }
       }
       lastCount = count;
       lastFirst = first;
@@ -78,12 +84,22 @@
     setTimeout(() => el.classList.remove("flash"), 1400);
   }
 
+  /** A reply right after its parent, or after another reply to the same parent, doesn't
+   *  repeat the quote: a small ↳ marks it instead. */
+  function quoteCollapsed(lines: UiLine[], i: number): boolean {
+    const l = lines[i]!;
+    const prev = lines[i - 1];
+    if (!l.reply_to || !prev) return false;
+    return prev.id === l.reply_to || prev.reply_to === l.reply_to;
+  }
+
   function showDay(lines: UiLine[], i: number): boolean {
     return i === 0 || dayKey(lines[i - 1]!.ts_ms) !== dayKey(lines[i]!.ts_ms);
   }
 </script>
 
-<div class="pane scroll" bind:this={scroller} {onscroll} data-testid="messages" role="log" aria-live="polite" aria-label="Messages in {view.dto.title}">
+<div class="sr-only" aria-live="polite" aria-atomic="true" data-testid="announce">{announce}</div>
+<div class="pane scroll" bind:this={scroller} {onscroll} data-testid="messages" role="region" aria-label="Messages in {view.dto.title}">
   {#if view.banner}
     <div class="banner" role="alert">
       <span>{view.banner}</span>
@@ -132,12 +148,26 @@
     {#if view.dividerKey === line._k}
       <div class="divider" role="separator" data-testid="new-divider"><span>new messages</span></div>
     {/if}
-    <MessageLine {line} buffer={view.dto.id} parent={line.reply_to ? byId.get(line.reply_to) : undefined} onjump={jump} />
+    <MessageLine
+      {line}
+      buffer={view.dto.id}
+      parent={line.reply_to ? byId.get(line.reply_to) : undefined}
+      quote={!quoteCollapsed(view.lines, i)}
+      onjump={jump}
+    />
   {/each}
   <div class="tail"></div>
 </div>
 
 <style>
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   .pane {
     flex: 1;
     min-height: 0;

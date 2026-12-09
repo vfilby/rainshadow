@@ -1,7 +1,7 @@
 // AppState against MockBackend: event handling, unread/mentions, paging, threads, startup.
 import { describe, expect, it } from "vitest";
 import { bufferKey, MockBackend } from "../api";
-import { AppState } from "./app.svelte";
+import { AppState, capView, PAGE, type BufView, type UiLine } from "./app.svelte";
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 
@@ -148,5 +148,91 @@ describe("AppState", () => {
     await tick(20);
     expect(app.current?.dto.title).toMatch(/^flock-/);
     expect(app.pending.length).toBe(0);
+  });
+});
+
+describe("line bookkeeping (review M4/M5/L6)", () => {
+  it("keeps lines that arrive while a buffer's first page is loading", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    class Slow extends MockBackend {
+      slow = false;
+      override async historyBefore(...a: Parameters<MockBackend["historyBefore"]>) {
+        const page = await super.historyBefore(...a);
+        if (this.slow) await gate; // the page was computed before the new line existed
+        return page;
+      }
+    }
+    const be = new Slow({ botDelayMs: 0, joinDelayMs: 0 });
+    const app = new AppState(be);
+    await app.init();
+    const k = key(app, "#watch");
+    const v = app.view(k)!;
+    expect(v.loaded).toBe(false);
+    be.slow = true;
+    const switching = app.switchTo(k);
+    await tick();
+    await be.send(v.dto.id, "arrived mid-load", null);
+    await tick();
+    release();
+    await switching;
+    const texts = v.lines.map((l) => l.text);
+    expect(texts.filter((t) => t === "arrived mid-load").length).toBe(1);
+    const seqs = v.lines.filter((l) => !l.local).map((l) => l.seq);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    expect(v.keys.size).toBe(v.lines.length);
+  });
+
+  it("caps a view and re-enables paging for what was dropped", () => {
+    const lines = Array.from({ length: 50 }, (_, i) => ({ _k: `s${i}`, seq: i }) as unknown as UiLine);
+    const v = { lines, keys: new Set(lines.map((l) => l._k)), before: null, hasOlder: false } as unknown as BufView;
+    capView(v, 20);
+    expect(v.lines.length).toBe(20);
+    expect(v.lines[0]!.seq).toBe(30);
+    expect(v.keys.has("s29")).toBe(false);
+    expect(v.before).toBe(30);
+    expect(v.hasOlder).toBe(true);
+  });
+
+  it("trims a view you leave back to its newest page", async () => {
+    const { app } = await boot();
+    const k = key(app, "#watch");
+    await app.switchTo(k);
+    const v = app.view(k)!;
+    while (v.hasOlder && v.lines.length <= PAGE && (await app.loadOlder(v)) > 0) {
+      // page up
+    }
+    expect(v.lines.length).toBeGreaterThan(PAGE);
+    await app.switchTo(key(app, "#general"));
+    expect(v.lines.length).toBe(PAGE);
+    expect(v.hasOlder).toBe(true);
+  });
+
+  it("titles a view first seen through a line from its buffer, not its internal key", async () => {
+    const { be, app } = await boot();
+    const net = app.networks[0]!.id;
+    const buffer = { kind: "channel" as const, network: net, name: "#surprise" };
+    (be as unknown as { emit(e: unknown): void }).emit({
+      type: "line",
+      line: {
+        id: "ab".repeat(32),
+        buffer,
+        from: null,
+        nick: "poe",
+        ts_ms: Date.now(),
+        kind: "privmsg",
+        text: "hello",
+        reply_to: null,
+        reply_count: 0,
+        edited: false,
+        reactions: [],
+        mine: false,
+        mentions_me: false,
+        seq: 0,
+      },
+    });
+    await tick();
+    const v = app.bufs.find((b) => b.dto.id.kind === "channel" && b.dto.id.name === "#surprise");
+    expect(v?.dto.title).toBe("#surprise");
   });
 });

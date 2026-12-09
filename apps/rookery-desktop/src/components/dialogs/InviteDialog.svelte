@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
   import { onMount } from "svelte";
-  import { copyText, type InviteDto } from "../../lib/api";
+  import { copySecret, SECRET_CLEAR_SECS, type InviteDto } from "../../lib/api";
   import { errText } from "../../lib/state/app.svelte";
   import { useApp } from "../../lib/state/context";
   import Dialog from "../Dialog.svelte";
@@ -44,7 +44,7 @@
 
   async function copy() {
     if (!link) return;
-    copied = await copyText(app.backend, link);
+    copied = await copySecret(app.backend, link);
     if (!copied) {
       field?.select();
       error = "couldn't reach the clipboard; the link is selected, press ⌘C";
@@ -90,6 +90,7 @@
     </div>
     <ul class="notes dim">
       <li>Single-use. Send it privately: anyone holding it can ask to join.</li>
+      {#if app.backend.kind === "tauri"}<li>The copy is hidden from clipboard managers and cleared from the clipboard after {SECRET_CLEAR_SECS / 60} minutes.</li>{/if}
       <li>Keep rookery open until they're admitted; your client lets them in.</li>
     </ul>
     {#if invites.length > 0}

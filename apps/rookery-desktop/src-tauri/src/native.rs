@@ -161,7 +161,14 @@ pub fn maybe_notify(app: &AppHandle, line: &rookery_core::ChatLine) {
         b = b.body(body);
     }
     let shown = b.show();
-    debug(|| format!("notify {:?} -> {shown:?}", n.title));
+    // Never log names or text, even in debug: only which kind of buffer it was.
+    let kind = match &line.buffer {
+        rookery_core::BufferId::Query { .. } => "query",
+        rookery_core::BufferId::Channel { .. } => "channel",
+        rookery_core::BufferId::Network(_) => "network",
+        rookery_core::BufferId::Status => "status",
+    };
+    debug(|| format!("notify {kind} -> {:?}", shown.as_ref().map(|_| ())));
     if shown.is_ok() {
         state
             .attention

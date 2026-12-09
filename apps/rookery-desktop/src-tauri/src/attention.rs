@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use rookery_core::{BufferId, ChatLine, LineKind};
 
 use crate::dto::{BufferDto, BufferRef};
-use crate::settings::SettingsDto;
+use crate::settings::{NotificationDetail, SettingsDto};
 
 /// How long after a notification a window activation counts as "clicked the notification"
 /// and jumps to its buffer. The notification plugin gives no click callback on macOS
@@ -51,12 +51,15 @@ pub fn notification_for(line: &ChatLine, view: &ViewState, s: &SettingsDto) -> O
     if view.is_watching(&line.buffer) {
         return None;
     }
+    if s.notification_detail == NotificationDetail::Hidden {
+        return Some(Notice { title: "rookery".into(), body: Some("new message".into()) });
+    }
     let title = match &line.buffer {
         BufferId::Query { .. } => format!("{} (query)", line.nick),
         BufferId::Channel { name, .. } => format!("{} in {name}", line.nick),
         _ => line.nick.clone(),
     };
-    let body = s.notification_body.then(|| {
+    let body = (s.notification_detail == NotificationDetail::NameAndText).then(|| {
         let text = match line.kind {
             LineKind::Action => format!("* {} {}", line.nick, line.text),
             _ => line.text.clone(),
@@ -136,9 +139,27 @@ mod tests {
         }
     }
 
+    /// The two inputs are set independently: the frontend's set_view_state (buffer shown,
+    /// or None while a dialog covers the pane) and native window focus. Suppress only when
+    /// both say the user is looking at that buffer.
+    #[test]
+    fn view_state_and_focus_combine() {
+        let s = SettingsDto::default();
+        let l = line(chan(), "alice: ping", true);
+        let mut v = ViewState { focused: Some(chan()), window_focused: true };
+        assert_eq!(notification_for(&l, &v, &s), None, "looking at it");
+        v.focused = None; // a dialog opened over the pane
+        assert!(notification_for(&l, &v, &s).is_some(), "dialog covers the buffer");
+        v.focused = Some(chan());
+        v.window_focused = false; // switched to another app
+        assert!(notification_for(&l, &v, &s).is_some(), "window in the background");
+        v.window_focused = true;
+        assert_eq!(notification_for(&l, &v, &s), None, "back to it");
+    }
+
     #[test]
     fn notification_decision() {
-        let s = SettingsDto::default();
+        let s = SettingsDto { notification_detail: NotificationDetail::NameAndText, ..SettingsDto::default() };
         let away = ViewState { focused: Some(chan()), window_focused: false };
         let watching = ViewState { focused: Some(chan()), window_focused: true };
         let elsewhere = ViewState { focused: Some(query()), window_focused: true };
@@ -165,8 +186,15 @@ mod tests {
         notice.kind = LineKind::Notice;
         assert_eq!(notification_for(&notice, &away, &s), None);
 
-        let quiet = SettingsDto { notification_body: false, ..s.clone() };
-        assert_eq!(notification_for(&l, &away, &quiet).unwrap().body, None);
+        let quiet = SettingsDto { notification_detail: NotificationDetail::NameOnly, ..s.clone() };
+        let named = notification_for(&l, &away, &quiet).unwrap();
+        assert_eq!((named.title.as_str(), named.body), ("muninn in #general", None));
+        let hidden = SettingsDto { notification_detail: NotificationDetail::Hidden, ..s.clone() };
+        assert_eq!(
+            notification_for(&l, &away, &hidden),
+            Some(Notice { title: "rookery".into(), body: Some("new message".into()) })
+        );
+        assert_eq!(SettingsDto::default().notification_detail, NotificationDetail::NameOnly);
         let off = SettingsDto { notifications: false, ..s.clone() };
         assert_eq!(notification_for(&l, &away, &off), None);
 

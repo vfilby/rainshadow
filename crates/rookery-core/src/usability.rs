@@ -339,18 +339,25 @@ impl Engine {
         if !member_ids(&self.load_gref(&g)?).contains(&target) {
             return Err(ClientError::Invalid(format!("{nick} is not in {name}")));
         }
+        // Rights first, so a refused kick sends nothing at all (same rule as SPEC §8.4a,
+        // which every member re-checks on the commit itself).
+        let me = self.my_member(net)?;
+        let gid = self.load_gref(&g)?.group_id().as_slice().to_vec();
+        let n = self.net(net)?;
+        let creator = n
+            .directory
+            .iter()
+            .any(|d| &d.name == name && d.group_id == gid && d.created_by == me);
+        if !n.ops.contains(&me) && !creator {
+            return Err(ClientError::NotPermitted(
+                "only network ops or the channel's creator can kick".into(),
+            ));
+        }
         let who = self.display_nick(net, &target);
-        // Tell the channel (the kicked member included) before the removal lands. The
-        // removal itself is checked by our own policy before it is sent (SPEC §8.4a).
         let reason = reason
             .map(str::trim)
             .filter(|r| !r.is_empty())
             .map(|r| r.chars().take(names::MAX_REASON_LEN).collect::<String>());
-        let text = match &reason {
-            Some(r) => format!("kicked {who} ({r})"),
-            None => format!("kicked {who}"),
-        };
-        self.send_app(&g, AppBody::Action { text, reply_to: None }).await?;
         let removed = self
             .commit_with(&g, |grp, p, s| {
                 let idx: Vec<LeafNodeIndex> = grp
@@ -367,6 +374,15 @@ impl Engine {
             .await?;
         if removed.is_none() {
             return Err(ClientError::Invalid(format!("{nick} is not in {name}")));
+        }
+        // Everyone else gets this notice from the Remove commit itself (authenticated: it
+        // names the commit's signer); we made the commit, so add ours locally.
+        let by = self.display_nick(net, &me);
+        self.notice(&g.buffer(), "<--", format!("{who} was removed from {name} by {by}"));
+        // The reason is ordinary chat, sent only once the removal has landed. The kicked
+        // member no longer sees it.
+        if let Some(r) = reason {
+            self.send(&g.buffer(), &format!("removed {who}: {r}"), None, true).await?;
         }
         Ok(())
     }

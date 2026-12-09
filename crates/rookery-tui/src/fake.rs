@@ -326,6 +326,7 @@ impl FakeBackend {
                         invite_only: false,
                         joined: true,
                         member_count: Some(5),
+                        i_created: false,
                     },
                     members: ids(&[&me, &mun, &corvus, &poe, &lenore]),
                     creator: Some(mun.id),
@@ -337,6 +338,7 @@ impl FakeBackend {
                         invite_only: false,
                         joined: false,
                         member_count: None,
+                        i_created: false,
                     },
                     members: ids(&[&mun, &poe]),
                     creator: Some(mun.id),
@@ -348,6 +350,7 @@ impl FakeBackend {
                         invite_only: true,
                         joined: true,
                         member_count: Some(2),
+                        i_created: false,
                     },
                     members: ids(&[&me, &mun]),
                     creator: Some(me.id),
@@ -408,6 +411,7 @@ impl FakeBackend {
                     invite_only: false,
                     joined: true,
                     member_count: Some(2),
+                    i_created: false,
                 },
                 members: vec![me2.id, sent.id],
                 creator: Some(sent.id),
@@ -734,6 +738,7 @@ impl Backend for FakeBackend {
                     invite_only,
                     joined: true,
                     member_count: Some(1),
+                    i_created: false,
                 },
                 members: vec![me.id],
                 creator: Some(me.id),
@@ -1058,11 +1063,14 @@ impl Backend for FakeBackend {
             }
             c.members.retain(|m| *m != target.id);
             c.info.member_count = Some(c.members.len());
-            let why = reason.map(|r| format!(" ({r})")).unwrap_or_default();
-            st.notice(channel, "<--", &format!("{} was kicked from {name} by {}{why}", target.nick, me.nick))
+            // Like core: an authenticated removal notice, then the reason as ordinary chat.
+            st.notice(channel, "<--", &format!("{} was removed from {name} by {}", target.nick, me.nick))
         };
         self.emit(Event::Line(note));
         self.emit(Event::MembersChanged(channel.clone()));
+        if let Some(r) = reason.map(str::trim).filter(|r| !r.is_empty()) {
+            self.post(channel, &format!("removed {nick}: {r}"), None, LineKind::Action)?;
+        }
         Ok(())
     }
 

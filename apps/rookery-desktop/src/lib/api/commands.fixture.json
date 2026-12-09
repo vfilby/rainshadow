@@ -1,0 +1,528 @@
+[
+  {
+    "error": "empty",
+    "input": ""
+  },
+  {
+    "error": "empty",
+    "input": "   "
+  },
+  {
+    "input": "hello flock",
+    "ok": {
+      "args": "hello flock",
+      "kind": "say"
+    }
+  },
+  {
+    "input": "//not a command",
+    "ok": {
+      "args": "/not a command",
+      "kind": "say"
+    }
+  },
+  {
+    "input": "/me caws",
+    "ok": {
+      "args": "caws",
+      "kind": "me"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/me"
+  },
+  {
+    "input": "/server add http://h:7878 tok",
+    "ok": {
+      "args": {
+        "token": "tok",
+        "url": "http://h:7878"
+      },
+      "kind": "server_add"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/server add http://h:7878"
+  },
+  {
+    "input": "/server list",
+    "ok": {
+      "kind": "server_list"
+    }
+  },
+  {
+    "input": "/server",
+    "ok": {
+      "kind": "server_list"
+    }
+  },
+  {
+    "input": "/network create ravenmoot",
+    "ok": {
+      "args": {
+        "name": "ravenmoot",
+        "nick": null
+      },
+      "kind": "network_create"
+    }
+  },
+  {
+    "input": "/network create ravenmoot alice",
+    "ok": {
+      "args": {
+        "name": "ravenmoot",
+        "nick": "alice"
+      },
+      "kind": "network_create"
+    }
+  },
+  {
+    "input": "/network invite",
+    "ok": {
+      "kind": "network_invite"
+    }
+  },
+  {
+    "input": "/network join rookery://h/join?v=1 bob",
+    "ok": {
+      "args": {
+        "link": "rookery://h/join?v=1",
+        "nick": "bob"
+      },
+      "kind": "network_join"
+    }
+  },
+  {
+    "input": "/network join bob",
+    "ok": {
+      "args": {
+        "link": null,
+        "nick": "bob"
+      },
+      "kind": "network_join"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/network join"
+  },
+  {
+    "input": "/network list",
+    "ok": {
+      "kind": "network_list"
+    }
+  },
+  {
+    "input": "/network",
+    "ok": {
+      "kind": "network_list"
+    }
+  },
+  {
+    "input": "/network leave",
+    "ok": {
+      "kind": "network_leave"
+    }
+  },
+  {
+    "input": "/network part",
+    "ok": {
+      "kind": "network_leave"
+    }
+  },
+  {
+    "input": "/network pending",
+    "ok": {
+      "kind": "network_pending"
+    }
+  },
+  {
+    "input": "/network cancel 0123456789abcdef",
+    "ok": {
+      "args": "0123456789abcdef",
+      "kind": "network_cancel"
+    }
+  },
+  {
+    "input": "/network invites",
+    "ok": {
+      "kind": "network_invites"
+    }
+  },
+  {
+    "input": "/network revoke 0123456789abcdef",
+    "ok": {
+      "args": "0123456789abcdef",
+      "kind": "network_revoke"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/network bogus"
+  },
+  {
+    "input": "/nick huginn",
+    "ok": {
+      "args": "huginn",
+      "kind": "nick"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/nick"
+  },
+  {
+    "input": "/join #general",
+    "ok": {
+      "args": {
+        "channel": "#general",
+        "invite_only": false
+      },
+      "kind": "join"
+    }
+  },
+  {
+    "input": "/join general",
+    "ok": {
+      "args": {
+        "channel": "#general",
+        "invite_only": false
+      },
+      "kind": "join"
+    }
+  },
+  {
+    "input": "/join #Ops +i",
+    "ok": {
+      "args": {
+        "channel": "#ops",
+        "invite_only": true
+      },
+      "kind": "join"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/join"
+  },
+  {
+    "input": "/invite bob",
+    "ok": {
+      "args": {
+        "channel": null,
+        "nick": "bob"
+      },
+      "kind": "invite"
+    }
+  },
+  {
+    "input": "/invite bob #ops",
+    "ok": {
+      "args": {
+        "channel": "#ops",
+        "nick": "bob"
+      },
+      "kind": "invite"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/invite"
+  },
+  {
+    "input": "/part",
+    "ok": {
+      "args": null,
+      "kind": "part"
+    }
+  },
+  {
+    "input": "/part bye all",
+    "ok": {
+      "args": "bye all",
+      "kind": "part"
+    }
+  },
+  {
+    "input": "/topic",
+    "ok": {
+      "args": null,
+      "kind": "topic"
+    }
+  },
+  {
+    "input": "/topic new topic here",
+    "ok": {
+      "args": "new topic here",
+      "kind": "topic"
+    }
+  },
+  {
+    "input": "/list",
+    "ok": {
+      "kind": "list"
+    }
+  },
+  {
+    "input": "/names",
+    "ok": {
+      "kind": "names"
+    }
+  },
+  {
+    "input": "/whois bob",
+    "ok": {
+      "args": "bob",
+      "kind": "whois"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/whois"
+  },
+  {
+    "input": "/query muninn",
+    "ok": {
+      "args": "muninn",
+      "kind": "query"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/query"
+  },
+  {
+    "input": "/msg bob hi there",
+    "ok": {
+      "args": {
+        "target": "bob",
+        "text": "hi there"
+      },
+      "kind": "msg"
+    }
+  },
+  {
+    "input": "/msg #general hi",
+    "ok": {
+      "args": {
+        "target": "#general",
+        "text": "hi"
+      },
+      "kind": "msg"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/msg bob"
+  },
+  {
+    "input": "/reply a64a yes",
+    "ok": {
+      "args": {
+        "prefix": "a64a",
+        "text": "yes"
+      },
+      "kind": "reply"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/reply a64a"
+  },
+  {
+    "input": "/thread a64a",
+    "ok": {
+      "args": "a64a",
+      "kind": "thread"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/thread"
+  },
+  {
+    "input": "/edit a64a fixed",
+    "ok": {
+      "args": {
+        "prefix": "a64a",
+        "text": "fixed"
+      },
+      "kind": "edit"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/edit a64a"
+  },
+  {
+    "input": "/react a64a 🪶",
+    "ok": {
+      "args": {
+        "emoji": "🪶",
+        "prefix": "a64a"
+      },
+      "kind": "react"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/react a64a"
+  },
+  {
+    "input": "/op bob",
+    "ok": {
+      "args": "bob",
+      "kind": "op"
+    }
+  },
+  {
+    "input": "/deop bob",
+    "ok": {
+      "args": "bob",
+      "kind": "deop"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/op"
+  },
+  {
+    "input": "/kick bob",
+    "ok": {
+      "args": {
+        "channel": null,
+        "nick": "bob",
+        "reason": null
+      },
+      "kind": "kick"
+    }
+  },
+  {
+    "input": "/kick bob #general",
+    "ok": {
+      "args": {
+        "channel": "#general",
+        "nick": "bob",
+        "reason": null
+      },
+      "kind": "kick"
+    }
+  },
+  {
+    "input": "/kick bob #general too noisy",
+    "ok": {
+      "args": {
+        "channel": "#general",
+        "nick": "bob",
+        "reason": "too noisy"
+      },
+      "kind": "kick"
+    }
+  },
+  {
+    "input": "/kick bob too noisy",
+    "ok": {
+      "args": {
+        "channel": null,
+        "nick": "bob",
+        "reason": "too noisy"
+      },
+      "kind": "kick"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/kick"
+  },
+  {
+    "input": "/search raven",
+    "ok": {
+      "args": "raven",
+      "kind": "search"
+    }
+  },
+  {
+    "input": "/find raven",
+    "ok": {
+      "args": "raven",
+      "kind": "search"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/search"
+  },
+  {
+    "input": "/unread a64a",
+    "ok": {
+      "args": "a64a",
+      "kind": "mark_unread"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/unread"
+  },
+  {
+    "input": "/buffer 3",
+    "ok": {
+      "args": 3,
+      "kind": "buffer"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/buffer"
+  },
+  {
+    "input": "/close",
+    "ok": {
+      "kind": "close"
+    }
+  },
+  {
+    "input": "/poll",
+    "ok": {
+      "kind": "poll"
+    }
+  },
+  {
+    "input": "/ids",
+    "ok": {
+      "kind": "ids"
+    }
+  },
+  {
+    "input": "/help",
+    "ok": {
+      "args": null,
+      "kind": "help"
+    }
+  },
+  {
+    "input": "/help kick",
+    "ok": {
+      "args": "kick",
+      "kind": "help"
+    }
+  },
+  {
+    "input": "/quit",
+    "ok": {
+      "kind": "quit"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/frobnicate"
+  },
+  {
+    "input": "/QUERY Muninn",
+    "ok": {
+      "args": "Muninn",
+      "kind": "query"
+    }
+  }
+]

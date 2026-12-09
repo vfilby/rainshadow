@@ -1166,6 +1166,9 @@ impl App {
                     self.info("  over SSH this needs a terminal with OSC 52 (iTerm2, Ghostty, WezTerm, kitty; not Terminal.app)");
                     self.info("send it to them privately; they run:  /network join <paste> <nick>");
                     self.info("  (on this Mac, /network join <nick> reads the link from the clipboard)");
+                    // The desktop app clears invites from the clipboard after 2 minutes; a
+                    // terminal client can't do that reliably (OSC 52 has no "clear if unchanged").
+                    self.info("  the link stays on your clipboard: copy something else once it's sent");
                 } else {
                     self.info("send this invite link to them privately; they run:  /network join <link> <nick>");
                 }

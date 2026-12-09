@@ -230,3 +230,25 @@ dir; the TUI keeps flags).
   react/edit, dialogs, keyboard shortcuts. No server or crypto needed.
 - Real-app smoke (integration phase): `rookery-server` + the built `.app` with a temp
   `ROOKERY_DATA_DIR`, plus a TUI client in the same network; check that messages flow both ways.
+
+## 10. Status (phase G3)
+
+Done and verified against the real `.app` (debug build, stdin driver, see the app README)
+with a real `rookery-server` and a real `rookery` TUI as the other user: first-run create
+network (with the server explainer), invite dialog + Copy, TUI joins with the link, nick
+shown on join, channel create + topic, messages both ways, reply/thread panel, reaction,
+edit, query, search, history trim-on-leave + paging back to the start, kick with
+confirmation + reason (authenticated "removed by" notice on both sides), leave network,
+data-dir lock in both directions (TUI refuses; app shows the locked screen, Retry works).
+
+Only against the mock (Playwright): ⌘K / ⌘1..9 / menu events, theme switching, notification
+detail setting and nick width, "use a different data dir", channel creator kick (the real
+path is covered by core tests).
+
+Not verified on screen: native notifications and the dock badge (decisions are unit-tested;
+the debug log shows calls succeed), clipboard clearing after 2 minutes (unit-tested on a
+private pasteboard).
+
+Known gaps: others leaving a network or channel without a kick are silent apart from the
+member list; unread/mention counts reset on restart; local state is plaintext (0600 files);
+top-bar icons could be clearer.
