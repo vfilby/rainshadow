@@ -6,5 +6,16 @@
 	     unreadable while the device is locked. (The app also sets it on its data dir.) -->
 	<key>com.apple.developer.default-data-protection</key>
 	<string>NSFileProtectionComplete</string>
+	<!-- Notifications (SPEC §8.9). Export for the App Store switches this to production. -->
+	<key>aps-environment</key>
+	<string>development</string>
+	<!-- The app's own group first: it stays the default, so the Face ID unlock key keeps
+	     living where it always did, out of the extension's reach. The shared group holds
+	     only the notify keys. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)com.eff3.rainshadow.ios</string>
+		<string>$(AppIdentifierPrefix)com.eff3.rainshadow.shared</string>
+	</array>
 </dict>
 </plist>

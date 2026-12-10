@@ -29,6 +29,19 @@
 	<false/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
+	<!-- Notifications (SPEC §8.9): the push relay this build uses, from build settings
+	     (project.yml). Empty: no notifications in this build. -->
+	<key>RSPushRelayURL</key>
+	<string>$(RS_PUSH_RELAY_URL)</string>
+	<key>RSPushRelayKeyID</key>
+	<string>$(RS_PUSH_RELAY_KEY_ID)</string>
+	<key>RSPushRelayKey</key>
+	<string>$(RS_PUSH_RELAY_KEY)</string>
+	<key>RSAPNSEnvironment</key>
+	<string>$(RS_APNS_ENV)</string>
+	<!-- Keychain group shared with the notification extension: the notify keys only. -->
+	<key>RSKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)com.eff3.rainshadow.shared</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID unlocks rainshadow's encrypted messages and keys on this iPhone.</string>
 	<key>NSCameraUsageDescription</key>

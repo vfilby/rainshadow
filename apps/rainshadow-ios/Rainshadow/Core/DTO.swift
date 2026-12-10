@@ -331,6 +331,7 @@ enum CoreEvent: Decodable {
     case connectivity(serverUrl: String, online: Bool, queued: Int)
     case threadUpdated(ThreadSummary)
     case comparedKeyChanged(network: String, nick: String)
+    case pushKeysChanged
     case resync
     case other
 
@@ -368,6 +369,7 @@ enum CoreEvent: Decodable {
         case "thread_updated": self = .threadUpdated(try c.decode(ThreadSummary.self, forKey: .thread))
         case "compared_key_changed":
             self = .comparedKeyChanged(network: try c.decode(String.self, forKey: .network), nick: try c.decode(String.self, forKey: .nick))
+        case "push_keys_changed": self = .pushKeysChanged
         case "resync": self = .resync
         default: self = .other
         }

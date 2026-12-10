@@ -19,6 +19,7 @@ enum J: Encodable {
     case i(Int)
     case null
     case o([String: J])
+    case a([J])
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
@@ -28,6 +29,7 @@ enum J: Encodable {
         case .i(let v): try c.encode(v)
         case .null: try c.encodeNil()
         case .o(let v): try c.encode(v)
+        case .a(let v): try c.encode(v)
         }
     }
 

@@ -437,6 +437,7 @@ struct SettingsView: View {
             } header: { Text("Security") } footer: {
                 Text("Everything on this iPhone is encrypted with your passcode. rainshadow locks whenever you leave it.")
             }
+            NotificationsSection()
             Section {
                 Picker("Check for messages", selection: Binding(get: { model.pollMs }, set: { v in Task { await model.setPollMs(v) } })) {
                     Text("Every second").tag(1000)
@@ -464,6 +465,54 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $changing) { NavigationStack { ChangePasscodeView() }.environment(model) }
         .sheet(isPresented: $erasing) { NavigationStack { EraseView() }.environment(model) }
+    }
+}
+
+/// SPEC §8.9. Says plainly what each choice costs: who learns what, and what iOS keeps.
+private struct NotificationsSection: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Section {
+            if !model.pushAvailable {
+                LabeledContent("Notifications", value: "Not in this build")
+            } else {
+                Toggle("Notifications", isOn: Binding(
+                    get: { model.pushWanted },
+                    set: { v in Task { await model.setPushWanted(v) } }))
+                if model.pushWanted {
+                    if !model.pushOn {
+                        Text("Waiting for iOS to hand over a push token…")
+                            .font(.caption).foregroundStyle(Theme.muted)
+                    }
+                    Picker("Notify me about", selection: Binding(
+                        get: { model.pushLevel },
+                        set: { v in Task { await model.setPushLevel(v) } })) {
+                        Text("Mentions and direct messages").tag("direct")
+                        Text("Every message").tag("all")
+                    }
+                    Picker("Lock screen shows", selection: Binding(
+                        get: { model.pushTier },
+                        set: { v in Task { await model.setPushTier(v) } })) {
+                        Text("Only that something happened").tag("activity")
+                        Text("Network, channel and who").tag("where")
+                        Text("The message itself").tag("full")
+                    }
+                }
+            }
+        } header: { Text("Notifications") } footer: {
+            Text(footer)
+        }
+    }
+
+    private var footer: String {
+        var s = "When someone writes, their app asks rainshadow's push relay to wake this iPhone. "
+            + "The relay and Apple see when that happens, never what was said or where. Members of each "
+            + "group can see that you have notifications on."
+        if model.pushWanted && model.pushTier != "activity" {
+            s += " Notification text is kept by iOS, outside rainshadow's encryption."
+        }
+        return s
     }
 }
 

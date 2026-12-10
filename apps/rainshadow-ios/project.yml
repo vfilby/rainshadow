@@ -12,6 +12,17 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "2"
     DEVELOPMENT_TEAM: ""
+    # Notifications (SPEC §8.9): the push relay this build uses. Empty = no notifications.
+    # Set from `rainshadow-push key list` (key ID, public key) and the relay's public URL,
+    # here or on the xcodebuild command line (RS_PUSH_RELAY_URL=https://… ).
+    RS_PUSH_RELAY_URL: ""
+    RS_PUSH_RELAY_KEY_ID: "0"
+    RS_PUSH_RELAY_KEY: ""
+  configs:
+    Debug:
+      RS_APNS_ENV: sandbox
+    Release:
+      RS_APNS_ENV: production
 targets:
   Rainshadow:
     type: application
@@ -19,11 +30,9 @@ targets:
     sources:
       - path: Rainshadow
     resources: []
-    preBuildScripts:
-      - name: Build rainshadow-ffi (Rust)
-        script: |
-          "$PROJECT_DIR/scripts/build-rust.sh"
-        basedOnDependencyAnalysis: false
+    dependencies:
+      - target: RainshadowNotify
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.eff3.rainshadow.ios
@@ -44,6 +53,37 @@ targets:
         # Hardening
         ENABLE_BITCODE: NO
         GCC_GENERATE_DEBUGGING_SYMBOLS: YES
+        SWIFT_STRICT_CONCURRENCY: minimal
+  # Notification Service Extension (SPEC §8.9): opens sealed previews with the notify keys
+  # the app leaves in the shared keychain group. Builds first, so it builds the Rust library.
+  RainshadowNotify:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: RainshadowNotify
+      - path: Rainshadow/Core/NotifyKeys.swift
+    preBuildScripts:
+      - name: Build rainshadow-ffi (Rust)
+        script: |
+          "$PROJECT_DIR/scripts/build-rust.sh"
+        basedOnDependencyAnalysis: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.eff3.rainshadow.ios.notify
+        PRODUCT_NAME: RainshadowNotify
+        INFOPLIST_FILE: RainshadowNotify/Info.plist
+        CODE_SIGN_ENTITLEMENTS: RainshadowNotify/RainshadowNotify.entitlements
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        SWIFT_INCLUDE_PATHS: $(PROJECT_DIR)/../../crates/rainshadow-ffi/include
+        RUST_TARGET_DIR: $(PROJECT_DIR)/../../target
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(RUST_TARGET_DIR)/aarch64-apple-ios-sim/release
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(RUST_TARGET_DIR)/aarch64-apple-ios/release
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+        OTHER_LDFLAGS: ["-lrainshadow_ffi", "-framework", "Security", "-framework", "SystemConfiguration"]
+        DEAD_CODE_STRIPPING: YES
+        ENABLE_BITCODE: NO
         SWIFT_STRICT_CONCURRENCY: minimal
   # End to end against a real server and a headless peer: scripts/e2e.sh.
   RainshadowUITests:

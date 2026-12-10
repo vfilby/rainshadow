@@ -5,6 +5,7 @@ import Foundation
 import LocalAuthentication
 import Observation
 import SwiftUI
+import UserNotifications
 
 @MainActor
 @Observable
@@ -60,6 +61,7 @@ final class AppModel {
             }
         }
         AppModel.current = self
+        bootPush()
         await refreshInfo()
     }
 
@@ -118,6 +120,7 @@ final class AppModel {
                 live = true
                 Platform.harden(Platform.dataDir())
                 await reloadAll()
+                await syncPush()
             }
         } catch let e as CoreError {
             if gen != lockGen { return }
@@ -165,6 +168,96 @@ final class AppModel {
         lockGen &+= 1
         wipeMemory()
         info = i
+        NotifyKeys.clear()
+        pushWanted = false
+        UIApplication.shared.unregisterForRemoteNotifications()
+    }
+
+    // ----- notifications (SPEC §8.9) -----
+
+    /// The user turned notifications on (not a secret: plain UserDefaults, so it's known
+    /// while locked). `pushOn` says whether the core actually publishes caps.
+    private(set) var pushWanted = UserDefaults.standard.bool(forKey: "pushWanted") {
+        didSet { UserDefaults.standard.set(pushWanted, forKey: "pushWanted") }
+    }
+    private(set) var pushOn = false
+    /// `activity` | `where` | `full`.
+    private(set) var pushTier = UserDefaults.standard.string(forKey: "pushTier") ?? "activity" {
+        didSet { UserDefaults.standard.set(pushTier, forKey: "pushTier") }
+    }
+    /// `direct` | `all`.
+    private(set) var pushLevel = UserDefaults.standard.string(forKey: "pushLevel") ?? "direct" {
+        didSet { UserDefaults.standard.set(pushLevel, forKey: "pushLevel") }
+    }
+    /// The APNs token, once iOS hands it over (every launch; may arrive while locked).
+    private var pushToken: String?
+    var pushAvailable: Bool { PushConfig.current != nil }
+
+    private func bootPush() {
+        guard let cfg = PushConfig.current else { return }
+        // This device wakes others through the same relay, even with its own push off.
+        Task { try? await core.run("set_push_relays", ["relays": .a([.s(cfg.relayURL)])]) }
+        if pushWanted { UIApplication.shared.registerForRemoteNotifications() }
+    }
+
+    func gotPushToken(_ hex: String) {
+        pushToken = hex
+        Task { await syncPush() }
+    }
+
+    func pushRegistrationFailed() {
+        if pushWanted { toast = "iOS couldn't set up notifications for rainshadow right now." }
+    }
+
+    /// Bring the core's push settings in line with what the user wants, then copy the
+    /// notify keys to the keychain for the extension. Runs after every unlock.
+    func syncPush() async {
+        guard live, phase == .running else { return }
+        if pushWanted, let token = pushToken, let cfg = PushConfig.current {
+            let s: [String: J] = [
+                "relayUrl": .s(cfg.relayURL), "relayKeyId": .i(cfg.keyID), "relayPublicKey": .s(cfg.relayKey),
+                "apnsToken": .s(token), "apnsEnv": .s(cfg.apnsEnv), "tier": .s(pushTier), "level": .s(pushLevel),
+            ]
+            do { try await core.run("set_push", ["settings": .o(s)]) } catch { toast = error.localizedDescription }
+        } else if !pushWanted {
+            try? await core.run("set_push", ["settings": .null])
+        }
+        let status: PushStatus? = try? await core.call("push_settings")
+        pushOn = status?.enabled ?? false
+        await syncNotifyKeys()
+    }
+
+    private func syncNotifyKeys() async {
+        guard live, let seeds: [String] = try? await core.call("push_notify_seeds") else { return }
+        NotifyKeys.save(seeds)
+    }
+
+    func setPushWanted(_ on: Bool) async {
+        if on {
+            let center = UNUserNotificationCenter.current()
+            let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+            guard granted else {
+                toast = "Notifications are off for rainshadow in iOS Settings."
+                return
+            }
+            pushWanted = true
+            UIApplication.shared.registerForRemoteNotifications()
+            await syncPush()
+        } else {
+            pushWanted = false
+            await syncPush()
+            UIApplication.shared.unregisterForRemoteNotifications()
+        }
+    }
+
+    func setPushTier(_ tier: String) async {
+        pushTier = tier
+        await syncPush()
+    }
+
+    func setPushLevel(_ level: String) async {
+        pushLevel = level
+        await syncPush()
     }
 
     func changePasscode(old: String, new: String) async throws {
@@ -308,6 +401,8 @@ final class AppModel {
             threadVersion &+= 1
         case .comparedKeyChanged(_, let nick):
             toast = "\(nick)'s key changed since you compared fingerprints. Compare again before trusting it."
+        case .pushKeysChanged:
+            Task { await syncNotifyKeys() }
         case .resync:
             Task { await reloadAll() }
         case .other:
