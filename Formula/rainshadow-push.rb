@@ -2,22 +2,18 @@
 #   brew tap vfilby/rainshadow https://git.l.filby.co/vfilby/rainshadow.git
 #   brew install vfilby/rainshadow/rainshadow-push
 #   brew services start rainshadow-push
-# It builds from the tap's clone with Homebrew's Rust. The version is the workspace version plus the tap's
-# commit count, so `brew update && brew upgrade` rebuilds whenever main moves.
+# It builds from the tap's clone with Homebrew's Rust. The version is the workspace version in Cargo.toml:
+# `brew update && brew upgrade` rebuilds when that is bumped; `brew update && brew reinstall rainshadow-push`
+# picks up main in between. (The version must not come from running git: Homebrew evaluates it again inside
+# its build sandbox, where git fails, and a different answer there sends the install to another prefix.)
 class RainshadowPush < Formula
   TAP_ROOT = Pathname(__dir__).parent
-
-  def self.tap_revision
-    Utils.safe_popen_read("git", "-C", TAP_ROOT.to_s, "rev-list", "--count", "HEAD").strip
-  rescue
-    "0"
-  end
 
   desc "Push relay for rainshadow: opens wake capabilities and sends content-free APNs pushes"
   homepage "https://git.l.filby.co/vfilby/rainshadow"
   url "file://#{__dir__}/rainshadow.stub", using: :nounzip
   sha256 "0dd19f48816fce1f955d989b109b5266d5e01c37f7739a72879a02654392627b"
-  version "#{File.read(TAP_ROOT/"Cargo.toml")[/^version = "([^"]+)"/, 1]}.#{tap_revision}"
+  version File.read(TAP_ROOT/"Cargo.toml")[/^version = "([^"]+)"/, 1]
   license "AGPL-3.0-or-later"
 
   depends_on "rust" => :build
@@ -70,7 +66,7 @@ class RainshadowPush < Formula
   end
 
   test do
-    assert_match version.to_s.split(".").first(3).join("."), shell_output("#{bin}/rainshadow-push --version")
+    assert_match version.to_s, shell_output("#{bin}/rainshadow-push --version")
     system bin/"rainshadow-push", "--keys", testpath/"k.json", "key", "new"
     assert_match(/^0\t/, shell_output("#{bin}/rainshadow-push --keys #{testpath}/k.json key list"))
   end
