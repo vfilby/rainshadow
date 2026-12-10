@@ -25,14 +25,14 @@
     "target": "#general"
   },
   {
-    "query": "mun",
-    "score": 19.94,
-    "target": "muninn"
+    "query": "bla",
+    "score": 19.9,
+    "target": "blackberry"
   },
   {
-    "query": "nin",
-    "score": 14.94,
-    "target": "muninn"
+    "query": "ber",
+    "score": 15.9,
+    "target": "blackberry"
   },
   {
     "query": "net inv",
@@ -65,14 +65,14 @@
     "target": "#watch"
   },
   {
-    "query": "lore",
-    "score": 26.95,
-    "target": "#lore"
+    "query": "songs",
+    "score": 37.94,
+    "target": "#songs"
   },
   {
-    "query": "cor",
-    "score": 19.92,
-    "target": "corvidae"
+    "query": "jpo",
+    "score": 19.96,
+    "target": "jpod"
   },
   {
     "query": "se",

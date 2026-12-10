@@ -104,7 +104,7 @@
 
   /* nick colours: 12 slots, same FNV-1a hash as the TUI (format.ts nickColorIndex). One OKLCH
      ramp at equal lightness (L .80, C .085) so no nick shouts; hues are the places on the slope.
-     Slot -> hue keeps the TUI's ANSI family where it can (huginn is orange in both clients). */
+     Slot -> hue keeps the TUI's ANSI family where it can (tahlequah is orange in both clients). */
   --nick-0: #78cdda;  /* glacier    (was cyan) */
   --nick-1: #98cd9f;  /* sage       (green) */
   --nick-2: #d5bb7d;  /* ochre      (yellow) */

@@ -251,14 +251,14 @@ async fn history_paging_and_seq() {
 async fn search_local_history() {
     let n = setup().await;
     let general = chan(&n.alice, n.net, "#general").await;
-    n.alice.send(&general, "the Raven flies at midnight", None).await.unwrap();
-    n.bob.send(&general, "ravens are corvids", None).await.unwrap();
+    n.alice.send(&general, "the Orca surfaces at midnight", None).await.unwrap();
+    n.bob.send(&general, "orcas are dolphins", None).await.unwrap();
     n.bob.send(&general, "unrelated", None).await.unwrap();
     poll(&[&n.alice, &n.bob]).await;
-    let hits = n.alice.search("RAVEN", None, 10).await.unwrap();
+    let hits = n.alice.search("ORCA", None, 10).await.unwrap();
     let texts: Vec<_> = hits.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(texts, vec!["ravens are corvids", "the Raven flies at midnight"], "newest first");
-    let one = n.alice.search("raven", Some(&general), 1).await.unwrap();
+    assert_eq!(texts, vec!["orcas are dolphins", "the Orca surfaces at midnight"], "newest first");
+    let one = n.alice.search("orca", Some(&general), 1).await.unwrap();
     assert_eq!(one.len(), 1);
     assert!(n.alice.search("  ", None, 10).await.is_err());
     // notices are not searched

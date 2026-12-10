@@ -8,9 +8,9 @@
     "input": "   "
   },
   {
-    "input": "hello flock",
+    "input": "hello pod",
     "ok": {
-      "args": "hello flock",
+      "args": "hello pod",
       "kind": "say"
     }
   },
@@ -22,9 +22,9 @@
     }
   },
   {
-    "input": "/me caws",
+    "input": "/me breaches",
     "ok": {
-      "args": "caws",
+      "args": "breaches",
       "kind": "me"
     }
   },
@@ -53,44 +53,44 @@
     }
   },
   {
-    "input": "/network create ravenmoot",
+    "input": "/network create kpod",
     "ok": {
       "args": {
         "link": null,
-        "name": "ravenmoot",
+        "name": "kpod",
         "nick": null
       },
       "kind": "network_create"
     }
   },
   {
-    "input": "/network create ravenmoot alice",
+    "input": "/network create kpod alice",
     "ok": {
       "args": {
         "link": null,
-        "name": "ravenmoot",
+        "name": "kpod",
         "nick": "alice"
       },
       "kind": "network_create"
     }
   },
   {
-    "input": "/network create rainshadow://h:7878/create?v=3&tls=0&t=abc ravenmoot",
+    "input": "/network create rainshadow://h:7878/create?v=3&tls=0&t=abc kpod",
     "ok": {
       "args": {
         "link": "rainshadow://h:7878/create?v=3&tls=0&t=abc",
-        "name": "ravenmoot",
+        "name": "kpod",
         "nick": null
       },
       "kind": "network_create"
     }
   },
   {
-    "input": "/network create rainshadow://h:7878/create?v=3&tls=0&t=abc ravenmoot alice",
+    "input": "/network create rainshadow://h:7878/create?v=3&tls=0&t=abc kpod alice",
     "ok": {
       "args": {
         "link": "rainshadow://h:7878/create?v=3&tls=0&t=abc",
-        "name": "ravenmoot",
+        "name": "kpod",
         "nick": "alice"
       },
       "kind": "network_create"
@@ -209,9 +209,9 @@
     "input": "/network bogus"
   },
   {
-    "input": "/nick huginn",
+    "input": "/nick tahlequah",
     "ok": {
-      "args": "huginn",
+      "args": "tahlequah",
       "kind": "nick"
     }
   },
@@ -377,9 +377,9 @@
     "input": "/whois"
   },
   {
-    "input": "/query muninn",
+    "input": "/query blackberry",
     "ok": {
-      "args": "muninn",
+      "args": "blackberry",
       "kind": "query"
     }
   },
@@ -451,10 +451,10 @@
     "input": "/edit a64a"
   },
   {
-    "input": "/react a64a 🪶",
+    "input": "/react a64a 🌊",
     "ok": {
       "args": {
-        "emoji": "🪶",
+        "emoji": "🌊",
         "prefix": "a64a"
       },
       "kind": "react"
@@ -531,16 +531,16 @@
     "input": "/kick"
   },
   {
-    "input": "/search raven",
+    "input": "/search orca",
     "ok": {
-      "args": "raven",
+      "args": "orca",
       "kind": "search"
     }
   },
   {
-    "input": "/find raven",
+    "input": "/find orca",
     "ok": {
-      "args": "raven",
+      "args": "orca",
       "kind": "search"
     }
   },
@@ -613,9 +613,9 @@
     "input": "/frobnicate"
   },
   {
-    "input": "/QUERY Muninn",
+    "input": "/QUERY Blackberry",
     "ok": {
-      "args": "Muninn",
+      "args": "Blackberry",
       "kind": "query"
     }
   },
@@ -857,9 +857,9 @@
     "input": "/open xyz"
   },
   {
-    "input": "/network invite for poe from the meetup",
+    "input": "/network invite for granny from the meetup",
     "ok": {
-      "args": "for poe from the meetup",
+      "args": "for granny from the meetup",
       "kind": "network_invite_note"
     }
   },
@@ -887,9 +887,9 @@
     }
   },
   {
-    "input": "/done corvidae",
+    "input": "/done jpod",
     "ok": {
-      "args": "corvidae",
+      "args": "jpod",
       "kind": "done"
     }
   },
@@ -967,16 +967,16 @@
     }
   },
   {
-    "input": "/highlight add raven",
+    "input": "/highlight add orca",
     "ok": {
-      "args": "raven",
+      "args": "orca",
       "kind": "highlight_add"
     }
   },
   {
-    "input": "/highlight del raven",
+    "input": "/highlight del orca",
     "ok": {
-      "args": "raven",
+      "args": "orca",
       "kind": "highlight_del"
     }
   },
@@ -985,16 +985,16 @@
     "input": "/highlight add"
   },
   {
-    "input": "/hl add caw",
+    "input": "/hl add click",
     "ok": {
-      "args": "caw",
+      "args": "click",
       "kind": "highlight_add"
     }
   },
   {
-    "input": "/verify muninn",
+    "input": "/verify blackberry",
     "ok": {
-      "args": "muninn",
+      "args": "blackberry",
       "kind": "verify"
     }
   },
@@ -1003,9 +1003,9 @@
     "input": "/verify"
   },
   {
-    "input": "/unverify muninn",
+    "input": "/unverify blackberry",
     "ok": {
-      "args": "muninn",
+      "args": "blackberry",
       "kind": "unverify"
     }
   },

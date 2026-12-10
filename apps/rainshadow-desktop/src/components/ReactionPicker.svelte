@@ -1,12 +1,12 @@
 <!--
-  Small reaction picker (GUI.md §3): 👍 🪶 😂 👀 ❤️ + free text. A toolbar: ←/→ (and Home/End)
+  Small reaction picker (GUI.md §3): 👍 🌊 😂 👀 ❤️ + free text. A toolbar: ←/→ (and Home/End)
   move between the emoji, Esc closes; the opener gets focus back (audit A12).
 -->
 <script lang="ts">
   let { onpick, onclose }: { onpick: (emoji: string) => void; onclose: () => void } = $props();
 
-  const QUICK = ["👍", "🪶", "😂", "👀", "❤️"];
-  const NAMES: Record<string, string> = { "👍": "thumbs up", "🪶": "feather", "😂": "laughing", "👀": "eyes", "❤️": "heart" };
+  const QUICK = ["👍", "🌊", "😂", "👀", "❤️"];
+  const NAMES: Record<string, string> = { "👍": "thumbs up", "🌊": "wave", "😂": "laughing", "👀": "eyes", "❤️": "heart" };
   let custom = $state("");
   let root: HTMLDivElement | undefined = $state();
 

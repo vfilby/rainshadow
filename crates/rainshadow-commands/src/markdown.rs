@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn plain_text_is_one_span() {
-        assert_eq!(spans("hello flock"), vec![t("hello flock")]);
+        assert_eq!(spans("hello pod"), vec![t("hello pod")]);
         assert_eq!(parse("hello"), vec![Block::Para { spans: vec![t("hello")] }]);
         assert_eq!(parse(""), vec![Block::Para { spans: vec![] }]);
     }

@@ -20,7 +20,7 @@ work with this version, and say so. Move the old data dir aside, recreate the ne
 hand out new links. The server is unchanged (an old server keeps working).
 
 Channels are their MLS groups, not their names: any number of channels may share a name, and
-a secret channel always shows a tag derived from its group, like `#nest~n7edv4`, the same for
+a secret channel always shows a tag derived from its group, like `#offshore~n7edv4`, the same for
 every member and never depending on which other channels you're in (SPEC §8.2a). Commands take
 `#chan` when that's unambiguous among your channels, or `#chan~tag` (any 6+ characters of the
 tag). Data dirs from before this change are migrated when opened.
@@ -89,7 +89,7 @@ webkit` only if you want to run the GUI e2e tests).
 
 ```sh
 target/release/rainshadow --data-dir /tmp/rainshadow-alice
-#   /network create <creation link> ravenmoot alice
+#   /network create <creation link> kpod alice
 #   /network invite                 → copies a rainshadow:// link to the clipboard; send it to bob
 
 target/release/rainshadow --data-dir /tmp/rainshadow-bob          # another terminal

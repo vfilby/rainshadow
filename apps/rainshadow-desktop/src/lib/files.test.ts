@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import protoFiles from "../../../../crates/rainshadow-proto/src/files.rs?raw";
-import { SCHEMATICS_PDF, toneWav } from "./api/fixtures";
+import { KELP_SURVEY_PDF, toneWav } from "./api/fixtures";
 import { clock, mediaKind, mimeFor, OPENABLE_EXTS, openableName, sniffAudio, sniffImage, sniffPdf } from "./files";
 
 const b = (...x: number[]) => Uint8Array.from(x);
@@ -26,7 +26,7 @@ describe("files", () => {
     const wav = toneWav();
     expect(sniffAudio(wav)).toBe("audio/wav");
     expect(wav.length).toBe(44 + 8000);
-    const pdf = SCHEMATICS_PDF();
+    const pdf = KELP_SURVEY_PDF();
     expect(sniffPdf(pdf)).toBe(true);
     expect(sniffImage(pdf)).toBeNull();
     // the xref offsets point at the objects

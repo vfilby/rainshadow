@@ -16,7 +16,7 @@
   --danger: #e57373; --ok: #7fc8a0; --warn: #e5a84b;
   --border: #232a45; --border-strong: #343d63;
   --bar: #11172f;
-  --n-huginn: #f5a25d; --n-muninn: #e6cf6a; --n-corvus: #d98be0; --n-lenore: #f08f86; --n-poe: #b4a0f5;
+  --n-tahlequah: #f5a25d; --n-blackberry: #e6cf6a; --n-ruffles: #d98be0; --n-scarlet: #f08f86; --n-granny: #b4a0f5;
   --shadow: 0 18px 50px rgba(0,0,0,.55), 0 2px 8px rgba(0,0,0,.35);
 }
 html.light {
@@ -28,7 +28,7 @@ html.light {
   --danger: #b3261e; --ok: #2e7d4f; --warn: #a86a00;
   --border: #d9d2bd; --border-strong: #c4bba0;
   --bar: #ebe5d3;
-  --n-huginn: #b8621c; --n-muninn: #8a7300; --n-corvus: #9a3ea6; --n-lenore: #c0473b; --n-poe: #6a4fc4;
+  --n-tahlequah: #b8621c; --n-blackberry: #8a7300; --n-ruffles: #9a3ea6; --n-scarlet: #c0473b; --n-granny: #6a4fc4;
   --shadow: 0 18px 50px rgba(40,30,10,.18), 0 2px 8px rgba(40,30,10,.1);
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -92,7 +92,7 @@ kbd { font: 10.5px/1 var(--mono); color: var(--fg-dim); border: 1px solid var(--
 .react { grid-column: 3; display: flex; gap: 6px; padding: 3px 0 2px; }
 .chip { font-size: 11.5px; border: 1px solid var(--border-strong); border-radius: 10px; padding: 0 7px; color: var(--fg-dim); }
 .chip.mine { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
-.c-huginn { color: var(--n-huginn); } .c-muninn { color: var(--n-muninn); } .c-corvus { color: var(--n-corvus); } .c-lenore { color: var(--n-lenore); } .c-poe { color: var(--n-poe); }
+.c-tahlequah { color: var(--n-tahlequah); } .c-blackberry { color: var(--n-blackberry); } .c-ruffles { color: var(--n-ruffles); } .c-scarlet { color: var(--n-scarlet); } .c-granny { color: var(--n-granny); }
 code { font: 11.5px var(--mono); background: var(--bg-raised); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
 
 /* echo / undo toast */
@@ -147,17 +147,17 @@ html.light .side { padding-top: 30px; }
     <div class="jump"><kbd>⌘K</kbd><span class="q">jump or run…</span><span class="sc">/#@</span></div>
     <ol class="bufs">
       <li class="buf st"><span class="n">0</span><span class="nm">status</span><span></span></li>
-      <li class="buf net"><span class="n">1</span><span class="nm">corvidae</span><span class="op">@</span></li>
+      <li class="buf net"><span class="n">1</span><span class="nm">jpod</span><span class="op">@</span></li>
       <li class="buf cur"><span class="n">2</span><span class="g">#</span><span class="nm">general</span><span></span></li>
-      <li class="buf"><span class="n">3</span><span class="g">#</span><span class="nm">nest<span style="color:var(--fg-faint)">~n7edv4</span></span><span></span></li>
+      <li class="buf"><span class="n">3</span><span class="g">#</span><span class="nm">offshore<span style="color:var(--fg-faint)">~n7edv4</span></span><span></span></li>
       <li class="sub">projects</li>
-      <li class="buf unread"><span class="n">4</span><span class="g">#</span><span class="nm">roost</span><span class="cnt">1</span></li>
+      <li class="buf unread"><span class="n">4</span><span class="g">#</span><span class="nm">shallows</span><span class="cnt">1</span></li>
       <li class="sub">direct</li>
-      <li class="buf unread"><span class="n">5</span><span class="g">◦</span><span class="nm">muninn</span><span class="cnt men">@1</span></li>
-      <li class="buf"><span class="n">6</span><span class="g">◦</span><span class="nm">corvus</span><span></span></li>
-      <li class="buf net"><span class="n">7</span><span class="nm">night-watch</span><span></span></li>
+      <li class="buf unread"><span class="n">5</span><span class="g">◦</span><span class="nm">blackberry</span><span class="cnt men">@1</span></li>
+      <li class="buf"><span class="n">6</span><span class="g">◦</span><span class="nm">ruffles</span><span></span></li>
+      <li class="buf net"><span class="n">7</span><span class="nm">lpod</span><span></span></li>
       <li class="buf unread"><span class="n">8</span><span class="g">#</span><span class="nm">watch</span><span class="cnt">1</span></li>
-      <li class="buf"><span class="n">9</span><span class="g">#</span><span class="nm">lantern</span><span></span></li>
+      <li class="buf"><span class="n">9</span><span class="g">#</span><span class="nm">beacon</span><span></span></li>
     </ol>
     <div class="side-foot">
       <kbd>⌘1–9</kbd><span>buffer by number</span>
@@ -169,45 +169,45 @@ html.light .side { padding-top: 30px; }
   <main class="main">
     <header class="title">
       <span class="bn">2</span><span class="bt">#general</span>
-      <span class="topic">Nevermore · be kind to the flock</span>
+      <span class="topic">Salish Sea · be kind to the pod</span>
       <span class="tbtn">find <kbd>⌘F</kbd></span>
       <span class="tbtn">split <kbd>⌘\</kbd></span>
       <span class="tbtn">settings <kbd>⌘,</kbd></span>
     </header>
     <section class="msgs">
       <div class="day">Today</div>
-      <div class="ln notice"><span class="t">18:31</span><span class="nk">--&gt;</span><span class="tx">huginn joined #general</span><span class="id"></span></div>
-      <div class="ln notice"><span class="t">18:31</span><span class="nk">--</span><span class="tx">topic: Nevermore · be kind to the flock (set by muninn)</span><span class="id"></span></div>
+      <div class="ln notice"><span class="t">18:31</span><span class="nk">--&gt;</span><span class="tx">tahlequah joined #general</span><span class="id"></span></div>
+      <div class="ln notice"><span class="t">18:31</span><span class="nk">--</span><span class="tx">topic: Salish Sea · be kind to the pod (set by blackberry)</span><span class="id"></span></div>
       <div class="newmsg">new messages</div>
-      <div class="ln"><span class="t">18:43</span><span class="nk c-muninn">muninn</span><span class="tx">has anyone seen a stale join slot after an external commit?</span><span class="id">6b0fd9</span>
-        <span></span><span></span><span class="replies">↳ 2 replies · corvus, poe <span class="mono">t to open</span></span></div>
-      <div class="ln me"><span class="t">18:45</span><span class="nk c-lenore">*</span><span class="tx"><b class="c-lenore">lenore</b> caws approvingly</span><span class="id">c1e822</span></div>
-      <div class="ln mention sel"><span class="t">18:45</span><span class="nk c-muninn">muninn</span><span class="tx">huginn: can you look at the GroupInfo republish path?</span><span class="id">a41c07</span></div>
-      <div class="ln"><span class="t">18:46</span><span class="nk c-corvus">corvus</span><span class="tx">mailboxes rotate every epoch, so the server can't link them</span><span class="id">0f3b5a</span>
-        <span></span><span></span><span class="react"><span class="chip mine">🪶 2</span><span class="chip">👀 1</span></span></div>
-      <div class="ln"><span class="t">18:48</span><span class="nk c-poe">poe</span><span class="tx">only within one poll cycle, see SPEC §13 — <code>cargo test -p rainshadow-core rotation</code></span><span class="id">9d2e10</span></div>
-      <div class="ln"><span class="t">18:50</span><span class="nk c-huginn">huginn</span><span class="tx">looking now. muninn: is this on night-watch too or just here?</span><span class="id">77b0c3</span></div>
-      <div class="ln notice"><span class="t">18:52</span><span class="nk">--</span><span class="tx">#roost filed under projects by huginn</span><span class="id"></span></div>
-      <div class="ln"><span class="t">18:53</span><span class="nk c-corvus">corvus</span><span class="tx">roost has the half-written notes on the cascade timer if you want them</span><span class="id">2a77e1</span></div>
-      <div class="ln"><span class="t">18:55</span><span class="nk c-muninn">muninn</span><span class="tx">just here. night-watch republished fine after poe's kick yesterday</span><span class="id">e40d12</span></div>
-      <div class="ln"><span class="t">18:57</span><span class="nk c-lenore">lenore</span><span class="tx">I'll stay out of the way, ping me if the invite flow needs a guinea pig</span><span class="id">58cc09</span></div>
+      <div class="ln"><span class="t">18:43</span><span class="nk c-blackberry">blackberry</span><span class="tx">has anyone seen a stale join slot after an external commit?</span><span class="id">6b0fd9</span>
+        <span></span><span></span><span class="replies">↳ 2 replies · ruffles, granny <span class="mono">t to open</span></span></div>
+      <div class="ln me"><span class="t">18:45</span><span class="nk c-scarlet">*</span><span class="tx"><b class="c-scarlet">scarlet</b> breaches approvingly</span><span class="id">c1e822</span></div>
+      <div class="ln mention sel"><span class="t">18:45</span><span class="nk c-blackberry">blackberry</span><span class="tx">tahlequah: can you look at the GroupInfo republish path?</span><span class="id">a41c07</span></div>
+      <div class="ln"><span class="t">18:46</span><span class="nk c-ruffles">ruffles</span><span class="tx">mailboxes rotate every epoch, so the server can't link them</span><span class="id">0f3b5a</span>
+        <span></span><span></span><span class="react"><span class="chip mine">🌊 2</span><span class="chip">👀 1</span></span></div>
+      <div class="ln"><span class="t">18:48</span><span class="nk c-granny">granny</span><span class="tx">only within one poll cycle, see SPEC §13 — <code>cargo test -p rainshadow-core rotation</code></span><span class="id">9d2e10</span></div>
+      <div class="ln"><span class="t">18:50</span><span class="nk c-tahlequah">tahlequah</span><span class="tx">looking now. blackberry: is this on lpod too or just here?</span><span class="id">77b0c3</span></div>
+      <div class="ln notice"><span class="t">18:52</span><span class="nk">--</span><span class="tx">#shallows filed under projects by tahlequah</span><span class="id"></span></div>
+      <div class="ln"><span class="t">18:53</span><span class="nk c-ruffles">ruffles</span><span class="tx">shallows has the half-written notes on the cascade timer if you want them</span><span class="id">2a77e1</span></div>
+      <div class="ln"><span class="t">18:55</span><span class="nk c-blackberry">blackberry</span><span class="tx">just here. lpod republished fine after granny's kick yesterday</span><span class="id">e40d12</span></div>
+      <div class="ln"><span class="t">18:57</span><span class="nk c-scarlet">scarlet</span><span class="tx">I'll stay out of the way, ping me if the invite flow needs a guinea pig</span><span class="id">58cc09</span></div>
     </section>
 
     <div class="echo">
-      <span><span class="ok">✓</span> Filed #roost under <b>projects</b></span>
+      <span><span class="ok">✓</span> Filed #shallows under <b>projects</b></span>
       <span class="undo"><kbd>⌘Z</kbd> undo</span>
-      <span class="typed">same as typing <code>/group projects</code> in 4:#roost</span>
+      <span class="typed">same as typing <code>/group projects</code> in 4:#shallows</span>
     </div>
 
     <div class="status">
       <span class="seg">19:02</span>
-      <span class="seg"><b class="c-huginn">@huginn</b> on corvidae</span>
+      <span class="seg"><b class="c-tahlequah">@tahlequah</b> on jpod</span>
       <span class="seg"><b style="color:var(--fg-strong)">2:#general</b></span>
       <span class="seg">5 users <kbd>⌘⇧L</kbd></span>
       <span class="seg ok">● synced</span>
       <span class="act"><span class="lbl">act</span>
-        <span class="hot men"><span class="num">5</span>muninn @1</span>
-        <span class="hot"><span class="num">4</span>roost 1</span>
+        <span class="hot men"><span class="num">5</span>blackberry @1</span>
+        <span class="hot"><span class="num">4</span>shallows 1</span>
         <span class="hot"><span class="num">8</span>watch 1</span>
         <kbd>⌥A</kbd>
       </span>
@@ -216,7 +216,7 @@ html.light .side { padding-top: 30px; }
     <div class="comp">
       <div class="box">
         <span class="mode">SELECT</span>
-        <span class="selinfo"><b class="c-muninn">muninn</b> 18:45 <span class="mono">a41c07</span></span>
+        <span class="selinfo"><b class="c-blackberry">blackberry</b> 18:45 <span class="mono">a41c07</span></span>
         <span class="modeline">
           <span class="mk"><kbd>r</kbd>reply</span>
           <span class="mk"><kbd>t</kbd>thread</span>
@@ -233,11 +233,11 @@ html.light .side { padding-top: 30px; }
 
   <aside class="nicks">
     <h4>5 in #general</h4>
-    <div class="nl me"><span class="op">@</span><span class="c-huginn">huginn</span></div>
-    <div class="nl"><span class="op">@</span><span class="c-muninn">muninn</span></div>
-    <div class="nl"><span class="op"></span><span class="c-corvus">corvus</span></div>
-    <div class="nl"><span class="op"></span><span class="c-lenore">lenore</span></div>
-    <div class="nl"><span class="op"></span><span class="c-poe">poe</span></div>
+    <div class="nl me"><span class="op">@</span><span class="c-tahlequah">tahlequah</span></div>
+    <div class="nl"><span class="op">@</span><span class="c-blackberry">blackberry</span></div>
+    <div class="nl"><span class="op"></span><span class="c-ruffles">ruffles</span></div>
+    <div class="nl"><span class="op"></span><span class="c-scarlet">scarlet</span></div>
+    <div class="nl"><span class="op"></span><span class="c-granny">granny</span></div>
     <div class="foot"><kbd>⇥</kbd> completes nicks<br><kbd>@</kbd> in <kbd>⌘K</kbd> opens a DM<br><kbd>⌥↑</kbd> select a line</div>
   </aside>
 </div>

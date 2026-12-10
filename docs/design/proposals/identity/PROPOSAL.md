@@ -25,7 +25,7 @@ The current app is tidy and already avoids aubergine, but it has no identity of 
    `--bg-chat: #0c1022` it reads as "generic dark chat app", closer to Discord than to the mark
    (`dark-general.png`: the selected row, the `@` op glyph and the thread link all share it).
 2. **Warm colours collide.** Mentions (`--mention #e0a96d`), warnings (`--warn #e5a84b`), the
-   unread DM badge and the huginn nick (ANSI orange) are four near-identical ambers. In
+   unread DM badge and the tahlequah nick (ANSI orange) are four near-identical ambers. In
    `dark-offline-queued.png` the offline banner, the queued line and your own nick are the same
    colour, so nothing reads as more important than anything else.
 3. **Nick colours are terminal colours.** The 12 slots are xterm ANSI at full saturation
@@ -87,7 +87,7 @@ handful of `--fg-faint` → `--fg-muted` swaps in `MessageLine`, `Sidebar`, `Nic
 **What.** Twelve slots, same FNV-1a hash (`format.ts nickColorIndex`, TUI `format.rs nick_color`),
 generated from one OKLCH ramp: L 0.80 / C 0.085 in dark, L 0.50 / C 0.105 in light. Hues are named
 for the slope (glacier, sage, ochre, columbine, red rock, lichen, rain, dusk, fireweed, juniper,
-sandstone, twilight). Each slot keeps its ANSI hue family where possible, so **huginn is orange in
+sandstone, twilight). Each slot keeps its ANSI hue family where possible, so **tahlequah is orange in
 both clients**; only slot 6 (light yellow) moves, to rain blue, because ANSI has two yellows.
 
 **Why.** Every nick is equally legible (≥9:1 dark, ≥4.5:1 light incl. the sidebar) and none
@@ -105,7 +105,7 @@ replacing every emoji/Unicode glyph listed in the diagnosis. Two have rainshadow
   (`#` in mono); DMs get a nick-coloured initial instead of a dot, so nothing looks like a
   presence light the protocol can't back.
 
-Channel settings use `tune` (sliders), not a gear; the member toggle uses `flock`.
+Channel settings use `tune` (sliders), not a gear; the member toggle uses `members`.
 **Mockup:** icons section of `styleguide.png`, in context in `main-*.png`. **Impact H · Effort M.**
 New `Icon.svelte` (inline `<svg><use>` from a bundled sprite); `TopBar`, `Sidebar`,
 `MessageLine`, `Composer`, `FileCard`, `NickList`, `ThreadPanel`, `OfflineBanner`,
@@ -116,12 +116,12 @@ New `Icon.svelte` (inline `<svg><use>` from a bundled sprite); `TopBar`, `Sideba
 **What.** `--font-display: ui-serif` (New York in WKWebView) for the buffer title (18/600), network
 names (14.5/600), the start-of-history line (16 italic), empty-state and dialog headlines (26/400)
 and the wordmark (40/300, no more 0.5 em letterspacing). SF Pro for everything else at 13/1.5.
-SF Mono at 11 px **only** for timestamps, closed-channel tags (`nest~n7edv4`), fingerprints,
+SF Mono at 11 px **only** for timestamps, closed-channel tags (`offshore~n7edv4`), fingerprints,
 message ids, commands, server URLs and sizes, with tabular numerals. Section labels go lowercase
 (`channels`, `direct`), never all caps.
 
 **Why.** A serif for *places* is the single most un-Slack thing a chat UI can do, and it fits the
-literary corvid tone. Restricting mono to verifiable things teaches users what they can check.
+literary tone. Restricting mono to verifiable things teaches users what they can check.
 **Mockup:** type section of `styleguide.png`; `main-*.png`. **Impact H · Effort S.** `app.css`,
 `TopBar`, `Sidebar`, `MessageList` (origin marker), `Dialog`, `FirstRun`, `Unlock`.
 
@@ -135,7 +135,7 @@ literary corvid tone. Restricting mono to verifiable things teaches users what t
   whether it's open or closed), replacing `— start of #general —`, and heads empty states.
 - **The horizon**: an 84 px strip at the foot of the sidebar, ridge silhouette with a moonlit rim.
   When every server answers there's a moon and "clear · 2 networks". When one doesn't, a cloud
-  drifts over the windward slope and rains, the moon dims, the footer says "rain over corvidae",
+  drifts over the windward slope and rains, the moon dims, the footer says "rain over jpod",
   and the network header gets a small rain icon (`offline-dark.png`). This replaces the green
   `●` / red "offline" text in `Sidebar.svelte`.
 
@@ -169,7 +169,7 @@ Everything goes instant under Reduce Motion (in `tokens.css`).
 **What.** Every empty view gets the ridge, one serif line and one or two sentences about *where
 things live and who can read them*, then one next step:
 
-- Empty channel: "**Quiet up here.** Nothing has been said in #roost yet. Whatever you write is
+- Empty channel: "**Quiet up here.** Nothing has been said in #shallows yet. Whatever you write is
   sealed for its 3 members on this Mac, before it leaves for the server." (`empty-light.png`)
 - No search hits: "Nothing on this Mac matches '409 storm'. Search runs here, over your own
   history. The server can't read your messages, so it can't search them either."
@@ -181,7 +181,7 @@ things live and who can read them*, then one next step:
 ### Weather banner (with the offline work)
 
 The offline banner moves from amber to rain, with a rain icon, the server in mono, and gentler
-words: "corvidae is out of reach · trying again in 8 s · 2 messages waiting to go out", "Try now"
+words: "jpod is out of reach · trying again in 8 s · 2 messages waiting to go out", "Try now"
 (`offline-dark.png`). Permanent failures stay red rock with "Send again" / "Discard".
 
 ## TUI follow-through
@@ -193,7 +193,7 @@ Carries over:
   rain (xterm 146) for offline/queued and the status buffer (instead of 105 violet); sage for ok;
   red rock (204) only for failures. That cuts the TUI's own yellow/orange collisions too.
 - **Glyph meaning.** Use `☁` for a queued line where the font supports it (`⏳` today), and
-  "rain over corvidae" wording in the status bar.
+  "rain over jpod" wording in the status bar.
 - **The ridge.** The braille banner already exists; draw a one-line ridge (`▁▂▄▂▆█▅▃▄▂▁` style)
   as the start-of-history marker.
 
@@ -230,6 +230,6 @@ TUI's identity, and drawn icons in a terminal would fight it.
   `styleguide-top.png`, `styleguide.png` (full page)
 
 ![Main view, light](main-light.png)
-![Offline: rain over corvidae](offline-dark.png)
+![Offline: rain over jpod](offline-dark.png)
 ![Empty channel, light](empty-light.png)
 ![Style sheet](styleguide.png)

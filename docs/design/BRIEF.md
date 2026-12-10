@@ -8,7 +8,7 @@ other lenses in parallel; go deep on yours rather than covering everything.
 ## The product
 - Repo (git worktree, work ONLY here): /Users/vfilby/Projects/rainshadow/.claude/worktrees/ui-design
 - Read first: README.md, GUI.md (desktop design doc), TEAM-GUI.md, and skim SPEC.md for the model
-  (networks, open/closed #channels with tags like `#nest~n7edv4`, queries/DMs, nicks, ops, invites,
+  (networks, open/closed #channels with tags like `#offshore~n7edv4`, queries/DMs, nicks, ops, invites,
   threads, reactions, files, offline outbox, "what the server sees").
 - End-to-end encrypted (MLS, post-quantum), metadata-minimizing dead-drop server, no accounts.
   IRC heritage: networks, #channels, nicks, ops, /commands. Tagline: "Gather where the storm doesn't
@@ -17,7 +17,7 @@ other lenses in parallel; go deep on yours rather than covering everything.
 - Two equal clients on one core: a weechat-style TUI (crates/rainshadow-tui) and the macOS desktop app
   (apps/rainshadow-desktop: Tauri 2 + Svelte 5; components in src/components, styles in src/app.css).
   Proposals target the GUI first; say how the TUI should follow where it makes sense.
-- Current UI screenshots (dark + light, 1280x800, mock data): docs/design/current/*.png. Look at them
+- Current UI screenshots (dark + light, 1280x800, mock data), taken with the e2e `screens` spec. Look at them
   (the Read tool renders images). Read the Svelte components/app.css to understand what exists.
   `pnpm dev` in apps/rainshadow-desktop serves the real UI on a mock backend if you want to click around
   (use a port other than 1420, e.g. `npx vite --port 15xx`, and stop it when done).
@@ -43,8 +43,8 @@ other lenses in parallel; go deep on yours rather than covering everything.
    - Risks / open questions for the owner.
    - Tight: roughly 1000-2000 words. Images via relative paths.
 2. Mockups: 1-3 self-contained static HTML files (`mockup-*.html`; inline CSS, no network/CDN fonts; use
-   system font stacks) showing your key screens with realistic mock data (the corvid cast from the
-   current mock: huginn, muninn, corvus, lenore, poe; networks corvidae and night-watch). Dark and light
+   system font stacks) showing your key screens with realistic mock data (the orca cast from the
+   current mock: tahlequah, blackberry, ruffles, scarlet, granny; networks jpod and lpod). Dark and light
    if theme matters to your lens.
 3. PNG screenshots of each mockup at 1280x800 in the same folder, rendered with Playwright. Write a small
    `render.cjs` in your folder that does

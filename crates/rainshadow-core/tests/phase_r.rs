@@ -255,15 +255,15 @@ async fn an_old_data_dir_opens_with_everything_read() {
 async fn local_state_is_encrypted_at_rest() {
     let Net { alice, bob, general, net, dirs, .. } = setup().await;
     alice.enable_encryption("correct horse battery").await.unwrap();
-    alice.add_highlight(net, "quoththeraven").await.unwrap();
-    alice.create_invite_with_note(net, Some("lenore-from-the-chamber")).await.unwrap();
-    bob.send(&general, "a quoththeraven moment", None).await.unwrap();
+    alice.add_highlight(net, "spyhoppingorca").await.unwrap();
+    alice.create_invite_with_note(net, Some("scarlet-from-offshore")).await.unwrap();
+    bob.send(&general, "a spyhoppingorca moment", None).await.unwrap();
     poll(&[&alice, &bob]).await;
     alice.mark_read(&general).await;
     alice.shutdown().await.unwrap();
     let bytes = std::fs::read(dirs[0].path().join("local.json")).unwrap();
     assert!(atrest::is_encrypted(&bytes));
-    for needle in [&b"quoththeraven"[..], b"lenore-from-the-chamber"] {
+    for needle in [&b"spyhoppingorca"[..], b"scarlet-from-offshore"] {
         assert!(!bytes.windows(needle.len()).any(|w| w == needle));
     }
 }
@@ -272,14 +272,14 @@ async fn local_state_is_encrypted_at_rest() {
 async fn catch_up_lists_what_needs_me_with_reasons() {
     let n = setup().await;
     let (a, b, c, g) = (&n.alice, &n.bob, &n.carol, &n.general);
-    a.add_highlight(n.net, "Raven").await.unwrap();
+    a.add_highlight(n.net, "Orca").await.unwrap();
     let root = a.send(g, "who has seen the stale join slot?", None).await.unwrap();
     poll(&[a, b, c]).await;
     a.mark_all_read(None).await;
     assert!(a.catch_up(5).await.for_you.is_empty());
 
     b.send(g, "hey alice", None).await.unwrap();
-    b.send(g, "the raven is back", None).await.unwrap();
+    b.send(g, "the orca is back", None).await.unwrap();
     let reply = b.send(g, "me, yesterday", Some(root)).await.unwrap();
     poll(&[a, b, c]).await;
     c.send(g, "same here", Some(reply)).await.unwrap();
@@ -292,7 +292,7 @@ async fn catch_up_lists_what_needs_me_with_reasons() {
     let want: HashSet<ForYouReason> = [
         ForYouReason::Direct,
         ForYouReason::Mention,
-        ForYouReason::Highlight("Raven".into()),
+        ForYouReason::Highlight("Orca".into()),
         ForYouReason::ReplyToMe,
         ForYouReason::FollowedThread { root },
     ]
@@ -306,11 +306,11 @@ async fn catch_up_lists_what_needs_me_with_reasons() {
     assert!(cu.buffers.iter().any(|x| matches!(x.buffer.id, BufferId::Query { .. })));
     // Highlights fold into mentions_me.
     let h = a.history(g, 50).await.unwrap();
-    assert!(h.iter().any(|l| l.text == "the raven is back" && l.mentions_me));
+    assert!(h.iter().any(|l| l.text == "the orca is back" && l.mentions_me));
     // Each unseen line carries its reason; my own and ordinary lines don't.
     let reason = |t: &str| h.iter().find(|l| l.text == t).unwrap().for_you.clone();
     assert_eq!(reason("hey alice"), Some(ForYouReason::Mention));
-    assert_eq!(reason("the raven is back"), Some(ForYouReason::Highlight("Raven".into())));
+    assert_eq!(reason("the orca is back"), Some(ForYouReason::Highlight("Orca".into())));
     assert_eq!(reason("me, yesterday"), Some(ForYouReason::ReplyToMe));
     assert_eq!(reason("same here"), Some(ForYouReason::FollowedThread { root }));
     assert_eq!(reason("who has seen the stale join slot?"), None);
@@ -446,17 +446,17 @@ async fn membership_changes_are_seams_with_actor_and_reason() {
     assert!(s.iter().all(|l| l.kind == rainshadow_core::LineKind::Notice && l.id.is_none()));
 
     // Adding someone to a closed channel: the actor is the adder, on both sides.
-    let nest = a.create_channel(n.net, "#nest", true).await.unwrap();
-    a.invite(&nest, "bob").await.unwrap();
+    let offshore = a.create_channel(n.net, "#offshore", true).await.unwrap();
+    a.invite(&offshore, "bob").await.unwrap();
     poll(&[a, b]).await;
-    let added = seams(a, &nest).await.into_iter().filter_map(|l| l.change).find(|c| c.kind == MemberChangeKind::Added).unwrap();
+    let added = seams(a, &offshore).await.into_iter().filter_map(|l| l.change).find(|c| c.kind == MemberChangeKind::Added).unwrap();
     assert_eq!((added.member, added.actor, added.actor_nick.as_deref(), added.can_read), (Some(idb), Some(ida), Some("alice"), Some(2)));
-    let bn = b.resolve_channel(n.net, "#nest").await.unwrap();
+    let bn = b.resolve_channel(n.net, "#offshore").await.unwrap();
     let mine = seams(b, &bn).await.into_iter().filter_map(|l| l.change).find(|c| c.me).unwrap();
     assert_eq!((mine.kind, mine.actor), (MemberChangeKind::Added, Some(ida)));
 
     // A part is in progress until someone commits the removal, then settles in place.
-    b.part(&bn, Some("off to #lore")).await.unwrap();
+    b.part(&bn, Some("off to #songs")).await.unwrap();
     let evs = a.poll_once().await.unwrap();
     let leaving = evs.iter().find_map(|e| match e {
         Event::Line(l) if l.change.as_ref().is_some_and(|c| c.kind == MemberChangeKind::Leaving) => Some(l.clone()),
@@ -465,7 +465,7 @@ async fn membership_changes_are_seams_with_actor_and_reason() {
     let leaving = leaving.expect("a Leaving seam");
     let lc = leaving.change.as_ref().unwrap();
     assert!(lc.in_progress());
-    assert_eq!((lc.member, lc.reason.as_deref(), lc.can_read), (Some(idb), Some("off to #lore"), None));
+    assert_eq!((lc.member, lc.reason.as_deref(), lc.can_read), (Some(idb), Some("off to #songs"), None));
     let settled = evs.iter().find_map(|e| match e {
         Event::SeamUpdated(l) => Some(l.clone()),
         _ => None,
@@ -483,10 +483,10 @@ async fn membership_changes_are_seams_with_actor_and_reason() {
             })
             .expect("SeamUpdated once the removal lands"),
     };
-    assert_eq!((settled.buffer.clone(), settled.seq), (nest.clone(), leaving.seq), "same line");
+    assert_eq!((settled.buffer.clone(), settled.seq), (offshore.clone(), leaving.seq), "same line");
     let sc = settled.change.unwrap();
-    assert_eq!((sc.kind, sc.can_read, sc.reason.as_deref()), (MemberChangeKind::Left, Some(1), Some("off to #lore")));
-    let after = seams(a, &nest).await;
+    assert_eq!((sc.kind, sc.can_read, sc.reason.as_deref()), (MemberChangeKind::Left, Some(1), Some("off to #songs")));
+    let after = seams(a, &offshore).await;
     assert_eq!(after.iter().filter(|l| l.change.as_ref().unwrap().member == Some(idb)).count(), 2, "added + left, one line each");
 
     // A kick: the commit names the remover; my own seam carries my reason.
@@ -550,13 +550,13 @@ async fn compared_marks_reset_loudly_on_a_new_key() {
 async fn invite_notes_stay_local_and_show_in_invites() {
     let n = setup().await;
     let a = &n.alice;
-    let link = a.create_invite_with_note(n.net, Some("  Poe, from the climbing gym ")).await.unwrap();
-    assert!(!link.contains("Poe") && !link.contains("climbing"));
+    let link = a.create_invite_with_note(n.net, Some("  Granny, from the climbing gym ")).await.unwrap();
+    assert!(!link.contains("Granny") && !link.contains("climbing"));
     let inv = a.invites(n.net).await.unwrap();
     let mine = inv.iter().find(|i| i.note.is_some()).unwrap();
-    assert_eq!(mine.note.as_deref(), Some("Poe, from the climbing gym"));
-    a.set_invite_note(n.net, &mine.id, Some("Poe")).await.unwrap();
-    assert!(a.invites(n.net).await.unwrap().iter().any(|i| i.note.as_deref() == Some("Poe")));
+    assert_eq!(mine.note.as_deref(), Some("Granny, from the climbing gym"));
+    a.set_invite_note(n.net, &mine.id, Some("Granny")).await.unwrap();
+    assert!(a.invites(n.net).await.unwrap().iter().any(|i| i.note.as_deref() == Some("Granny")));
     assert!(a.set_invite_note(n.net, "0000000000000000", Some("x")).await.is_err());
     a.revoke_invite(n.net, &mine.id).await.unwrap();
     let plain = a.create_invite(n.net).await.unwrap();
@@ -564,12 +564,12 @@ async fn invite_notes_stay_local_and_show_in_invites() {
     assert!(a.invites(n.net).await.unwrap().iter().all(|i| i.note.is_none()));
 
     // The note names the joiner when the invite is used.
-    let link = a.create_invite_with_note(n.net, Some("Lenore")).await.unwrap();
+    let link = a.create_invite_with_note(n.net, Some("Scarlet")).await.unwrap();
     let dave = client(n.t.clone(), n.dirs[3].path()).await;
-    dave.join_network(&link, "lenore").await.unwrap();
+    dave.join_network(&link, "scarlet").await.unwrap();
     poll(&[a, &dave]).await;
     let nb = a.history(&BufferId::Network(n.net), 100).await.unwrap();
-    assert!(nb.iter().any(|l| l.text == "invite accepted: lenore is joining (the invite for Lenore)"), "{nb:?}");
+    assert!(nb.iter().any(|l| l.text == "invite accepted: scarlet is joining (the invite for Scarlet)"), "{nb:?}");
 }
 
 #[tokio::test]

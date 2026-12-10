@@ -20,11 +20,11 @@ the default.
 
 ## Diagnosis (current GUI, through this lens)
 
-Reference: `docs/design/current/dark-general.png`, `light-thread.png`, `dark-markdown.png`,
-`dark-offline-queued.png`.
+Reference: the pre-redesign baseline screenshots `dark-general.png`, `light-thread.png`, `dark-markdown.png`,
+`dark-offline-queued.png` (no longer kept).
 
 1. **Every line repeats the full IRC frame.** `HH:MM  nick  text` on every line
-   (`MessageLine.svelte`, `.main` grid) means muninn's two-line thought shows `muninn` twice and
+   (`MessageLine.svelte`, `.main` grid) means blackberry's two-line thought shows `blackberry` twice and
    two timestamps. With five people the names carry no information after the first; they are
    visual noise that the eye re-parses on every line.
 2. **The text has no measure.** Message text runs the full pane width (`dark-general.png`: a
@@ -36,7 +36,7 @@ Reference: `docs/design/current/dark-general.png`, `light-thread.png`, `dark-mar
 4. **Unread uses alarm colours.** The "new messages" divider is `--danger` red (`MessageList.svelte`
    `.divider`), mentions flood the row with amber plus a 3px bar
    (`MessageLine.svelte` `.line.mention`). Neither is urgent in a five-person room.
-5. **System lines get the same weight as speech.** `--> huginn joined`, `-- topic: …` occupy full
+5. **System lines get the same weight as speech.** `--> tahlequah joined`, `-- topic: …` occupy full
    rows with timestamps and marker glyphs in the nick column (`dark-general.png`, rows 1-2). In
    the same screenshot they also sort *above* earlier messages under "Today" (19:41 before 18:43),
    worth checking (mock data or ordering).
@@ -115,14 +115,14 @@ and plain unread as a small dot plus a brighter name, no pills. Counts only appe
 and DMs (the dock badge rule already works this way, GUI.md §5).
 **Why.** Your name is what you scan for; highlight exactly that. Pills on every channel turn the
 sidebar into an inbox.
-**Mockup.** `channel-dark.png` (sidebar `muninn @1`, muninn's 18:45 line).
+**Mockup.** `channel-dark.png` (sidebar `blackberry @1`, blackberry's 18:45 line).
 **Impact** M · **Effort** S · **Touches** `MessageLine.svelte` (`.line.mention`), `Markdown.svelte`
 (wrap the matched nick in a span; core's mention detection, gap C3, gives the range),
 `Sidebar.svelte`.
 
 ### P5. The weather line: events folded into one sentence
 **What.** Consecutive joins, parts, nick changes and topic changes collapse into one small line
-without a timestamp column: "◦ poe joined · muninn set the topic to “…” 17:58". Click expands it
+without a timestamp column: "◦ granny joined · blackberry set the topic to “…” 17:58". Click expands it
 to the individual events. In Log density they stay one per line but dimmer.
 **Why.** Membership churn is context, not conversation. Folding keeps it findable without
 breaking runs.
@@ -136,7 +136,7 @@ set once, large (16px serif), as the subject of the margin; replies use the same
 column; a horizon marks new replies; the composer says "Reply to the thread" and its hint says
 what happens: "replies stay here · #general sees the count". In the channel, the root gets a
 periwinkle rail and its hint reads "3 replies · open in the margin →". Thread hints under roots
-read as a sentence: "3 replies · corvus, poe · last 18:51 · 1 new". All of this comes from the
+read as a sentence: "3 replies · ruffles, granny · last 18:51 · 1 new". All of this comes from the
 reply graph the client already has (SPEC §8, `reply_count`, `threadNew`).
 **Why.** A thread is a side conversation about one message; the root deserves to be read, not
 squeezed. Naming who replied lets you decide whether to open it without opening it.
@@ -149,13 +149,13 @@ squeezed. Naming who replied lets you decide whether to open it without opening 
 ### P7. Quiet chrome
 **What.**
 - **Header**: channel name in the serif at 19px, topic underneath in faint text, members as a
-  plain list ("huginn, muninn, corvus, lenore, poe") when there are 8 or fewer, else "12 members".
+  plain list ("tahlequah, blackberry, ruffles, scarlet, granny") when there are 8 or fewer, else "12 members".
   Clicking it opens the nicklist as a popover; the right panel is no longer open by default
   (⌘⇧L still pins it). Search and ⋯ remain; invite, new channel and settings move into ⋯ and the
   palette.
 - **Sidebar**: networks as small caps, groups and "people" as italic serif sub-heads, closed
-  channels marked with `◦` plus their faint tag (`nest~n7edv4`), invite-only keeps its `✉︎`.
-- **Composer**: a line to write on, not a box. Hairline above, `[huginn]` prompt in ghost mono,
+  channels marked with `◦` plus their faint tag (`offshore~n7edv4`), invite-only keeps its `✉︎`.
+- **Composer**: a line to write on, not a box. Hairline above, `[tahlequah]` prompt in ghost mono,
   the key hints in small text below. No glowing focus ring; focus brightens the hairline.
 - **Day headings** in italic serif ("Wednesday, 9 December").
 **Why.** Every always-visible control costs attention on every read. The members list is the
@@ -181,9 +181,9 @@ it can" rather than "something is broken".
 
 ### P9. Softer palette for long reading
 **What.** Body text at `#e4dfcf` (moon, slightly softened) in dark and `#23263a` on moon paper
-in light. Nick hues keep the TUI hash and hue (huginn stays orange, corvus magenta) but drop
+in light. Nick hues keep the TUI hash and hue (tahlequah stays orange, ruffles magenta) but drop
 about 15% saturation and are only shown once per run. Code blocks lose their border and sit on a
-4-5% tint. Reactions become inline words, "🪶 muninn, poe", the nicks in place of counts up to
+4-5% tint. Reactions become inline words, "🌊 blackberry, granny", the nicks in place of counts up to
 three people (counts past that), your own in periwinkle.
 **Why.** Body contrast stays well above AA; what drops is the number of saturated colours.
 **Impact** M · **Effort** S · **Touches** `app.css`, `MessageLine.svelte` (`.chip`),
@@ -197,7 +197,7 @@ Carries over:
 - **The horizon**: the unread marker becomes `── 3 new since 18:20 ──` in the accent colour, not
   red; mentions highlight the nick word, not the whole line.
 - **Weather line**: fold consecutive joins/parts/topic into one dim line, expandable with a key.
-- **Thread hints** as a sentence: `↳ 3 replies · corvus, poe · 1 new`.
+- **Thread hints** as a sentence: `↳ 3 replies · ruffles, granny · 1 new`.
 - **Offline vocabulary**: status bar `offline · 1 waiting` instead of an error colour; queued
   lines dim with `(waiting)`.
 - **Palette**: the softened 12 nick hues map to 256-colour codes the same way the current ones do.

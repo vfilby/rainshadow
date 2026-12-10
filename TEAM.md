@@ -90,7 +90,7 @@ rainshadow-server ── uses rainshadow-proto::api (+ ids, seal::MAX_SEALED_LEN
 * ratatui + crossterm with the `event-stream` feature, tokio, clap.
 * Weechat layout and command set per SPEC §10. IRC look: timestamps, `nick │ text`, `*` for
   actions, `-->`/`<--` join/part notices, `@` ops in the nicklist, unread counts in the buffer list.
-* An ASCII raven banner on startup, and the raven app icon in `assets/` (SVG + note on generating
+* An ASCII mountain banner on startup, and the mountain app icon in `assets/` (SVG + note on generating
   `.icns` later).
 * Pure functions for command parsing and line formatting, with unit tests. Render tests using
   ratatui's `TestBackend` against `FakeBackend`.

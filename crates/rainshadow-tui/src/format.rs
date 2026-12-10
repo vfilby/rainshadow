@@ -4,7 +4,7 @@
 //! 14:02        alice │ anyone seen the GroupInfo slot go stale?  ·3fa9c1
 //!                    │ ↳ alice: anyone seen the GroupInfo…
 //! 14:03          bob │ yes, see #ops  [2 replies]  ·77b0e2
-//! 14:03            * │ carol caws approvingly
+//! 14:03            * │ carol breaches approvingly
 //! 14:04          --> │ dave joined #general
 //! ```
 //! Pure functions only; rendering tests live in `ui`.
@@ -163,7 +163,7 @@ pub struct LineCtx<'a> {
     pub saved: bool,
 }
 
-/// What the line under a thread root says: `↳ 3 replies · corvus, poe · 1 new · following`.
+/// What the line under a thread root says: `↳ 3 replies · ruffles, granny · 1 new · following`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ThreadHint {
     /// Who replied, in order of first reply (from what's loaded).
@@ -383,7 +383,7 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
             out.push(Line::from(row));
         }
     }
-    // The thread under a root, as a sentence: `↳ 3 replies · corvus, poe · 1 new`.
+    // The thread under a root, as a sentence: `↳ 3 replies · ruffles, granny · 1 new`.
     if l.reply_count > 0
         && let Some(hint) = ctx.thread
     {
@@ -394,7 +394,7 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
     out
 }
 
-/// `↳ 3 replies · corvus, poe · 1 new · following`, fitted to `w` columns (names go first).
+/// `↳ 3 replies · ruffles, granny · 1 new · following`, fitted to `w` columns (names go first).
 pub fn thread_hint(count: usize, h: &ThreadHint, w: usize) -> Vec<Span<'static>> {
     let muted = Style::default().fg(theme::muted());
     let s = if count == 1 { "reply" } else { "replies" };
@@ -695,8 +695,8 @@ mod tests {
 
     #[test]
     fn action_notice_reply_extras() {
-        let out = format_line(&line("carol", "caws", LineKind::Action), &LineCtx::default(), 80);
-        assert_eq!(plain(&out[0]), "14:02            * │ carol caws");
+        let out = format_line(&line("carol", "breaches", LineKind::Action), &LineCtx::default(), 80);
+        assert_eq!(plain(&out[0]), "14:02            * │ carol breaches");
 
         let out = format_line(&line("-->", "dave joined #general", LineKind::Notice), &LineCtx::default(), 80);
         assert_eq!(plain(&out[0]), "14:02          --> │ dave joined #general");
@@ -714,10 +714,10 @@ mod tests {
         // The thread under it, as a sentence (where the caller knows the thread).
         let ctx = LineCtx { thread: Some(&ThreadHint::default()), no_quote: true, ..Default::default() };
         assert_eq!(plain(&format_line(&l, &ctx, 80)[1]), "                   │ ↳ 2 replies");
-        let hint = ThreadHint { repliers: vec!["corvus".into(), "poe".into()], new: 1, following: true };
+        let hint = ThreadHint { repliers: vec!["ruffles".into(), "granny".into()], new: 1, following: true };
         let ctx = LineCtx { thread: Some(&hint), no_quote: true, ..Default::default() };
         let out = format_line(&l, &ctx, 80);
-        assert_eq!(plain(&out[1]), "                   │ ↳ 2 replies · corvus, poe · 1 new · following");
+        assert_eq!(plain(&out[1]), "                   │ ↳ 2 replies · ruffles, granny · 1 new · following");
         let new = out[1].spans.iter().find(|s| s.content == " · 1 new").unwrap();
         assert_eq!(new.style.fg, Some(theme::accent()));
         // Narrow: the names give way, the count and "new" stay.
@@ -777,7 +777,7 @@ mod tests {
     #[test]
     fn strips_bidi_and_invisible_characters() {
         let mut l = line("e\u{202E}vil", "pay \u{202E}dlrow\u{200B} now\u{2066}", LineKind::Privmsg);
-        l.reactions = vec![Reaction { emoji: "\u{202E}🐦\u{200D}⬛".into(), nicks: vec!["a".into()] }];
+        l.reactions = vec![Reaction { emoji: "\u{202E}🧑\u{200D}🔬".into(), nicks: vec!["a".into()] }];
         let ctx = LineCtx::default();
         let out: String = format_line(&l, &ctx, 100).iter().map(plain).collect();
         for bad in ['\u{202E}', '\u{200B}', '\u{2066}'] {
@@ -785,7 +785,7 @@ mod tests {
         }
         assert!(out.contains("evil"), "{out:?}");
         assert!(out.contains("pay dlrow now"), "{out:?}");
-        assert!(out.contains("🐦\u{200D}⬛"), "{out:?}");
+        assert!(out.contains("🧑\u{200D}🔬"), "{out:?}");
     }
 
     /// Runs leave the nick column blank; a mention lights the nick word, not the line.
@@ -794,16 +794,16 @@ mod tests {
         let l = line("alice", "hello", LineKind::Privmsg);
         let ctx = LineCtx { run: true, ..Default::default() };
         assert_eq!(plain(&format_line(&l, &ctx, 80)[0]), "14:02              │ hello");
-        let mut l = line("bob", "huginn, ravens and HUGINN_x but Huginn!", LineKind::Privmsg);
+        let mut l = line("bob", "tahlequah, orcas and TAHLEQUAH_x but Tahlequah!", LineKind::Privmsg);
         l.mentions_me = true;
-        let words = vec!["huginn".to_string()];
+        let words = vec!["tahlequah".to_string()];
         let ctx = LineCtx { me_words: &words, ..Default::default() };
         let out = &format_line(&l, &ctx, 80)[0];
         let lit: Vec<&str> = out.spans.iter().filter(|s| s.style.fg == Some(theme::accent()) && s.style.add_modifier.contains(Modifier::BOLD)).map(|s| s.content.as_ref()).collect();
-        assert_eq!(lit, ["huginn", "Huginn"], "{out:?}");
+        assert_eq!(lit, ["tahlequah", "Tahlequah"], "{out:?}");
         // the body otherwise keeps its normal colour; the column rule is in the accent
         assert!(out.spans.iter().any(|s| s.content == " │ " && s.style.fg == Some(theme::accent())));
-        assert!(out.spans.iter().any(|s| s.content == ", ravens and HUGINN_x but " && s.style.fg.is_none()));
+        assert!(out.spans.iter().any(|s| s.content == ", orcas and TAHLEQUAH_x but " && s.style.fg.is_none()));
     }
 
     #[test]

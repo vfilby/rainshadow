@@ -50,7 +50,7 @@ mod tests {
     fn roundtrip_and_strict() {
         for l in [
             GroupLabel::Channel {
-                name: "#nest".into(),
+                name: "#offshore".into(),
                 closed: true,
             },
             GroupLabel::Channel {

@@ -30,19 +30,19 @@
       },
       "sample": {
         "name": "kick",
-        "preview": "Removes lenore from #nest~n7edv4 (network ops, or the creator of an open channel). Nothing said here from now on reaches lenore.",
+        "preview": "Removes scarlet from #offshore~n7edv4 (network ops, or the creator of an open channel). Nothing said here from now on reaches scarlet.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Removes lenore from #nest~n7edv4 (network ops, or the creator of an open channel). Nothing said here from now on reaches lenore."
+            "text": "Removes scarlet from #offshore~n7edv4 (network ops, or the creator of an open channel). Nothing said here from now on reaches scarlet."
           },
           {
             "label": "who sees what",
-            "text": "Everyone in #nest~n7edv4 sees that you removed lenore; the change itself says who made it. A reason, if you give one, is sent afterwards as an ordinary message, so lenore doesn't see it."
+            "text": "Everyone in #offshore~n7edv4 sees that you removed scarlet; the change itself says who made it. A reason, if you give one, is sent afterwards as an ordinary message, so scarlet doesn't see it."
           },
           {
             "label": "the person affected",
-            "text": "lenore sees they were removed, and by you. They keep everything they saw before."
+            "text": "scarlet sees they were removed, and by you. They keep everything they saw before."
           },
           {
             "label": "what the server sees",
@@ -50,7 +50,7 @@
           },
           {
             "label": "undo",
-            "text": "can't be undone: lenore keeps what they saw. /invite lenore lets them back in, without what was said meanwhile."
+            "text": "can't be undone: scarlet keeps what they saw. /invite scarlet lets them back in, without what was said meanwhile."
           }
         ],
         "undo": "irreversible"
@@ -97,27 +97,27 @@
       },
       "sample": {
         "name": "invite",
-        "preview": "Adds lenore to #nest~n7edv4: uses one of the single-use join keys they left on the server, and leaves a sealed welcome for them.",
+        "preview": "Adds scarlet to #offshore~n7edv4: uses one of the single-use join keys they left on the server, and leaves a sealed welcome for them.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Adds lenore to #nest~n7edv4: uses one of the single-use join keys they left on the server, and leaves a sealed welcome for them."
+            "text": "Adds scarlet to #offshore~n7edv4: uses one of the single-use join keys they left on the server, and leaves a sealed welcome for them."
           },
           {
             "label": "who sees what",
-            "text": "Everyone in #nest~n7edv4 sees lenore join, added by you. Others on the network can tell that lenore was invited to some channel or query, and when, but not which one or by whom."
+            "text": "Everyone in #offshore~n7edv4 sees scarlet join, added by you. Others on the network can tell that scarlet was invited to some channel or query, and when, but not which one or by whom."
           },
           {
             "label": "the person affected",
-            "text": "lenore gets #nest~n7edv4, its name and its members. They see what is said from now on, never what was said before."
+            "text": "scarlet gets #offshore~n7edv4, its name and its members. They see what is said from now on, never what was said before."
           },
           {
             "label": "what the server sees",
-            "text": "That one of lenore's single-use join keys was used, a sealed membership change in the channel's mailbox and a sealed welcome waiting for lenore. Not the channel, its name or who sent it."
+            "text": "That one of scarlet's single-use join keys was used, a sealed membership change in the channel's mailbox and a sealed welcome waiting for scarlet. Not the channel, its name or who sent it."
           },
           {
             "label": "undo",
-            "text": "can't be undone: lenore keeps what they see while in. /kick lenore takes them out again (ops or the channel's creator)."
+            "text": "can't be undone: scarlet keeps what they see while in. /kick scarlet takes them out again (ops or the channel's creator)."
           }
         ],
         "undo": "irreversible"
@@ -160,15 +160,15 @@
       },
       "sample": {
         "name": "part",
-        "preview": "Leaves #nest~n7edv4: sends your reason, then asks to be removed; the next member who comes online applies it. You stop receiving #nest~n7edv4 right away.",
+        "preview": "Leaves #offshore~n7edv4: sends your reason, then asks to be removed; the next member who comes online applies it. You stop receiving #offshore~n7edv4 right away.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Leaves #nest~n7edv4: sends your reason, then asks to be removed; the next member who comes online applies it. You stop receiving #nest~n7edv4 right away."
+            "text": "Leaves #offshore~n7edv4: sends your reason, then asks to be removed; the next member who comes online applies it. You stop receiving #offshore~n7edv4 right away."
           },
           {
             "label": "who sees what",
-            "text": "Everyone in #nest~n7edv4 sees you leave, with your reason. Until your removal is applied (usually seconds) your old membership still counts."
+            "text": "Everyone in #offshore~n7edv4 sees you leave, with your reason. Until your removal is applied (usually seconds) your old membership still counts."
           },
           {
             "label": "what the server sees",
@@ -176,7 +176,7 @@
           },
           {
             "label": "undo",
-            "text": "undo: /join #nest~n7edv4 for an open channel, without what was said meanwhile. A secret channel needs a member to /invite you."
+            "text": "undo: /join #offshore~n7edv4 for an open channel, without what was said meanwhile. A secret channel needs a member to /invite you."
           }
         ],
         "undo": "reversible"
@@ -235,7 +235,7 @@
           },
           {
             "label": "undo",
-            "text": "undo: /query <nick> opens the direct message again; /join #nest~n7edv4 for an open channel."
+            "text": "undo: /query <nick> opens the direct message again; /join #offshore~n7edv4 for an open channel."
           }
         ],
         "undo": "reversible"
@@ -278,15 +278,15 @@
       },
       "sample": {
         "name": "join",
-        "preview": "Joins #nest~n7edv4 if it is listed, or creates it if not. With `secret`, always creates a new channel that isn't listed and that only its members can add people to.",
+        "preview": "Joins #offshore~n7edv4 if it is listed, or creates it if not. With `secret`, always creates a new channel that isn't listed and that only its members can add people to.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Joins #nest~n7edv4 if it is listed, or creates it if not. With `secret`, always creates a new channel that isn't listed and that only its members can add people to."
+            "text": "Joins #offshore~n7edv4 if it is listed, or creates it if not. With `secret`, always creates a new channel that isn't listed and that only its members can add people to."
           },
           {
             "label": "who sees what",
-            "text": "Open: everyone on the network sees #nest~n7edv4 in the directory, and its members see you join. Secret: only the people you invite ever learn it exists."
+            "text": "Open: everyone on the network sees #offshore~n7edv4 in the directory, and its members see you join. Secret: only the people you invite ever learn it exists."
           },
           {
             "label": "what the server sees",
@@ -341,27 +341,27 @@
       },
       "sample": {
         "name": "query",
-        "preview": "Opens a direct message with lenore: a group of exactly the two of you.",
+        "preview": "Opens a direct message with scarlet: a group of exactly the two of you.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Opens a direct message with lenore: a group of exactly the two of you."
+            "text": "Opens a direct message with scarlet: a group of exactly the two of you."
           },
           {
             "label": "who sees what",
-            "text": "lenore gets the conversation right away. Others on the network can tell that lenore was invited to some channel or query, and when, but not by whom."
+            "text": "scarlet gets the conversation right away. Others on the network can tell that scarlet was invited to some channel or query, and when, but not by whom."
           },
           {
             "label": "the person affected",
-            "text": "lenore sees a new direct message from you."
+            "text": "scarlet sees a new direct message from you."
           },
           {
             "label": "what the server sees",
-            "text": "That one of lenore's single-use join keys was used, a sealed membership change and a sealed welcome waiting for lenore. Not that it is a direct message."
+            "text": "That one of scarlet's single-use join keys was used, a sealed membership change and a sealed welcome waiting for scarlet. Not that it is a direct message."
           },
           {
             "label": "undo",
-            "text": "only on this device; undo: /close hides it on this device; lenore keeps it."
+            "text": "only on this device; undo: /close hides it on this device; scarlet keeps it."
           }
         ],
         "undo": "local"
@@ -475,19 +475,19 @@
       },
       "sample": {
         "name": "network kick",
-        "preview": "Removes lenore from the whole network (ops only). The network's keys change, and members' apps take lenore out of every channel within seconds.",
+        "preview": "Removes scarlet from the whole network (ops only). The network's keys change, and members' apps take scarlet out of every channel within seconds.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Removes lenore from the whole network (ops only). The network's keys change, and members' apps take lenore out of every channel within seconds."
+            "text": "Removes scarlet from the whole network (ops only). The network's keys change, and members' apps take scarlet out of every channel within seconds."
           },
           {
             "label": "who sees what",
-            "text": "Everyone on the network sees that you removed lenore; in each channel they were in, \"removing lenore\" until that finishes. A reason, if you give one, is sent afterwards as chat in the network buffer."
+            "text": "Everyone on the network sees that you removed scarlet; in each channel they were in, \"removing scarlet\" until that finishes. A reason, if you give one, is sent afterwards as chat in the network buffer."
           },
           {
             "label": "the person affected",
-            "text": "lenore's client drops the network. They keep what they saw before, and can't read or write anything after."
+            "text": "scarlet's client drops the network. They keep what they saw before, and can't read or write anything after."
           },
           {
             "label": "what the server sees",
@@ -495,7 +495,7 @@
           },
           {
             "label": "undo",
-            "text": "can't be undone: Only a new invite brings lenore back, as a new member with a new key; what was said meanwhile stays out of reach."
+            "text": "can't be undone: Only a new invite brings scarlet back, as a new member with a new key; what was said meanwhile stays out of reach."
           }
         ],
         "undo": "irreversible"
@@ -538,11 +538,11 @@
       },
       "sample": {
         "name": "network leave",
-        "preview": "Leaves corvidae: asks to be removed from every channel, direct message and the network itself, then forgets all of it on this device, history included.",
+        "preview": "Leaves jpod: asks to be removed from every channel, direct message and the network itself, then forgets all of it on this device, history included.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Leaves corvidae: asks to be removed from every channel, direct message and the network itself, then forgets all of it on this device, history included."
+            "text": "Leaves jpod: asks to be removed from every channel, direct message and the network itself, then forgets all of it on this device, history included."
           },
           {
             "label": "who sees what",
@@ -597,11 +597,11 @@
       },
       "sample": {
         "name": "mode",
-        "preview": "/mode invite keeps #nest~n7edv4 listed but stops self-joins (members add people with /invite); /mode open lets anyone on the network join again. Creator or op.",
+        "preview": "/mode invite keeps #offshore~n7edv4 listed but stops self-joins (members add people with /invite); /mode open lets anyone on the network join again. Creator or op.",
         "rows": [
           {
             "label": "what happens",
-            "text": "/mode invite keeps #nest~n7edv4 listed but stops self-joins (members add people with /invite); /mode open lets anyone on the network join again. Creator or op."
+            "text": "/mode invite keeps #offshore~n7edv4 listed but stops self-joins (members add people with /invite); /mode open lets anyone on the network join again. Creator or op."
           },
           {
             "label": "who sees what",
@@ -715,11 +715,11 @@
       },
       "sample": {
         "name": "nick",
-        "preview": "Changes your nick on corvidae (one nick per network).",
+        "preview": "Changes your nick on jpod (one nick per network).",
         "rows": [
           {
             "label": "what happens",
-            "text": "Changes your nick on corvidae (one nick per network)."
+            "text": "Changes your nick on jpod (one nick per network)."
           },
           {
             "label": "who sees what",
@@ -774,11 +774,11 @@
       },
       "sample": {
         "name": "rename",
-        "preview": "Renames #nest~n7edv4 for everyone (listed channels; creator or op). Members and history stay; secret channels can't be renamed.",
+        "preview": "Renames #offshore~n7edv4 for everyone (listed channels; creator or op). Members and history stay; secret channels can't be renamed.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Renames #nest~n7edv4 for everyone (listed channels; creator or op). Members and history stay; secret channels can't be renamed."
+            "text": "Renames #offshore~n7edv4 for everyone (listed channels; creator or op). Members and history stay; secret channels can't be renamed."
           },
           {
             "label": "who sees what",
@@ -833,15 +833,15 @@
       },
       "sample": {
         "name": "group",
-        "preview": "Files #nest~n7edv4 under a sidebar group, for everyone on the network (creator or op).",
+        "preview": "Files #offshore~n7edv4 under a sidebar group, for everyone on the network (creator or op).",
         "rows": [
           {
             "label": "what happens",
-            "text": "Files #nest~n7edv4 under a sidebar group, for everyone on the network (creator or op)."
+            "text": "Files #offshore~n7edv4 under a sidebar group, for everyone on the network (creator or op)."
           },
           {
             "label": "who sees what",
-            "text": "Everyone on the network sees #nest~n7edv4 under that group."
+            "text": "Everyone on the network sees #offshore~n7edv4 under that group."
           },
           {
             "label": "what the server sees",
@@ -892,11 +892,11 @@
       },
       "sample": {
         "name": "ungroup",
-        "preview": "Takes #nest~n7edv4 out of its sidebar group, for everyone on the network (creator or op).",
+        "preview": "Takes #offshore~n7edv4 out of its sidebar group, for everyone on the network (creator or op).",
         "rows": [
           {
             "label": "what happens",
-            "text": "Takes #nest~n7edv4 out of its sidebar group, for everyone on the network (creator or op)."
+            "text": "Takes #offshore~n7edv4 out of its sidebar group, for everyone on the network (creator or op)."
           },
           {
             "label": "who sees what",
@@ -955,19 +955,19 @@
       },
       "sample": {
         "name": "op",
-        "preview": "Makes lenore a network op: they can invite people to the network, remove anyone from it or from channels, and manage every listed channel.",
+        "preview": "Makes scarlet a network op: they can invite people to the network, remove anyone from it or from channels, and manage every listed channel.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Makes lenore a network op: they can invite people to the network, remove anyone from it or from channels, and manage every listed channel."
+            "text": "Makes scarlet a network op: they can invite people to the network, remove anyone from it or from channels, and manage every listed channel."
           },
           {
             "label": "who sees what",
-            "text": "Everyone on the network sees that you gave lenore op."
+            "text": "Everyone on the network sees that you gave scarlet op."
           },
           {
             "label": "the person affected",
-            "text": "lenore can now also take op away from you."
+            "text": "scarlet can now also take op away from you."
           },
           {
             "label": "what the server sees",
@@ -975,7 +975,7 @@
           },
           {
             "label": "undo",
-            "text": "undo: /deop lenore"
+            "text": "undo: /deop scarlet"
           }
         ],
         "undo": "reversible"
@@ -1018,11 +1018,11 @@
       },
       "sample": {
         "name": "deop",
-        "preview": "Takes network op away from lenore.",
+        "preview": "Takes network op away from scarlet.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Takes network op away from lenore."
+            "text": "Takes network op away from scarlet."
           },
           {
             "label": "who sees what",
@@ -1034,7 +1034,7 @@
           },
           {
             "label": "undo",
-            "text": "undo: /op lenore"
+            "text": "undo: /op scarlet"
           }
         ],
         "undo": "reversible"
@@ -1136,11 +1136,11 @@
       },
       "sample": {
         "name": "react",
-        "preview": "Adds 🪶 to that message, or takes it off if you had.",
+        "preview": "Adds 🌊 to that message, or takes it off if you had.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Adds 🪶 to that message, or takes it off if you had."
+            "text": "Adds 🌊 to that message, or takes it off if you had."
           },
           {
             "label": "who sees what",
@@ -1431,11 +1431,11 @@
       },
       "sample": {
         "name": "highlight",
-        "preview": "Lines on this network containing raven count as mentioning you.",
+        "preview": "Lines on this network containing orca count as mentioning you.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Lines on this network containing raven count as mentioning you."
+            "text": "Lines on this network containing orca count as mentioning you."
           },
           {
             "label": "who sees what",
@@ -1494,11 +1494,11 @@
       },
       "sample": {
         "name": "verify",
-        "preview": "Marks that you compared lenore's fingerprint with them, out of band. If their key ever changes, you'll be told.",
+        "preview": "Marks that you compared scarlet's fingerprint with them, out of band. If their key ever changes, you'll be told.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Marks that you compared lenore's fingerprint with them, out of band. If their key ever changes, you'll be told."
+            "text": "Marks that you compared scarlet's fingerprint with them, out of band. If their key ever changes, you'll be told."
           },
           {
             "label": "who sees what",
@@ -1506,7 +1506,7 @@
           },
           {
             "label": "the person affected",
-            "text": "lenore isn't told."
+            "text": "scarlet isn't told."
           },
           {
             "label": "what the server sees",
@@ -1514,7 +1514,7 @@
           },
           {
             "label": "undo",
-            "text": "only on this device; undo: /unverify lenore"
+            "text": "only on this device; undo: /unverify scarlet"
           }
         ],
         "undo": "local"
@@ -1557,11 +1557,11 @@
       },
       "sample": {
         "name": "unverify",
-        "preview": "Forgets that you compared lenore's fingerprint.",
+        "preview": "Forgets that you compared scarlet's fingerprint.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Forgets that you compared lenore's fingerprint."
+            "text": "Forgets that you compared scarlet's fingerprint."
           },
           {
             "label": "who sees what",
@@ -1573,7 +1573,7 @@
           },
           {
             "label": "undo",
-            "text": "only on this device; undo: /verify lenore"
+            "text": "only on this device; undo: /verify scarlet"
           }
         ],
         "undo": "local"
@@ -1616,11 +1616,11 @@
       },
       "sample": {
         "name": "done",
-        "preview": "Marks everything read on corvidae (or everywhere), followed threads included.",
+        "preview": "Marks everything read on jpod (or everywhere), followed threads included.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Marks everything read on corvidae (or everywhere), followed threads included."
+            "text": "Marks everything read on jpod (or everywhere), followed threads included."
           },
           {
             "label": "who sees what",
@@ -1712,23 +1712,23 @@
   "sample_vars": [
     [
       "nick",
-      "lenore"
+      "scarlet"
     ],
     [
       "chan",
-      "#nest~n7edv4"
+      "#offshore~n7edv4"
     ],
     [
       "network",
-      "corvidae"
+      "jpod"
     ],
     [
       "word",
-      "raven"
+      "orca"
     ],
     [
       "emoji",
-      "🪶"
+      "🌊"
     ]
   ]
 }

@@ -43,7 +43,7 @@ struct Args {
     /// Mailbox poll interval in milliseconds.
     #[arg(long, default_value_t = 2000)]
     poll_ms: u64,
-    /// Run against an in-memory fake flock (no server, no crypto). For UI development.
+    /// Run against an in-memory fake pod (no server, no crypto). For UI development.
     #[arg(long)]
     fake: bool,
     /// Like --fake, but with nothing set up yet (the first-run view).

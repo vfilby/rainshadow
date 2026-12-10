@@ -8,7 +8,7 @@ A rainshadow user has a handful of networks, each with a few people and a few bu
 opening the app is not "which channel do I want?" but **"what happened while I was away, and does any of it
 need me?"** Today the app answers with a Slack-shaped tree of headings and badges and leaves the rest to the
 user. I propose splitting **where things are** from **what needs you**. Where things are: a stable,
-numbered buffer rail, weechat-style, where each network is a visibly separate self ("corvidae, as huginn").
+numbered buffer rail, weechat-style, where each network is a visibly separate self ("jpod, as tahlequah").
 What needs you: a short **For you** hotlist (DMs, mentions, replies, threads you follow) and a **Catch-up**
 view that becomes home (⌘0). Everything is built from what this Mac already holds, so no presence, read
 receipts or server search, and the UI says so.
@@ -17,21 +17,21 @@ receipts or server search, and the UI says so.
 
 ## Diagnosis (current GUI)
 
-1. **The tree is the Slack part.** `dark-general.png`: corvidae has 4 buffers under 4 layers of headings
+1. **The tree is the Slack part.** `dark-general.png`: jpod has 4 buffers under 4 layers of headings
    (network, "Channels", group "Projects", "Direct messages"), so 9 sidebar rows for 5 destinations.
    "Channels / Direct messages" sections are Slack's model; IRC clients just list buffers. (`Sidebar.svelte`)
-2. **Badges don't say why.** `roost 1`, `watch 1` and `muninn 1` are the same shape. Mention and unread
+2. **Badges don't say why.** `shallows 1`, `watch 1` and `blackberry 1` are the same shape. Mention and unread
    differ only by colour, and nothing tells a DM from a mention from a thread reply. Every unread channel
    gets a number, which turns a calm channel of trusted friends into a counter to clear.
 3. **Threads are invisible from outside.** `light-thread.png`: the only way into a thread is its root's
    `↳ 2 replies` link. A new reply in a thread I started marks nothing in the sidebar. The thread panel also
    *replaces* the nicklist, so the right column swaps meaning.
 4. **Identity per network is underplayed.** Nicks are per network and unlinked (SPEC §1), but my nick shows
-   only in the composer's `[huginn]`. The title bar says `#general` without the network. With two networks
+   only in the composer's `[tahlequah]`. The title bar says `#general` without the network. With two networks
    and two `#general`s, nothing at the point of sending says which self is speaking.
 5. **The nicklist is 240px for five names** (`dark-general.png`, `NickList.svelte`): about 19% of the window
    permanently, for a list that rarely changes.
-6. **A presence dot with no presence.** The `●` before `muninn` (`Sidebar.svelte`, query rows) reads as
+6. **A presence dot with no presence.** The `●` before `blackberry` (`Sidebar.svelte`, query rows) reads as
    "online". The protocol has no presence (SPEC §0.2), so the UI hints at something it can't know.
 7. **Hidden numbers and hidden status.** ⌘1–9 jump by sidebar order, but the numbers appear nowhere. The status
    buffer (global notices, errors) is only on ⌘0 and the Window menu; the palette (`dark-switcher.png`)
@@ -88,7 +88,7 @@ Local only, no protocol change.
 
 ### P2 · The buffer rail: numbered, banded, flat
 **What.** Replace the tree with one flat list per network under a **network band**: a ridge glyph in the
-network's colour, the name, and on the right **"as huginn @"** (my nick there, `@` if op). Buffers carry their
+network's colour, the name, and on the right **"as tahlequah @"** (my nick there, `@` if op). Buffers carry their
 number on the left (the ⌘1–9 / `/buffer n` index), `#` for channels and no glyph for DMs (IRC queries are
 just nicks, in their nick colour). No "Channels" or "Direct messages" headings: DMs go after channels in the
 same list. Channel groups become a faint inline divider ("projects ———") and fold only when the group has more
@@ -100,8 +100,8 @@ channels matches "calm, few people": a dot says "something's there", not "you're
 row and section markup), `app.css` tokens (`--net-*`), settings for per-network colour and order.
 
 ### P3 · "For you" hotlist at the top of the rail
-**What.** Up to ~4 rows above the bands, each with the network's colour tick, a title (`muninn · direct`,
-`↳ stale join slot · #general`, `#watch · night-watch`), a one-line reason (`1 new reply in a thread you
+**What.** Up to ~4 rows above the bands, each with the network's colour tick, a title (`blackberry · direct`,
+`↳ stale join slot · #general`, `#watch · lpod`), a one-line reason (`1 new reply in a thread you
 follow`) and the time. ⌥↓/⌥↑ walk it (they already mean next/previous unread). Rows leave the list once seen.
 More than four → "+3 more in Catch-up".
 **Why.** It is the weechat hotlist made legible: the attention queue is explicit and explained, so the rail
@@ -121,17 +121,17 @@ buffer and a "new replies since" count. Client-local, and no peer learns you fol
 
 ### P5 · Network identity everywhere you speak
 **What.** A per-network colour (picked locally from a small palette that avoids the mention amber; never sent
-anywhere) used in four places only: the rail band, the For-you tick, the title-bar breadcrumb (`corvidae /
-#general`), and the composer prompt, which becomes `huginn@corvidae` on a tinted chip. Palette, catch-up and
-notifications always qualify buffers with their network (`#watch · night-watch`). They do it always, not only
+anywhere) used in four places only: the rail band, the For-you tick, the title-bar breadcrumb (`jpod /
+#general`), and the composer prompt, which becomes `tahlequah@jpod` on a tinted chip. Palette, catch-up and
+notifications always qualify buffers with their network (`#watch · lpod`). They do it always, not only
 when names collide, in the same spirit as tags never depending on your other channels (SPEC §8.2a).
 **Why.** Diagnosis 4. Sending in the wrong network is the one navigation mistake here that has real
 consequences. **Impact H · Effort S.** `TopBar.svelte`, `Composer.svelte`, `Sidebar.svelte`, palette rows in
 `lib/palette.ts`, notification titles (bridge).
 
 ### P6 · Roster in the title bar, not a permanent column
-**What.** Members become a compact roster pill in the title bar (`@huginn @muninn corvus lenore poe`,
-ops first, in nick colours). It collapses to "corvus, lenore +6" past ~8 names, and a full list panel is still
+**What.** Members become a compact roster pill in the title bar (`@tahlequah @blackberry ruffles scarlet granny`,
+ops first, in nick colours). It collapses to "ruffles, scarlet +6" past ~8 names, and a full list panel is still
 available (⌘⇧L) for bigger channels. Clicking a nick opens a card: fingerprint, **last spoke** (from local
 history), other channels you share, Message / Mention / Whois. The card says plainly: *"From this Mac's
 history. rainshadow has no presence: nobody, the server included, knows who is online."*
@@ -144,14 +144,14 @@ honest replacement for presence. **Mockup.** `layout-roster.png`. **Impact M · 
 ### P7 · Notify levels and highlight words
 **What.** Per buffer: **all** (default for DMs and small channels), **for you** (only mentions and followed
 threads are loud; the dot stays), **quiet** (no dot, the name dims, it shows in catch-up as a count only; see
-`#lore`). Plus optional highlight words per network (e.g. your real name, a project). Set from the channel ⚙
+`#songs`). Plus optional highlight words per network (e.g. your real name, a project). Set from the channel ⚙
 or `/notify all|you|quiet`.
 **Why.** Few people still have one chatty channel. This is weechat's `notify` property, not a mute-shame
 system. **Impact M · Effort M.** Channel settings dialog, `Sidebar.svelte`; core extends C3 mention
 detection with highlight words so both clients agree.
 
 ### P8 · Names, tags and DMs
-**What.** Closed channels always show the tag, set in dim monospace right after the name (`nest~n7edv4`), so
+**What.** Closed channels always show the tag, set in dim monospace right after the name (`offshore~n7edv4`), so
 the eye reads the name and the tag still disambiguates. A closed channel gets a faint "closed" label in the rail (full explanation on
 hover) instead of a 🔒, because the lock suggests "more encrypted" (GUI.md §2.5 already warns against that).
 DMs: no glyph, nick colour. Same nick in two networks: the whois card and catch-up notices say they are not
@@ -169,14 +169,14 @@ Palette, new results view; core `search` (C7) with a network filter.
 Carries over directly:
 - **Buffer numbers and stable order** are already weechat's model; keep the TUI's `direct messages` divider
   as the one exception to "no headings" if users like it. Show the network band as a coloured separator line
-  with `as huginn @`.
-- **Hotlist**: the status bar's activity list becomes `[for you: 5 muninn, 1↳ join slot, 6 #watch]` with the
+  with `as tahlequah @`.
+- **Hotlist**: the status bar's activity list becomes `[for you: 5 blackberry, 1↳ join slot, 6 #watch]` with the
   same three reasons, then dim numbers for plain activity. Alt-A jumps through it, as in weechat.
 - **Catch-up**: a `catch-up` buffer (weechat users know this as highmon), opened at start and by Alt-0,
   grouped by network with `/reply`-able msgid prefixes; `/done [network]` marks read.
 - **Follow, notify levels, highlight words, persisted read positions** live in core, so both clients agree.
   `/follow [msgid]`, `/unfollow`, `/notify all|you|quiet`, `/highlight add <word>`.
-- **Prompt** `[huginn@corvidae]`.
+- **Prompt** `[tahlequah@jpod]`.
 
 Shouldn't carry over:
 - The roster pill: terminals have the width convention of a right nicklist and keyboard toggling. Keep the

@@ -108,7 +108,7 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       return;
     }
     case "network_create": {
-      const nick = cmd.args.nick ?? app.myNick(t.buffer.kind === "status" ? null : t.buffer.network) ?? "raven";
+      const nick = cmd.args.nick ?? app.myNick(t.buffer.kind === "status" ? null : t.buffer.network) ?? "orca";
       if (!cmd.args.link) {
         // No link typed: the dialog takes it (paste from the clipboard there), like /network join.
         app.open({ kind: "create_network", value: cmd.args.name, nick });
@@ -118,7 +118,7 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       await app.refreshNetworks();
       await app.refreshServers();
       app.goTo({ kind: "network", network: id });
-      app.info(`network ${cmd.args.name} created; /network invite (⌘I) to bring in the flock`, bufferKey({ kind: "network", network: id }));
+      app.info(`network ${cmd.args.name} created; /network invite (⌘I) to bring people in`, bufferKey({ kind: "network", network: id }));
       return;
     }
     case "network_invite":

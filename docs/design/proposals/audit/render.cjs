@@ -1,4 +1,4 @@
-// Renders the annotated evidence plates and the mockups to 1280×800 PNGs in this folder.
+// Renders the mockups to 1280×800 PNGs in this folder.
 //   node render.cjs            (all)
 //   node render.cjs mockup-first-run   (only files whose name contains the argument)
 const path = require("path");
@@ -7,12 +7,6 @@ const { chromium } = require(require("path").resolve(__dirname, "../../../../app
 const DIR = __dirname;
 // [html file, #screen, output png, viewport (css px; png is always 1280×800)]
 const JOBS = [
-  ["annotated.html", "focus", "annotated-1-invite-focus.png"],
-  ["annotated.html", "reflow", "annotated-2-zoom-reflow.png"],
-  ["annotated.html", "join", "annotated-3-join-ends-in-status.png"],
-  ["annotated.html", "main", "annotated-4-main-window.png"],
-  ["annotated.html", "create", "annotated-5-create-form.png"],
-  ["annotated.html", "offline", "annotated-6-offline.png"],
   ["mockup-first-run.html", "welcome", "mockup-first-run-1-welcome.png"],
   ["mockup-first-run.html", "link", "mockup-first-run-2-link-read.png"],
   ["mockup-first-run.html", "waiting", "mockup-first-run-3-waiting.png"],

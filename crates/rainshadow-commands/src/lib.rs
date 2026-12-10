@@ -569,19 +569,19 @@ mod tests {
         assert!(e.contains("creation link"), "{e}");
         assert_eq!(parse("/server list"), Ok(Command::ServerList));
         assert_eq!(
-            parse("/network create corvidae"),
-            Ok(Command::NetworkCreate { link: None, name: "corvidae".into(), nick: None })
+            parse("/network create jpod"),
+            Ok(Command::NetworkCreate { link: None, name: "jpod".into(), nick: None })
         );
         assert_eq!(
-            parse("/network create corvidae huginn"),
-            Ok(Command::NetworkCreate { link: None, name: "corvidae".into(), nick: Some("huginn".into()) })
+            parse("/network create jpod tahlequah"),
+            Ok(Command::NetworkCreate { link: None, name: "jpod".into(), nick: Some("tahlequah".into()) })
         );
         assert_eq!(
-            parse("/network create rainshadow://h:1/create?v=3&tls=0&t=abc corvidae huginn"),
+            parse("/network create rainshadow://h:1/create?v=3&tls=0&t=abc jpod tahlequah"),
             Ok(Command::NetworkCreate {
                 link: Some("rainshadow://h:1/create?v=3&tls=0&t=abc".into()),
-                name: "corvidae".into(),
-                nick: Some("huginn".into()),
+                name: "jpod".into(),
+                nick: Some("tahlequah".into()),
             })
         );
         assert!(parse("/network create rainshadow://h/create?t=a").is_err(), "needs a name");
@@ -597,8 +597,8 @@ mod tests {
         assert!(parse("/dev maybe").is_err());
         assert_eq!(parse("/network invite"), Ok(Command::NetworkInvite));
         assert_eq!(
-            parse("/network join rainshadow://h/x?y muninn"),
-            Ok(Command::NetworkJoin { link: Some("rainshadow://h/x?y".into()), nick: "muninn".into() })
+            parse("/network join rainshadow://h/x?y blackberry"),
+            Ok(Command::NetworkJoin { link: Some("rainshadow://h/x?y".into()), nick: "blackberry".into() })
         );
         assert!(parse("/network join rainshadow://x").is_err());
     }
@@ -627,7 +627,7 @@ mod tests {
         assert_eq!(parse("/part"), Ok(Command::Part(None)));
         assert_eq!(parse("/part bye all"), Ok(Command::Part(Some("bye all".into()))));
         assert_eq!(parse("/topic"), Ok(Command::Topic(None)));
-        assert_eq!(parse("/topic nevermore"), Ok(Command::Topic(Some("nevermore".into()))));
+        assert_eq!(parse("/topic whistle"), Ok(Command::Topic(Some("whistle".into()))));
     }
 
     #[test]
@@ -652,7 +652,7 @@ mod tests {
             parse("/msg #general hi all"),
             Ok(Command::Msg { target: "#general".into(), text: "hi all".into() })
         );
-        assert_eq!(parse("/me caws"), Ok(Command::Me("caws".into())));
+        assert_eq!(parse("/me breaches"), Ok(Command::Me("breaches".into())));
         assert!(parse("/me").is_err());
         assert_eq!(
             parse("/reply A1B2c3 sure thing"),
@@ -666,8 +666,8 @@ mod tests {
             Ok(Command::Edit { prefix: "a1b2".into(), text: "fixed".into() })
         );
         assert_eq!(
-            parse("/react a1b2 🐦‍⬛"),
-            Ok(Command::React { prefix: "a1b2".into(), emoji: "🐦‍⬛".into() })
+            parse("/react a1b2 🧑‍🔬"),
+            Ok(Command::React { prefix: "a1b2".into(), emoji: "🧑‍🔬".into() })
         );
     }
 
@@ -744,14 +744,14 @@ mod tests {
     fn phase_r_commands() {
         assert_eq!(parse("/network invite"), Ok(Command::NetworkInvite));
         assert_eq!(
-            parse("/network invite  Poe from the climbing gym "),
-            Ok(Command::NetworkInviteNote("Poe from the climbing gym".into()))
+            parse("/network invite  Granny from the climbing gym "),
+            Ok(Command::NetworkInviteNote("Granny from the climbing gym".into()))
         );
         assert_eq!(parse("/catchup"), Ok(Command::CatchUp));
         assert_eq!(parse("/catch-up"), Ok(Command::CatchUp));
         assert!(parse("/catchup now").is_err());
         assert_eq!(parse("/done"), Ok(Command::Done(None)));
-        assert_eq!(parse("/done corvidae"), Ok(Command::Done(Some("corvidae".into()))));
+        assert_eq!(parse("/done jpod"), Ok(Command::Done(Some("jpod".into()))));
         assert!(parse("/done a b").is_err());
         assert_eq!(parse("/follow"), Ok(Command::Follow(None)));
         assert_eq!(parse("/follow A1B2c3"), Ok(Command::Follow(Some("a1b2c3".into()))));
@@ -767,13 +767,13 @@ mod tests {
         assert_eq!(parse("/highlight"), Ok(Command::HighlightList));
         assert_eq!(parse("/highlight list"), Ok(Command::HighlightList));
         assert_eq!(parse("/highlight add Vincent Filby"), Ok(Command::HighlightAdd("Vincent Filby".into())));
-        assert_eq!(parse("/hl del raven"), Ok(Command::HighlightDel("raven".into())));
+        assert_eq!(parse("/hl del orca"), Ok(Command::HighlightDel("orca".into())));
         assert!(parse("/highlight add").is_err());
         assert!(parse("/highlight frob x").is_err());
-        assert_eq!(parse("/verify poe"), Ok(Command::Verify("poe".into())));
-        assert_eq!(parse("/unverify poe"), Ok(Command::Unverify("poe".into())));
+        assert_eq!(parse("/verify granny"), Ok(Command::Verify("granny".into())));
+        assert_eq!(parse("/unverify granny"), Ok(Command::Unverify("granny".into())));
         assert!(parse("/verify").is_err());
-        assert!(parse("/verify poe lenore").is_err());
+        assert!(parse("/verify granny scarlet").is_err());
         assert_eq!(parse("/why A1B2"), Ok(Command::Why("a1b2".into())));
         assert!(parse("/why").is_err());
         assert_eq!(parse("/privacy"), Ok(Command::Privacy(None)));
@@ -809,7 +809,7 @@ mod tests {
             Ok(Command::Kick { nick: "bob".into(), channel: None, reason: Some("spamming again".into()) })
         );
         assert!(parse("/kick").is_err());
-        assert_eq!(parse("/search  raven moon "), Ok(Command::Search("raven moon".into())));
+        assert_eq!(parse("/search  orca moon "), Ok(Command::Search("orca moon".into())));
         assert!(parse("/search").is_err());
         assert_eq!(parse("/unread a1b2"), Ok(Command::MarkUnread("a1b2".into())));
         assert!(parse("/unread").is_err());

@@ -1,7 +1,7 @@
 <!--
   Sidebar (REDESIGN §2.1; nav P2, P3; keys P1; trust P10). Top to bottom: Jump (⌘K), Catch-up
   (⌘0, the GUI's buffer 0), For you (what needs me, with why), then one band per network ("as
-  huginn @", local colour, rain when its server is out of reach) over a flat numbered list:
+  tahlequah @", local colour, rain when its server is out of reach) over a flat numbered list:
   channels (secret ones with a lock in place of `#`, and their faint tag), groups as a faint
   inline divider, then DMs in nick colour. Counts only for what's for you; ordinary unread is
   bold + a dot; quiet is dim. The horizon at the foot is the connection indicator.
@@ -50,7 +50,7 @@
     return `${Math.round(s / 3600)} h`;
   }
 
-  /** `#nest~n7edv4` → name `nest`, tag `~n7edv4`. */
+  /** `#offshore~n7edv4` → name `offshore`, tag `~n7edv4`. */
   function split(title: string): { name: string; tag: string | null } {
     const m = /^#?(.*?)(~[0-9a-z]+)?$/i.exec(title);
     return { name: m?.[1] ?? title, tag: m?.[2] ?? null };

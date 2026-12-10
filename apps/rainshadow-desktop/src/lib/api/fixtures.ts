@@ -68,9 +68,9 @@ export function pagesPdf(pages: Array<{ title: string; lines: string[] }>): Uint
   return new TextEncoder().encode(out); // ASCII only, so offsets are byte offsets
 }
 
-export const SCHEMATICS_PDF = (): Uint8Array =>
+export const KELP_SURVEY_PDF = (): Uint8Array =>
   pagesPdf([
-    { title: "Nest schematics", lines: ["Outer ring: woven alder, 60 cm across.", "Inner cup: moss and wool, 22 cm.", "Entrance faces east, away from the wind."] },
-    { title: "Materials", lines: ["Alder twigs, about 400.", "Moss, two sacks.", "Wool from the south pasture."] },
-    { title: "Build order", lines: ["1. Platform on the fork of the oak.", "2. Outer ring, then the cup.", "3. Line it the night before the frost."] },
+    { title: "Kelp survey", lines: ["Bull kelp, about 400 stipes.", "Eelgrass, two plots.", "Herring roe on the north reef."] },
+    { title: "Sightings", lines: ["J pod, north past Lime Kiln at dawn.", "K pod, foraging off the west side.", "L pod, not seen this week."] },
+    { title: "Next steps", lines: ["1. Count the north bed again at low tide.", "2. Log the herring spawn.", "3. Send the hydrophone clips to the pod."] },
   ]);

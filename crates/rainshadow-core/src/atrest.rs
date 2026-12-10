@@ -911,18 +911,18 @@ mod tests {
         std::fs::write(d.path().join("openmls.json"), br#"[["a","signing-key"]]"#).unwrap();
         std::fs::write(
             d.path().join("tui-state"),
-            "last_buffer = chan:00:#ravens\n",
+            "last_buffer = chan:00:#orcas\n",
         )
         .unwrap();
         std::fs::create_dir(d.path().join("history")).unwrap();
         std::fs::write(
             d.path().join("history/aa.jsonl"),
-            "{\"text\":\"nevermore\"}\n",
+            "{\"text\":\"whistle\"}\n",
         )
         .unwrap();
-        std::fs::write(d.path().join("history/bb.jsonl"), "{\"text\":\"quoth\"}\n").unwrap();
+        std::fs::write(d.path().join("history/bb.jsonl"), "{\"text\":\"click\"}\n").unwrap();
         // A real history name (buffer_key): encrypted in an encrypted dir.
-        std::fs::write(d.path().join(HIST), "{\"text\":\"lenore\"}\n").unwrap();
+        std::fs::write(d.path().join(HIST), "{\"text\":\"scarlet\"}\n").unwrap();
         // A plaintext temp file from a crashed write: must not survive encryption.
         std::fs::write(d.path().join("state.tmp"), b"hunter2-leftover").unwrap();
         d
@@ -974,15 +974,15 @@ mod tests {
             &read_file(d.path(), "history/bb.jsonl", Some(&k))
                 .unwrap()
                 .unwrap()[..],
-            b"{\"text\":\"quoth\"}\n"
+            b"{\"text\":\"click\"}\n"
         );
         for (p, b) in all_bytes(d.path()) {
             for needle in [
                 &b"hunter2"[..],
                 b"signing-key",
-                b"ravens",
-                b"nevermore",
-                b"quoth",
+                b"orcas",
+                b"whistle",
+                b"click",
             ] {
                 assert!(
                     !contains(&b, needle),
@@ -1132,11 +1132,11 @@ mod tests {
         assert!(!d.path().join(VAULT_FILE).exists());
         assert_eq!(
             std::fs::read(d.path().join("history/aa.jsonl")).unwrap(),
-            b"{\"text\":\"nevermore\"}\n"
+            b"{\"text\":\"whistle\"}\n"
         );
         assert_eq!(
             std::fs::read(d.path().join("tui-state")).unwrap(),
-            b"last_buffer = chan:00:#ravens\n"
+            b"last_buffer = chan:00:#orcas\n"
         );
     }
 
@@ -1206,7 +1206,7 @@ mod tests {
         assert_eq!(logical_rel(Some(&k), &disk), HIST);
         assert_eq!(
             &read_file(d.path(), HIST, Some(&k)).unwrap().unwrap()[..],
-            b"{\"text\":\"lenore\"}\n"
+            b"{\"text\":\"scarlet\"}\n"
         );
         // Deterministic per key, different across keys; other files keep their names.
         assert_eq!(disk_rel(Some(&k), HIST), disk);
@@ -1224,7 +1224,7 @@ mod tests {
         assert!(!d.path().join(&disk).exists());
         assert_eq!(
             std::fs::read(d.path().join(HIST)).unwrap(),
-            b"{\"text\":\"lenore\"}\n"
+            b"{\"text\":\"scarlet\"}\n"
         );
     }
 
@@ -1242,7 +1242,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read(d.path().join(HIST)).unwrap(),
-            b"{\"text\":\"lenore\"}\n"
+            b"{\"text\":\"scarlet\"}\n"
         );
         assert_eq!(
             std::fs::read_dir(d.path().join("history")).unwrap().count(),
@@ -1269,7 +1269,7 @@ mod tests {
         }
         assert_eq!(
             &read_file(d.path(), HIST, Some(&k)).unwrap().unwrap()[..],
-            b"{\"text\":\"lenore\"}\n"
+            b"{\"text\":\"scarlet\"}\n"
         );
     }
 

@@ -18,19 +18,17 @@ changes.
 ## How I audited
 
 - Ran the real UI on the mock backend (`npx vite --port 1533`, with `?empty`, `?locked`, `?encrypted`,
-  `?offline`) and drove it with Playwright: [`tools/walk.cjs`](tools/walk.cjs) walks every flow in the
-  brief (first run → create → invite; join → waiting; unlock; reactions; threads; closed channel; attach;
-  offline/queued; settings; search; palette) and records tab order, focus visibility, hit targets,
-  accessible names, `prefers-reduced-motion` and reflow into `shots/walk.json`.
-  [`tools/probe.cjs`](tools/probe.cjs) runs targeted checks (where focus is, what typing does).
-  The run screenshots cited here are in [`shots/`](shots/) (re-run `tools/walk.cjs` for the full set of 30).
+  `?offline`) and drove it with Playwright: a walk script went through every flow in the brief (first
+  run → create → invite; join → waiting; unlock; reactions; threads; closed channel; attach;
+  offline/queued; settings; search; palette) recording tab order, focus visibility, hit targets,
+  accessible names, `prefers-reduced-motion` and reflow, and a probe script ran targeted checks (where
+  focus is, what typing does). Those scripts targeted the pre-redesign UI; they and their run
+  screenshots are no longer kept.
 - Contrast measured straight from `app.css` tokens, with translucent tokens composited:
   [`tools/contrast.cjs`](tools/contrast.cjs) → [`contrast.md`](contrast.md). **8 of 36 pairs fail in
   dark, 14 in light.**
-- Heuristics: Nielsen's 10 and WCAG 2.2 AA. Evidence plates are in
-  [`annotated.html`](annotated.html), rendered as `annotated-*.png`.
-
-![](annotated-1-invite-focus.png)
+- Heuristics: Nielsen's 10 and WCAG 2.2 AA. The annotated evidence plates (screenshots of the
+  pre-redesign app with the problems marked) are no longer kept; each finding below says what was seen.
 
 ## Findings, ranked
 
@@ -53,17 +51,17 @@ real slowdown. **Minor** is friction. Effort: S < 1 day, M a few days, L a redes
 | A6 | Maj | **Reduced motion is ignored except for one dot.** The sheet's overshoot drop, spinners, toast rise, `scrollIntoView({behavior:"smooth"})` on reply jump, and the flash all still run. | `Dialog`, `Sidebar`, `JoinNetworkForm`, `Toasts`, `MessageList` | One global `@media (prefers-reduced-motion: reduce)` block in `app.css`, and `behavior: "auto"` when it matches. | S |
 | A7 | Maj | **Composer and palette autocomplete aren't comboboxes.** The composer `textarea` has no `role`, `aria-expanded`, `aria-controls` or `aria-activedescendant`. The palette has activedescendant but no `role="combobox"`. 4.1.2 | `Composer.svelte`, `QuickSwitcher.svelte` | Add the ARIA 1.2 combobox attributes; the options already have ids or can get them. | S |
 | A8 | Min | **Mentions are colour-only**; screen readers get nothing. | `MessageLine.svelte` | Add an "@ you" text pill, or at least sr-only "mentions you". | S |
-| A9 | Min | **Reaction chip names are "🪶1".** Who reacted is only in `title`. | `MessageLine.svelte` | `aria-label="🪶 2: you, lenore"`, or show the nicks in the chip. | S |
+| A9 | Min | **Reaction chip names are "🌊1".** Who reacted is only in `title`. | `MessageLine.svelte` | `aria-label="🌊 2: you, scarlet"`, or show the nicks in the chip. | S |
 | A10 | Min | **Headings spelled with spaces.** `<h1>r a i n s h a d o w</h1>` is read letter by letter. | `FirstRun.svelte`, `MessageList.svelte` | Real word plus `letter-spacing`. | S |
 | A11 | Min | **Small targets.** Thread link 20px, 📎 22×20, file Save 17px high; settings checkboxes 13px (their labels make up for it). 2.5.8 | `MessageLine`, `Composer`, `FileCard` | Minimum 24px height. | S |
 | A12 | Min | **The reaction picker doesn't return focus** to ☺ on close, and has no arrow-key navigation. | `ReactionPicker.svelte` | Restore focus to the trigger; make it a radiogroup or toolbar with arrows. | S |
 | U3 | Min | **Cryptic actions.** ◔ (mark unread) and `#e917b0` (copy id) sit in the main toolbar; ＋ in the top bar means "invite to channel" while + in the sidebar means "new channel"; ✉ means "invite to network". | `MessageLine`, `TopBar` | Text labels for the ambiguous ones, msgid under "More…", one "Invite…" menu (channel / network). | S |
 | U4 | Min | **"Queued" is 55% opacity plus a 10px ◷.** Offline shows three times: banner, red dots, footer. | `MessageLine`, `Sidebar` | A "queued" text tag, and drop the footer duplicate. | S |
-| U5 | Min | **Vocabulary drifts.** Settings say "queries", the sidebar says "Direct messages"; "drop", "slot" and "flock" appear in user-facing copy. | copy | One glossary: keep IRC words where users type them (`/query`) and plain words in UI labels. | S |
+| U5 | Min | **Vocabulary drifts.** Settings say "queries", the sidebar says "Direct messages"; "drop" and "slot" appear in user-facing copy. | copy | One glossary: keep IRC words where users type them (`/query`) and plain words in UI labels. | S |
 
 Not problems (keep them): the first-run explainer *is* honest; the failed-send row with Retry/Discard; the
 invite-link paste guard in the composer; notification privacy levels; ⌘K with `/ # @` narrowing; and the
-closed-channel dialog, which explains tags well (`shots/26-new-closed-channel.png`).
+closed-channel dialog, which explains tags well.
 
 ## Principles
 
@@ -130,7 +128,7 @@ invite link". Touches `InviteDialog`, `Dialogs`, settings (`invite_notes`), `Top
 
 1. **Tab semantics.** Weechat users expect Tab to always complete. My rule (complete only after a word
    character) keeps that for every real use. Is an empty-composer Tab moving focus acceptable to the owner?
-2. **Invite notes are local and unverifiable.** "lenore" is what *you* wrote, not who used the link. The
+2. **Invite notes are local and unverifiable.** "scarlet" is what *you* wrote, not who used the link. The
    invites list can only say "someone was admitted", because `InviteDto` doesn't link an invite to a
    member. Do we want core to report which member consumed which invite (local-only, no server cost)?
 3. **The mock shows a different inviter fingerprint** before and after submitting a join. Probably a mock
@@ -142,9 +140,7 @@ invite link". Touches `InviteDialog`, `Dialogs`, settings (`invite_notes`), `Top
 ## Files
 
 - `PROPOSAL.md`, `contrast.md`
-- `annotated.html` → `annotated-1…6-*.png` (evidence plates)
 - `mockup-first-run.html` → `mockup-first-run-1…4-*.png` (welcome, link read, waiting, welcome light)
 - `mockup-invite.html` → `mockup-invite-1…3-*.png` (who, send and confirm, invites list)
 - `mockup-quickwins.html` → `mockup-quickwins-1…3-*.png` (dark, light, 200% zoom)
-- `render.cjs` (renders all of the above), `tools/walk.cjs`, `tools/probe.cjs`, `tools/contrast.cjs`,
-  `shots/` (raw run screenshots + `walk.json`)
+- `render.cjs` (renders all of the above), `tools/contrast.cjs`

@@ -126,6 +126,6 @@ mod tests {
         assert!(validate_network_name("fnet").is_ok());
         assert!(validate_network_name("f\u{202E}tenf").is_err());
         assert_eq!(strip_unsafe("a\u{202E}b\u{200B}c\x1b[31m"), "abc[31m");
-        assert_eq!(strip_unsafe("🐦\u{200D}⬛"), "🐦\u{200D}⬛");
+        assert_eq!(strip_unsafe("🧑\u{200D}🔬"), "🧑\u{200D}🔬");
     }
 }

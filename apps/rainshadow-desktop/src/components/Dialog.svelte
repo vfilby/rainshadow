@@ -30,7 +30,7 @@
     command?: string | null;
     width?: number;
     testid?: string;
-    /** Quiet text after the title ("secret channel on corvidae · 4 members"). */
+    /** Quiet text after the title ("secret channel on jpod · 4 members"). */
     subtitle?: string | null;
     /** Faint mono suffix glued to the title (a secret channel's `~tag`). */
     titleTag?: string | null;

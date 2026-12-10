@@ -120,7 +120,7 @@
 
   /* nick colours: 12 slots, same FNV-1a hash as the TUI (format.ts nickColorIndex). One OKLCH
      ramp at equal lightness (L .80, C .085) so no nick shouts; hues are the places on the slope.
-     Slot -> hue keeps the TUI's ANSI family where it can (huginn is orange in both clients). */
+     Slot -> hue keeps the TUI's ANSI family where it can (tahlequah is orange in both clients). */
   --nick-0: #78cdda;  /* glacier    (was cyan) */
   --nick-1: #98cd9f;  /* sage       (green) */
   --nick-2: #d5bb7d;  /* ochre      (yellow) */
@@ -329,7 +329,7 @@ footer { margin-top: 36px; padding: 18px 48px 26px; border-top: 1px solid var(--
   <symbol id="i-person-plus" viewBox="0 0 16 16"><circle cx="6.5" cy="5.5" r="2.5"/><path d="M2 13.5c.3-2.4 2.1-4 4.5-4s4.2 1.6 4.5 4M12.5 4.5v4M10.5 6.5h4"/></symbol>
   <symbol id="i-tune" viewBox="0 0 16 16"><path d="M2.5 5h6.5M12.5 5h1M2.5 11h1M7 11h6.5"/><circle cx="10.75" cy="5" r="1.75"/><circle cx="5.25" cy="11" r="1.75"/></symbol>
   <symbol id="i-envelope" viewBox="0 0 16 16"><rect x="2.25" y="3.75" width="11.5" height="8.5" rx="1.5"/><path d="M2.75 4.75 8 8.75l5.25-4"/></symbol>
-  <symbol id="i-flock" viewBox="0 0 16 16"><circle cx="6" cy="5.5" r="2.25"/><path d="M2 13.25c.3-2.2 1.8-3.6 4-3.6s3.7 1.4 4 3.6"/><path d="M10.25 3.6a2.1 2.1 0 1 1 .6 4.1M11.5 9.8c1.4.4 2.3 1.6 2.5 3.45"/></symbol>
+  <symbol id="i-members" viewBox="0 0 16 16"><circle cx="6" cy="5.5" r="2.25"/><path d="M2 13.25c.3-2.2 1.8-3.6 4-3.6s3.7 1.4 4 3.6"/><path d="M10.25 3.6a2.1 2.1 0 1 1 .6 4.1M11.5 9.8c1.4.4 2.3 1.6 2.5 3.45"/></symbol>
   <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.5" y="7.25" width="9" height="6.25" rx="1.5"/><path d="M5.5 7.25V5.5a2.5 2.5 0 0 1 5 0v1.75"/></symbol>
   <symbol id="i-clip" viewBox="0 0 16 16"><path d="M10.6 5.2 6 9.8a1.3 1.3 0 0 0 1.85 1.85l4.75-4.75a2.75 2.75 0 0 0-3.9-3.9L3.9 7.8a4.15 4.15 0 0 0 5.9 5.9l3.45-3.45"/></symbol>
   <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></symbol>
@@ -458,7 +458,7 @@ footer { margin-top: 36px; padding: 18px 48px 26px; border-top: 1px solid var(--
 
   <section>
     <h2><span class="n">02</span>Nick colours</h2>
-    <p class="lede">Twelve slots, the same FNV-1a hash as the TUI. Today's slots are terminal ANSI colours at full saturation, so a busy channel looks like a test card. Here all twelve sit on <b>one OKLCH lightness</b> (0.80 dark, 0.50 light) with moderate chroma, so no nick shouts louder than another and all clear <b>9:1</b> on night and <b>4.5:1</b> on paper. Each slot keeps its ANSI hue family where it can, so huginn is orange in both clients.</p>
+    <p class="lede">Twelve slots, the same FNV-1a hash as the TUI. Today's slots are terminal ANSI colours at full saturation, so a busy channel looks like a test card. Here all twelve sit on <b>one OKLCH lightness</b> (0.80 dark, 0.50 light) with moderate chroma, so no nick shouts louder than another and all clear <b>9:1</b> on night and <b>4.5:1</b> on paper. Each slot keeps its ANSI hue family where it can, so tahlequah is orange in both clients.</p>
     <div class="themes" id="nicks"></div>
   </section>
 
@@ -472,11 +472,11 @@ footer { margin-top: 36px; padding: 18px 48px 26px; border-top: 1px solid var(--
         <div class="l"><span class="disp" style="font-size:26px">Quiet up here.</span><small>26 / 400</small></div>
         <div class="l"><span class="disp" style="font-size:18px;font-weight:600"><span class="mono" style="font-size:15px;font-weight:500;color:var(--fg-muted)">#</span>general</span><small>18 / 600 buffer title</small></div>
         <div class="l"><span class="disp" style="font-size:16px;font-style:italic">The beginning of #general</span><small>16 italic</small></div>
-        <div class="l"><span class="disp" style="font-size:14.5px;font-weight:600">corvidae</span><small>14.5 / 600 network</small></div>
+        <div class="l"><span class="disp" style="font-size:14.5px;font-weight:600">jpod</span><small>14.5 / 600 network</small></div>
       </div>
       <div class="panel spec">
         <div class="k">-apple-system · SF Pro Text · interface</div>
-        <div class="l"><span style="font-size:15px">Invite someone to #roost</span><small>15 dialog</small></div>
+        <div class="l"><span style="font-size:15px">Invite someone to #shallows</span><small>15 dialog</small></div>
         <div class="l"><span>mailboxes rotate every epoch, so the server can't link them</span><small>13 body</small></div>
         <div class="l"><span style="font-size:12px;color:var(--fg-dim)">trying again in 8 s · 2 waiting</span><small>12 meta</small></div>
         <div class="l"><span style="font-size:11px;font-weight:600;letter-spacing:.02em;color:var(--fg-muted)">channels</span><small>11 / 600 label</small></div>
@@ -488,10 +488,10 @@ footer { margin-top: 36px; padding: 18px 48px 26px; border-top: 1px solid var(--
       <div class="panel spec">
         <div class="k">ui-monospace · SF Mono · machine truth</div>
         <div class="l"><span class="mono" style="font-size:11px">18:45 · 18:46 · 18:48</span><small>timestamps</small></div>
-        <div class="l"><span>nest<span class="mono" style="font-size:11px;color:var(--fg-muted)">~n7edv4</span></span><small>closed tags</small></div>
+        <div class="l"><span>offshore<span class="mono" style="font-size:11px;color:var(--fg-muted)">~n7edv4</span></span><small>closed tags</small></div>
         <div class="l"><span class="mono" style="font-size:11px">7f2a·c91e  a00292</span><small>fingerprints, ids</small></div>
-        <div class="l"><span class="mono" style="font-size:11px">/join #roost closed</span><small>commands, kbd</small></div>
-        <div class="l"><span class="mono" style="font-size:11px">relay.corvid.house:7878</span><small>servers, sizes</small></div>
+        <div class="l"><span class="mono" style="font-size:11px">/join #shallows closed</span><small>commands, kbd</small></div>
+        <div class="l"><span class="mono" style="font-size:11px">relay.orca.house:7878</span><small>servers, sizes</small></div>
         <ul class="rules">
           <li>Never for prose or nicks (unless the user picks the monospace message font).</li>
           <li>Tabular numerals everywhere numbers stack.</li>
@@ -544,10 +544,10 @@ footer { margin-top: 36px; padding: 18px 48px 26px; border-top: 1px solid var(--
     <h2><span class="n">08</span>Empty states</h2>
     <p class="lede">Every empty view gets the ridge, a short serif line, and one or two sentences that <b>teach the model</b> instead of selling: where things live, who can read them, what the server can't do. Then the one obvious next step.</p>
     <div class="empties">
-      <div class="em"><svg viewBox="0 0 150 50"><path class="far" d="M0 44 L30 38 L50 41 L80 30 L100 35 L150 30"/><path d="M8 48 L34 34 L46 39 L66 22 L76 27 L92 6 L108 27 L118 23 L136 38 L148 44"/><circle cx="124" cy="12" r="5"/></svg><h4>Quiet up here.</h4><p>Nothing has been said in #roost yet. Whatever you write is sealed for its 3 members on this Mac, before it leaves for the server.</p><div class="k">Invite someone · Set a topic</div></div>
+      <div class="em"><svg viewBox="0 0 150 50"><path class="far" d="M0 44 L30 38 L50 41 L80 30 L100 35 L150 30"/><path d="M8 48 L34 34 L46 39 L66 22 L76 27 L92 6 L108 27 L118 23 L136 38 L148 44"/><circle cx="124" cy="12" r="5"/></svg><h4>Quiet up here.</h4><p>Nothing has been said in #shallows yet. Whatever you write is sealed for its 3 members on this Mac, before it leaves for the server.</p><div class="k">Invite someone · Set a topic</div></div>
       <div class="em"><svg viewBox="0 0 150 50"><path class="far" d="M0 44 L30 38 L50 41 L80 30 L100 35 L150 30"/><path d="M8 48 L34 34 L46 39 L66 22 L76 27 L92 6 L108 27 L118 23 L136 38 L148 44"/><circle cx="124" cy="12" r="5" style="fill:none;stroke:var(--border-strong)"/></svg><h4>Nothing on this Mac matches “409 storm”.</h4><p>Search runs here, over your own history. The server can't read your messages, so it can't search them either.</p><div class="k">/search 409 · searches this Mac only</div></div>
-      <div class="em"><svg viewBox="0 0 150 50"><path class="far" d="M0 44 L30 38 L50 41 L80 30 L100 35 L150 30"/><path d="M8 48 L34 34 L46 39 L66 22 L76 27 L92 6 L108 27 L118 23 L136 38 L148 44"/><circle cx="124" cy="12" r="5"/></svg><h4>No one has written to you directly.</h4><p>A query is its own sealed group of two. Only the two of you hold its keys; ops can't read it and the server can't tell it from anything else.</p><div class="k"><kbd>⌘K</kbd> then <kbd>@</kbd> a nick · or <span>/query poe</span></div></div>
-      <div class="em"><svg viewBox="0 0 150 50"><path class="far" d="M0 44 L30 38 L50 41 L80 30 L100 35 L150 30"/><path d="M8 48 L34 34 L46 39 L66 22 L76 27 L92 6 L108 27 L118 23 L136 38 L148 44"/><path class="cl" stroke-width="1.5" stroke-linecap="round" d="M10 14c0-4 4-6 8-5 2-4 8-5 11-2 3-3 9-2 10 2 4-1 6 2 5 5z M16 20l-1.5 4M22 20l-1.5 4M28 20l-1.5 4M34 20l-1.5 4"/></svg><h4>Waiting out the weather.</h4><p>The server for night-watch isn't answering. You can keep writing: messages wait on this Mac and go out in order when it's back.</p><div class="k">2 waiting · trying again in 8 s</div></div>
+      <div class="em"><svg viewBox="0 0 150 50"><path class="far" d="M0 44 L30 38 L50 41 L80 30 L100 35 L150 30"/><path d="M8 48 L34 34 L46 39 L66 22 L76 27 L92 6 L108 27 L118 23 L136 38 L148 44"/><circle cx="124" cy="12" r="5"/></svg><h4>No one has written to you directly.</h4><p>A query is its own sealed group of two. Only the two of you hold its keys; ops can't read it and the server can't tell it from anything else.</p><div class="k"><kbd>⌘K</kbd> then <kbd>@</kbd> a nick · or <span>/query granny</span></div></div>
+      <div class="em"><svg viewBox="0 0 150 50"><path class="far" d="M0 44 L30 38 L50 41 L80 30 L100 35 L150 30"/><path d="M8 48 L34 34 L46 39 L66 22 L76 27 L92 6 L108 27 L118 23 L136 38 L148 44"/><path class="cl" stroke-width="1.5" stroke-linecap="round" d="M10 14c0-4 4-6 8-5 2-4 8-5 11-2 3-3 9-2 10 2 4-1 6 2 5 5z M16 20l-1.5 4M22 20l-1.5 4M28 20l-1.5 4M34 20l-1.5 4"/></svg><h4>Waiting out the weather.</h4><p>The server for lpod isn't answering. You can keep writing: messages wait on this Mac and go out in order when it's back.</p><div class="k">2 waiting · trying again in 8 s</div></div>
     </div>
   </section>
 </div>
@@ -596,7 +596,7 @@ footer { margin-top: 36px; padding: 18px 48px 26px; border-top: 1px solid var(--
   }
 
   const hue = ["glacier", "sage", "ochre", "columbine", "red rock", "lichen", "rain", "dusk", "fireweed", "juniper", "sandstone", "twilight"];
-  const cast = [["18:43", "corvus", 3, "has anyone seen a stale join slot?"], ["18:45", "muninn", 6, "huginn: can you look at the republish path?"], ["18:45", "lenore", 4, "caws approvingly"], ["18:48", "poe", 11, "quoth the raven: lgtm"], ["18:50", "huginn", 10, "pushing the fix tonight"]];
+  const cast = [["18:43", "ruffles", 3, "has anyone seen a stale join slot?"], ["18:45", "blackberry", 6, "tahlequah: can you look at the republish path?"], ["18:45", "scarlet", 4, "breaches approvingly"], ["18:48", "granny", 11, "the pod says: lgtm"], ["18:50", "tahlequah", 10, "pushing the fix tonight"]];
   for (const [name, v] of [["Lee night", dark], ["Lee day", light]]) {
     const p = document.createElement("div");
     p.className = "panel"; scope(p, v);
@@ -614,7 +614,7 @@ footer { margin-top: 36px; padding: 18px 48px 26px; border-top: 1px solid var(--
   }
 
   const icons = [
-    ["search", "⌕"], ["plus", "＋ +"], ["person-plus", "＋ (invite)"], ["tune", "⚙"], ["envelope", "✉ ✉︎"], ["flock", "👥"], ["lock", "🔒"], ["clip", "📎"], ["file", "📄"], ["reply", "↩"], ["thread", "↳"],
+    ["search", "⌕"], ["plus", "＋ +"], ["person-plus", "＋ (invite)"], ["tune", "⚙"], ["envelope", "✉ ✉︎"], ["members", "👥"], ["lock", "🔒"], ["clip", "📎"], ["file", "📄"], ["reply", "↩"], ["thread", "↳"],
     ["react", "☺"], ["edit", "✎"], ["unread", "◔"], ["more", "⋯"], ["close", "✕ ×"], ["chevron", "•"], ["moon", "● ok", "weather"], ["cloud", "◷ ⏳", "weather"], ["rain", "offline", "weather"], ["failed", "✗", "alarm"], ["ridge", "network", "brand"],
   ];
   document.getElementById("icons").innerHTML = icons.map(([n, was, cls]) => `<div class="ic ${cls || ""}"><div class="g"><svg class="i"><use href="#i-${n}"/></svg><svg class="i big"><use href="#i-${n}"/></svg></div><div class="nm">${n}</div><div class="was">${was}</div></div>`).join("");

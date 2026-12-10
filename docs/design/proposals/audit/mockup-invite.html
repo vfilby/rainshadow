@@ -8,7 +8,7 @@
   Buildable on today's bridge: create_invite (minted on "Create link", not on open), invites()
   (id, created_ms, used), revoke_invite. The "for" label is a GUI-only note keyed by invite id
   (settings file, never sent anywhere); the link itself is never shown again after this sheet.
-  Backdrop: a real screenshot of the current app (shots/20-main.png), dimmed.
+  Backdrop: a screenshot of the app as built (docs/design/after/dark-general.png), dimmed.
 -->
 <style>
   :root {
@@ -25,7 +25,7 @@
   html, body { margin: 0; height: 100%; font: 13px/1.5 var(--font); -webkit-font-smoothing: antialiased; color: var(--fg); }
   .screen { display: none; width: 1280px; height: 800px; position: relative; overflow: hidden; }
   .screen:target, body:not(:has(:target)) .screen:first-of-type { display: block; }
-  .backdrop { position: absolute; inset: 0; background: url("shots/20-main.png") center / 1280px 800px no-repeat; filter: blur(2px) saturate(0.8); }
+  .backdrop { position: absolute; inset: 0; background: url("../../after/dark-general.png") center / 1280px 800px no-repeat; filter: blur(2px) saturate(0.8); }
   .scrim { position: absolute; inset: 0; background: rgba(5, 7, 16, 0.62); }
   .sheet { position: absolute; left: 50%; top: 56px; transform: translateX(-50%); width: 600px; border-radius: 14px; background: var(--bg-raised); border: 1px solid var(--border); box-shadow: 0 24px 70px rgba(0,0,0,.6), 0 2px 8px rgba(0,0,0,.35); }
   .sheet:focus-visible { outline: none; }
@@ -92,16 +92,16 @@
 <section class="screen" id="who">
   <div class="backdrop"></div><div class="scrim"></div>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="t1" tabindex="-1">
-    <header><h2 id="t1">Invite someone to corvidae</h2><span class="x" aria-label="Close">✕</span></header>
+    <header><h2 id="t1">Invite someone to jpod</h2><span class="x" aria-label="Close">✕</span></header>
     <div class="steps" aria-hidden="true"><span class="on"></span><span></span><span></span></div>
     <div class="stepnames"><span class="cur">1 · Who</span><span>2 · Send and confirm</span><span>3 · They're admitted</span></div>
     <div class="body">
       <p class="lead">Each invite is a one-time link for one person. You'll send it to them yourself, over something you already trust.</p>
       <label class="f" for="for">Who is it for?</label>
-      <div class="input focus" id="for">lenore<span class="caret"></span></div>
-      <div class="small">A note for you, so you can tell your invites apart. It stays on this Mac; nobody else sees it, not even lenore.</div>
+      <div class="input focus" id="for">scarlet<span class="caret"></span></div>
+      <div class="small">A note for you, so you can tell your invites apart. It stays on this Mac; nobody else sees it, not even scarlet.</div>
       <ul class="facts">
-        <li><span class="i">1×</span><div>Works once<span class="d">After lenore is in, the link is dead. You can revoke it before then.</span></div></li>
+        <li><span class="i">1×</span><div>Works once<span class="d">After scarlet is in, the link is dead. You can revoke it before then.</span></div></li>
         <li><span class="i">🔑</span><div>Whoever holds it can ask to join<span class="d">Send it privately: a direct message elsewhere, or in person. Not in a public channel.</span></div></li>
         <li><span class="i">◐</span><div>Your rainshadow lets them in<span class="d">Keep the app (or the terminal client) open until they're admitted. There's no server that does it for you.</span></div></li>
       </ul>
@@ -118,11 +118,11 @@
 <section class="screen" id="send">
   <div class="backdrop"></div><div class="scrim"></div>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="t2" tabindex="-1" style="width:680px">
-    <header><h2 id="t2">Invite lenore to corvidae</h2><span class="x" aria-label="Close">✕</span></header>
+    <header><h2 id="t2">Invite scarlet to jpod</h2><span class="x" aria-label="Close">✕</span></header>
     <div class="steps" aria-hidden="true"><span class="done"></span><span class="on"></span><span></span></div>
     <div class="stepnames"><span>1 · Who</span><span class="cur">2 · Send and confirm</span><span>3 · They're admitted</span></div>
     <div class="body">
-      <button class="btn big ok">✓ Copied. Paste it to lenore</button>
+      <button class="btn big ok">✓ Copied. Paste it to scarlet</button>
       <div class="two">
         <div class="panel">
           <span class="n">A · send the link</span>
@@ -135,10 +135,10 @@
           <span class="n">B · confirm it's you</span>
           <b class="h">Read them your fingerprint</b>
           <div class="fp"><span>df8d 6f88</span> <span>e106 0526</span><br /><span>415e fa29</span> <span>fba3 fbb1</span></div>
-          <p>When lenore pastes the link, rainshadow shows them these same 8 groups. Same code: the link came from you. Do it by voice or in person, not in the same message as the link.</p>
+          <p>When scarlet pastes the link, rainshadow shows them these same 8 groups. Same code: the link came from you. Do it by voice or in person, not in the same message as the link.</p>
         </div>
       </div>
-      <div class="keep"><span>◐</span><span>Keep rainshadow open. When lenore asks to join, you'll be told, and they're admitted automatically.</span></div>
+      <div class="keep"><span>◐</span><span>Keep rainshadow open. When scarlet asks to join, you'll be told, and they're admitted automatically.</span></div>
     </div>
     <footer>
       <button class="btn ghost">Revoke this link</button><span class="grow"></span>
@@ -152,14 +152,14 @@
 <section class="screen" id="pending">
   <div class="backdrop"></div><div class="scrim"></div>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="t3" tabindex="-1" style="width:640px">
-    <header><h2 id="t3">Invites for corvidae</h2><span class="x" aria-label="Close">✕</span></header>
+    <header><h2 id="t3">Invites for jpod</h2><span class="x" aria-label="Close">✕</span></header>
     <div class="body">
       <p class="lead">Links you've made. Unused ones still work: anyone holding one can ask to join until it's used or revoked.</p>
       <table>
         <thead><tr><th>For</th><th>Status</th><th></th></tr></thead>
         <tbody>
-          <tr><td class="who"><b>lenore</b><span>made today, 21:00</span></td><td><span class="st wait">○ not used yet</span></td><td class="act"><button class="btn">Revoke</button></td></tr>
-          <tr><td class="who"><b>poe</b><span>made Monday, 20:14</span></td><td><span class="st used">✓ used: someone was admitted</span></td><td class="act"></td></tr>
+          <tr><td class="who"><b>scarlet</b><span>made today, 21:00</span></td><td><span class="st wait">○ not used yet</span></td><td class="act"><button class="btn">Revoke</button></td></tr>
+          <tr><td class="who"><b>granny</b><span>made Monday, 20:14</span></td><td><span class="st used">✓ used: someone was admitted</span></td><td class="act"></td></tr>
           <tr><td class="who"><b>(no note)</b><span>made 2 Dec, 09:31</span></td><td><span class="st wait">○ not used yet</span></td><td class="act"><button class="btn">Revoke</button></td></tr>
         </tbody>
       </table>
@@ -170,7 +170,7 @@
       <button class="btn primary">Done</button>
     </footer>
   </div>
-  <div class="toast" role="status">When an invite is used: “lenore is in corvidae” (notification + a line in the network buffer)</div>
+  <div class="toast" role="status">When an invite is used: “scarlet is in jpod” (notification + a line in the network buffer)</div>
 </section>
 
 </body>

@@ -52,17 +52,17 @@ in Rust.
 
 ```
 ┌──────────────┬──────────────────────────────────────────────┬────────────┐
-│ ● ● ●  🐦‍⬛    │ #general  — Nevermore · be kind to the flock │  5 members │  ← title/topic bar
+│ ● ● ●  🏔    │ #general  — Salish Sea · be kind to the pod  │  5 members │  ← title/topic bar
 ├──────────────┼──────────────────────────────────────────────┼────────────┤
-│ corvidae   @ │ 21:03  muninn   has anyone seen a stale…     │ @huginn    │
-│   #general 3 │        ↳ 2 replies                           │ @muninn    │
-│   #lore      │ 21:04  * lenore caws approvingly             │  corvus    │
-│ 🔒#nest      │ 21:05  muninn   huginn: can you look at…  ◀mention  lenore │
-│   muninn  2  │ 21:06  --> poe joined #general               │  poe       │
-│ night-watch  │                         [↩ reply][☺][✎][#id] │            │  ← hover actions
+│ jpod       @ │ 21:03  blackberry  has anyone seen a stale…  │ @tahlequah │
+│   #general 3 │        ↳ 2 replies                           │ @blackberry│
+│   #songs     │ 21:04  * scarlet breaches approvingly        │  ruffles   │
+│ 🔒#offshore      │ 21:05  blackberry  tahlequah: can you look…  ◀mention  scarlet │
+│   blackbe… 2 │ 21:06  --> granny joined #general            │  granny    │
+│ lpod         │                         [↩ reply][☺][✎][#id] │            │  ← hover actions
 │   #watch     │                                              │            │
 │              ├──────────────────────────────────────────────┤            │
-│ + network    │ [huginn] message #general — / for commands   │            │  ← composer
+│ + network    │ [tahlequah] message #general — / for commands│            │  ← composer
 └──────────────┴──────────────────────────────────────────────┴────────────┘
 ```
 
@@ -78,7 +78,7 @@ changes). Markers:
 - `@` after the network name if I'm an op;
 - secret channels get the lock icon in place of `#` (it means "not listed, only members know
   it exists", not "more encrypted"; no trailing word) and, like everywhere, their tag:
-  `🔒nest~n7edv4` (SPEC §8.2a; the TUI draws `◘` in place of `#`);
+  `🔒offshore~n7edv4` (SPEC §8.2a; the TUI draws `◘` in place of `#`);
 - invite-only channels (listed, but `/join` is refused; members `/invite`) get a faint `✉︎`
   after the name, also in the title bar (the TUI writes `(invite)`);
 - unread count badge (dim), mention count badge (accent `--mention`), bold title if unread.
@@ -101,10 +101,10 @@ and ⌘0, not from the sidebar. It holds global notices and errors.
 - `/me` → `* nick text` in italics; notices (`-->`, `<--`, `--`) dimmed, full-width.
 - Replies: a one-line `↳ parent-nick: snippet` quote above the text (click → scroll to parent).
 - Thread roots: `↳ N replies` link → opens the thread panel.
-- `(edited)` suffix; reaction chips under the line (`🪶 2`), click to toggle mine.
+- `(edited)` suffix; reaction chips under the line (`🌊 2`), click to toggle mine.
 - Mentions of my nick: line gets a left accent bar and `--mention` tint.
 - Hover actions (right edge): Reply (opens thread panel focused on composer), React
-  (small picker: 👍 🪶 😂 👀 ❤️ + free text), Edit (own lines only, inline edit),
+  (small picker: 👍 🌊 😂 👀 ❤️ + free text), Edit (own lines only, inline edit),
   Copy msgid (6-hex prefix shown on hover; full id copied).
 - Day separators; "new messages" divider at the first unread line when opening a buffer.
 - Scrollback: loads the last 200 via `history`; "load older" once core supports paging

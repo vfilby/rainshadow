@@ -27,7 +27,7 @@ test.describe("conversation", () => {
   test("Letter runs: one name per run; Log: one line each (⌘⇧D) @webkit", async ({ page }) => {
     await open(page);
     await expect(msgs(page)).toHaveAttribute("data-density", "letter");
-    const first = lines(page).filter({ hasText: "morning, flock" });
+    const first = lines(page).filter({ hasText: "morning, pod" });
     const second = lines(page).filter({ hasText: "if anything in your outbox" });
     await expect(first).toHaveAttribute("data-head", "true");
     await expect(second).toHaveAttribute("data-head", "false");
@@ -37,7 +37,7 @@ test.describe("conversation", () => {
     await page.keyboard.press("ControlOrMeta+Shift+KeyD");
     await expect(msgs(page)).toHaveAttribute("data-density", "log");
     await expect(second).toHaveAttribute("data-head", "true");
-    await expect(second).toContainText("muninn");
+    await expect(second).toContainText("blackberry");
     // Log keeps notices one per line instead of folding them
     await expect(msgs(page).getByTestId("weather")).toHaveCount(0);
     await page.keyboard.press("ControlOrMeta+Shift+KeyD");
@@ -46,13 +46,13 @@ test.describe("conversation", () => {
 
   test("weather line, start of history, unread line, mention, thread hint", async ({ page }) => {
     await open(page);
-    await expect(msgs(page).getByTestId("start-of-history")).toContainText("The beginning of #general · open channel on corvidae");
-    await expect(msgs(page).getByTestId("weather").first()).toContainText("muninn set the topic to “Nevermore · be kind to the flock”");
+    await expect(msgs(page).getByTestId("start-of-history")).toContainText("The beginning of #general · open channel on jpod");
+    await expect(msgs(page).getByTestId("weather").first()).toContainText("blackberry set the topic to “Salish Sea · be kind to the pod”");
     // my own join is the late joiner's origin card, not a guess about history
     await expect(msgs(page).getByTestId("seam").first()).toContainText("You joined #general here.");
     // the unread line is a sentence in alpenglow, never "new messages" in red
-    // (a bot answers in #general while we're in #roost)
-    await page.getByTestId("buf-#roost").click();
+    // (a bot answers in #general while we're in #shallows)
+    await page.getByTestId("buf-#shallows").click();
     await send(page, "/msg #general the relay is back.");
     await expect(page.getByTestId("buf-#general")).toContainText(/1|•/, { timeout: 5_000 }).catch(() => {});
     await page.waitForTimeout(400);
@@ -60,30 +60,30 @@ test.describe("conversation", () => {
     await expect(msgs(page).getByTestId("new-divider")).toHaveText(/^\s*\d+ new( since you stepped away at \d\d:\d\d)?\s*$/);
     // a mention marks the word, and says so to screen readers
     const m = lines(page).filter({ hasText: "GroupInfo republish path" });
-    await expect(m.locator("mark.md-mention")).toHaveText("huginn");
+    await expect(m.locator("mark.md-mention")).toHaveText("tahlequah");
     await expect(m.locator(".sr-only")).toHaveText("mentions you.");
     // the thread hint names who replied
     const root = lines(page).filter({ hasText: "stale join slot" });
-    await expect(root.getByTestId("thread-link")).toContainText(/\d+ replies\s*· corvus, poe(, muninn)? · last \d\d:\d\d/);
+    await expect(root.getByTestId("thread-link")).toContainText(/\d+ replies\s*· ruffles, granny(, blackberry)? · last \d\d:\d\d/);
   });
 
   test("seams: membership changes in a channel are boundaries, with consequences", async ({ page }) => {
-    await open(page, "#nest~n7edv4");
+    await open(page, "#offshore~n7edv4");
     const origin = msgs(page).locator('[data-testid="seam"][data-action="created"]');
-    await expect(origin).toContainText("You made #nest~n7edv4 here.");
+    await expect(origin).toContainText("You made #offshore~n7edv4 here.");
     await expect(origin).toContainText("The tag ~n7edv4 comes from the channel itself");
     const added = msgs(page).locator('[data-testid="seam"][data-action="added"]');
-    await expect(added).toContainText("+ poe");
-    await expect(added).toContainText("muninn added poe.");
-    await expect(added).toContainText("poe sees what's said after this line. Earlier messages stay with the people who were here for them.");
+    await expect(added).toContainText("+ granny");
+    await expect(added).toContainText("blackberry added granny.");
+    await expect(added).toContainText("granny sees what's said after this line. Earlier messages stay with the people who were here for them.");
   });
 
   test("reactions name people; the action toolbar uses words", async ({ page }) => {
     await open(page);
-    const l = lines(page).filter({ hasText: "morning, flock" });
+    const l = lines(page).filter({ hasText: "morning, pod" });
     const chip = l.getByTestId("reaction");
-    await expect(chip).toHaveText(/🪶\s*corvus, poe/);
-    await expect(chip).toHaveAttribute("aria-label", "🪶 from corvus and poe");
+    await expect(chip).toHaveText(/🌊\s*ruffles, granny/);
+    await expect(chip).toHaveAttribute("aria-label", "🌊 from ruffles and granny");
     await l.hover();
     const bar = l.getByTestId("line-actions");
     await expect(bar.getByRole("button", { name: "Reply" })).toBeVisible();
@@ -101,7 +101,7 @@ test.describe("conversation", () => {
     const picker = page.getByTestId("reaction-picker");
     await expect(picker.getByRole("button", { name: "React thumbs up" })).toBeFocused();
     await page.keyboard.press("ArrowRight");
-    await expect(picker.getByRole("button", { name: "React feather" })).toBeFocused();
+    await expect(picker.getByRole("button", { name: "React wave" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(picker).toBeHidden();
     await expect(l.getByTestId("act-react")).toBeFocused();
@@ -113,13 +113,13 @@ test.describe("conversation", () => {
     await composer(page).press("Alt+ArrowUp");
     const newest = lines(page).filter({ hasText: "mailboxes rotate" });
     await expect(newest).toBeFocused();
-    await expect(page.getByTestId("select-mode")).toContainText("corvus");
+    await expect(page.getByTestId("select-mode")).toContainText("ruffles");
     // the list is one tab stop: only the selected line is in the tab order
     await expect(msgs(page).locator('[data-testid="line"][tabindex="0"]')).toHaveCount(1);
     await page.keyboard.press("ArrowUp");
     const mention = lines(page).filter({ hasText: "GroupInfo" });
     await expect(mention).toBeFocused();
-    await expect(page.getByTestId("select-mode")).toContainText("muninn");
+    await expect(page.getByTestId("select-mode")).toContainText("blackberry");
     // edit applies to my lines only: dimmed here
     const off = page.getByTestId("select-mode").locator(".key.off");
     await expect(off).toHaveCount(1);
@@ -159,11 +159,11 @@ test.describe("conversation", () => {
     await lines(page).filter({ hasText: "stale join slot" }).getByTestId("thread-link").click();
     const panel = page.getByTestId("thread-panel");
     await expect(panel.getByRole("heading")).toHaveText("Thread in #general");
-    await expect(panel).toContainText(/muninn's question · \d+ replies from corvus, poe/);
+    await expect(panel).toContainText(/blackberry's question · \d+ replies from ruffles, granny/);
     await expect(panel.getByTestId("thread-root")).toContainText("has anyone seen a stale join slot");
-    // poe's two replies are one run
-    const poe = panel.getByTestId("line").filter({ hasText: "trace from the second device" });
-    await expect(poe).toHaveAttribute("data-head", "false");
+    // granny's two replies are one run
+    const granny = panel.getByTestId("line").filter({ hasText: "trace from the second device" });
+    await expect(granny).toHaveAttribute("data-head", "false");
     // the file says how long the server keeps it (trust P10)
     await expect(panel.getByTestId("file-expiry")).toContainText(/On the server until \d+ \w+, then only in copies people opened\./);
     const follow = panel.getByTestId("thread-follow");
@@ -175,33 +175,33 @@ test.describe("conversation", () => {
   });
 
   test("composer stays clear: no chip or standing hints; audience line only when it changed", async ({ page }) => {
-    await open(page, "#nest~n7edv4");
-    await expect(composer(page)).toHaveAttribute("placeholder", /Write to #nest~n7edv4 · \/ for commands/);
+    await open(page, "#offshore~n7edv4");
+    await expect(composer(page)).toHaveAttribute("placeholder", /Write to #offshore~n7edv4 · \/ for commands/);
     await expect(page.locator(".prompt")).toHaveCount(0);
     await expect(page.getByTestId("composer-hints")).toHaveText("");
     await expect(page.getByTestId("audience-line")).toHaveCount(0);
     // someone is added: say so once, above the box
-    await composer(page).fill("/invite corvus");
+    await composer(page).fill("/invite ruffles");
     await composer(page).press("Enter");
     const line = page.getByTestId("audience-line");
-    await expect(line).toContainText("corvus joined");
-    await expect(line).toContainText("now sealed for corvus, muninn, poe and you");
+    await expect(line).toContainText("ruffles joined");
+    await expect(line).toContainText("now sealed for blackberry, granny, ruffles and you");
     // writing to the new audience acknowledges it
-    await composer(page).fill("welcome, corvus");
+    await composer(page).fill("welcome, ruffles");
     await composer(page).press("Enter");
     await expect(line).toHaveCount(0);
   });
 
   test("command receipt: pills, ready, catalog rows; signature only without catalog text", async ({ page }) => {
     await open(page);
-    await composer(page).fill("/kick lenore spamming the feed");
+    await composer(page).fill("/kick scarlet spamming the feed");
     const r = page.getByTestId("command-receipt");
     await expect(r).toBeVisible();
     await expect(page.getByTestId("audience-line")).toHaveCount(0);
-    await expect(r.getByTestId("receipt-pill").first()).toContainText(/nick\s*lenore/);
+    await expect(r.getByTestId("receipt-pill").first()).toContainText(/nick\s*scarlet/);
     await expect(r.getByTestId("receipt-state")).toContainText("ready");
     await expect(r).toContainText("what happens");
-    await expect(r).toContainText("Removes lenore from #general");
+    await expect(r).toContainText("Removes scarlet from #general");
     await expect(r).toContainText("can't be undone");
     // missing argument
     await composer(page).fill("/kick ");
@@ -227,9 +227,9 @@ test.describe("conversation", () => {
     await expect(composer(page)).toHaveValue("/join ");
     await expect(composer(page)).toHaveAttribute("aria-expanded", "false");
     // a nick after a word: completes
-    await composer(page).fill("mun");
+    await composer(page).fill("bla");
     await composer(page).press("Tab");
-    await expect(composer(page)).toHaveValue("muninn: ");
+    await expect(composer(page)).toHaveValue("blackberry: ");
     // after a space or in an empty composer, Tab moves focus on (audit A2)
     await composer(page).fill("");
     await composer(page).press("Tab");
@@ -238,8 +238,8 @@ test.describe("conversation", () => {
 
   test("my line: the ⓘ popover says what rainshadow can't know; edits keep the original", async ({ page }) => {
     await open(page);
-    await send(page, "I can swap with poe if the train is late");
-    const id = await lines(page).filter({ hasText: "swap with poe" }).getAttribute("data-msgid");
+    await send(page, "I can swap with granny if the train is late");
+    const id = await lines(page).filter({ hasText: "swap with granny" }).getAttribute("data-msgid");
     const mine = msgs(page).locator(`[data-msgid="${id}"]`);
     await mine.hover();
     await expect(mine.getByTestId("path-word")).toHaveAccessibleName("About this message");
@@ -254,7 +254,7 @@ test.describe("conversation", () => {
     await mine.hover();
     await mine.getByTestId("act-edit").click();
     const box = mine.getByRole("textbox", { name: "Edit message" });
-    await box.fill("I can swap with poe if the train is very late");
+    await box.fill("I can swap with granny if the train is very late");
     await box.press("Enter");
     await expect(mine.getByTestId("edited")).toHaveAttribute("title", "Everyone who received the original still has it.");
   });
@@ -266,7 +266,7 @@ test.describe("conversation", () => {
     await first.hover();
     await first.getByTestId("path-word").click();
     const path = page.getByTestId("message-path");
-    await expect(path).toContainText("Written by muninn");
+    await expect(path).toContainText("Written by blackberry");
     await expect(path).toContainText("Nobody is told you read it");
     const box = (await path.boundingBox())!;
     const vp = page.viewportSize()!;
@@ -302,9 +302,9 @@ test.describe("conversation", () => {
   test("Mark unread on the buffer on screen holds until I scroll, not when new lines arrive", async ({ page }) => {
     await open(page);
     const say = (text: string) =>
-      page.evaluate((t) => (globalThis as unknown as { __rainshadowMock: { say: (b: string, n: string, x: string) => void } }).__rainshadowMock.say("#general", "corvus", t), text);
+      page.evaluate((t) => (globalThis as unknown as { __rainshadowMock: { say: (b: string, n: string, x: string) => void } }).__rainshadowMock.say("#general", "ruffles", t), text);
     const row = page.getByTestId("buf-#general");
-    const l = lines(page).filter({ hasText: "morning, flock" });
+    const l = lines(page).filter({ hasText: "morning, pod" });
     await l.hover();
     await l.getByTestId("act-unread").click();
     await expect(row).toHaveClass(/\bunread\b/);

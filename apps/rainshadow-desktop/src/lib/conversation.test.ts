@@ -50,23 +50,23 @@ const notice = (marker: string, text: string, atMin: number) => line(marker, atM
 
 describe("run grouping", () => {
   it("one head per run: same sender, under 5 minutes, nothing between", () => {
-    const ls = [line("muninn", 0), line("muninn", 1), line("muninn", 4), line("corvus", 5), line("muninn", 6)];
+    const ls = [line("blackberry", 0), line("blackberry", 1), line("blackberry", 4), line("ruffles", 5), line("blackberry", 6)];
     const rows = buildRows(ls, { density: "letter" }).filter((r) => r.type === "line");
     expect(rows.map((r) => r.type === "line" && r.head)).toEqual([true, false, false, true, true]);
   });
 
   it("a gap of 5 minutes or more starts a new run", () => {
-    const rows = buildRows([line("muninn", 0), line("muninn", 5)], { density: "letter" }).filter((r) => r.type === "line");
+    const rows = buildRows([line("blackberry", 0), line("blackberry", 5)], { density: "letter" }).filter((r) => r.type === "line");
     expect(rows.map((r) => r.type === "line" && r.head)).toEqual([true, true]);
   });
 
   it("a day change, the unread line, an event or a /me breaks the run", () => {
-    const a = line("muninn", 0);
-    const b = line("muninn", 1);
-    const c = line("muninn", 2, { kind: "action" });
-    const d = line("muninn", 3);
-    const e = notice("--", "muninn has changed the topic to: x", 3);
-    const f = line("muninn", 4);
+    const a = line("blackberry", 0);
+    const b = line("blackberry", 1);
+    const c = line("blackberry", 2, { kind: "action" });
+    const d = line("blackberry", 3);
+    const e = notice("--", "blackberry has changed the topic to: x", 3);
+    const f = line("blackberry", 4);
     const rows = buildRows([a, b, c, d, e, f], { density: "letter", dividerKey: b._k });
     expect(rows.map((r) => r.type + (r.type === "line" ? (r.head ? "*" : "") : ""))).toEqual([
       "day",
@@ -78,13 +78,13 @@ describe("run grouping", () => {
       "weather",
       "line*",
     ]);
-    const next = line("muninn", 24 * 60 + 1);
+    const next = line("blackberry", 24 * 60 + 1);
     const r2 = buildRows([a, next], { density: "letter" });
     expect(r2.map((r) => r.type)).toEqual(["day", "line", "day", "line"]);
   });
 
   it("Log: every line is a head and notices aren't folded", () => {
-    const ls = [line("muninn", 0), line("muninn", 1), notice("-->", "poe joined #lore", 2), notice("--", "poe is now known as edgar", 2)];
+    const ls = [line("blackberry", 0), line("blackberry", 1), notice("-->", "granny joined #songs", 2), notice("--", "granny is now known as j2", 2)];
     const rows = buildRows(ls, { density: "log" });
     expect(rows.map((r) => r.type)).toEqual(["day", "line", "line", "line", "line"]);
     expect(rows.every((r) => r.type !== "line" || r.head)).toBe(true);
@@ -94,14 +94,14 @@ describe("run grouping", () => {
 describe("weather folding", () => {
   it("adjacent notices fold into one line with a sentence", () => {
     const ls = [
-      notice("-->", "poe has joined #lore", 0),
-      notice("--", "muninn has changed the topic to: Nevermore", 1),
-      line("muninn", 2),
+      notice("-->", "granny has joined #songs", 0),
+      notice("--", "blackberry has changed the topic to: Salish Sea", 1),
+      line("blackberry", 2),
     ];
     const rows = buildRows(ls, { density: "letter" });
     expect(rows.map((r) => r.type)).toEqual(["day", "weather", "line"]);
     const w = rows[1]!;
-    expect(w.type === "weather" && weatherSentence(w.lines)).toBe("poe joined · muninn set the topic to “Nevermore”");
+    expect(w.type === "weather" && weatherSentence(w.lines)).toBe("granny joined · blackberry set the topic to “Salish Sea”");
   });
 
   it("speech between notices splits the fold", () => {
@@ -118,12 +118,12 @@ describe("weather folding", () => {
 
   it("membership changes in channels are seams, never folded", () => {
     const ls = [
-      notice("--", "muninn has changed the topic to: x", 0),
-      notice("-->", "poe has joined #general", 1),
-      notice("<--", "lenore has left #general (off to #lore)", 2),
-      notice("-->", "huginn has joined #general", 3),
+      notice("--", "blackberry has changed the topic to: x", 0),
+      notice("-->", "granny has joined #general", 1),
+      notice("<--", "scarlet has left #general (off to #songs)", 2),
+      notice("-->", "tahlequah has joined #general", 3),
     ];
-    const rows = buildRows(ls, { density: "letter", channel: true, myNick: "huginn" });
+    const rows = buildRows(ls, { density: "letter", channel: true, myNick: "tahlequah" });
     expect(rows.map((r) => r.type)).toEqual(["day", "weather", "seam", "seam", "seam"]);
     const seams = rows.filter((r) => r.type === "seam").map((r) => r.type === "seam" && r.seam.action);
     expect(seams).toEqual(["joined", "left", "you_joined"]);
@@ -132,15 +132,15 @@ describe("weather folding", () => {
   });
 
   it("core seams (C16) win over derived ones, in any buffer", () => {
-    const change = { kind: "added", member: "m", nick: "poe", me: false, actor: "a", actor_nick: "muninn", reason: null, can_read: 5, in_progress: false } as const;
-    const l: RowLine = { ...notice("--", "poe has joined #nest", 0), change };
+    const change = { kind: "added", member: "m", nick: "granny", me: false, actor: "a", actor_nick: "blackberry", reason: null, can_read: 5, in_progress: false } as const;
+    const l: RowLine = { ...notice("--", "granny has joined #offshore", 0), change };
     const rows = buildRows([l], { density: "log" });
     const r1 = rows[1]!;
-    expect(r1.type === "seam" && r1.seam).toMatchObject({ action: "added", actor: "muninn", can_read: 5 });
+    expect(r1.type === "seam" && r1.seam).toMatchObject({ action: "added", actor: "blackberry", can_read: 5 });
     const removing: RowLine = { ...l, change: { ...change, kind: "removing", in_progress: true } };
     const r2 = buildRows([removing], { density: "letter" });
     const s2 = r2[1]!;
-    expect(s2.type === "seam" && seamText(s2.seam, "#nest").head).toBe("removing poe…");
+    expect(s2.type === "seam" && seamText(s2.seam, "#offshore").head).toBe("removing granny…");
   });
 });
 
@@ -151,36 +151,36 @@ describe("sentences", () => {
   });
 
   it("seams say who can read and what stays", () => {
-    const s = seamText({ action: "added", nick: "poe", actor: "muninn", reason: null, can_read: 5, earlier: 38 }, "#nest");
-    expect(s.head).toBe("muninn added poe. 5 can read from here on.");
+    const s = seamText({ action: "added", nick: "granny", actor: "blackberry", reason: null, can_read: 5, earlier: 38 }, "#offshore");
+    expect(s.head).toBe("blackberry added granny. 5 can read from here on.");
     expect(s.after).toContain("The 38 messages above stay");
-    const left = seamText(derivedSeam(notice("<--", "lenore has left #nest (off to #lore)", 0), "huginn")!, "#nest");
-    expect(left.head).toBe("lenore left #nest (“off to #lore”).");
-    expect(left.after).toContain("Nothing after this line reaches lenore");
-    expect(seamText({ action: "joined", nick: "poe", actor: null, reason: null, can_read: null, earlier: null }, "#x").after).toContain(
+    const left = seamText(derivedSeam(notice("<--", "scarlet has left #offshore (off to #songs)", 0), "tahlequah")!, "#offshore");
+    expect(left.head).toBe("scarlet left #offshore (“off to #songs”).");
+    expect(left.after).toContain("Nothing after this line reaches scarlet");
+    expect(seamText({ action: "joined", nick: "granny", actor: null, reason: null, can_read: null, earlier: null }, "#x").after).toContain(
       "Earlier messages stay",
     );
   });
 
   it("thread hint", () => {
-    expect(threadHint({ count: 3, nicks: ["corvus", "poe", "corvus"], lastMs: new Date(2026, 11, 9, 18, 51).getTime(), fresh: 1, following: true })).toBe(
-      "3 replies · corvus, poe · last 18:51 · 1 new · following",
+    expect(threadHint({ count: 3, nicks: ["ruffles", "granny", "ruffles"], lastMs: new Date(2026, 11, 9, 18, 51).getTime(), fresh: 1, following: true })).toBe(
+      "3 replies · ruffles, granny · last 18:51 · 1 new · following",
     );
     expect(threadHint({ count: 1, nicks: [] })).toBe("1 reply");
   });
 
   it("reactions name people up to three", () => {
-    expect(reactionText("🪶", ["huginn", "muninn"], "huginn")).toEqual({ shown: "muninn, you", label: "🪶 from muninn and you" });
+    expect(reactionText("🌊", ["tahlequah", "blackberry"], "tahlequah")).toEqual({ shown: "blackberry, you", label: "🌊 from blackberry and you" });
     expect(reactionText("👀", ["a", "b", "c", "d"], null).shown).toBe("4");
   });
 
   it("mentions split on the word only", () => {
-    expect(splitMention("huginn: look, huginnish huginn", "huginn")).toEqual([
-      { text: "huginn", hit: true },
-      { text: ": look, huginnish ", hit: false },
-      { text: "huginn", hit: true },
+    expect(splitMention("tahlequah: look, tahlequahish tahlequah", "tahlequah")).toEqual([
+      { text: "tahlequah", hit: true },
+      { text: ": look, tahlequahish ", hit: false },
+      { text: "tahlequah", hit: true },
     ]);
-    expect(splitMention("nothing", "huginn")).toEqual([{ text: "nothing", hit: false }]);
+    expect(splitMention("nothing", "tahlequah")).toEqual([{ text: "nothing", hit: false }]);
   });
 
   it("file expiry", () => {
@@ -190,12 +190,12 @@ describe("sentences", () => {
   });
 
   it("audience line", () => {
-    const a = audience({ kind: "channel", others: ["poe", "corvus", "muninn"], closed: true, title: "#nest~n7edv4", network: "corvidae" });
-    expect(a?.names).toEqual(["corvus", "muninn", "poe"]);
-    expect(a?.fact).toBe("nobody else on corvidae knows #nest exists");
+    const a = audience({ kind: "channel", others: ["granny", "ruffles", "blackberry"], closed: true, title: "#offshore~n7edv4", network: "jpod" });
+    expect(a?.names).toEqual(["blackberry", "granny", "ruffles"]);
+    expect(a?.fact).toBe("nobody else on jpod knows #offshore exists");
     const big = audience({ kind: "channel", others: Array.from({ length: 22 }, (_, i) => `n${i}`), title: "#g", network: "c" });
     expect(big?.more).toBe(23);
-    expect(audience({ kind: "query", others: ["muninn"], title: "muninn", network: "c" })?.fact).toBe("only muninn");
+    expect(audience({ kind: "query", others: ["blackberry"], title: "blackberry", network: "c" })?.fact).toBe("only blackberry");
   });
 });
 

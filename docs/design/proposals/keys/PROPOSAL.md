@@ -15,19 +15,19 @@ reversible gets ⌘Z. Mouse users lose nothing. Keyboard users never have to rea
 ## Diagnosis (from the keyboard)
 
 1. **The numbers are there but you can't see them.** ⌘1..9 already follows sidebar order (`App.svelte`
-   `onkeydown`), but `Sidebar.svelte` doesn't show any numbers (`current/dark-general.png`), so the
+   `onkeydown`), but `Sidebar.svelte` doesn't show any numbers (baseline `dark-general.png`), so the
    shortcut only works if you count rows yourself. The TUI shows ` 1. status`, the GUI shows nothing,
    and the two disagree on status (TUI buffer 1, GUI ⌘0).
-2. **No hotlist.** The TUI status bar has weechat's `[Act: 3:roost(1) 5:muninn(1@)]` (`ui.rs`
+2. **No hotlist.** The TUI status bar has weechat's `[Act: 3:shallows(1) 5:blackberry(1@)]` (`ui.rs`
    `hotlist`). The GUI only has sidebar badges, so to find "what needs me" you have to scan the list.
 3. **The keymaps contradict each other.** ⌥↑/⌥↓ means *next unread* in the GUI and *select a line*
    in the TUI. ↑ in an empty composer edits your last message in the GUI (a Slack habit, despite
    GUI.md calling it IRC) and walks history in the TUI. Someone who uses both will trip over this every day.
 4. **Line actions need the mouse.** Reply, react, edit and copy-msgid only appear on hover
-   (`MessageLine.svelte`, `current/light-thread.png`). The TUI can select lines from the keyboard; the
+   (`MessageLine.svelte`, baseline `light-thread.png`). The TUI can select lines from the keyboard; the
    GUI can't. Msgids, which every `/reply` `/edit` `/react` needs, are hidden unless you hover.
 5. **The palette tells you what a command is called, not what it will do.**
-   `current/dark-palette-commands.png` lists `/network kick <nick> [reason]` next to
+   The baseline `dark-palette-commands.png` lists `/network kick <nick> [reason]` next to
    `/network list` with the same visual weight. Choosing either drops raw text into the composer. The
    composer's `/` autocomplete (`Composer.svelte`, `ac`) only matches names, and usage errors show up
    after ↩, not while you type. For someone new to IRC that is a blank prompt with risky words in it.
@@ -51,7 +51,7 @@ reversible gets ⌘Z. Mouse users lose nothing. Keyboard users never have to rea
 ### 1. Numbered buffer list, status = 0 everywhere
 **What.** A dim monospace number in front of every sidebar row: networks too, group and DM dividers
 not. Status is `0` in both clients. Networks keep their own numbered row. Closed channels show their
-tag dimmed (`nest~n7edv4`) the way the TUI does, instead of a lock emoji. The sidebar footer lists
+tag dimmed (`offshore~n7edv4`) the way the TUI does, instead of a lock emoji. The sidebar footer lists
 the three keys worth learning first (⌘1–9, ⌥A, ⌘/). Buffers past 9: open ⌘K and type `12 ↩`.
 **Why.** The binding already exists; this makes it visible, and it's the same mental model as
 `/buffer 12` and the TUI's list. **Mockup** `main-dark.png`, `main-light.png`.
@@ -60,8 +60,8 @@ the three keys worth learning first (⌘1–9, ⌥A, ⌘/). Buffers past 9: open
 
 ### 2. A status line with the hotlist
 **What.** A 28px monospace line between the messages and the composer, laid out like the TUI's status
-bar: time · `@huginn on corvidae` · `2:#general` · `5 users ⌘⇧L` · connectivity · `act 5 muninn @1 ·
-4 roost 1 · 8 watch 1 ⌥A`. Mentions come first in amber, then by number. The chips are clickable.
+bar: time · `@tahlequah on jpod` · `2:#general` · `5 users ⌘⇧L` · connectivity · `act 5 blackberry @1 ·
+4 shallows 1 · 8 watch 1 ⌥A`. Mentions come first in amber, then by number. The chips are clickable.
 **⌥A** (weechat's Alt-A) jumps to the hottest buffer. Pending/failed counts show here too, as the TUI's
 `[1 not sent: /retry]` does. The labelled member toggle replaces the 👥 glyph.
 **Why.** One place answers "what needs me", in the same words in both clients, without adding a
@@ -72,7 +72,7 @@ buttons), `App.svelte` (⌥A), state `app.svelte.ts` (hotlist order: port `ui.rs
 
 ### 3. Select mode for lines (⌥↑/⌥↓)
 **What.** ⌥↑ selects the newest line. ↑/↓ move, and the composer turns into a mode line:
-`SELECT muninn 18:45 a41c07 · r reply · t thread · + react · y copy id · e edit · u unread · esc`.
+`SELECT blackberry 18:45 a41c07 · r reply · t thread · + react · y copy id · e edit · u unread · esc`.
 Keys that don't apply are dimmed (edit on someone else's line). `r` opens the thread pane with the
 composer focused, so the msgid is bound for you and nobody types hex. Hover actions stay for mouse users.
 **Why.** This fixes the ⌥↑ conflict in the TUI's favour (it already does this) and makes every line
@@ -110,7 +110,7 @@ target, recents, key hints), `palette.catalog.json` (fields from 4).
 
 ### 6. Every click repeats its command, and ⌘Z undoes it
 **What.** After any GUI action that has a slash form, a small toast says what happened, the command
-it's equivalent to, and offers **⌘Z** if it can be reversed: "✓ Filed #roost under projects · same as
+it's equivalent to, and offers **⌘Z** if it can be reversed: "✓ Filed #shallows under projects · same as
 typing `/group projects` · ⌘Z undo". Undo means running the inverse command (group → previous
 group, topic → old topic, mode, rename, react toggle, part of an *open* channel → rejoin,
 close DM → reopen). Kicks, network leave, part of a *closed* channel and sent messages **can't** be
@@ -123,7 +123,7 @@ when there is a way back. **Mockup** `main-dark.png` (toast).
 
 ### 7. Split panes; a thread is a pane
 **What.** ⌘\ splits the view and shows any buffer next to the current one (`/split 5`). ⌘⌥←/→ moves
-focus. There is one composer, and its prompt names the target: `[huginn → 2:#general]`. The thread panel becomes one more pane
+focus. There is one composer, and its prompt names the target: `[tahlequah → 2:#general]`. The thread panel becomes one more pane
 type, so the same keys move between buffer, thread and buffer. Panes hide the nicklist
 (⌘⇧L brings it back). Nick completion shows its options above the composer: at the start of a line,
 the most recent speakers first, ⇥ to cycle, ⇧⇥ back, and it adds `nick: ` the way IRC does.
@@ -149,7 +149,7 @@ process), TUI `help.rs::KEYS` and `app.rs` key handling.
 nick order, and receipt text: when the input starts with `/`, a dim line above the input shows the
 signature with the current argument and the "server sees / undo" summary from the shared catalog.
 The command echo is native to the TUI already (the command *is* the action). It should print
-"⌘Z-able" changes with their inverse, e.g. `-- grouped #roost (undo: /undo)`.
+"⌘Z-able" changes with their inverse, e.g. `-- grouped #shallows (undo: /undo)`.
 
 **Shouldn't carry over:** the full receipt card (too tall for an 80×24 terminal; a single line plus
 `/help <cmd>` is enough), the palette preview pane (the TUI palette stays one column), clickable hotlist chips
@@ -166,7 +166,7 @@ The command echo is native to the TUI already (the command *is* the action). It 
   live in the catalog next to the code, be reviewed against SPEC §13, and get tests that snapshot it.
   If we can't keep it accurate, drop that row rather than reassure people falsely.
 - **Undo semantics on shared state.** Undoing a topic change that someone else has since overwritten
-  should refuse ("muninn changed it since"), not clobber it. Undo history is per session and local only.
+  should refuse ("blackberry changed it since"), not clobber it. Undo history is per session and local only.
 - **Split panes in the GUI** are the largest piece and the least proven. Ship 1–6 first, then see
   whether people actually run two buffers at once.
 - **Density for newcomers.** A status line, numbers and keycaps can look like a cockpit. The footer hints

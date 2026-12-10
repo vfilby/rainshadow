@@ -302,7 +302,7 @@ export function paletteItems(src: Sources, query: string): Item[] {
   }
   const scored: Array<[number, Item]> = [];
   for (const [it, key] of cands) {
-    // A second word may name the network/description: `general corvidae`.
+    // A second word may name the network/description: `general jpod`.
     let s = fuzzyScore(text, key);
     if (s === null && text.includes(" ")) s = fuzzyScore(text, `${key} ${it.hint}`);
     if (s === null) continue;

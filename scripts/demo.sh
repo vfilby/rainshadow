@@ -56,7 +56,7 @@ cat <<EOF
 
   Terminal 2 (alice):
     $CLIENT --data-dir "$DEMO_DIR/alice"
-      /network create $CREATE_LINK ravenmoot alice
+      /network create $CREATE_LINK kpod alice
       /network invite              # prints the link (and copies it to the clipboard)
 
   Terminal 3 (bob):
@@ -65,10 +65,10 @@ cat <<EOF
 
   Then, in either:
       /join #general               # creates or joins an open channel
-      hello, flock!
+      hello, pod!
       /reply <msgid> a threaded reply   (msgids are in the right-hand column)
       /query alice                 # DM
-      /join #nest +i  then  /invite bob   # invite-only channel
+      /join #offshore +i  then  /invite bob   # invite-only channel
       /dev on   then  /dev                # IDs, epochs, generations, fingerprints
 
   Ctrl-C here stops the server.

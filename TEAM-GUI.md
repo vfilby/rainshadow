@@ -65,7 +65,7 @@ Phase G2 runs **four builders in parallel in the same worktree**, with strict ow
 - Replace the placeholder `App.svelte` with GUI.md §3–§6: sidebar, message pane, nicklist /
   thread panel, title/topic bar, composer with command dispatch (mirror `App::submit` in
   `crates/rainshadow-tui/src/app.rs`), the dialogs in §4, ⌘K quick switcher, shortcuts, themes,
-  raven on first run.
+  the mountain mark on first run.
 - Port the TUI nick-color hash so colors match across clients.
 - State in Svelte 5 runes modules (`src/lib/state/*.svelte.ts`): buffers, lines per
   buffer, members, current buffer, fed by `onEvent` + queries.

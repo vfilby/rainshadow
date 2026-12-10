@@ -11,16 +11,16 @@ async function shell(page: Page, q = "") {
   await expect(page.getByTestId("shell")).toBeVisible();
 }
 
-/** Open #nest (a secret channel in the mock world). */
-async function nest(page: Page) {
-  await page.locator('[data-testid^="buf-#nest"]').first().click();
-  await expect(page.getByTestId("buffer-title")).toContainText("nest~");
+/** Open #offshore (a secret channel in the mock world). */
+async function offshore(page: Page) {
+  await page.locator('[data-testid^="buf-#offshore"]').first().click();
+  await expect(page.getByTestId("buffer-title")).toContainText("offshore~");
 }
 
-const corvidae = (page: Page) =>
+const jpod = (page: Page) =>
   page.evaluate(async () => {
     const m = (globalThis as unknown as { __rainshadowMock: { networks(): Promise<Array<{ id: string; name: string }>> } }).__rainshadowMock;
-    return (await m.networks()).find((n) => n.name === "corvidae")!.id;
+    return (await m.networks()).find((n) => n.name === "jpod")!.id;
   });
 
 test.describe("sheets and focus (audit A1)", () => {
@@ -71,7 +71,7 @@ test.describe("first run (REDESIGN §7)", () => {
     await expect(page.getByTestId("join-nick")).toBeFocused();
     await expect(page.getByTestId("join-fp-preview")).toHaveText(new RegExp(JOIN_FP.replace(/ /g, "\\s+")));
     await expect(page.getByTestId("first-run")).toContainText("read it out loud");
-    await page.getByTestId("join-nick").fill("muninn");
+    await page.getByTestId("join-nick").fill("blackberry");
     await expect(page.getByTestId("first-run")).toContainText("How you'll appear");
     await page.getByTestId("join-submit").click();
     // F1: first run stays, as a waiting room that names who it waits on
@@ -85,7 +85,7 @@ test.describe("first run (REDESIGN §7)", () => {
     await expect(page.getByTestId("joined-fp")).toHaveText(new RegExp(JOIN_FP.replace(/ /g, "\\s+")));
     await page.getByTestId("fp-later").click();
     await expect(page.getByTestId("shell")).toBeVisible();
-    await expect(page.getByTestId("buffer-title")).toHaveText(/^flock-/);
+    await expect(page.getByTestId("buffer-title")).toHaveText(/^pod-/);
   });
 
   test("wait in the background, cancel, and a link that's cut short", async ({ page }) => {
@@ -96,7 +96,7 @@ test.describe("first run (REDESIGN §7)", () => {
     await expect(page.getByTestId("link-field")).toHaveAttribute("aria-invalid", "true");
     await page.getByTestId("link-field").fill(JOIN);
     await page.getByTestId("link-next").click();
-    await page.getByTestId("join-nick").fill("muninn");
+    await page.getByTestId("join-nick").fill("blackberry");
     await page.getByTestId("join-submit").click();
     await expect(page.getByTestId("join-waiting")).toBeVisible();
     await page.getByTestId("cancel-join").click();
@@ -116,27 +116,27 @@ test.describe("first run (REDESIGN §7)", () => {
     await page.getByTestId("link-next").click();
     await expect(page.getByTestId("network-name")).toBeFocused();
     await expect(page.getByTestId("create-network-form")).toContainText("127.0.0.1:7878");
-    await page.getByTestId("network-name").fill("ravenmoot");
+    await page.getByTestId("network-name").fill("kpod");
     await page.getByTestId("network-nick").fill("alice");
     await page.getByTestId("create-network-submit").click();
     await expect(page.getByTestId("shell")).toBeVisible();
-    await expect(page.getByTestId("buffer-title")).toHaveText("ravenmoot");
+    await expect(page.getByTestId("buffer-title")).toHaveText("kpod");
   });
 });
 
 test.describe("invite (REDESIGN §7)", () => {
   test("three steps: who → send and confirm → admitted, compare, invites list", async ({ page }) => {
     await shell(page);
-    const net = await corvidae(page);
+    const net = await jpod(page);
     await page.keyboard.press("ControlOrMeta+i");
     const dlg = page.getByTestId("invite-dialog");
     // nothing is minted until asked (audit U2)
     await expect(page.getByTestId("invite-link")).toHaveCount(0);
     await expect(dlg).toContainText("Works once");
-    await page.keyboard.type("lenore");
-    await expect(dlg).toContainText("/network invite lenore");
+    await page.keyboard.type("scarlet");
+    await expect(dlg).toContainText("/network invite scarlet");
     await page.keyboard.press("Enter");
-    await expect(dlg).toContainText("Invite lenore to corvidae");
+    await expect(dlg).toContainText("Invite scarlet to jpod");
     const link = await page.getByTestId("invite-link").inputValue();
     expect(link).toMatch(/^rainshadow:\/\/127\.0\.0\.1:7878\/join\?v=3&/);
     await expect(page.getByTestId("invite-fp")).toHaveText(/^\s*([0-9a-f]{4}\s+){7}[0-9a-f]{4}\s*$/);
@@ -145,15 +145,15 @@ test.describe("invite (REDESIGN §7)", () => {
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
     // someone uses it: the path moves on to comparing
     await page.evaluate(
-      ([n]) => (globalThis as unknown as { __rainshadowMock: { useInvite(n: string, nick: string): unknown } }).__rainshadowMock.useInvite(n!, "lenore"),
+      ([n]) => (globalThis as unknown as { __rainshadowMock: { useInvite(n: string, nick: string): unknown } }).__rainshadowMock.useInvite(n!, "scarlet"),
       [net],
     );
     await expect(page.getByTestId("invite-compare")).toBeVisible();
-    await expect(page.getByTestId("invite-path")).toContainText('calling itself "lenore"');
+    await expect(page.getByTestId("invite-path")).toContainText('calling itself "scarlet"');
     await page.getByTestId("invite-matches").click();
-    await expect(page.getByTestId("toast").last()).toContainText(/marked lenore as compared/i);
+    await expect(page.getByTestId("toast").last()).toContainText(/marked scarlet as compared/i);
     await page.getByTestId("see-invites").click();
-    const row = page.getByTestId("invite-row").filter({ hasText: "lenore" });
+    const row = page.getByTestId("invite-row").filter({ hasText: "scarlet" });
     await expect(row).toContainText("used: someone was admitted");
   });
 
@@ -175,23 +175,23 @@ test.describe("invite (REDESIGN §7)", () => {
 test.describe("trust surfaces (REDESIGN §6)", () => {
   test("Details: who sees what, members with compared marks, tabs by keyboard", async ({ page }) => {
     await shell(page);
-    await nest(page);
+    await offshore(page);
     await page.getByTestId("kind-pill").click();
     const dlg = page.getByTestId("details-dialog");
     await expect(dlg).toContainText("Who sees what");
-    await expect(page.getByTestId("details-who")).toContainText("Rest of corvidae");
+    await expect(page.getByTestId("details-who")).toContainText("Rest of jpod");
     await expect(page.getByTestId("details-who")).toContainText("Only that someone got an invitation");
     await expect(dlg).toContainText("Its tag");
     await page.getByTestId("tab-who").focus();
     await page.keyboard.press("ArrowRight");
     await expect(page.getByTestId("tab-members")).toBeFocused();
     await expect(page.getByTestId("details-members")).toBeVisible();
-    const muninn = page.getByTestId("details-members").getByTestId("nick-muninn");
-    await expect(muninn).toContainText(/not compared/);
-    await muninn.click();
-    await page.getByTestId("mark-compared-muninn").click();
-    await expect(muninn).toContainText(/compared/);
-    await expect(muninn).not.toContainText(/not compared/);
+    const blackberry = page.getByTestId("details-members").getByTestId("nick-blackberry");
+    await expect(blackberry).toContainText(/not compared/);
+    await blackberry.click();
+    await page.getByTestId("mark-compared-blackberry").click();
+    await expect(blackberry).toContainText(/compared/);
+    await expect(blackberry).not.toContainText(/not compared/);
     // the old channel settings live on the Settings tab
     await page.getByTestId("tab-settings").click();
     await expect(page.getByTestId("channel-settings")).toBeVisible();
@@ -211,7 +211,7 @@ test.describe("trust surfaces (REDESIGN §6)", () => {
 
   test("What the server sees: never / can see, your last message, This Mac", async ({ page }) => {
     await shell(page);
-    await nest(page);
+    await offshore(page);
     await page.getByTestId("kind-pill").click();
     await page.getByTestId("open-privacy").click();
     const dlg = page.getByTestId("privacy-dialog");
@@ -228,7 +228,7 @@ test.describe("trust surfaces (REDESIGN §6)", () => {
 
   test("Add to channel shows the consequences first", async ({ page }) => {
     await shell(page);
-    await nest(page);
+    await offshore(page);
     await page.getByTestId("kind-pill").click();
     await page.getByTestId("details-add").click();
     const dlg = page.getByTestId("invite-channel-dialog");
@@ -260,17 +260,17 @@ test.describe("trust surfaces (REDESIGN §6)", () => {
     await page.getByTestId("density-log").click();
     await expect(page.getByTestId("density-log")).toHaveAttribute("aria-checked", "true");
     await page.getByTestId("catch-up-on-launch").getByText("Always Catch-up").click();
-    const input = page.getByTestId("highlight-input-corvidae");
-    await input.fill("raven");
+    const input = page.getByTestId("highlight-input-jpod");
+    await input.fill("orca");
     await input.press("Enter");
-    await expect(page.getByTestId("highlight-words")).toContainText("raven");
-    await page.getByRole("button", { name: "Stop highlighting raven" }).click();
-    await expect(page.getByTestId("highlight-words")).not.toContainText("raven");
+    await expect(page.getByTestId("highlight-words")).toContainText("orca");
+    await page.getByRole("button", { name: "Stop highlighting orca" }).click();
+    await expect(page.getByTestId("highlight-words")).not.toContainText("orca");
   });
 
   test("trust copy names the protocol basis and never says verified", async ({ page }) => {
     await shell(page);
-    await nest(page);
+    await offshore(page);
     await page.getByTestId("kind-pill").click();
     await expect(page.getByTestId("details-dialog")).not.toContainText(/verified|trusted/i);
   });

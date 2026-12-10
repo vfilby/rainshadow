@@ -1,5 +1,5 @@
 <!-- Short notices. An echo toast (keys P6) also says which command the action equals:
-     "✓ Filed #roost under projects · same as typing `/group projects`". -->
+     "✓ Filed #shallows under projects · same as typing `/group projects`". -->
 <script lang="ts">
   import { useApp } from "../lib/state/context";
   import Icon from "./Icon.svelte";

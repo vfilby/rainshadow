@@ -2,8 +2,8 @@
 
 **Status: built.** The owner asked for all six combined, without the serif channel title. The
 combined spec is [`REDESIGN.md`](REDESIGN.md) and it is implemented in both clients (phase R).
-Screens after the redesign: [`after/`](after/) (same scenes as [`current/`](current/), which is
-now the "before"), plus per-builder screens in [`build/`](build/).
+Screens after the redesign: [`after/`](after/). The pre-redesign baseline screenshots and the
+per-builder snapshots are no longer kept.
 
 **To compare the original proposals visually, open [`compare.html`](compare.html)** (`open docs/design/compare.html`): every
 proposal's screens side by side, with the table, agreements, conflicts and decisions on one page.
@@ -11,7 +11,7 @@ proposal's screens side by side, with the table, agreements, conflicts and decis
 December 2026. The owner asked for a much better desktop GUI and stepped aside, so that the
 redesign wouldn't drift toward Slack, the only chat app they know well. Six designers each took one lens
 and worked independently from the same brief ([`BRIEF.md`](BRIEF.md)) and the same baseline
-screenshots ([`current/`](current/)). Every proposal has a `PROPOSAL.md`, self-contained HTML mockups
+screenshots of the pre-redesign app (no longer kept). Every proposal has a `PROPOSAL.md`, self-contained HTML mockups
 (open them in a browser) and 1280×800 renders.
 
 | Proposal | Lens | Start with |
@@ -32,10 +32,10 @@ and a phased plan.
 
 Several designers reached these independently, from different lenses:
 
-1. **No presence dot on DMs** (trust, nav, identity, audit). The green `●` before `muninn` reads as
+1. **No presence dot on DMs** (trust, nav, identity, audit). The green `●` before `blackberry` reads as
    "online", and the protocol has no presence. Replace it with nothing or a nick-coloured initial.
    Use "last spoke", from local history, where a hint is useful.
-2. **The tag replaces the padlock** (trust, keys, nav). 🔒 next to `nest~n7edv4` suggests "more
+2. **The tag replaces the padlock** (trust, keys, nav). 🔒 next to `offshore~n7edv4` suggests "more
    encrypted" and makes `#general` look less safe. Everything is end-to-end encrypted. A closed channel
    is marked by its faint mono tag and the word *closed* where space allows.
 3. **Unread is not an alarm** (calm, identity, nav). Drop the red "new messages" rule. Say "3 new since
@@ -44,8 +44,8 @@ Several designers reached these independently, from different lenses:
 4. **Numbered buffers** (keys, nav). ⌘1–9 already exist but the numbers aren't shown. Show them,
    number status 0 in both clients, and drop the "Channels / Direct messages" headings, the most
    Slack-shaped part of the sidebar.
-5. **Your network self is visible where you speak** (nav, trust, keys): `huginn@corvidae` in the
-   prompt and `corvidae / #general` in the title.
+5. **Your network self is visible where you speak** (nav, trust, keys): `tahlequah@jpod` in the
+   prompt and `jpod / #general` in the title.
 6. **Offline is weather** (calm, identity). It's a normal state with an outbox, not an emergency. Use a
    calm blue-grey, the moon/rain horizon at the foot of the sidebar, and a delayed banner. Red only
    for "failed for good".
@@ -66,7 +66,7 @@ Several designers reached these independently, from different lenses:
 | Where "what needs me" lives | keys: a status line above the composer. nav: a For-you section at the top of the rail | **nav's For-you section in the GUI, keys' status line in the TUI.** One place per client. ⌥A jumps to the next item in both. |
 | ⌥↑/⌥↓ | GUI today: next unread. TUI and keys: select a line | **Select a line in both clients** (it's the keyboard fix for audit A4). Next activity moves to ⌥A. Fallback for ⌥ on non-US keyboards is an open decision. |
 | Default density | calm: Letter (runs, 66ch). keys/IRC: one line per message | **Ship calm's Letter and Log modes, ⌘⇧D to switch.** The default is the owner's call (below). Cozy can wait. |
-| Padlock in identity's mockup | identity drew 🔒 on `nest` | **Superseded** by agreement 2. |
+| Padlock in identity's mockup | identity drew 🔒 on `offshore` | **Superseded** by agreement 2. |
 | Composer | calm: a hairline. trust: an audience line above it. keys: a command receipt above it | Hairline composer. Above it, one slot: the **audience line** normally, replaced by the **command receipt** when the input starts with `/`. |
 
 ## The Slack check
@@ -136,13 +136,13 @@ Also fix the mock's random inviter fingerprint and notice timestamps (below).
   - ⌥↑ is buffer navigation in the GUI (`App.svelte:150`) but line selection in the TUI (`app.rs:1560`).
   - ↑ in an empty composer edits your last message in the GUI but walks history in the TUI.
 - **Mock-only, not real bugs:**
-  - In `current/dark-general.png`, 19:41 join/topic lines sit above 18:43 messages because `mock.ts:436` stamps seeded notices with `Date.now()`.
+  - In the baseline `dark-general.png`, 19:41 join/topic lines sit above 18:43 messages because `mock.ts:436` stamps seeded notices with `Date.now()`.
   - The inviter fingerprint changes between join steps because `mock.ts:895` calls a random `fp()`. The real core uses the fingerprint stored from the link (`usability.rs:430`).
 
 ## Re-rendering
 
 Each proposal folder has `render.cjs` (`node render.cjs`), which uses Playwright from
 `apps/rainshadow-desktop/node_modules`, so run `pnpm install` there first. The calm and identity renders use
-WebKit, because only WKWebView resolves `ui-serif` to New York. Baseline screenshots:
-`SCREENS_DIR=$(git rev-parse --show-toplevel)/docs/design/current pnpm e2e screens --project=chromium`
+WebKit, because only WKWebView resolves `ui-serif` to New York. App screenshots:
+`SCREENS_DIR=$(git rev-parse --show-toplevel)/docs/design/after pnpm e2e screens --project=chromium`
 from `apps/rainshadow-desktop`.

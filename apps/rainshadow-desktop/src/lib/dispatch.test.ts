@@ -17,14 +17,14 @@ async function boot() {
 describe("dispatch", () => {
   it("sends plain text and /me to the current buffer", async () => {
     const { app, here } = await boot();
-    expect(await submit(app, "caw caw", here())).toBeNull();
-    expect(await submit(app, "/me ruffles feathers", here())).toBeNull();
+    expect(await submit(app, "click click", here())).toBeNull();
+    expect(await submit(app, "/me spyhops", here())).toBeNull();
     await tick();
     const mine = app.current!.lines.filter((l) => l.mine);
     expect(mine.map((l) => [l.kind, l.text])).toEqual(
       expect.arrayContaining([
-        ["privmsg", "caw caw"],
-        ["action", "ruffles feathers"],
+        ["privmsg", "click click"],
+        ["action", "spyhops"],
       ]),
     );
   });
@@ -47,9 +47,9 @@ describe("dispatch", () => {
 
   it("/join joins an existing channel, or creates it", async () => {
     const { app, here } = await boot();
-    expect(await submit(app, "/join lore", here())).toBeNull();
+    expect(await submit(app, "/join songs", here())).toBeNull();
     await tick();
-    expect(app.current!.dto.title).toBe("#lore");
+    expect(app.current!.dto.title).toBe("#songs");
     expect(await submit(app, "/join #fresh", here())).toBeNull();
     await tick();
     expect(app.current!.dto.title).toBe("#fresh");
@@ -61,33 +61,33 @@ describe("dispatch", () => {
   it("names channels by group: closed ones by tag, ambiguity is an error", async () => {
     const { be, app, here } = await boot();
     const net = app.networks[0]!.id;
-    // A second closed #nest (someone else's) next to mine (#nest~n7edv4).
-    be.inviteMe(net, "#nest", true);
+    // A second closed #offshore (someone else's) next to mine (#offshore~n7edv4).
+    be.inviteMe(net, "#offshore", true);
     await tick();
-    const nests = app.bufs.filter((b) => b.dto.title.startsWith("#nest~"));
-    expect(nests).toHaveLength(2);
-    expect(await submit(app, "/msg #nest hi", here())).toMatch(/#nest could be any of .*#nest~n7edv4/);
-    expect(await submit(app, "/msg #nest~n7edv4 hi there", here())).toBeNull();
+    const offshores = app.bufs.filter((b) => b.dto.title.startsWith("#offshore~"));
+    expect(offshores).toHaveLength(2);
+    expect(await submit(app, "/msg #offshore hi", here())).toMatch(/#offshore could be any of .*#offshore~n7edv4/);
+    expect(await submit(app, "/msg #offshore~n7edv4 hi there", here())).toBeNull();
     await tick();
-    const mine = app.bufs.find((b) => b.dto.title === "#nest~n7edv4")!;
+    const mine = app.bufs.find((b) => b.dto.title === "#offshore~n7edv4")!;
     expect((await be.history(mine.dto.id, 50)).some((l) => l.text === "hi there")).toBe(true);
-    expect(await submit(app, "/msg #nest~n7e hi", here())).toMatch(/at least 6/);
-    // A bare /join is the open #nest, created next to the closed ones.
-    expect(await submit(app, "/join #nest", here())).toBeNull();
+    expect(await submit(app, "/msg #offshore~n7e hi", here())).toMatch(/at least 6/);
+    // A bare /join is the open #offshore, created next to the closed ones.
+    expect(await submit(app, "/join #offshore", here())).toBeNull();
     await tick();
-    expect(app.current!.dto.title).toBe("#nest");
+    expect(app.current!.dto.title).toBe("#offshore");
     expect(app.current!.dto.closed).toBe(false);
     // ...and now the bare name means it.
-    expect(await be.resolveChannel(net, "#nest")).toEqual(app.current!.dto.id);
+    expect(await be.resolveChannel(net, "#offshore")).toEqual(app.current!.dto.id);
     // /join with a tag switches to that closed channel.
-    expect(await submit(app, "/join #nest~n7edv4", here())).toBeNull();
+    expect(await submit(app, "/join #offshore~n7edv4", here())).toBeNull();
     await tick();
-    expect(app.current!.dto.title).toBe("#nest~n7edv4");
+    expect(app.current!.dto.title).toBe("#offshore~n7edv4");
   });
 
   it("/reply, /edit and /react resolve msgid prefixes", async () => {
     const { app, here } = await boot();
-    const theirs = app.current!.lines.find((l) => l.nick === "corvus" && !l.reply_to)!;
+    const theirs = app.current!.lines.find((l) => l.nick === "ruffles" && !l.reply_to)!;
     expect(await submit(app, `/reply ${shortId(theirs.id!)} agreed`, here())).toBeNull();
     await tick();
     const reply = app.current!.lines.find((l) => l.text === "agreed")!;
@@ -96,7 +96,7 @@ describe("dispatch", () => {
     expect(app.current!.lines.find((l) => l.id === reply.id)!.text).toBe("agreed!");
     expect(await submit(app, `/edit ${shortId(theirs.id!)} nope`, here())).toMatch(/only edit your own/);
     expect(await submit(app, `/react ${shortId(theirs.id!)} 👀`, here())).toBeNull();
-    expect(app.current!.lines.find((l) => l.id === theirs.id)!.reactions).toEqual([{ emoji: "👀", nicks: ["huginn"] }]);
+    expect(app.current!.lines.find((l) => l.id === theirs.id)!.reactions).toEqual([{ emoji: "👀", nicks: ["tahlequah"] }]);
     // again toggles it off
     expect(await submit(app, `/react ${shortId(theirs.id!)} 👀`, here())).toBeNull();
     expect(app.current!.lines.find((l) => l.id === theirs.id)!.reactions).toEqual([]);
@@ -108,22 +108,22 @@ describe("dispatch", () => {
     expect(app.dialog?.kind).toBe("invite");
     await submit(app, "/list", here());
     expect(app.dialog?.kind).toBe("directory");
-    await submit(app, "/whois muninn", here());
-    expect(app.dialog).toMatchObject({ kind: "whois", nick: "muninn" });
+    await submit(app, "/whois blackberry", here());
+    expect(app.dialog).toMatchObject({ kind: "whois", nick: "blackberry" });
     await submit(app, "/network leave", here());
     expect(app.dialog?.kind).toBe("leave_network");
-    await submit(app, "/search caw", here());
-    expect(app.dialog).toMatchObject({ kind: "search", value: "caw" });
+    await submit(app, "/search click", here());
+    expect(app.dialog).toMatchObject({ kind: "search", value: "click" });
     expect(await submit(app, "/whois nobody", here())).toMatch(/no such nick/);
   });
 
   it("/kick shows a removal notice, then the reason; /unread marks unread", async () => {
     const { app, here } = await boot();
-    expect(await submit(app, "/kick poe spamming", here())).toBeNull();
+    expect(await submit(app, "/kick granny spamming", here())).toBeNull();
     await tick();
-    expect(app.current!.lines.at(-2)).toMatchObject({ kind: "notice", text: "poe was removed from #general by huginn" });
-    expect(app.current!.lines.at(-1)).toMatchObject({ kind: "action", text: "removed poe: spamming", mine: true });
-    const theirs = app.current!.lines.find((l) => l.nick === "muninn" && l.kind === "privmsg")!;
+    expect(app.current!.lines.at(-2)).toMatchObject({ kind: "notice", text: "granny was removed from #general by tahlequah" });
+    expect(app.current!.lines.at(-1)).toMatchObject({ kind: "action", text: "removed granny: spamming", mine: true });
+    const theirs = app.current!.lines.find((l) => l.nick === "blackberry" && l.kind === "privmsg")!;
     app.open({ kind: "settings" }); // stop auto mark-read while we check
     expect(await submit(app, `/unread ${shortId(theirs.id!)}`, here())).toBeNull();
     expect(app.current!.dto.unread).toBeGreaterThan(0);
@@ -141,32 +141,32 @@ describe("dispatch", () => {
   it("/network create takes a creation link (single use), or opens the dialog without one", async () => {
     const { app, here } = await boot();
     const link = "rainshadow://relay.example:7878/create?v=3&tls=0&t=tk1";
-    expect(await submit(app, `/network create ${link} ravenmoot alice`, here())).toBeNull();
+    expect(await submit(app, `/network create ${link} kpod alice`, here())).toBeNull();
     await tick();
-    const net = app.networks.find((n) => n.name === "ravenmoot")!;
+    const net = app.networks.find((n) => n.name === "kpod")!;
     expect(net).toMatchObject({ my_nick: "alice", i_am_op: true, server_url: "http://relay.example:7878" });
     expect(app.current!.dto.id).toEqual({ kind: "network", network: net.id });
     expect(app.servers.map((s) => s.url)).toContain("http://relay.example:7878");
     expect(await submit(app, `/network create ${link} again`, here())).toMatch(/refused this creation link/);
-    expect(await submit(app, "/network create rainshadow://h/join?v=3&tls=0&s=x&fp=y flock", here())).toMatch(/that is an invite link/);
-    expect(await submit(app, "/network create flock bob", here())).toBeNull();
-    expect(app.dialog).toMatchObject({ kind: "create_network", value: "flock", nick: "bob" });
+    expect(await submit(app, "/network create rainshadow://h/join?v=3&tls=0&s=x&fp=y pod", here())).toMatch(/that is an invite link/);
+    expect(await submit(app, "/network create pod bob", here())).toBeNull();
+    expect(app.dialog).toMatchObject({ kind: "create_network", value: "pod", nick: "bob" });
     expect(await submit(app, "/server add http://h:7878 tok", here())).toMatch(/servers aren't added by hand anymore/);
   });
 
   it("/network kick removes someone from the whole network and starts a generation", async () => {
     const { be, app, here } = await boot();
-    const net = app.networks.find((n) => n.name === "corvidae")!.id;
+    const net = app.networks.find((n) => n.name === "jpod")!.id;
     const before = await be.devInfo(net);
-    expect(await submit(app, "/network kick lenore too noisy", here())).toBeNull();
+    expect(await submit(app, "/network kick scarlet too noisy", here())).toBeNull();
     await tick();
     const after = await be.devInfo(net);
-    expect(after.members.map((m) => m.nick)).not.toContain("lenore");
+    expect(after.members.map((m) => m.nick)).not.toContain("scarlet");
     expect(after.generation).toBe(before.generation + 1);
     expect(after.write_key_id).not.toBe(before.write_key_id);
     const lines = (await be.history({ kind: "network", network: net }, 10)).map((l) => l.text);
-    expect(lines).toEqual(expect.arrayContaining(["lenore was removed from corvidae by huginn", "too noisy"]));
-    expect(await submit(app, "/network kick huginn", here())).toMatch(/can't kick yourself/);
+    expect(lines).toEqual(expect.arrayContaining(["scarlet was removed from jpod by tahlequah", "too noisy"]));
+    expect(await submit(app, "/network kick tahlequah", here())).toMatch(/can't kick yourself/);
     expect(await submit(app, "/network kick nobody", here())).toMatch(/no such nick/);
     await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "#watch")!.dto.id));
     expect(await submit(app, "/network kick sentinel", here())).toMatch(/only ops/);
@@ -204,17 +204,17 @@ describe("dispatch", () => {
     expect(await submit(app, "/rename Lobby", here())).toBeNull();
     await tick();
     expect(app.current!.dto.title).toBe("#lobby");
-    expect(await submit(app, "/rename #roost", here())).toMatch(/already listed/);
+    expect(await submit(app, "/rename #shallows", here())).toMatch(/already listed/);
     expect(await submit(app, "/mode +i", here())).toMatch(/^usage: \/mode/);
   });
 
   it("channel management is refused where core refuses it", async () => {
     const { app, here } = await boot();
-    await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "#nest~n7edv4")!.dto.id));
+    await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "#offshore~n7edv4")!.dto.id));
     expect(await submit(app, "/rename hideout", here())).toMatch(/secret channels can't be renamed/);
     await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "#watch")!.dto.id));
     expect(await submit(app, "/group Night", here())).toMatch(/only #watch's creator or a network op/);
-    await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "muninn")!.dto.id));
+    await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "blackberry")!.dto.id));
     expect(await submit(app, "/mode", here())).toMatch(/\/mode works in channels/);
     // invite-only channels can't be self-joined
     expect(await submit(app, "/join council", here())).toMatch(/invite-only: ask someone in it to \/invite you/);
@@ -222,9 +222,9 @@ describe("dispatch", () => {
 
   it("/query opens and switches to a query; /buffer switches by number", async () => {
     const { app, here } = await boot();
-    expect(await submit(app, "/query corvus", here())).toBeNull();
+    expect(await submit(app, "/query ruffles", here())).toBeNull();
     await tick();
-    expect(app.current!.dto.title).toBe("corvus");
+    expect(app.current!.dto.title).toBe("ruffles");
     expect(await submit(app, "/buffer 1", here())).toBeNull();
     expect(bufferKey(app.current!.dto.id)).toBe(bufferKey(app.order[0]!.dto.id));
   });
@@ -277,7 +277,7 @@ describe("dispatch", () => {
 
   it("/save with no file in the buffer says how to name one", async () => {
     const { app } = await boot();
-    const q = app.bufs.find((b) => b.dto.title === "muninn")!.dto.id;
+    const q = app.bufs.find((b) => b.dto.title === "blackberry")!.dto.id;
     expect(await submit(app, "/save", { buffer: q, threadRoot: null })).toMatch(/no file here/);
   });
 });

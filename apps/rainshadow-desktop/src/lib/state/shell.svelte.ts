@@ -298,7 +298,7 @@ export class ShellState {
 
   // ----- echo toasts (keys P6, minus undo) -----
 
-  /** "✓ Filed #roost under projects · same as typing `/group projects`". */
+  /** "✓ Filed #shallows under projects · same as typing `/group projects`". */
   echo(text: string, command: string): void {
     this.app.toast(text, 4200, command);
   }
@@ -540,7 +540,7 @@ export class ShellState {
       .map(([u]) => u);
   }
 
-  /** Network names on a server (for "corvidae is out of reach"). */
+  /** Network names on a server (for "jpod is out of reach"). */
   networksOn(url: string): string[] {
     return this.app.networks.filter((n) => n.server_url === url).map((n) => n.name);
   }

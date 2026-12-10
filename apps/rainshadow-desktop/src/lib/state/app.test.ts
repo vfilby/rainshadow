@@ -27,18 +27,18 @@ describe("AppState", () => {
     expect(app.current?.lines.length).toBeGreaterThan(3);
     expect(app.current?.dto.unread).toBe(0);
     // sidebar: networks in order, ungrouped channels A–Z, then each group, then queries
-    expect(app.order.map((b) => b.dto.title)).toEqual(["corvidae", "#general", "#nest~n7edv4", "#roost", "muninn", "night-watch", "#watch"]);
+    expect(app.order.map((b) => b.dto.title)).toEqual(["jpod", "#general", "#offshore~n7edv4", "#shallows", "blackberry", "lpod", "#watch"]);
   });
 
   it("appends live lines to the current buffer and counts unread elsewhere", async () => {
     const { be, app } = await boot();
     const general = app.current!;
-    const q = app.view(key(app, "muninn"))!;
+    const q = app.view(key(app, "blackberry"))!;
     const before = general.lines.length;
-    await be.send(general.dto.id, "hello flock", null);
+    await be.send(general.dto.id, "hello pod", null);
     await tick();
     expect(general.lines.length).toBeGreaterThanOrEqual(before + 2); // mine + bot reply
-    expect(general.lines.at(-2)!.text).toBe("hello flock");
+    expect(general.lines.at(-2)!.text).toBe("hello pod");
     expect(general.dto.unread).toBe(0);
     // a line in another buffer: unread + mention (every query line counts)
     await be.send(q.dto.id, "you there?", null);
@@ -49,7 +49,7 @@ describe("AppState", () => {
 
   it("switching marks read and sets the new-messages divider", async () => {
     const { app } = await boot();
-    const k = key(app, "muninn");
+    const k = key(app, "blackberry");
     expect(app.view(k)!.dto.unread).toBeGreaterThan(0);
     await app.switchTo(k);
     expect(app.view(k)!.dto.unread).toBe(0);
@@ -77,7 +77,7 @@ describe("AppState", () => {
     const general = app.current!;
     const root = general.lines.find((l) => l.reply_count > 0)!;
     await app.openThread(general.dto.id, root.id!);
-    expect(app.thread?.lines.length).toBe(5); // root, corvus, poe, poe's file, muninn (the followed thread's news)
+    expect(app.thread?.lines.length).toBe(5); // root, ruffles, granny, granny's file, blackberry (the followed thread's news)
     await be.send(general.dto.id, "late reply", root.id);
     await tick();
     expect(app.thread?.lines.map((l) => l.text)).toContain("late reply");
@@ -90,20 +90,20 @@ describe("AppState", () => {
     const general = app.current!;
     const id = await be.send(general.dto.id, "typo", null);
     await be.edit(general.dto.id, id, "fixed");
-    await be.react(general.dto.id, id, "🪶", false);
+    await be.react(general.dto.id, id, "🌊", false);
     const l = general.lines.find((x) => x.id === id)!;
     expect(l.text).toBe("fixed");
     expect(l.edited).toBe(true);
-    expect(l.reactions).toEqual([{ emoji: "🪶", nicks: ["huginn"] }]);
+    expect(l.reactions).toEqual([{ emoji: "🌊", nicks: ["tahlequah"] }]);
   });
 
   it("removes a network's buffers when leaving it", async () => {
     const { be, app } = await boot();
-    const nw = app.networks.find((n) => n.name === "night-watch")!;
+    const nw = app.networks.find((n) => n.name === "lpod")!;
     await app.switchTo(key(app, "#watch"));
     await be.leaveNetwork(nw.id);
     await tick();
-    expect(app.networks.map((n) => n.name)).toEqual(["corvidae"]);
+    expect(app.networks.map((n) => n.name)).toEqual(["jpod"]);
     expect(app.bufs.some((b) => b.dto.title === "#watch")).toBe(false);
     expect(app.current?.dto.title).not.toBe("#watch");
   });
@@ -146,7 +146,7 @@ describe("AppState", () => {
     await app.refreshPending();
     expect(app.pending.length).toBe(1);
     await tick(20);
-    expect(app.current?.dto.title).toMatch(/^flock-/);
+    expect(app.current?.dto.title).toMatch(/^pod-/);
     expect(app.pending.length).toBe(0);
   });
 });
@@ -177,7 +177,7 @@ describe("channel management", () => {
     expect(app.current).toBe(general); // same view
     expect(app.current!.dto.title).toBe("#lobby");
     expect(app.current!.lines.length).toBe(before + 1); // + "renamed" notice
-    expect(app.current!.lines.at(-1)!.text).toBe("huginn renamed #general to #lobby");
+    expect(app.current!.lines.at(-1)!.text).toBe("tahlequah renamed #general to #lobby");
     expect(app.current!.lines.every((l) => bufferKey(l.buffer) === oldKey)).toBe(true);
     expect(app.members[oldKey]?.length).toBeGreaterThan(0);
     expect(app.thread?.buffer).toEqual(id);
@@ -189,13 +189,13 @@ describe("channel management", () => {
 
   it("renaming another channel leaves the selection alone and moves any dialog about it", async () => {
     const { be, app } = await boot();
-    const roost = app.view(key(app, "#roost"))!;
-    app.open({ kind: "channel_settings", channel: roost.dto.id });
+    const shallows = app.view(key(app, "#shallows"))!;
+    app.open({ kind: "channel_settings", channel: shallows.dto.id });
     const dialog = app.dialog;
-    await be.renameChannel(roost.dto.id, "#workshop");
+    await be.renameChannel(shallows.dto.id, "#workshop");
     expect(app.current!.dto.title).toBe("#general");
     expect(app.dialog).toBe(dialog); // not replaced, so it stays mounted
-    expect(app.dialog?.channel).toEqual(roost.dto.id);
+    expect(app.dialog?.channel).toEqual(shallows.dto.id);
     expect(app.order.map((b) => b.dto.title)).toContain("#workshop");
   });
 
@@ -205,13 +205,13 @@ describe("channel management", () => {
     await be.setChannelGroup(general, "Projects");
     await be.setChannelInviteOnly(general, true);
     await tick();
-    const corv = app.sidebar[0]!;
-    expect(corv.groups.map((g) => [g.name, g.channels.map((b) => b.dto.title)])).toEqual([
-      [null, ["#nest~n7edv4"]],
-      ["Projects", ["#general", "#roost"]],
+    const jpod = app.sidebar[0]!;
+    expect(jpod.groups.map((g) => [g.name, g.channels.map((b) => b.dto.title)])).toEqual([
+      [null, ["#offshore~n7edv4"]],
+      ["Projects", ["#general", "#shallows"]],
     ]);
     expect(app.current!.dto.invite_only).toBe(true);
-    app.toggleGroup(corv.groups[1]!.key!);
+    app.toggleGroup(jpod.groups[1]!.key!);
     await tick();
     expect(app.groupCollapsed(`${app.networks[0]!.id}/Projects`)).toBe(true);
     expect((await be.getSettings()).collapsed_groups).toEqual([`${app.networks[0]!.id}/Projects`]);
@@ -286,7 +286,7 @@ describe("line bookkeeping (review M4/M5/L6)", () => {
         id: "ab".repeat(32),
         buffer,
         from: null,
-        nick: "poe",
+        nick: "granny",
         ts_ms: Date.now(),
         kind: "privmsg",
         text: "hello",

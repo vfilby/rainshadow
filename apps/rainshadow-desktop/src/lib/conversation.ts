@@ -164,7 +164,7 @@ export function unreadLabel(count: number, sinceMs: number | null | undefined): 
   return sinceMs ? `${n} since you stepped away at ${hhmm(sinceMs)}` : n;
 }
 
-/** Short phrase for one weather notice: "poe joined", "muninn set the topic to “…”". */
+/** Short phrase for one weather notice: "granny joined", "blackberry set the topic to “…”". */
 export function weatherPhrase(l: RowLine): string {
   const t = l.text;
   let m: RegExpExecArray | null;
@@ -230,7 +230,7 @@ export function andList(xs: string[]): string {
   return `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
 }
 
-/** "3 replies · corvus, poe · last 18:51 · 1 new · following" (calm P6, nav P4). */
+/** "3 replies · ruffles, granny · last 18:51 · 1 new · following" (calm P6, nav P4). */
 export function threadHint(o: {
   count: number;
   nicks: string[];
@@ -251,7 +251,7 @@ export function threadHint(o: {
 /** Reaction chip: names up to three people (you as "you"), then a count; the label lists everyone. */
 export function reactionText(emoji: string, nicks: string[], me: string | null): { shown: string; label: string } {
   const names = nicks.map((n) => (n === me ? "you" : n));
-  // "you" last reads better: "muninn, poe and you"
+  // "you" last reads better: "blackberry, granny and you"
   const ordered = [...names.filter((n) => n !== "you"), ...names.filter((n) => n === "you")];
   const shown = ordered.length <= 3 ? ordered.join(", ") : String(ordered.length);
   return { shown, label: `${emoji} from ${andList(ordered)}` };

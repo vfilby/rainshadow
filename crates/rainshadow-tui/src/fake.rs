@@ -1,4 +1,4 @@
-//! In-memory backend with a canned flock, for `rainshadow --fake` and UI tests.
+//! In-memory backend with a canned pod, for `rainshadow --fake` and UI tests.
 //! Behaves like the real client at the API level (events for local echo, msgid prefixes,
 //! threads, reactions) but does no crypto and no I/O.
 
@@ -20,12 +20,12 @@ use tokio::sync::broadcast;
 
 use crate::backend::Backend;
 
-/// Lines of old chatter in night-watch's #watch (more than one startup page).
+/// Lines of old chatter in lpod's #watch (more than one startup page).
 pub const WATCH_BACKLOG: usize = 800;
 
 /// Group IDs of the canned channels.
 const GENERAL: ChannelId = ChannelId([0x47; 16]);
-const NEST: ChannelId = ChannelId([0; 16]);
+const OFFSHORE: ChannelId = ChannelId([0; 16]);
 const WATCH: ChannelId = ChannelId([0x57; 16]);
 
 /// Does `text` mention `nick` as a word (case-insensitive)? The real client gets this from
@@ -226,7 +226,7 @@ struct Local {
 pub struct FakeBackend {
     st: Arc<Mutex<State>>,
     tx: broadcast::Sender<Event>,
-    /// Simulated flock members answer your messages after a short delay.
+    /// Simulated pod members answer your messages after a short delay.
     bots: bool,
 }
 
@@ -761,7 +761,7 @@ fn fake_bytes(magic: &[u8], len: usize) -> Vec<u8> {
 }
 
 impl FakeBackend {
-    /// A flock with two networks, channels, a query, a thread, reactions and a highlight.
+    /// A pod with two networks, channels, a query, a thread, reactions and a highlight.
     /// `start_ms` anchors timestamps (tests pass a constant).
     pub fn new(start_ms: u64, bots: bool) -> Self {
         let (tx, _) = broadcast::channel(1024);
@@ -783,18 +783,18 @@ impl FakeBackend {
         };
         st.open_buffer(BufferId::Status, None, false);
 
-        let corv = NetworkId(bytes(1));
-        let me = member(10, "huginn", true, true);
-        let mun = member(11, "muninn", true, false);
-        let corvus = member(12, "corvus", false, false);
-        let poe = member(13, "poe", false, false);
-        let lenore = member(14, "lenore", false, false);
-        let all = vec![me.clone(), mun.clone(), corvus.clone(), poe.clone(), lenore.clone()];
+        let jpod = NetworkId(bytes(1));
+        let me = member(10, "tahlequah", true, true);
+        let berry = member(11, "blackberry", true, false);
+        let ruffles = member(12, "ruffles", false, false);
+        let granny = member(13, "granny", false, false);
+        let scarlet = member(14, "scarlet", false, false);
+        let all = vec![me.clone(), berry.clone(), ruffles.clone(), granny.clone(), scarlet.clone()];
         let ids = |ms: &[&Member]| ms.iter().map(|m| m.id).collect::<Vec<_>>();
         st.nets.push(Net {
             info: NetworkInfo {
-                id: corv,
-                name: "corvidae".into(),
+                id: jpod,
+                name: "jpod".into(),
                 server_url: "http://127.0.0.1:7878".into(),
                 my_member: me.id,
                 my_nick: me.nick.clone(),
@@ -804,74 +804,74 @@ impl FakeBackend {
             },
             members: all.clone(),
             chans: vec![
-                Chan::new(GENERAL, "#general", "Nevermore · be kind to the flock", false, ids(&[&me, &mun, &corvus, &poe, &lenore]), Some(me.id))
-                    .creator(mun.id),
-                Chan::new(ChannelId(bytes(102)), "#lore", "myths, omens, Odin's ravens", false, ids(&[&mun, &poe]), Some(me.id))
-                    .creator(mun.id),
-                Chan::new(ChannelId(bytes(103)), "#roost", "fledglings", false, ids(&[&mun, &lenore]), Some(me.id))
-                    .creator(lenore.id)
+                Chan::new(GENERAL, "#general", "Salish Sea · be kind to the pod", false, ids(&[&me, &berry, &ruffles, &granny, &scarlet]), Some(me.id))
+                    .creator(berry.id),
+                Chan::new(ChannelId(bytes(102)), "#songs", "calls, dialects, old stories", false, ids(&[&berry, &granny]), Some(me.id))
+                    .creator(berry.id),
+                Chan::new(ChannelId(bytes(103)), "#shallows", "calves", false, ids(&[&berry, &scarlet]), Some(me.id))
+                    .creator(scarlet.id)
                     .invite_only()
-                    .filed("flock"),
-                // All-zero group ID: its tag is the proto test vector (`#nest~n7edv4`), same
+                    .filed("pod"),
+                // All-zero group ID: its tag is the proto test vector (`#offshore~n7edv4`), same
                 // as the desktop mock's.
-                Chan::new(NEST, "#nest", "ops only", true, ids(&[&me, &mun]), Some(me.id)).creator(me.id),
+                Chan::new(OFFSHORE, "#offshore", "ops only", true, ids(&[&me, &berry]), Some(me.id)).creator(me.id),
             ],
         });
-        let nb = BufferId::Network(corv);
+        let nb = BufferId::Network(jpod);
         st.open_buffer(nb.clone(), None, false);
-        st.notice(&nb, "--", "network corvidae: 5 members, you are an op");
+        st.notice(&nb, "--", "network jpod: 5 members, you are an op");
 
-        let general = BufferId::Channel { network: corv, id: GENERAL };
-        st.open_buffer(general.clone(), Some("Nevermore · be kind to the flock".into()), false);
-        st.seam(&general, "huginn joined #general", MemberChangeKind::Joined, &me, None, None);
-        st.notice(&general, "--", "topic: be kind (set by muninn)");
-        st.notice(&general, "--", "topic: Nevermore · be kind to the flock (set by muninn)");
-        let (root, _) = st.message(&general, &mun, LineKind::Privmsg, "has anyone seen a stale join slot after an external commit?", None);
+        let general = BufferId::Channel { network: jpod, id: GENERAL };
+        st.open_buffer(general.clone(), Some("Salish Sea · be kind to the pod".into()), false);
+        st.seam(&general, "tahlequah joined #general", MemberChangeKind::Joined, &me, None, None);
+        st.notice(&general, "--", "topic: be kind (set by blackberry)");
+        st.notice(&general, "--", "topic: Salish Sea · be kind to the pod (set by blackberry)");
+        let (root, _) = st.message(&general, &berry, LineKind::Privmsg, "has anyone seen a stale join slot after an external commit?", None);
         let rid = root.id;
-        st.message(&general, &corvus, LineKind::Privmsg, "only when the committer went offline before republishing", rid);
-        let (r2, _) = st.message(&general, &poe, LineKind::Privmsg, "quoth the server: 409", rid);
+        st.message(&general, &ruffles, LineKind::Privmsg, "only when the committer went offline before republishing", rid);
+        let (r2, _) = st.message(&general, &granny, LineKind::Privmsg, "the server says: 409", rid);
         // Shared files (`s` / `o` on a selected one, or click its name).
-        st.file_message(&general, &mun, "guest-wifi-quarter.pdf", fake_bytes(b"%PDF-1.4\n", 26_412), "new guest wifi, valid through March");
-        st.file_message(&general, &poe, "raven-call.mp3", fake_bytes(b"ID3\x04\x00", 418_304), "");
-        st.message(&general, &lenore, LineKind::Action, "caws approvingly", None);
+        st.file_message(&general, &berry, "guest-wifi-quarter.pdf", fake_bytes(b"%PDF-1.4\n", 26_412), "new guest wifi, valid through March");
+        st.file_message(&general, &granny, "j-pod-calls.mp3", fake_bytes(b"ID3\x04\x00", 418_304), "");
+        st.message(&general, &scarlet, LineKind::Action, "breaches approvingly", None);
         // I follow the stale-join-slot thread and had seen its replies.
         let seen = r2.seq;
         if let Some(rid) = rid {
             st.local.follows.insert((general.clone(), rid), seen);
         }
-        let (hl, _) = st.message(&general, &mun, LineKind::Privmsg, "huginn: can you look at the GroupInfo republish path?", None);
-        st.message(&general, &corvus, LineKind::Privmsg, "mailboxes rotate every epoch, so the server can't link them", None);
+        let (hl, _) = st.message(&general, &berry, LineKind::Privmsg, "tahlequah: can you look at the GroupInfo republish path?", None);
+        st.message(&general, &ruffles, LineKind::Privmsg, "mailboxes rotate every epoch, so the server can't link them", None);
         // ... and since then: one new reply in it.
         let general_read = st.next_seq(&general);
-        st.message(&general, &corvus, LineKind::Privmsg, "it came back after the next commit, so: stale until then", rid);
+        st.message(&general, &ruffles, LineKind::Privmsg, "it came back after the next commit, so: stale until then", rid);
         if let Some(id) = r2.id {
             let l = st.find_line_mut(&general, id).expect("line");
-            l.reactions.push(Reaction { emoji: "🪶".into(), nicks: vec!["huginn".into(), "lenore".into()] });
+            l.reactions.push(Reaction { emoji: "🌊".into(), nicks: vec!["tahlequah".into(), "scarlet".into()] });
         }
         let _ = hl;
 
-        let nest = BufferId::Channel { network: corv, id: NEST };
-        st.open_buffer(nest.clone(), Some("ops only".into()), true);
-        let shown = st.title_of(&nest);
-        st.notice(&nest, "-->", &format!("huginn created {shown} (secret: not listed; members invite others)"));
-        st.message(&nest, &mun, LineKind::Privmsg, "secret: not listed in the directory, server sees only a random mailbox", None);
+        let offshore = BufferId::Channel { network: jpod, id: OFFSHORE };
+        st.open_buffer(offshore.clone(), Some("ops only".into()), true);
+        let shown = st.title_of(&offshore);
+        st.notice(&offshore, "-->", &format!("tahlequah created {shown} (secret: not listed; members invite others)"));
+        st.message(&offshore, &berry, LineKind::Privmsg, "secret: not listed in the directory, server sees only a random mailbox", None);
 
-        let q = BufferId::Query { network: corv, peer: mun.id };
+        let q = BufferId::Query { network: jpod, peer: berry.id };
         st.open_buffer(q.clone(), None, false);
-        st.message(&q, &mun, LineKind::Privmsg, "thought and memory, reporting in", None);
-        st.message(&q, &me, LineKind::Privmsg, "flying out at dawn", None);
+        st.message(&q, &berry, LineKind::Privmsg, "echolocating, reporting in", None);
+        st.message(&q, &me, LineKind::Privmsg, "surfacing at dawn", None);
         let q_read = st.next_seq(&q);
-        st.message(&q, &mun, LineKind::Privmsg, "the drop on the ridge is full again", None);
-        st.message(&q, &mun, LineKind::Privmsg, "can you check it before dawn?", None);
+        st.message(&q, &berry, LineKind::Privmsg, "the kelp bed is full again", None);
+        st.message(&q, &berry, LineKind::Privmsg, "can you check it before dawn?", None);
 
         // Second network.
         let nw = NetworkId(bytes(2));
-        let me2 = member(20, "huginn", false, true);
+        let me2 = member(20, "tahlequah", false, true);
         let sent = member(21, "sentinel", true, false);
         st.nets.push(Net {
             info: NetworkInfo {
                 id: nw,
-                name: "night-watch".into(),
+                name: "lpod".into(),
                 server_url: "http://127.0.0.1:7878".into(),
                 my_member: me2.id,
                 my_nick: me2.nick.clone(),
@@ -898,7 +898,7 @@ impl FakeBackend {
 
         // Everything read, except what's waiting for you: in #general a mention, another
         // line and a reply in the thread I follow (read from `general_read - 2`); in the
-        // DM with muninn two lines. Read 20 minutes ago.
+        // DM with blackberry two lines. Read 20 minutes ago.
         let read_at = st.now_ms.saturating_sub(20 * 60_000);
         let ids: Vec<BufferId> = st.buffers.iter().map(|b| b.id.clone()).collect();
         for b in ids {
@@ -926,19 +926,19 @@ impl FakeBackend {
             id: "9a1f03c2b7d4e6f0".into(),
             server_url: "http://127.0.0.1:7878".into(),
             inviter_fingerprint: Fingerprint(bytes(31337)),
-            nick: "huginn".into(),
+            nick: "tahlequah".into(),
             since_ms: ws.saturating_sub(5 * 60_000),
         });
         st.invites.insert(
-            corv,
+            jpod,
             vec![
                 InviteInfo { id: "51c2a0e9d3b4f718".into(), created_ms: ws.saturating_sub(86_400_000), used: true, note: None },
                 InviteInfo { id: "c0ffee4b1d2a3e5f".into(), created_ms: ws.saturating_sub(3_600_000), used: false, note: None },
             ],
         );
 
-        // Someone was removed from corvidae once: generation 1.
-        st.epochs.insert(corv, (1, 9));
+        // Someone was removed from jpod once: generation 1.
+        st.epochs.insert(jpod, (1, 9));
 
         st.live = bots;
         FakeBackend { st: Arc::new(Mutex::new(st)), tx, bots }
@@ -1169,7 +1169,7 @@ impl FakeBackend {
                     return;
                 }
                 let who = pool[(text.len() + st.counter as usize) % pool.len()].clone();
-                let lines = ["caw.", "nevermore.", "noted, flying it over to the drop", "quoth the raven: lgtm", "the mailbox rotated; read you on the next epoch"];
+                let lines = ["click.", "whistle.", "noted, swimming it over", "the pod says: lgtm", "the mailbox rotated; read you on the next epoch"];
                 (who, lines[text.len() % lines.len()])
             };
             let (who, msg) = reply;

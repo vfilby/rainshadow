@@ -15,13 +15,13 @@
         "kind": "para",
         "spans": [
           {
-            "text": "hello flock"
+            "text": "hello pod"
           }
         ]
       }
     ],
-    "input": "hello flock",
-    "plain": "hello flock"
+    "input": "hello pod",
+    "plain": "hello pod"
   },
   {
     "blocks": [
@@ -695,18 +695,18 @@
         "kind": "para",
         "spans": [
           {
-            "text": "🐦‍⬛ "
+            "text": "🧑‍🔬 "
           },
           {
             "italic": true,
-            "text": "ravén"
+            "text": "orcá"
           },
           {
             "text": " "
           },
           {
             "italic": true,
-            "text": "ñandú"
+            "text": "salmón"
           },
           {
             "text": " "
@@ -718,8 +718,8 @@
         ]
       }
     ],
-    "input": "🐦‍⬛ *ravén* _ñandú_ **日本**",
-    "plain": "🐦‍⬛ ravén ñandú 日本"
+    "input": "🧑‍🔬 *orcá* _salmón_ **日本**",
+    "plain": "🧑‍🔬 orcá salmón 日本"
   },
   {
     "blocks": [

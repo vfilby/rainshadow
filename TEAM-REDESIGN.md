@@ -60,4 +60,4 @@ the six proposals in `docs/design/proposals/` and their mockups. Same process as
 
 ## Report (each builder, when done)
 What landed (by REDESIGN section), what didn't and why, shared-file and contract additions, test
-results with counts, and screenshots (frontend) under `docs/design/build/<builder>/`.
+results with counts, and screenshots (frontend).

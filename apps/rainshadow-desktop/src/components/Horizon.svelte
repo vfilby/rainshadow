@@ -1,7 +1,7 @@
 <!--
   The horizon (identity P5): the mark's ridge at the foot of the sidebar, as the connection
   indicator. A moon while every server answers ("clear · 2 networks"); a cloud and rain over
-  the windward slope while one is out of reach ("rain over corvidae · 1 waiting"). Collapses to
+  the windward slope while one is out of reach ("rain over jpod · 1 waiting"). Collapses to
   a 32px footer with just the weather icon when the sidebar is short. No live region here: the
   App's announcer says what changed, once.
 -->

@@ -160,14 +160,14 @@ mod tests {
 
     #[test]
     fn words_not_symbols() {
-        let h = here(Kind::Secret, "#nest~n7edv4", "corvidae", &["muninn".into()]);
-        assert!(h.iter().any(|l| l.contains("nobody else on corvidae knows #nest~n7edv4 exists")));
+        let h = here(Kind::Secret, "#offshore~n7edv4", "jpod", &["blackberry".into()]);
+        assert!(h.iter().any(|l| l.contains("nobody else on jpod knows #offshore~n7edv4 exists")));
         assert!(h.iter().all(|l| !l.contains('●')));
         let s = server("mini:7878", 14);
         assert!(s.iter().any(|l| l.contains("who is with whom")));
         assert!(s.iter().any(|l| l.contains("14 days")));
-        let w = why(true, &["muninn".into(), "corvus".into()], "mini:7878", 14, None, "23 Dec");
-        assert!(w[0].contains("sealed for muninn, corvus and you"));
+        let w = why(true, &["blackberry".into(), "ruffles".into()], "mini:7878", 14, None, "23 Dec");
+        assert!(w[0].contains("sealed for blackberry, ruffles and you"));
         assert!(w.iter().any(|l| l.contains("can't know who read it")));
         assert_eq!(fp_groups("ab12cd34ef"), "ab12\u{a0}cd34\u{a0}ef");
         assert!(invite_steps(1)[1].starts_with("  → 2."));

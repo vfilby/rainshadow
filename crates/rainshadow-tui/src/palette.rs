@@ -209,7 +209,7 @@ pub fn items(
     let mut scored: Vec<(f64, Item)> = cands
         .into_iter()
         .filter_map(|(it, key)| {
-            // A second word may name the network/description: `general corvidae`.
+            // A second word may name the network/description: `general jpod`.
             let s = shared::fuzzy_score(text, &key).or_else(|| {
                 text.contains(' ').then(|| shared::fuzzy_score(text, &format!("{key} {}", it.hint))).flatten()
             })?;
@@ -261,24 +261,24 @@ mod tests {
         let n = NetworkId([1; 16]);
         let bufs = vec![
             view(BufferId::Status, "status", 0, 0),
-            view(BufferId::Network(n), "corvidae", 0, 0),
+            view(BufferId::Network(n), "jpod", 0, 0),
             view(BufferId::Channel { network: n, id: ChannelId([3; 16]) }, "#general", 3, 0),
-            view(BufferId::Channel { network: n, id: ChannelId([4; 16]) }, "#lore", 0, 0),
-            view(BufferId::Query { network: n, peer: MemberId([2; 16]) }, "muninn", 1, 1),
+            view(BufferId::Channel { network: n, id: ChannelId([4; 16]) }, "#songs", 0, 0),
+            view(BufferId::Query { network: n, peer: MemberId([2; 16]) }, "blackberry", 1, 1),
         ];
-        let people = ["muninn", "corvus", "lenore"]
+        let people = ["blackberry", "ruffles", "scarlet"]
             .iter()
-            .map(|nick| Person { network: n, net_name: "corvidae".into(), nick: nick.to_string() })
+            .map(|nick| Person { network: n, net_name: "jpod".into(), nick: nick.to_string() })
             .collect();
         (bufs, people)
     }
 
     fn listed() -> Vec<Listed> {
-        ["#general", "#lore", "#rooftop"]
+        ["#general", "#songs", "#rooftop"]
             .iter()
             .map(|c| Listed {
                 network: NetworkId([1; 16]),
-                net_name: "corvidae".into(),
+                net_name: "jpod".into(),
                 name: c.to_string(),
                 topic: String::new(),
                 joined: *c != "#rooftop",
@@ -288,25 +288,25 @@ mod tests {
 
     fn labels(q: &str) -> Vec<String> {
         let (bufs, people) = fixture();
-        items(&bufs, &people, &listed(), |_| "corvidae".into(), q).into_iter().map(|i| i.label).collect()
+        items(&bufs, &people, &listed(), |_| "jpod".into(), q).into_iter().map(|i| i.label).collect()
     }
 
     #[test]
     fn empty_query_lists_buffers_by_attention() {
-        assert_eq!(labels(""), ["muninn", "#general", "status", "corvidae", "#lore"]);
+        assert_eq!(labels(""), ["blackberry", "#general", "status", "jpod", "#songs"]);
     }
 
     #[test]
     fn scopes_and_ranking() {
         assert_eq!(labels("gen")[0], "#general");
         // channels: joined first, then the directory's others to join
-        assert_eq!(labels("#"), ["#general", "#lore", "#rooftop"]);
+        assert_eq!(labels("#"), ["#general", "#songs", "#rooftop"]);
         let (bufs, people) = fixture();
         let it = items(&bufs, &people, &listed(), |_| String::new(), "roof");
         assert_eq!(it[0].target, Target::Join { network: NetworkId([1; 16]), name: "#rooftop".into() });
-        // people: open DMs and members without one (muninn isn't listed twice)
-        assert_eq!(labels("@"), ["muninn", "corvus", "lenore"]);
-        assert_eq!(labels("@cor"), ["corvus"]);
+        // people: open DMs and members without one (blackberry isn't listed twice)
+        assert_eq!(labels("@"), ["blackberry", "ruffles", "scarlet"]);
+        assert_eq!(labels("@ruf"), ["ruffles"]);
         // commands by name; no-arg ones run, the rest fill the input line
         let (bufs, people) = fixture();
         let it = items(&bufs, &people, &[], |_| String::new(), "/net inv");
@@ -317,8 +317,8 @@ mod tests {
         assert!(labels("/se").contains(&"/set [<key> <value>]".to_string()), "TUI-only commands too");
         // everything: a person and a command can both match
         let all = labels("le");
-        assert!(all.contains(&"lenore".to_string()), "{all:?}");
+        assert!(all.contains(&"scarlet".to_string()), "{all:?}");
         // one letter: places before commands
-        assert_eq!(&labels("l")[..2], ["#lore", "lenore"]);
+        assert_eq!(&labels("r")[..2], ["#rooftop", "ruffles"]);
     }
 }

@@ -204,8 +204,8 @@ async fn open_channel_messages_threads_edits_reactions() {
     // edit (own only) and reactions
     assert!(n.bob.edit(&general, root, "hijack").await.is_err());
     n.alice.edit(&general, root, "hello, rainshadow!").await.unwrap();
-    n.bob.react(&general, root, "🐦‍⬛", false).await.unwrap();
-    n.carol.react(&general, root, "🐦‍⬛", false).await.unwrap();
+    n.bob.react(&general, root, "🧑‍🔬", false).await.unwrap();
+    n.carol.react(&general, root, "🧑‍🔬", false).await.unwrap();
     poll(&[&n.alice, &n.bob, &n.carol]).await;
     for c in [&n.alice, &n.bob, &n.carol] {
         let h = c.history(&general, 50).await.unwrap();
@@ -215,7 +215,7 @@ async fn open_channel_messages_threads_edits_reactions() {
         assert_eq!(l.reactions.len(), 1);
         assert_eq!(l.reactions[0].nicks.len(), 2);
     }
-    n.carol.react(&general, root, "🐦‍⬛", true).await.unwrap();
+    n.carol.react(&general, root, "🧑‍🔬", true).await.unwrap();
     poll(&[&n.alice, &n.bob, &n.carol]).await;
     let h = n.alice.history(&general, 50).await.unwrap();
     assert_eq!(
@@ -224,11 +224,11 @@ async fn open_channel_messages_threads_edits_reactions() {
     );
 
     // topic
-    n.bob.set_topic(&general, "ravens only").await.unwrap();
+    n.bob.set_topic(&general, "orcas only").await.unwrap();
     poll(&[&n.alice, &n.bob, &n.carol]).await;
     let bi = n.carol.buffers().await;
     let g = bi.iter().find(|b| b.id == general).unwrap();
-    assert_eq!(g.topic.as_deref(), Some("ravens only"));
+    assert_eq!(g.topic.as_deref(), Some("orcas only"));
     // notices are in history
     assert!(n
         .carol
@@ -481,11 +481,11 @@ async fn server_sees_no_plaintext_metadata() {
     n.alice.invite(&secret, "carolnick").await.unwrap();
     poll(&[&n.alice, &n.bob, &n.carol]).await;
     n.alice
-        .send(&general, "the raven flies at midnight", None)
+        .send(&general, "the orca surfaces at midnight", None)
         .await
         .unwrap();
-    n.alice.set_topic(&general, "corvid business").await.unwrap();
-    n.carol.send(&secret, "nevermore nevermore", None).await.unwrap();
+    n.alice.set_topic(&general, "pod business").await.unwrap();
+    n.carol.send(&secret, "whistle whistle", None).await.unwrap();
     let q = n.bob.open_query(n.net, "carolnick").await.unwrap();
     n.bob.send(&q, "private whisper", None).await.unwrap();
     poll(&[&n.alice, &n.bob, &n.carol]).await;
@@ -497,9 +497,9 @@ async fn server_sees_no_plaintext_metadata() {
         "generalchan",
         "secretchan",
         "fnet-network",
-        "raven flies",
-        "corvid business",
-        "nevermore",
+        "orca surfaces",
+        "pod business",
+        "whistle",
         "private whisper",
     ]
     .iter()

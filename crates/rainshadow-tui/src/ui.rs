@@ -1,7 +1,7 @@
 //! Weechat-style layout:
 //!
 //! ```text
-//! ┌ rain over corvidae … (only after a server has been out of reach for a while) ┐
+//! ┌ rain over jpod … (only after a server has been out of reach for a while) ┐
 //! ┌ title / topic ────────────────────────────────────────────────────────────┐
 //! │ buffers  │ chat                          │ thread (when open)  │ members* │
 //! ├ status bar  [sealed → …] [N users ▸] [for you: …] ───────────────────────┤
@@ -259,7 +259,7 @@ fn draw_title(f: &mut Frame, app: &App, area: Rect, split: bool) {
     f.render_widget(p, area);
 }
 
-/// `─ corvidae as huginn @ ──` fitted to `w` columns: the name gives way first, then "as".
+/// `─ jpod as tahlequah @ ──` fitted to `w` columns: the name gives way first, then "as".
 fn band_text(name: &str, nick: &str, op: bool, w: usize) -> String {
     let at = if op { " @" } else { "" };
     let tail = format!(" as {nick}{at}");
@@ -364,7 +364,7 @@ fn buffer_row(b: &BufView, num: Span<'static>, inner_w: usize) -> Vec<Span<'stat
             base = base.fg(Color::White);
         }
     }
-    // `◘nest~n7edv4`: a secret channel has the lock glyph in place of `#` and a faint tag.
+    // `◘offshore~n7edv4`: a secret channel has the lock glyph in place of `#` and a faint tag.
     // Invite-only: faint "invite".
     let title = format::clean(&b.info.title);
     let (name, tag) = match (&b.info.id, b.info.closed, title.find('~')) {
@@ -461,7 +461,7 @@ fn seam_rows(e: &Entry, app: &App, width: usize) -> Vec<Line<'static>> {
     rows
 }
 
-/// What a folded run of weather lines says: `3 changes: huginn joined #general · topic: …`.
+/// What a folded run of weather lines says: `3 changes: tahlequah joined #general · topic: …`.
 fn fold_row(run: &[&Entry], app: &App, width: usize) -> Line<'static> {
     let ctx = line_ctx(app, None, false, true);
     let time = format::fmt_time(run.last().map(|e| e.line.ts_ms).unwrap_or(0), app.tz_offset_secs, &app.cfg.timestamp);
@@ -847,7 +847,7 @@ fn draw_nicklist(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(p, area);
 }
 
-/// `5 muninn`, `1↳ stale join`, `6 #watch`: one for-you item in the status bar.
+/// `5 blackberry`, `1↳ stale join`, `6 #watch`: one for-you item in the status bar.
 pub fn for_you_label(app: &App, f: &crate::app::ForYou) -> String {
     let title = format::clean(&app.bufs[f.idx].info.title);
     match &f.what {
@@ -914,17 +914,24 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
         let nums: Vec<String> = act.iter().map(|n| n.to_string()).collect();
         spans.push(Span::styled(format!("[{}] ", nums.join(" ")), Style::default().fg(theme::muted()).bg(BAR_BG)));
     }
-    // (After what needs me, so a narrow terminal cuts these first.)
-    // Who can read what I type here.
-    if let Some(aud) = app.audience() {
-        spans.push(Span::styled(format!("[{aud}] "), Style::default().fg(theme::sage()).bg(BAR_BG)));
-    }
     // Clickable member count: opens the member panel (F3 / /names do too).
-    if b.info.id != BufferId::Status && !app.nicklist.is_empty() {
+    let users = (b.info.id != BufferId::Status && !app.nicklist.is_empty()).then(|| {
         let n = app.nicklist.len();
         let s = if n == 1 { "user" } else { "users" };
         let arrow = if app.show_nicks { "◂" } else { "▸" };
-        let text = format!("[{n} {s} {arrow}]");
+        format!("[{n} {s} {arrow}]")
+    });
+    // (After what needs me, so a narrow terminal cuts these first.)
+    // Who can read what I type here: names while they fit beside what follows, else a count.
+    let after = users.as_ref().map_or(0, |u| u.width() + 1)
+        + if app.thread.is_some() { "[thread] ".width() } else { 0 }
+        + if app.search.is_some() { "[search] ".width() } else { 0 };
+    let used: usize = spans.iter().map(|s| s.content.width()).sum();
+    let room = (area.width as usize).saturating_sub(used + after + "[] ".width());
+    if let Some(aud) = app.audience(room) {
+        spans.push(Span::styled(format!("[{aud}] "), Style::default().fg(theme::sage()).bg(BAR_BG)));
+    }
+    if let Some(text) = users {
         let x0 = area.x + spans.iter().map(|s| s.content.width()).sum::<usize>() as u16;
         hit.users_btn = Some((area.y, x0, x0 + text.width() as u16));
         spans.push(Span::styled(text, Style::default().fg(Color::Gray).bg(BAR_BG).add_modifier(Modifier::UNDERLINED)));
@@ -1024,7 +1031,7 @@ fn draw_palette(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
 }
 
 fn draw_input(f: &mut Frame, app: &App, area: Rect) {
-    // `[huginn@corvidae]`: who I am, and where.
+    // `[tahlequah@jpod]`: who I am, and where.
     let net = app.current().info.id.network().and_then(|n| app.net_info(n));
     let (nick, who) = match net {
         Some(n) => (format::clean(&n.my_nick), format!("{}@{}", format::clean(&n.my_nick), format::clean(&n.name))),
@@ -1116,7 +1123,7 @@ mod tests {
         (app, term, rx, fake)
     }
 
-    /// The canned flock, starting in the status buffer (catch-up closed; see
+    /// The canned pod, starting in the status buffer (catch-up closed; see
     /// `catch_up_opens_at_start_when_something_is_for_you`).
     async fn setup() -> (App, Terminal<TestBackend>, tokio::sync::broadcast::Receiver<rainshadow_core::Event>, FakeBackend) {
         let (mut app, term, rx, fake) = setup_with(FakeBackend::new(T0, false), Store::new(None)).await;
@@ -1158,7 +1165,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn startup_shows_raven_and_buffers() {
+    async fn startup_shows_banner_and_buffers() {
         let (mut app, mut term, _rx, _f) = setup().await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "r a i n s h a d o w"), "{}", s.join("\n"));
@@ -1166,11 +1173,11 @@ mod tests {
         let all = s.join("\n");
         // Numbered from 0 (status); networks are bands with who I am there.
         assert!(find(&s, " 0 status"), "{all}");
-        assert!(find(&s, " 1 ─ corvidae as huginn @"), "{all}");
+        assert!(find(&s, " 1 ─ jpod as tahlequah @"), "{all}");
         // A secret channel: the lock glyph in place of `#`, then its tag.
-        assert!(find(&s, "   ◘nest~n7edv4"), "{all}");
-        assert!(find(&s, "   muninn 2"), "{all}");
-        assert!(find(&s, " 5 ─ night-wat… as huginn"), "{all}");
+        assert!(find(&s, "   ◘offshore~n7edv4"), "{all}");
+        assert!(find(&s, "   blackberry 2"), "{all}");
+        assert!(find(&s, " 5 ─ lpod as tahlequah"), "{all}");
         assert!(find(&s, "[rainshadow] "));
         // On a network already: no first-run guide.
         assert!(!find(&s, "first steps"), "{}", s.join("\n"));
@@ -1182,18 +1189,18 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         // #general: 3 unread, 2 of them for me (a mention, a reply in a thread I follow);
-        // only the for-me count shows. The DM with muninn: 2.
+        // only the for-me count shows. The DM with blackberry: 2.
         assert!(find(&s, "   #general 2 "), "{all}");
-        assert!(find(&s, "   muninn 2 "), "{all}");
+        assert!(find(&s, "   blackberry 2 "), "{all}");
         // The hotlist says why: the thread is its own item, named by its root.
-        assert!(find(&s, "[for you: 1 #general, 1↳ stale join, 2 muninn]"), "{all}");
+        assert!(find(&s, "[for you: 1 #general, 1↳ stale join, 2 blackberry]"), "{all}");
         // Plain activity is a dim number; a quiet buffer is dim, with no dot and no count.
         let w = app.bufs[pos(&app, "#watch")].info.id.clone();
         _f.inject(&w, "sentinel", "the wall is quiet");
         app.drain(&mut _rx);
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "   #watch •"), "{}", s.join("\n"));
-        assert!(find(&s, "2 muninn] [6] "), "{}", s.join("\n"));
+        assert!(find(&s, "2 blackberry] [6] "), "{}", s.join("\n"));
         app.switch_to(pos(&app, "#watch"));
         app.submit("/notify quiet").await;
         app.switch_to(0);
@@ -1211,7 +1218,7 @@ mod tests {
         let _ = render(&mut app, &mut term).await;
         assert!(app.thread.is_some(), "the followed thread opens");
         app.on_key(alt('a'));
-        assert_eq!(app.current().info.title, "muninn");
+        assert_eq!(app.current().info.title, "blackberry");
         app.on_key(alt('<'));
         assert_eq!(app.current().info.title, "#general");
         // ... and again walks further back, not back and forth.
@@ -1222,6 +1229,31 @@ mod tests {
         assert!(find(&s, "nothing is waiting for you"), "{}", s.join("\n"));
     }
 
+    /// The status bar never cuts the hotlist or `[N users ▸]`: the audience gives up its
+    /// names, then itself, before anything else is clipped.
+    #[tokio::test]
+    async fn status_bar_fits_by_width() {
+        for width in [120u16, 80] {
+            let (mut app, _term, _rx, _f) = setup().await;
+            let mut term = Terminal::new(TestBackend::new(width, 30)).unwrap();
+            app.switch_to(pos(&app, "#general"));
+            let s = render(&mut app, &mut term).await;
+            let bar = s[28].trim_end();
+            assert!(bar.contains("[for you: 1↳ stale join, 2 blackberry]"), "{width}: {bar}");
+            assert!(bar.ends_with("[5 users ▸]"), "{width}: {bar}");
+            assert!(!bar.contains('…'), "{width}: {bar}");
+            if width == 120 {
+                assert!(bar.contains("[sealed → 5]"), "{width}: {bar}");
+            }
+            // Few enough names to fit: they're shown (at 80 there's no room, so none of it).
+            app.switch_to(pos(&app, "#offshore~n7edv4"));
+            let s = render(&mut app, &mut term).await;
+            let bar = s[28].trim_end();
+            let want = if width == 120 { "[sealed → blackberry +you] [2 users ▸]" } else { "2 blackberry] [2 users ▸]" };
+            assert!(bar.ends_with(want), "{width}: {bar}");
+        }
+    }
+
     #[tokio::test]
     async fn channel_view_layout() {
         let (mut app, mut term, mut rx, _f) = setup().await;
@@ -1229,34 +1261,34 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         // title/topic bar
-        assert!(s[0].contains("#general: Nevermore"), "{all}");
+        assert!(s[0].contains("#general: Salish Sea"), "{all}");
         // no member column until asked for; the status bar offers it
-        assert!(!find(&s, "@muninn"), "{all}");
+        assert!(!find(&s, "@blackberry"), "{all}");
         assert!(find(&s, "[5 users ▸]"), "{all}");
         // the thread as a sentence under its root; its replies live in the thread panel
-        assert!(find(&s, "│ ↳ 3 replies · corvus, poe · 1 new · following"), "{all}");
-        assert!(!find(&s, "↳ muninn: has anyone seen"), "{all}");
-        assert!(!find(&s, "quoth the server"), "{all}");
-        assert!(find(&s, "* │ lenore caws approvingly"), "{all}");
+        assert!(find(&s, "│ ↳ 3 replies · ruffles, granny · 1 new · following"), "{all}");
+        assert!(!find(&s, "↳ blackberry: has anyone seen"), "{all}");
+        assert!(!find(&s, "the server says"), "{all}");
+        assert!(find(&s, "* │ scarlet breaches approvingly"), "{all}");
         // a seam says who can read from here on, and what that means
-        assert!(find(&s, "--> │ huginn joined #general · 5 can read from here on"), "{all}");
-        assert!(find(&s, "│ huginn sees what follows; earlier history is not shared"), "{all}");
+        assert!(find(&s, "--> │ tahlequah joined #general · 5 can read from here on"), "{all}");
+        assert!(find(&s, "│ tahlequah sees what follows; earlier history is not shared"), "{all}");
         // the two topic changes fold into one weather line; Alt-W shows them
-        assert!(find(&s, "~~ │ 2 changes: topic: be kind (set by muninn) · topic: Nevermore"), "{all}");
+        assert!(find(&s, "~~ │ 2 changes: topic: be kind (set by blackberry) · topic: Salish Sea"), "{all}");
         assert!(find(&s, "▁▂▄▂▆█▅▃▄▂▁ start of history"), "{all}");
         // where I left off, in the accent
         let div = row_of(&s, "── 3 new since ").unwrap_or_else(|| panic!("{all}"));
-        assert!(s[div as usize + 1].contains("huginn: can you look"), "{all}");
+        assert!(s[div as usize + 1].contains("tahlequah: can you look"), "{all}");
         let root = app.current().lines.iter().find(|e| e.line.text.starts_with("has anyone")).unwrap().line.id.unwrap();
         assert!(find(&s, &format!(" {}", &root.to_hex()[..6])), "{all}");
         // status bar: who reads what I type, most recent speakers first; the prompt
-        assert!(find(&s, "[2:#general] [for you: 1↳ stale join, 2 muninn] [sealed → corvus muninn lenore poe +you] [5 users ▸]"), "{all}");
-        assert!(s[29].starts_with("[huginn@corvidae] "), "{all}");
+        assert!(find(&s, "[2:#general] [for you: 1↳ stale join, 2 blackberry] [sealed → 5] [5 users ▸]"), "{all}");
+        assert!(s[29].starts_with("[tahlequah@jpod] "), "{all}");
         // the mention was cleared by viewing it
         assert!(find(&s, "   #general      "), "{all}");
         app.on_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::ALT));
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "-- │ topic: be kind (set by muninn)"), "{}", s.join("\n"));
+        assert!(find(&s, "-- │ topic: be kind (set by blackberry)"), "{}", s.join("\n"));
         // runs: a second line from the same sender leaves the nick column blank
         app.submit("/set runs on").await;
         app.submit("one").await;
@@ -1264,17 +1296,17 @@ mod tests {
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        assert!(find(&s, "huginn │ one"), "{all}");
+        assert!(find(&s, "tahlequah │ one"), "{all}");
         assert!(s.iter().any(|l| l.ends_with("│ two") || l.contains("             │ two")), "{all}");
 
         // /set threads inline: replies come back inline under a quote
         app.submit("/set threads inline").await;
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        assert!(find(&s, "↳ muninn: has anyone seen"), "{all}");
-        assert!(find(&s, "quoth the server: 409"), "{all}");
+        assert!(find(&s, "↳ blackberry: has anyone seen"), "{all}");
+        assert!(find(&s, "the server says: 409"), "{all}");
         // (wide glyphs occupy two cells in the test buffer)
-        assert!(find(&s, "[🪶") && find(&s, "\u{a0}2]"), "{all}");
+        assert!(find(&s, "[🌊") && find(&s, "\u{a0}2]"), "{all}");
     }
 
     #[tokio::test]
@@ -1288,36 +1320,36 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         assert!(find(&s, "5 users, 2 ops"), "{all}");
-        assert!(find(&s, "@huginn") && find(&s, "@muninn") && find(&s, " corvus"), "{all}");
+        assert!(find(&s, "@tahlequah") && find(&s, "@blackberry") && find(&s, " ruffles"), "{all}");
         assert!(find(&s, "[5 users ◂]"), "{all}");
         // Esc closes it
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         let s = render(&mut app, &mut term).await;
-        assert!(!find(&s, "@muninn"), "{}", s.join("\n"));
+        assert!(!find(&s, "@blackberry"), "{}", s.join("\n"));
         // clicking the [N users] indicator opens it
         let y = row_of(&s, "[5 users ▸]").unwrap();
         let x = s[y as usize].find("[5 users").unwrap();
         click(&mut app, s[y as usize][..x].chars().count() as u16 + 2, y);
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "@muninn"), "{}", s.join("\n"));
+        assert!(find(&s, "@blackberry"), "{}", s.join("\n"));
         // clicking a member with an empty input starts a query command
-        let ny = row_of(&s, " corvus").unwrap();
-        let nx = s[ny as usize].find(" corvus").unwrap();
+        let ny = row_of(&s, " ruffles").unwrap();
+        let nx = s[ny as usize].find(" ruffles").unwrap();
         click(&mut app, s[ny as usize][..nx].chars().count() as u16 + 2, ny);
-        assert_eq!(app.input, "/query corvus");
+        assert_eq!(app.input, "/query ruffles");
         // ... and with text typed, inserts the nick
         app.input = "hi".into();
         app.cursor = 2;
         click(&mut app, s[ny as usize][..nx].chars().count() as u16 + 2, ny);
-        assert_eq!(app.input, "hi corvus ");
+        assert_eq!(app.input, "hi ruffles ");
         // /names lists them and opens the panel; a narrow terminal floats it over the chat
         app.show_nicks = false;
         app.submit("/names").await;
         assert!(app.show_nicks);
         let mut narrow = Terminal::new(TestBackend::new(70, 20)).unwrap();
         let s = render(&mut app, &mut narrow).await;
-        assert!(find(&s, "@huginn"), "{}", s.join("\n"));
-        assert!(app.current().lines.iter().any(|e| e.line.text.starts_with("5 members: [@huginn] [@muninn]")));
+        assert!(find(&s, "@tahlequah"), "{}", s.join("\n"));
+        assert!(app.current().lines.iter().any(|e| e.line.text.starts_with("5 members: [@blackberry] [@tahlequah]")));
     }
 
     #[tokio::test]
@@ -1326,7 +1358,7 @@ mod tests {
         app.switch_to(pos(&app, "#general"));
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("field notes.txt");
-        std::fs::write(&src, b"crows count").unwrap();
+        std::fs::write(&src, b"orcas count").unwrap();
         let mut jobs = app.jobs_rx.take().unwrap();
 
         app.submit(&format!("/attach \"{}\" the notes", src.display())).await;
@@ -1337,7 +1369,7 @@ mod tests {
         let all = s.join("\n");
         assert!(find(&s, "sending field notes.txt (11 B)…"), "{all}");
         // (📎 is two cells wide; the scraped screen pads it with a blank cell.)
-        assert!(find(&s, "huginn │ 📎"), "{all}");
+        assert!(find(&s, "tahlequah │ 📎"), "{all}");
         // the hint teaches the easy way (select it, s), not a command to type
         assert!(find(&s, "field notes.txt · 11 B  s save  the notes"), "{all}");
         assert!(!find(&s, "/save "), "{all}");
@@ -1347,7 +1379,7 @@ mod tests {
         app.submit(&format!("/save {} {}", &id.to_hex()[..6], out.path().display())).await;
         let r = jobs.recv().await.unwrap();
         assert!(r.as_ref().is_ok_and(|t| t.contains("field notes.txt")), "{r:?}");
-        assert_eq!(std::fs::read(out.path().join("field notes.txt")).unwrap(), b"crows count");
+        assert_eq!(std::fs::read(out.path().join("field notes.txt")).unwrap(), b"orcas count");
         app.on_job(r);
         // (wide enough for the temp dir's path on one row: a wrapped path isn't a link)
         let mut term = Terminal::new(TestBackend::new(240, 30)).unwrap();
@@ -1444,11 +1476,11 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, &format!("opening {}", crate::app::tilde(&path))), "{}", s.join("\n"));
         // o on a file not saved yet: saved, then opened
-        let mp3 = file_id(&app, "raven-call.mp3");
+        let mp3 = file_id(&app, "j-pod-calls.mp3");
         app.sel = Some(mp3);
         let line = app.on_key(key('o')).unwrap();
         app.submit(&line).await;
-        let mp3_path = dir.path().join("raven-call.mp3");
+        let mp3_path = dir.path().join("j-pod-calls.mp3");
         assert_eq!(jobs.recv().await.unwrap(), Ok(format!("saved {}", crate::app::tilde(&mp3_path))));
         assert_eq!(jobs.recv().await.unwrap(), Ok(format!("opening {}", crate::app::tilde(&mp3_path))));
         assert_eq!(opened.lock().unwrap().last(), Some(&mp3_path));
@@ -1477,7 +1509,7 @@ mod tests {
     async fn save_without_id() {
         let (mut app, _term, mut jobs, dir, _opened, _rx) = files_setup().await;
         app.submit("/save").await;
-        let mp3 = dir.path().join("raven-call.mp3");
+        let mp3 = dir.path().join("j-pod-calls.mp3");
         assert_eq!(jobs.recv().await.unwrap(), Ok(format!("saved {}", crate::app::tilde(&mp3))));
         assert!(mp3.is_file());
         // again: it's already there, nothing new is written
@@ -1494,9 +1526,9 @@ mod tests {
         app.sel = app.current().lines.iter().rev().find_map(|e| e.line.file.is_none().then_some(e.line.id).flatten());
         app.submit(&format!("/save {}", other.path().display())).await;
         assert!(jobs.recv().await.unwrap().is_ok());
-        assert!(other.path().join("raven-call.mp3").is_file());
+        assert!(other.path().join("j-pod-calls.mp3").is_file());
         // nowhere to look
-        app.switch_to(pos(&app, "#nest~n7edv4"));
+        app.switch_to(pos(&app, "#offshore~n7edv4"));
         app.submit("/save").await;
         let last = app.current().lines.last().unwrap();
         assert!(last.error && last.line.text.contains("no file in here to save"), "{:?}", last.line.text);
@@ -1532,11 +1564,11 @@ mod tests {
         let (mut app, mut term, mut rx, fake) = setup().await;
         app.switch_to(pos(&app, "#general"));
 
-        let line = type_line(&mut app, "hello flock").unwrap();
+        let line = type_line(&mut app, "hello pod").unwrap();
         app.submit(&line).await;
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "huginn │ hello flock"), "{}", s.join("\n"));
+        assert!(find(&s, "tahlequah │ hello pod"), "{}", s.join("\n"));
 
         // reply by msgid prefix: it goes to the thread, the root's count goes up
         let root = app.current().lines.iter().find(|e| e.line.text.starts_with("has anyone")).unwrap().line.id.unwrap();
@@ -1544,8 +1576,8 @@ mod tests {
         app.submit(&format!("/reply {p} checking now")).await;
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
-        // my reply doesn't mark corvus's earlier one as seen
-        assert!(find(&s, "↳ 4 replies · corvus, poe, huginn · 1 new · following"), "{}", s.join("\n"));
+        // my reply doesn't mark ruffles's earlier one as seen
+        assert!(find(&s, "↳ 4 replies · ruffles, granny, tahleq… · 1 new · following"), "{}", s.join("\n"));
         assert!(!find(&s, "checking now"), "replies stay in the thread: {}", s.join("\n"));
         app.submit(&format!("/thread {p}")).await;
         let s = render(&mut app, &mut term).await;
@@ -1554,7 +1586,7 @@ mod tests {
         assert!(find(&s, "thread · 4 replies · following · typing"), "{all}");
         assert!(find(&s, "── replies stay here"), "{all}");
         assert!(find(&s, "checking now"), "{all}");
-        assert!(find(&s, "[huginn@corvidae → thread] "), "{all}");
+        assert!(find(&s, "[tahlequah@jpod → thread] "), "{all}");
         // typing in a thread replies to its root
         app.submit("in thread").await;
         app.drain(&mut rx);
@@ -1562,29 +1594,29 @@ mod tests {
         // Tab (nothing to complete) gives the input back to the channel
         app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "[huginn@corvidae] "), "{}", s.join("\n"));
+        assert!(find(&s, "[tahlequah@jpod] "), "{}", s.join("\n"));
         app.submit("back in the channel").await;
         app.drain(&mut rx);
         assert_eq!(app.thread.as_ref().unwrap().lines.len(), 6);
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "huginn │ back in the channel"), "{}", s.join("\n"));
+        assert!(find(&s, "tahlequah │ back in the channel"), "{}", s.join("\n"));
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.thread.is_none());
 
         // my own message elsewhere isn't unread; someone else's is
-        let q = pos(&app, "muninn");
+        let q = pos(&app, "blackberry");
         assert_eq!(app.bufs[q].unread, 2, "two waiting from the start");
-        app.submit("/msg muninn ping").await;
+        app.submit("/msg blackberry ping").await;
         app.drain(&mut rx);
         assert_eq!(app.bufs[q].unread, 2);
         let qid = app.bufs[q].info.id.clone();
-        fake.inject(&qid, "muninn", "pong");
+        fake.inject(&qid, "blackberry", "pong");
         app.drain(&mut rx);
         assert_eq!(app.bufs[q].unread, 3);
         // every incoming DM line is for me (core semantics)
         assert_eq!(app.bufs[q].for_you, 3);
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "3 muninn]"), "{}", s.join("\n"));
+        assert!(find(&s, "3 blackberry]"), "{}", s.join("\n"));
     }
 
     #[tokio::test]
@@ -1600,23 +1632,23 @@ mod tests {
         let all = s.join("\n");
         assert!(app.thread.is_some(), "{all}");
         assert!(find(&s, "thread · 3 replies · following"), "{all}");
-        assert!(find(&s, "quoth the server:"), "{all}");
+        assert!(find(&s, "the server says:"), "{all}");
         // typing goes to the thread: no select-mode keys while it has the input
         assert!(!find(&s, "r reply · t thread"), "{all}");
         // a new reply lands in the open thread, not as "new"
         let root = app.thread.as_ref().unwrap().root;
         let gid = app.current_id();
-        fake.inject_reply(&gid, "corvus", "one more thing", root);
+        fake.inject_reply(&gid, "ruffles", "one more thing", root);
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "one more thing"), "{}", s.join("\n"));
         assert_eq!(app.thread_hint(root).new, 0);
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         // with the thread closed, a new reply in this followed thread says "1 new"
-        fake.inject_reply(&gid, "poe", "and another", root);
+        fake.inject_reply(&gid, "granny", "and another", root);
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "↳ 5 replies · corvus, poe · 1 new · following"), "{}", s.join("\n"));
+        assert!(find(&s, "↳ 5 replies · ruffles, granny · 1 new · following"), "{}", s.join("\n"));
         // keyboard: Alt-↑ selects messages, Enter opens the selected one's thread
         for _ in 0..3 {
             app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
@@ -1632,27 +1664,27 @@ mod tests {
         let s = render(&mut app, &mut narrow).await;
         let all = s.join("\n");
         assert!(s[0].contains("thread in #general"), "{all}");
-        assert!(!find(&s, "lenore caws"), "{all}");
-        assert!(find(&s, "[huginn@corvidae → thread] "), "{all}");
+        assert!(!find(&s, "scarlet breaches"), "{all}");
+        assert!(find(&s, "[tahlequah@jpod → thread] "), "{all}");
     }
 
     #[tokio::test]
     async fn mention_rings_and_flashes() {
         let (mut app, mut term, mut rx, fake) = setup().await;
         let w = app.bufs[pos(&app, "#general")].info.id.clone();
-        fake.inject(&w, "corvus", "huginn, the drop is full");
+        fake.inject(&w, "ruffles", "tahlequah, the drop is full");
         app.drain(&mut rx);
         assert!(app.take_bell());
         assert!(!app.take_bell(), "bell is one-shot");
         let s = render(&mut app, &mut term).await;
-        assert!(s[0].contains("mention · corvus in #general: huginn, the drop is full"), "{}", s[0]);
+        assert!(s[0].contains("mention · ruffles in #general: tahlequah, the drop is full"), "{}", s[0]);
         // A plain message: no bell.
-        fake.inject(&w, "corvus", "nothing to see");
+        fake.inject(&w, "ruffles", "nothing to see");
         app.drain(&mut rx);
         assert!(!app.take_bell());
         // Bell off.
         app.submit("/set bell off").await;
-        fake.inject(&w, "corvus", "huginn again");
+        fake.inject(&w, "ruffles", "tahlequah again");
         app.drain(&mut rx);
         assert!(!app.take_bell());
     }
@@ -1661,15 +1693,15 @@ mod tests {
     async fn join_create_part_and_errors() {
         let (mut app, mut term, mut rx, _f) = setup().await;
         app.switch_to(pos(&app, "#general"));
-        app.submit("/join #lore").await;
+        app.submit("/join #songs").await;
         app.drain(&mut rx);
         app.sync().await;
-        assert_eq!(app.current().info.title, "#lore");
+        assert_eq!(app.current().info.title, "#songs");
         app.submit("/join #rooftop").await;
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
         assert_eq!(app.current().info.title, "#rooftop");
-        assert!(find(&s, "huginn created #rooftop"), "{}", s.join("\n"));
+        assert!(find(&s, "tahlequah created #rooftop"), "{}", s.join("\n"));
         app.submit("/part").await;
         app.drain(&mut rx);
         assert!(!app.bufs.iter().any(|b| b.info.title == "#rooftop"));
@@ -1680,33 +1712,33 @@ mod tests {
         assert!(find(&s, "no message matches"), "{}", s.join("\n"));
     }
 
-    /// Channels are groups, not names (SPEC §8.2a): a second closed #nest, an open #nest
+    /// Channels are groups, not names (SPEC §8.2a): a second closed #offshore, an open #offshore
     /// next to them, and typed names resolved by tag.
     #[tokio::test]
     async fn same_name_channels_by_tag() {
         let (mut app, mut term, mut rx, _f) = setup().await;
         app.switch_to(pos(&app, "#general"));
-        app.submit("/join #nest secret").await;
+        app.submit("/join #offshore secret").await;
         app.drain(&mut rx);
         app.sync().await;
         let second = app.current().info.title.clone();
-        assert!(second.starts_with("#nest~") && second != "#nest~n7edv4", "{second}");
-        app.submit("/msg #nest hi").await;
+        assert!(second.starts_with("#offshore~") && second != "#offshore~n7edv4", "{second}");
+        app.submit("/msg #offshore hi").await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "could be any of"), "{}", s.join("\n"));
-        app.submit("/msg #nest~n7edv4 tagged hello").await;
+        app.submit("/msg #offshore~n7edv4 tagged hello").await;
         app.drain(&mut rx);
         // A bare /join is the open channel, even while in closed ones of that name.
-        app.submit("/join #nest").await;
+        app.submit("/join #offshore").await;
         app.drain(&mut rx);
         app.sync().await;
-        assert_eq!(app.current().info.title, "#nest");
-        app.submit("/join #NEST~N7EDV4").await;
+        assert_eq!(app.current().info.title, "#offshore");
+        app.submit("/join #OFFSHORE~N7EDV4").await;
         app.drain(&mut rx);
-        assert_eq!(app.current().info.title, "#nest~n7edv4");
+        assert_eq!(app.current().info.title, "#offshore~n7edv4");
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "tagged hello"), "{}", s.join("\n"));
-        app.submit("/join #nest~zzz").await;
+        app.submit("/join #offshore~zzz").await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "at least 6 characters"), "{}", s.join("\n"));
     }
@@ -1773,16 +1805,16 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         assert!(s[0].contains("search \"GroupInfo\" in all buffers · 1 match,"), "{all}");
-        assert!(find(&s, "[#general] huginn: can you look at the GroupInfo"), "{all}");
+        assert!(find(&s, "[#general] tahlequah: can you look at the GroupInfo"), "{all}");
         assert!(find(&s, "[search]"), "{all}");
         let y = row_of(&s, "[#general]").unwrap();
         click(&mut app, 40, y);
         assert!(app.search.is_none());
         assert_eq!(app.current().info.title, "#general");
         // scoped search and no-match
-        app.submit("/search -here nevermore-not-here").await;
+        app.submit("/search -here whistle-not-here").await;
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "no matches for \"nevermore-not-here\""), "{}", s.join("\n"));
+        assert!(find(&s, "no matches for \"whistle-not-here\""), "{}", s.join("\n"));
     }
 
     #[tokio::test]
@@ -1805,10 +1837,10 @@ mod tests {
         // click a nick in the chat inserts it
         app.input.clear();
         app.cursor = 0;
-        let ny = row_of(&s, "corvus │ mailboxes").unwrap();
-        let nx = s[ny as usize].find("corvus").unwrap();
+        let ny = row_of(&s, "ruffles │ mailboxes").unwrap();
+        let nx = s[ny as usize].find("ruffles").unwrap();
         click(&mut app, s[ny as usize][..nx].chars().count() as u16 + 1, ny);
-        assert_eq!(app.input, "corvus: ");
+        assert_eq!(app.input, "ruffles: ");
         // click [reply] (right-hand gutter) on a message with no replies: its thread opens,
         // empty, with the input on it
         app.input.clear();
@@ -1820,7 +1852,7 @@ mod tests {
         let all = s.join("\n");
         assert_eq!(app.thread.as_ref().map(|t| t.root), Some(mid), "{all}");
         assert!(find(&s, "no replies yet"), "{all}");
-        assert!(find(&s, "[huginn@corvidae → thread] "), "{all}");
+        assert!(find(&s, "[tahlequah@jpod → thread] "), "{all}");
     }
 
     #[tokio::test]
@@ -1828,16 +1860,16 @@ mod tests {
         let (mut app, mut term, mut rx, _f) = setup().await;
         app.switch_to(pos(&app, "#general"));
         app.submit("/group").await;
-        app.submit("/group flock").await;
+        app.submit("/group pod").await;
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         assert!(find(&s, "#general isn't in a group"), "{all}");
-        assert!(find(&s, "huginn filed #general under flock"), "{all}");
+        assert!(find(&s, "tahlequah filed #general under pod"), "{all}");
         // The header sits right above the grouped channel, after the ungrouped ones.
-        let h = row_of(&s, "     flock").expect("group header");
+        let h = row_of(&s, "     pod").expect("group header");
         assert!(s[h as usize + 1].contains("#general"), "{all}");
-        assert!(row_of(&s, "◘nest~n7edv4").unwrap() < h, "{all}");
+        assert!(row_of(&s, "◘offshore~n7edv4").unwrap() < h, "{all}");
 
         app.submit("/rename Lobby").await;
         app.drain(&mut rx);
@@ -1851,7 +1883,7 @@ mod tests {
         app.on_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::ALT));
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        assert!(find(&s, "huginn renamed #general to #lobby"), "{all}");
+        assert!(find(&s, "tahlequah renamed #general to #lobby"), "{all}");
         assert!(find(&s, "has anyone seen a stale join slot"), "history came along: {all}");
         assert!(find(&s, "#lobby invite"), "{all}");
         assert!(find(&s, "#lobby is invite-only"), "{all}");
@@ -1859,13 +1891,13 @@ mod tests {
         app.submit("/ungroup").await;
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
-        assert!(row_of(&s, "     flock").is_none(), "{}", s.join("\n"));
+        assert!(row_of(&s, "     pod").is_none(), "{}", s.join("\n"));
 
         // Closed channels can't be managed.
-        app.switch_to(pos(&app, "#nest~n7edv4"));
+        app.switch_to(pos(&app, "#offshore~n7edv4"));
         app.submit("/rename #den").await;
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "#nest~n7edv4 is secret (not listed)"), "{}", s.join("\n"));
+        assert!(find(&s, "#offshore~n7edv4 is secret (not listed)"), "{}", s.join("\n"));
     }
 
     #[tokio::test]
@@ -1875,27 +1907,27 @@ mod tests {
         app.submit("/list").await;
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        assert!(find(&s, "channels on corvidae (4):"), "{all}");
-        assert!(find(&s, "    channel       kind   users  topic"), "{all}");
-        assert!(find(&s, "* #nest~n7edv4  secret     2  ops only"), "{all}");
-        assert!(find(&s, "* #general      open       5"), "{all}");
-        assert!(find(&s, "  #roost        invite     -  [flock] fledglings"), "{all}");
-        app.submit("/join #roost").await;
+        assert!(find(&s, "channels on jpod (4):"), "{all}");
+        assert!(find(&s, "    channel           kind   users  topic"), "{all}");
+        assert!(find(&s, "* #offshore~n7edv4  secret     2  ops only"), "{all}");
+        assert!(find(&s, "* #general          open       5"), "{all}");
+        assert!(find(&s, "#shallows         invite     -  [pod] calves"), "{all}");
+        app.submit("/join #shallows").await;
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "#roost is invite-only: ask someone in it to /invite you"), "{}", s.join("\n"));
+        assert!(find(&s, "#shallows is invite-only: ask someone in it to /invite you"), "{}", s.join("\n"));
 
-        app.submit("/kick poe flapping").await;
+        app.submit("/kick granny flapping").await;
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "poe was removed from #general by huginn"), "{}", s.join("\n"));
-        assert!(find(&s, "removed poe: flapping"), "{}", s.join("\n"));
-        assert!(!app.nicklist.iter().any(|m| m.nick == "poe"), "poe left the nick list");
+        assert!(find(&s, "granny was removed from #general by tahlequah"), "{}", s.join("\n"));
+        assert!(find(&s, "removed granny: flapping"), "{}", s.join("\n"));
+        assert!(!app.nicklist.iter().any(|m| m.nick == "granny"), "granny left the nick list");
 
         app.submit("/network pending").await;
         app.submit("/network invites").await;
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        assert!(find(&s, "9a1f03c2b7d4e6f0  as huginn"), "{all}");
+        assert!(find(&s, "9a1f03c2b7d4e6f0  as tahlequah"), "{all}");
         assert!(find(&s, "51c2a0e9d3b4f718  used"), "{all}");
         assert!(find(&s, "c0ffee4b1d2a3e5f  open"), "{all}");
         app.submit("/network revoke 51c2a0e9d3b4f718").await;
@@ -1910,15 +1942,15 @@ mod tests {
         // leave needs confirming
         app.submit("/network leave").await;
         app.drain(&mut rx);
-        assert!(app.nets.iter().any(|n| n.name == "corvidae"));
+        assert!(app.nets.iter().any(|n| n.name == "jpod"));
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "run /network leave again"), "{}", s.join("\n"));
         app.submit("/network leave").await;
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
-        assert!(!app.nets.iter().any(|n| n.name == "corvidae"));
+        assert!(!app.nets.iter().any(|n| n.name == "jpod"));
         assert!(!find(&s, "#general"), "{}", s.join("\n"));
-        assert!(find(&s, "night-wat…"));
+        assert!(find(&s, "─ lpod as tahlequah"));
     }
 
     #[tokio::test]
@@ -1932,17 +1964,17 @@ mod tests {
         app.submit("/server add http://127.0.0.1:7878 tok").await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "servers aren't added by hand anymore"), "{}", s.join("\n"));
-        app.submit("/network create ravenmoot alice").await;
+        app.submit("/network create kpod alice").await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "no creation link on the clipboard"), "{}", s.join("\n"));
-        app.submit("/network create rainshadow://127.0.0.1:7878/create?v=3&tls=0&t=used ravenmoot alice").await;
+        app.submit("/network create rainshadow://127.0.0.1:7878/create?v=3&tls=0&t=used kpod alice").await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "refused the creation ticket"), "{}", s.join("\n"));
         assert!(app.nets.is_empty());
-        app.submit("/network create rainshadow://127.0.0.1:7878/create?v=3&tls=0&t=Tk9a ravenmoot alice").await;
+        app.submit("/network create rainshadow://127.0.0.1:7878/create?v=3&tls=0&t=Tk9a kpod alice").await;
         app.drain(&mut rx);
         let _ = render(&mut app, &mut term).await;
-        assert_eq!(app.current().info.title, "ravenmoot");
+        assert_eq!(app.current().info.title, "kpod");
         assert_eq!(app.nets[0].my_nick, "alice");
         app.submit("/server list").await;
         let s = render(&mut app, &mut term).await;
@@ -1970,25 +2002,25 @@ mod tests {
     #[tokio::test]
     async fn network_kick_cascades() {
         let (mut app, mut term, mut rx, _f) = setup().await;
-        app.switch_to(pos(&app, "corvidae"));
-        app.submit("/network kick huginn").await;
-        app.submit("/network kick muninn too loud").await;
+        app.switch_to(pos(&app, "jpod"));
+        app.submit("/network kick tahlequah").await;
+        app.submit("/network kick blackberry too loud").await;
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         assert!(find(&s, "use /network leave to leave"), "{all}");
-        assert!(find(&s, "muninn was removed from corvidae by huginn"), "{all}");
-        assert!(find(&s, "removed muninn: too loud"), "{all}");
-        assert!(!app.bufs.iter().any(|b| b.info.title == "muninn"), "their query is dropped");
+        assert!(find(&s, "blackberry was removed from jpod by tahlequah"), "{all}");
+        assert!(find(&s, "removed blackberry: too loud"), "{all}");
+        assert!(!app.bufs.iter().any(|b| b.info.title == "blackberry"), "their query is dropped");
         app.switch_to(pos(&app, "#general"));
         let s = render(&mut app, &mut term).await;
-        assert!(!app.nicklist.iter().any(|m| m.nick == "muninn"), "cascaded out of #general");
+        assert!(!app.nicklist.iter().any(|m| m.nick == "blackberry"), "cascaded out of #general");
         // ... with a seam there, and what it means
         let all = s.join("\n");
-        assert!(find(&s, "<-- │ muninn was removed from #general (no longer on the network) · 4 can read"), "{all}");
-        assert!(find(&s, "│ muninn can't read anything from here on"), "{all}");
+        assert!(find(&s, "<-- │ blackberry was removed from #general (no longer on the network) · 4 can r"), "{all}");
+        assert!(find(&s, "│ blackberry can't read anything from here on"), "{all}");
         // Ops only.
-        app.switch_to(pos(&app, "night-watch"));
+        app.switch_to(pos(&app, "lpod"));
         app.submit("/network kick sentinel").await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "only ops can remove someone from the network"), "{}", s.join("\n"));
@@ -2008,20 +2040,20 @@ mod tests {
         app.submit("/dev on").await;
         let s = render(&mut app, &mut term).await;
         // #general's group ID is 0x47 × 16; 5 members → epoch 7 in the fake.
-        assert!(s[0].starts_with(" #general [gid:47474747 e:7]: Nevermore"), "{}", s.join("\n"));
-        app.switch_to(pos(&app, "corvidae"));
+        assert!(s[0].starts_with(" #general [gid:47474747 e:7]: Salish Sea"), "{}", s.join("\n"));
+        app.switch_to(pos(&app, "jpod"));
         let s = render(&mut app, &mut term).await;
-        assert!(s[0].contains("corvidae [gid:") && s[0].contains(" e:9 g:1]"), "{}", s[0]);
+        assert!(s[0].contains("jpod [gid:") && s[0].contains(" e:9 g:1]"), "{}", s[0]);
 
         // Bare /dev prints the network; remote strings are sanitized.
-        app.submit("/nick hug\u{202e}inn").await;
+        app.submit("/nick tahle\u{202e}quah").await;
         app.drain(&mut rx);
         app.submit("/dev").await;
         let texts: Vec<String> =
-            app.current().lines.iter().skip_while(|e| e.line.text != "dev: corvidae").map(|e| e.line.text.clone()).collect();
+            app.current().lines.iter().skip_while(|e| e.line.text != "dev: jpod").map(|e| e.line.text.clone()).collect();
         let has = |needle: &str| texts.iter().any(|t| t.contains(needle));
         for needle in [
-            "dev: corvidae",
+            "dev: jpod",
             "generation   1  epoch 9",
             "registered",
             "welcome      ",
@@ -2031,14 +2063,14 @@ mod tests {
             "c0ffee4b1d2a3e5f  mailbox",
             "members (5):",
             "(me)",
-            "#nest~n7edv4  secret channel  gid 00000000000000000000000000000000  epoch 4  2 members",
+            "#offshore~n7edv4  secret channel  gid 00000000000000000000000000000000  epoch 4  2 members",
             "join slot",
-            "muninn  query  gid",
+            "blackberry  query  gid",
             "server says  write key valid",
         ] {
             assert!(has(needle), "{needle:?} in {texts:#?}");
         }
-        assert!(has("@huginn ") && !texts.iter().any(|t| t.contains('\u{202e}')), "{texts:#?}");
+        assert!(has("@tahlequah ") && !texts.iter().any(|t| t.contains('\u{202e}')), "{texts:#?}");
 
         // The setting is saved in tui.conf.
         drop(app);
@@ -2068,7 +2100,7 @@ mod tests {
         let all = s.join("\n");
         assert!(find(&s, "timestamp = %H:%M:%S (saved)"), "{all}");
         // 8-wide nick column, seconds in the time column
-        assert!(s.iter().any(|l| l.contains(":") && l.contains("  muninn │ has anyone")), "{all}");
+        assert!(s.iter().any(|l| l.contains(":") && l.contains(" blackbe+ │ has anyone")), "{all}");
         app.submit("/set nick_width 99").await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "bad value \"99\" for nick_width"), "{}", s.join("\n"));
@@ -2098,7 +2130,7 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         assert!(
-            s[0].starts_with(" rain over corvidae, night-watch · 127.0.0.1:7878 out of reach · trying again · 3 waiting"),
+            s[0].starts_with(" rain over jpod, lpod · 127.0.0.1:7878 out of reach · trying again · 3 waiting"),
             "{all}"
         );
         assert_eq!(term.backend().buffer()[(1, 0)].bg, RAIN_BG);
@@ -2117,11 +2149,11 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         assert!(!find(&s, "[back online"), "{}", s.join("\n"));
         // NetworkUpdated renames the network buffer
-        let mut info = app.nets.iter().find(|n| n.name == "night-watch").unwrap().clone();
-        info.name = "night-shift".into();
+        let mut info = app.nets.iter().find(|n| n.name == "lpod").unwrap().clone();
+        info.name = "southern-residents".into();
         app.on_event(rainshadow_core::Event::NetworkUpdated(info));
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "─ night-sh"), "{}", s.join("\n"));
+        assert!(find(&s, "─ southe…"), "{}", s.join("\n"));
     }
 
     #[tokio::test]
@@ -2136,8 +2168,8 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         assert!(find(&s, "[offline · 2 waiting]"), "{all}");
-        assert!(find(&s, "huginn │ ◷ anyone there?  (queued)"), "{all}");
-        assert!(find(&s, "◷ huginn waits  (queued)"), "{all}");
+        assert!(find(&s, "tahlequah │ ◷ anyone there?  (queued)"), "{all}");
+        assert!(find(&s, "◷ tahlequah waits  (queued)"), "{all}");
         // commands that need the server say so once, plainly
         app.submit("/join #elsewhere").await;
         app.submit("/join #elsewhere").await;
@@ -2152,7 +2184,7 @@ mod tests {
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        assert!(find(&s, "✗ huginn waits  (not sent: kicked · /retry or /discard)"), "{all}");
+        assert!(find(&s, "✗ tahlequah waits  (not sent: kicked · /retry or /discard)"), "{all}");
         assert!(find(&s, "[1 not sent: /retry]"), "{all}");
         // back online: banner flips, queued line is sent
         app.submit("/fake online").await;
@@ -2160,7 +2192,7 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         assert!(find(&s, "[back online · sending 1]"), "{all}");
-        assert!(find(&s, "huginn │ anyone there?"), "{all}");
+        assert!(find(&s, "tahlequah │ anyone there?"), "{all}");
         assert!(!find(&s, "⏳"), "{all}");
         // /retry puts the failed one back in the outbox: same message, now sent
         app.submit("/retry").await;
@@ -2168,7 +2200,7 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         assert!(find(&s, "sending 1 failed message(s) again"), "{all}");
-        assert!(find(&s, "* │ huginn waits"), "{all}");
+        assert!(find(&s, "* │ tahlequah waits"), "{all}");
         assert!(!find(&s, "not sent"), "{all}");
         assert_eq!(app.current().lines.iter().filter(|e| e.line.text == "waits").count(), 1);
         assert!(app.current().lines.iter().any(|e| e.line.id == Some(q)), "retry keeps the message id");
@@ -2216,38 +2248,38 @@ mod tests {
         assert!(find(&s, "channel, DM, person or /command"), "{all}");
         assert_eq!(app.palette.as_ref().unwrap().items[0].label, "#general", "{all}");
         // type to narrow, Enter to go
-        for c in "lor".chars() {
+        for c in "son".chars() {
             app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
         }
         render(&mut app, &mut term).await; // loads members and the directory
-        // #lore isn't joined yet: choosing it joins it
-        assert_eq!(app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).as_deref(), Some("/join #lore"));
+        // #songs isn't joined yet: choosing it joins it
+        assert_eq!(app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).as_deref(), Some("/join #songs"));
         assert!(app.palette.is_none());
-        app.submit("/join #lore").await;
+        app.submit("/join #songs").await;
         app.drain(&mut rx);
         app.sync().await;
-        assert_eq!(app.current().info.title, "#lore");
+        assert_eq!(app.current().info.title, "#songs");
         // now it's a buffer: choosing it just switches
         app.switch_to(0);
         app.on_key(ctrl('k'));
-        for c in "lor".chars() {
+        for c in "son".chars() {
             app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
         }
         assert!(app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).is_none());
-        assert_eq!(app.current().info.title, "#lore");
+        assert_eq!(app.current().info.title, "#songs");
 
         // @ lists people: one without a DM yet runs /query on their network
         app.on_key(ctrl('g'));
-        for c in "@corv".chars() {
+        for c in "@ruf".chars() {
             app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
         }
         render(&mut app, &mut term).await; // loads the members
         let line = app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
-        assert_eq!(line, "/query corvus");
+        assert_eq!(line, "/query ruffles");
         app.submit(&line).await;
         app.drain(&mut rx);
         app.sync().await;
-        assert_eq!(app.current().info.title, "corvus");
+        assert_eq!(app.current().info.title, "ruffles");
 
         // commands: arguments go to the input line, no-argument ones run
         app.on_key(ctrl('k'));
@@ -2279,7 +2311,7 @@ mod tests {
         // click an item
         app.on_key(ctrl('k'));
         let s = render(&mut app, &mut term).await;
-        let y = s.iter().position(|l| l.contains("# #general  corvidae")).unwrap_or_else(|| panic!("{}", s.join("\n"))) as u16;
+        let y = s.iter().position(|l| l.contains("# #general  jpod")).unwrap_or_else(|| panic!("{}", s.join("\n"))) as u16;
         click(&mut app, 40, y);
         assert!(app.palette.is_none());
         assert_eq!(app.current().info.title, "#general");
@@ -2291,13 +2323,13 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         let div = row_of(&s, "direct messages").unwrap_or_else(|| panic!("{all}"));
-        let dm = row_of(&s, "  muninn").unwrap();
-        assert!(row_of(&s, "  ◘nest").unwrap() < div && div + 1 == dm, "{all}");
+        let dm = row_of(&s, "  blackberry").unwrap();
+        assert!(row_of(&s, "  ◘offshore").unwrap() < div && div + 1 == dm, "{all}");
         // the divider isn't a buffer; the row below it still is
         click(&mut app, 3, div);
         assert_eq!(app.cur, 0);
         click(&mut app, 3, dm);
-        assert_eq!(app.current().info.title, "muninn");
+        assert_eq!(app.current().info.title, "blackberry");
     }
 
     /// §0: start in catch-up when something is for me; it lists it by network with reasons
@@ -2310,11 +2342,11 @@ mod tests {
         let all = s.join("\n");
         assert!(s[0].contains("catch-up · what's new everywhere"), "{all}");
         assert!(find(&s, "] [catch-up] [for you:"), "{all}");
-        assert!(find(&s, "│─ corvidae ─"), "{all}");
+        assert!(find(&s, "│─ jpod ─"), "{all}");
         assert!(find(&s, "  for you"), "{all}");
-        assert!(find(&s, "    muninn · direct: can you check it before dawn?"), "{all}");
-        assert!(find(&s, "    #general · mentions you · muninn: huginn: can you look"), "{all}");
-        assert!(find(&s, "    #general · a thread you follow · corvus: it came back"), "{all}");
+        assert!(find(&s, "    blackberry · direct: can you check it before dawn?"), "{all}");
+        assert!(find(&s, "    #general · mentions you · blackberry: tahlequah: can you look"), "{all}");
+        assert!(find(&s, "    #general · a thread you follow · ruffles: it came back"), "{all}");
         assert!(find(&s, "  also here"), "{all}");
         assert!(find(&s, "    #general · 3 new"), "{all}");
         assert!(find(&s, "Nobody is told."), "{all}");
@@ -2322,7 +2354,7 @@ mod tests {
         let id = app.catchup_data().for_you.iter().find(|f| f.line.text.starts_with("can you check")).unwrap().line.id.unwrap();
         app.submit(&format!("/reply {} on my way", &id.to_hex()[..6])).await;
         app.drain(&mut rx);
-        let q = pos(&app, "muninn");
+        let q = pos(&app, "blackberry");
         assert!(app.bufs[q].lines.iter().any(|e| e.line.text == "on my way" && e.line.reply_to == Some(id)));
         // a click on a line goes to its buffer
         let s = render(&mut app, &mut term).await;
@@ -2395,7 +2427,7 @@ mod tests {
         app.submit(&format!("/why {}", &mine.to_hex()[..6])).await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "sealed at "), "{}", s.join("\n"));
-        assert!(find(&s, "for corvus, lenore, muninn, poe and you"), "{}", s.join("\n"));
+        assert!(find(&s, "for blackberry, granny, ruffles, scarlet and"), "{}", s.join("\n"));
         // t opens its thread with the input staying in the channel; r puts it on the thread
         app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
         app.on_key(key('t'));
@@ -2425,13 +2457,13 @@ mod tests {
     async fn command_receipt_above_the_input() {
         let (mut app, mut term, _rx, _f) = setup().await;
         app.switch_to(pos(&app, "#general"));
-        for c in "/kick poe".chars() {
+        for c in "/kick granny".chars() {
             app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
         }
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        assert!(s[28].starts_with(" /kick <nick> [#chan] [reason] · can't be undone · Removes poe from #general"), "{all}");
-        assert!(s[29].starts_with("[huginn@corvidae] /kick poe"), "{all}");
+        assert!(s[28].starts_with(" /kick <nick> [#chan] [reason] · can't be undone · Removes granny from #general"), "{all}");
+        assert!(s[29].starts_with("[tahlequah@jpod] /kick granny"), "{all}");
         assert_eq!(s[28].matches("/help kick").count(), 0, "too long for 120 columns: truncated");
         assert!(app.receipt().unwrap().ends_with(" · /help kick"));
         // without catalog text: just the signature
@@ -2441,7 +2473,7 @@ mod tests {
         // nothing above the input otherwise
         app.input = "hello".into();
         let s = render(&mut app, &mut term).await;
-        assert!(s[28].starts_with("[") && s[29].starts_with("[huginn@corvidae] hello"), "{}", s.join("\n"));
+        assert!(s[28].starts_with("[") && s[29].starts_with("[tahlequah@jpod] hello"), "{}", s.join("\n"));
         // Tab completes a command name
         app.input = "/catc".into();
         app.cursor = 5;
@@ -2465,18 +2497,18 @@ mod tests {
         app.submit(&format!("/follow {p}")).await;
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "↳ 3 replies · corvus, poe · following"), "{}", s.join("\n"));
+        assert!(find(&s, "↳ 3 replies · ruffles, granny · following"), "{}", s.join("\n"));
 
         // highlight words count as mentions and light up
         app.submit("/highlight add GroupInfo").await;
         app.submit("/highlight").await;
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        assert!(find(&s, "added “GroupInfo”; lines with it count as mentions on corvidae"), "{all}");
-        assert!(find(&s, "highlight words on corvidae: GroupInfo (on this machine only)"), "{all}");
+        assert!(find(&s, "added “GroupInfo”; lines with it count as mentions on jpod"), "{all}");
+        assert!(find(&s, "highlight words on jpod: GroupInfo (on this machine only)"), "{all}");
         let w = app.current_id();
         app.switch_to(0);
-        fake.inject(&w, "corvus", "the groupinfo slot again");
+        fake.inject(&w, "ruffles", "the groupinfo slot again");
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "[for you: 1 #general"), "{}", s.join("\n"));
@@ -2499,31 +2531,31 @@ mod tests {
         assert!(find(&s, "#general now notifies only for what's for you"), "{all}");
 
         // compared marks: ✓ in the member list, loud when the key changes
-        app.submit("/verify muninn").await;
+        app.submit("/verify blackberry").await;
         app.show_nicks = true;
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        assert!(find(&s, "marked muninn as compared: "), "{all}");
-        assert!(find(&s, "@muninn ✓"), "{all}");
+        assert!(find(&s, "marked blackberry as compared: "), "{all}");
+        assert!(find(&s, "@blackberry ✓"), "{all}");
         let net = app.cur_net().unwrap();
-        fake.rekey(net, "muninn");
+        fake.rekey(net, "blackberry");
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        assert!(find(&s, "muninn's key is not the one you compared"), "{all}");
-        assert!(find(&s, "@muninn new key!"), "{all}");
-        app.submit("/unverify muninn").await;
+        assert!(find(&s, "blackberry's key is not the one you compared"), "{all}");
+        assert!(find(&s, "@blackber… new key!"), "{all}");
+        app.submit("/unverify blackberry").await;
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "forgot that you compared muninn"), "{}", s.join("\n"));
+        assert!(find(&s, "forgot that you compared blackberry"), "{}", s.join("\n"));
 
         // /privacy: this buffer, the server, the network, this machine
         app.show_nicks = false;
-        app.switch_to(pos(&app, "#nest~n7edv4"));
+        app.switch_to(pos(&app, "#offshore~n7edv4"));
         app.submit("/privacy").await;
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        assert!(find(&s, "who sees what in #nest~n7edv4"), "{all}");
-        assert!(find(&s, "nobody else on corvidae knows #nest~n7edv4 exists"), "{all}");
+        assert!(find(&s, "who sees what in #offshore~n7edv4"), "{all}");
+        assert!(find(&s, "nobody else on jpod knows #offshore~n7edv4 exists"), "{all}");
         app.submit("/privacy server").await;
         app.submit("/privacy here").await;
         let texts: Vec<String> = app.current().lines.iter().map(|e| e.line.text.clone()).collect();
@@ -2532,14 +2564,14 @@ mod tests {
         assert!(texts.iter().any(|t| t.contains("not encrypted at rest")), "{texts:?}");
 
         // /network invite <note>: the steps, my fingerprint in groups of four, the note kept here
-        app.submit("/network invite poe's sister").await;
+        app.submit("/network invite granny's sister").await;
         app.submit("/network invites").await;
         let texts: Vec<String> = app.current().lines.iter().map(|e| e.line.text.clone()).collect();
-        assert!(texts.iter().any(|t| t == "invite for poe's sister: five steps"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "invite for granny's sister: five steps"), "{texts:?}");
         assert!(texts.iter().any(|t| t.starts_with("  → 2. send it to them privately")), "{texts:?}");
         let fp = texts.iter().find(|t| t.starts_with("read this out loud")).unwrap();
         assert_eq!(fp.matches('\u{a0}').count(), 7, "{fp}");
-        assert!(texts.iter().any(|t| t.contains("open  made") && t.ends_with("for poe's sister")), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("open  made") && t.ends_with("for granny's sister")), "{texts:?}");
     }
 
     /// Mentions light the nick word, not the line; the divider and folds use the accent.
@@ -2549,8 +2581,8 @@ mod tests {
         app.switch_to(pos(&app, "#general"));
         let s = render(&mut app, &mut term).await;
         let buf = term.backend().buffer().clone();
-        let row = row_of(&s, "huginn: can you look").unwrap();
-        let x0 = s[row as usize].find("huginn: can").unwrap();
+        let row = row_of(&s, "tahlequah: can you look").unwrap();
+        let x0 = s[row as usize].find("tahlequah: can").unwrap();
         let x0 = s[row as usize][..x0].chars().count() as u16;
         assert_eq!(buf[(x0, row)].fg, crate::theme::accent(), "the nick word");
         assert_ne!(buf[(x0 + 10, row)].fg, crate::theme::accent(), "not the rest of the line");
@@ -2572,7 +2604,7 @@ mod tests {
         app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
         println!("{}", render(&mut app, &mut small).await.join("\n"));
         app.sel = None;
-        app.input = "/kick poe".into();
+        app.input = "/kick granny".into();
         println!("{}", render(&mut app, &mut small).await.join("\n"));
         app.input.clear();
         let mut term = Terminal::new(TestBackend::new(120, 30)).unwrap();

@@ -2,7 +2,7 @@
   Weather banner (REDESIGN §8; identity weather banner; calm P8). Short outages get no banner:
   the horizon rains, the network band shows a rain icon, queued lines say *queued*. After two
   minutes out of reach, or at once for failures that won't clear on their own, this lowers
-  from the title bar in rain colour: "corvidae is out of reach · trying again in 8 s · 2
+  from the title bar in rain colour: "jpod is out of reach · trying again in 8 s · 2
   messages waiting", Try now. The countdown is not a live region (the App's announcer says
   offline / back / queued once).
 -->

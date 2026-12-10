@@ -21,11 +21,11 @@ describe("nickColorIndex", () => {
   it("matches the TUI's FNV-1a slots (crates/rainshadow-tui/src/format.rs)", () => {
     // Reference values computed with the TUI's algorithm (lowercase UTF-8, FNV-1a, mod 12).
     const want: Record<string, number> = {
-      huginn: 10,
-      muninn: 6,
-      corvus: 3,
-      poe: 11,
-      lenore: 4,
+      tahlequah: 10,
+      blackberry: 0,
+      ruffles: 8,
+      granny: 6,
+      scarlet: 1,
       sentinel: 5,
       Bob: 8,
       "Zoë": 4,
@@ -34,17 +34,17 @@ describe("nickColorIndex", () => {
   });
 
   it("is case-insensitive", () => {
-    expect(nickColorIndex("MUNINN")).toBe(nickColorIndex("muninn"));
+    expect(nickColorIndex("BLACKBERRY")).toBe(nickColorIndex("blackberry"));
   });
 });
 
 describe("mentions", () => {
   it("matches whole nicks, case-insensitively", () => {
-    expect(mentions("huginn: look", "huginn")).toBe(true);
-    expect(mentions("hey HUGINN!", "huginn")).toBe(true);
-    expect(mentions("huginnx says hi", "huginn")).toBe(false);
-    expect(mentions("not-huginn here", "huginn")).toBe(false);
-    expect(mentions("", "huginn")).toBe(false);
+    expect(mentions("tahlequah: look", "tahlequah")).toBe(true);
+    expect(mentions("hey TAHLEQUAH!", "tahlequah")).toBe(true);
+    expect(mentions("tahlequahx says hi", "tahlequah")).toBe(false);
+    expect(mentions("not-tahlequah here", "tahlequah")).toBe(false);
+    expect(mentions("", "tahlequah")).toBe(false);
   });
 
   it("escapes regex characters in nicks", () => {
@@ -54,9 +54,9 @@ describe("mentions", () => {
 
   it("prefers core's mentions_me", () => {
     const base = { mine: false, kind: "privmsg", text: "no nick here" } as ChatLineDto;
-    expect(lineMentionsMe({ ...base, mentions_me: true }, "huginn")).toBe(true);
-    expect(lineMentionsMe({ ...base, mentions_me: false, text: "huginn" }, "huginn")).toBe(false);
-    expect(lineMentionsMe({ ...base, mine: true, mentions_me: true }, "huginn")).toBe(false);
+    expect(lineMentionsMe({ ...base, mentions_me: true }, "tahlequah")).toBe(true);
+    expect(lineMentionsMe({ ...base, mentions_me: false, text: "tahlequah" }, "tahlequah")).toBe(false);
+    expect(lineMentionsMe({ ...base, mine: true, mentions_me: true }, "tahlequah")).toBe(false);
   });
 });
 
@@ -93,7 +93,7 @@ describe("misc", () => {
   it("fuzzyScore ranks prefix and word-start matches higher", () => {
     expect(fuzzyScore("gen", "#general")).not.toBeNull();
     expect(fuzzyScore("xyz", "#general")).toBeNull();
-    expect(fuzzyScore("wat", "#watch")!).toBeGreaterThan(fuzzyScore("wat", "night-watch")!);
+    expect(fuzzyScore("wat", "#watch")!).toBeGreaterThan(fuzzyScore("wat", "orca-watch")!);
     expect(fuzzyScore("", "anything")).toBe(0);
   });
 

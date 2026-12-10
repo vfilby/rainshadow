@@ -51,7 +51,7 @@
     /** Keyboard selection (select mode). */
     selected?: boolean;
     tabindex?: number;
-    /** Thread hint sentence under a root ("3 replies · corvus, poe · last 18:51"). */
+    /** Thread hint sentence under a root ("3 replies · ruffles, granny · last 18:51"). */
     hint?: { count: string; rest: string; fresh: string | null } | null;
     /** A select-mode key aimed at this line. */
     command?: LineCommand | null;

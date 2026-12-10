@@ -347,7 +347,7 @@
           <input
             class="input"
             bind:value={nick}
-            placeholder="muninn"
+            placeholder="blackberry"
             autocomplete="off"
             spellcheck="false"
             aria-invalid={!!error && !!nickErr}
@@ -359,7 +359,7 @@
         </label>
         <div class="field preview" aria-hidden="true">
           <span>How you'll appear</span>
-          <div class="pv"><span class="t mono">{hhmm(now)}</span> <b style:color={nickColorVar(nick.trim() || "you")}>{nick.trim() || "you"}</b> hello, flock</div>
+          <div class="pv"><span class="t mono">{hhmm(now)}</span> <b style:color={nickColorVar(nick.trim() || "you")}>{nick.trim() || "you"}</b> hello, everyone</div>
         </div>
       </div>
       {#if error}<ErrorText text={error} detail={errorDetail} testid="join-error" />{/if}
@@ -379,13 +379,13 @@
       <p class="banner ok"><Icon name="check" size={14} /> <span><b>Creation link</b> for a network on <b>{read.host}</b> · works once</span></p>
       <label class="field">
         <span>Network name</span>
-        <input class="input" bind:value={name} placeholder="ravenmoot" autocomplete="off" data-step-focus data-testid="network-name" />
+        <input class="input" bind:value={name} placeholder="kpod" autocomplete="off" data-step-focus data-testid="network-name" />
         <small>{copy.networkNameHelp}</small>
       </label>
       <div class="nickrow">
         <label class="field">
           <span>Your nick</span>
-          <input class="input" bind:value={nick} placeholder="huginn" autocomplete="off" spellcheck="false" data-testid="network-nick" />
+          <input class="input" bind:value={nick} placeholder="tahlequah" autocomplete="off" spellcheck="false" data-testid="network-nick" />
           <small>{copy.nickHelp}</small>
         </label>
         <div class="field preview" aria-hidden="true">

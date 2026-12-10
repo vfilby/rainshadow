@@ -1073,7 +1073,7 @@ async fn line_before_nick_is_refreshed_when_nick_arrives() {
             text: "react to me".into(),
             reply_to: None,
             edited: false,
-            reactions: vec![("🪶".into(), vec![stranger])],
+            reactions: vec![("🌊".into(), vec![stranger])],
             mine: true,
             state: Default::default(),
             file: None,
@@ -1108,7 +1108,7 @@ async fn line_before_nick_is_refreshed_when_nick_arrives() {
 // M1: closed channels and queries are invisible to the network
 // ---------------------------------------------------------------------------------------
 
-const HIDDEN: &str = "#zq-hidden-nest";
+const HIDDEN: &str = "#zq-hidden-offshore";
 const HIDDEN_TOPIC: &str = "zq hidden topic";
 const OPEN: &str = "#zq-open-room";
 

@@ -23,7 +23,7 @@ Shorthand: `calm P1` = proposal calm, item P1. Core gaps continue GUI.md §8's n
 | Tab | Completes only when the caret follows a word character (nick) or a `/command` prefix; otherwise Tab moves focus. F6 cycles sidebar → messages → composer. |
 | Right column | **Closed by default.** ⌘⇧L toggles trust's **Who can read** panel (replaces the nick list). Threads open in the same column at 468px (calm P6). |
 | Above the composer | One slot: trust's **audience line** normally; keys' **command receipt** while the input starts with `/`. |
-| Padlock | Only for secret channels, **in place of `#`** (see Channel kinds), then their faint mono tag (`nest~n7edv4`); no trailing word. Invite-only: faint word *invite*. |
+| Padlock | Only for secret channels, **in place of `#`** (see Channel kinds), then their faint mono tag (`offshore~n7edv4`); no trailing word. Invite-only: faint word *invite*. |
 | Presence | Nothing that looks like presence. DMs: no glyph (nick colour) in the sidebar; "last spoke" from local history in the nick card. Green only for server reachability, written out. |
 | Leaks | Admit them plainly (trust P6), versioned with SPEC §13. |
 | Composer (owner feedback 2026-12-10) | A roomy rounded box with space around it. **No `nick@network` chip** (the sidebar band says who you are). **No standing hints** (placeholder says "/ for commands"; keys in ⌘/). The audience line shows **only when the audience changed** since you last wrote there; sending acknowledges it. Offline and transient hints still show under the box. |
@@ -45,8 +45,8 @@ Shorthand: `calm P1` = proposal calm, item P1. Core gaps continue GUI.md §8's n
   checkable things: times, tags, fingerprints, msgids, commands, server URLs, sizes (tabular numerals).
   Section labels lowercase. Serif only per §0.
 - **Mark:** tile only where the app introduces itself (first run, unlock, About). In-app: the **ridge**
-  line (`mark-ridge.svg`) as start-of-history ("The beginning of #general · open channel on corvidae ·
-  started by muninn on 3 Dec") and empty states; the **horizon** at the sidebar foot (56px, collapses
+  line (`mark-ridge.svg`) as start-of-history ("The beginning of #general · open channel on jpod ·
+  started by blackberry on 3 Dec") and empty states; the **horizon** at the sidebar foot (56px, collapses
   to a 32px icon footer when the sidebar is short) = connection indicator.
 - **Shape and motion:** identity §6–7 (radii, `--rim`, elevations, `--ease-settle`, 110/180/280/700ms).
   One global `prefers-reduced-motion` block makes everything instant (audit A6), including smooth scrolls.
@@ -55,17 +55,17 @@ Shorthand: `calm P1` = proposal calm, item P1. Core gaps continue GUI.md §8's n
 
 ```
 ┌────────────────────┬─────────────────────────────────────────────────┬──────────────┐
-│ ⌘K Jump to or run… │ corvidae / #general  open · 5 can read   ⌕ Details ⋯ │ (closed by   │
-│ for you            │ Nevermore · be kind…  huginn muninn corvus lenore poe│  default:    │
-│  muninn · direct 2 │─────────────────────────────────────────────────│  Who can read│
+│ ⌘K Jump to or run… │ jpod / #general  open · 5 can read  ⌕ Details ⋯ │ (closed by   │
+│ for you            │ Salish Sea · be kind…  blackberry ruffles +3    │  default:    │
+│  blackberry · dm 2 │─────────────────────────────────────────────────│  Who can read│
 │  ↳ stale join slot │        (ridge) The beginning of #general         │  or Thread)  │
-│ ─ corvidae as huginn @ │  muninn 18:43                                │              │
+│ ─ jpod as tahlequah│  blackberry 18:43                               │              │
 │ 1 # general      • │  has anyone seen a stale join slot…             │              │
-│ 2 # nest~n7edv4    │  ↳ 3 replies · corvus, poe · last 18:51 · 1 new │              │
-│ 3 # roost          │ ── 3 new since you stepped away at 18:20 ──     │              │
+│ 2 # offshore~n7edv4    │  ↳ 3 replies · ruffles, granny · last 18:51     │              │
+│ 3 # shallows       │ ── 3 new since you stepped away at 18:20 ──     │              │
 │   projects ────    │  …                                              │              │
-│ 4 muninn         2 │ Sealed for muninn, corvus, poe and you          │              │
-│ ─ night-watch as … │ [huginn@corvidae] Write to #general             │              │
+│ 4 blackberry     2 │ Sealed for blackberry, ruffles, granny and you  │              │
+│ ─ lpod as tahlequah│ [tahlequah@jpod] Write to #general              │              │
 │ (horizon) clear ·2 │ ↩ send · ⇧↩ new line · / commands               │              │
 └────────────────────┴─────────────────────────────────────────────────┴──────────────┘
 ```
@@ -77,19 +77,19 @@ Shorthand: `calm P1` = proposal calm, item P1. Core gaps continue GUI.md §8's n
 - **For you** section: up to 4 rows (network colour tick, title, one-line reason, time); "+N more in
   Catch-up". Rows leave once seen. ⌥A walks it.
 - **Network bands:** ridge glyph in the network's local colour (picked locally, never sent), name
-  (sans, 14/600), right side "as huginn" + `@` if op, rain icon when that server is out of reach.
+  (sans, 14/600), right side "as tahlequah" + `@` if op, rain icon when that server is out of reach.
 - **Buffers:** one flat list per network, numbered in dim mono (numbers = ⌘1–9 order, continuing
   across networks; ⌘K + `12↩` past 9). Channels `#name`, secret with a lock for `#` and faint
   tag, invite-only faint *invite*. DMs after channels, no heading, nick-coloured, no glyph.
   Groups are a faint inline divider ("projects ────"), foldable only when > 5 channels. Order
   stable; drag to reorder later (not now).
 - Unread/count rules per §0. Mentions/for-you counts in alpenglow.
-- **Foot:** horizon + "clear · 2 networks" / "rain over corvidae · 1 waiting", `+ network`, settings.
+- **Foot:** horizon + "clear · 2 networks" / "rain over jpod · 1 waiting", `+ network`, settings.
 
 ### 2.2 Title bar (nav P5, P6; trust P4 pill; audit U3)
-- `corvidae / #general` (network dim, sans), topic below in `--fg-muted`.
-- Kind pill: `open · 5 can read` / `secret · 4 can read` / `direct · muninn`. Click → Who can read.
-- Roster: up to 8 nicks in nick colours (ops first), else "corvus, lenore +6". Click a nick → **nick
+- `jpod / #general` (network dim, sans), topic below in `--fg-muted`.
+- Kind pill: `open · 5 can read` / `secret · 4 can read` / `direct · blackberry`. Click → Who can read.
+- Roster: up to 8 nicks in nick colours (ops first), else "ruffles, scarlet +6". Click a nick → **nick
   card**: fingerprint, compared state, last spoke (local), shared channels, Message / Mention /
   Compare; footer "From this Mac's history. rainshadow has no presence…".
 - Labelled buttons: search (⌘F), **Details**, ⋯ (invite to channel, invite to network, new channel,
@@ -110,15 +110,15 @@ Shorthand: `calm P1` = proposal calm, item P1. Core gaps continue GUI.md §8's n
 - **Log** (calm P2): today's IRC line, with ghost timestamps, quiet colours, same dividers.
 - **Weather line** (calm P5): adjacent joins/parts/nick/topic notices fold into one faint line, click
   expands. Membership changes in *channels* are **seams** instead (trust P2), never folded.
-- **Seams** (trust P2, needs C16): `+ poe  muninn added poe. 5 can read from here on.` with the
-  consequence line; removals show "removing lenore…" until the commit lands; secret channels open with
+- **Seams** (trust P2, needs C16): `+ granny  blackberry added granny. 5 can read from here on.` with the
+  consequence line; removals show "removing scarlet…" until the commit lands; secret channels open with
   an origin card (or "You joined here" for late joiners). Counts only when known exactly, else
   "earlier messages".
 - **Unread line** (calm P3, identity colour): "3 new since you stepped away at 18:20" (needs C14 for
   the time; falls back to "3 new"); faint wash below, fades with `mark_read`. Never red.
 - **Mentions** (calm P4): highlight the nick word in alpenglow + 2px margin hairline, plus sr-only
   "mentions you" (audit A8). No row flood.
-- **Thread hints** as a sentence: "3 replies · corvus, poe · last 18:51 · 1 new · following".
+- **Thread hints** as a sentence: "3 replies · ruffles, granny · last 18:51 · 1 new · following".
 - **Line actions:** hover/focus toolbar with **words** (Reply · React · Edit · Mark unread · ⋯ with
   Copy id); keyboard select mode (keys P3): ⌥↑ selects newest, ↑↓ move, `r` reply in thread, `t` open
   thread, `+` react, `e` edit (own), `y` copy id, `u` mark unread, `i` why (message path), Esc back.
@@ -126,7 +126,7 @@ Shorthand: `calm P1` = proposal calm, item P1. Core gaps continue GUI.md §8's n
 - **Message states** (trust P3): queued = cloud icon + word *queued* (audit U4); sent shows nothing;
   on hover/focus of your own line the path popover (Sealed for… · In the drop on {server}, held 14
   days · Read? "rainshadow can't know…"); failed = red rock with Retry / Discard.
-- **Reactions** (calm P9, audit A9): chips name nicks up to 3 ("🪶 muninn, poe"), then counts;
+- **Reactions** (calm P9, audit A9): chips name nicks up to 3 ("🌊 blackberry, granny"), then counts;
   aria-label lists everyone.
 - **Files** (trust P10): expiry sentence on the card; after expiry "Gone from the server on 23 Dec".
 - **Edits:** `(edited)` tooltip "Everyone who received the original still has it."
@@ -134,10 +134,10 @@ Shorthand: `calm P1` = proposal calm, item P1. Core gaps continue GUI.md §8's n
 
 ## 4. Composer (calm P7, trust P1, keys P4, nav P5)
 - Hairline style, no glowing box; focus brightens the hairline (keep a visible focus indicator).
-- Prompt chip `huginn@corvidae` tinted with the network colour.
-- **Audience line** above: "Sealed for muninn, corvus, poe and you" + right-side fact ("nobody else on
-  corvidae knows #nest exists" / "anyone on corvidae can join and read from then on" / "only
-  muninn"); > 6 people → "Sealed for 23 people · who?".
+- Prompt chip `tahlequah@jpod` tinted with the network colour.
+- **Audience line** above: "Sealed for blackberry, ruffles, granny and you" + right-side fact ("nobody else on
+  jpod knows #offshore exists" / "anyone on jpod can join and read from then on" / "only
+  blackberry"); > 6 people → "Sealed for 23 people · who?".
 - **Command receipt** above when the input starts with `/` (keys P4): argument pills, ready state,
   rows *what happens · who sees what · the person affected · what the server sees · undo*, fix-up
   actions. Text comes from the command catalog (C19); commands without catalog text show signature
@@ -161,7 +161,7 @@ Shorthand: `calm P1` = proposal calm, item P1. Core gaps continue GUI.md §8's n
 - **Notify levels** (nav P7, C17): all / for you / quiet per buffer; highlight words per network.
 - **Follow threads** (nav P4, C15): auto-follow when you start or reply; manual toggle; followed
   threads feed For you and Catch-up.
-- **Echo toasts** (keys P6 minus undo): after a GUI action with a slash form, toast "✓ Filed #roost
+- **Echo toasts** (keys P6 minus undo): after a GUI action with a slash form, toast "✓ Filed #shallows
   under projects · same as typing `/group projects`".
 
 ## 6. Trust surfaces (trust P5–P9)
@@ -184,13 +184,13 @@ Shorthand: `calm P1` = proposal calm, item P1. Core gaps continue GUI.md §8's n
   `network_joined` (audit F1). Server help behind "I run a server".
 - **Invite sheet:** (1) Who is it for? local note (C20) + three facts; link minted only on "Create
   invite link" (audit U2). (2) Copy link | read your fingerprint, side by side; then trust's steps
-  (request arrived as "poe" → compare → mark compared). (3) Invites list: note, made, used/not used,
+  (request arrived as "granny" → compare → mark compared). (3) Invites list: note, made, used/not used,
   Revoke (C9).
 
 ## 8. Offline (calm P8, identity weather banner, audit A5)
 - No banner for short outages: horizon shows rain, sidebar band rain icon, composer hint, queued lines
   with cloud + *queued*. Banner after 2 minutes or immediately on hard failures (bad link, refused):
-  rain colour, "corvidae is out of reach · trying again in 8 s · 2 messages waiting", Try now.
+  rain colour, "jpod is out of reach · trying again in 8 s · 2 messages waiting", Try now.
 - The countdown is **not** in a live region; announce only offline / back online / queued count.
 
 ## 9. Accessibility floor (audit P1, P2) — do first
@@ -222,9 +222,9 @@ Local stores must open old data dirs without loss (new tables/files default empt
 existing data dir for this phase.
 
 ## 12. TUI follow-through
-- Buffers numbered from 0 (status); `[huginn@corvidae]` prompt; network bands as coloured separators
-  with "as huginn @"; no presence glyph on queries; closed channels show the tag.
-- Hotlist with reasons in the status bar: `[for you: 5 muninn, 1↳ join slot, 6 #watch]` then dim
+- Buffers numbered from 0 (status); `[tahlequah@jpod]` prompt; network bands as coloured separators
+  with "as tahlequah @"; no presence glyph on queries; closed channels show the tag.
+- Hotlist with reasons in the status bar: `[for you: 5 blackberry, 1↳ join slot, 6 #watch]` then dim
   numbers; Alt-A jumps; Alt-< back.
 - Selection mode gains single letters r t + e y u i (same as GUI).
 - Runs as an option (blank nick column on continuation lines); unread divider "── 3 new since 18:20 ──"
@@ -233,7 +233,7 @@ existing data dir for this phase.
 - Nick ramp as truecolor when `COLORTERM=truecolor`, nearest xterm-256 otherwise; semantic colours
   (alpenglow 216, rain 146, sage, red rock 204).
 - Offline wording "offline · 1 waiting"; queued lines say *queued*.
-- Audience in the status bar `[sealed → muninn corvus poe +you]`.
+- Audience in the status bar `[sealed → blackberry ruffles granny +you]`.
 - Commands: `/catchup` buffer (Alt-0 opens), `/done [network]`, `/follow`, `/unfollow`, `/notify`,
   `/highlight`, `/verify`, `/why <msgid>`, `/privacy [server|network|here]`, `/next`, `/back`;
   receipt as one dim preview line above the input + `/help <cmd>` prints the catalog text;

@@ -10,13 +10,13 @@ use rainshadow_core::transport::{MemTransport, Transport};
 use rainshadow_core::{BufferId, Client, ClientConfig, ClientError, Event, NetworkId};
 
 const URL: &str = "http://mem.test:7878";
-const NETWORK: &str = "ravenmoot-network";
+const NETWORK: &str = "kpod-network";
 const CHANNEL: &str = "#midnightcouncil";
 /// A closed channel: its name must not leak either (SPEC §8.2).
 const CLOSED: &str = "#hushedconclave";
-const TOPIC: &str = "the topic is quoth the raven";
+const TOPIC: &str = "the topic is the pod says";
 const PASS: &str = "correct horse battery";
-const FILE_BODY: &[u8] = b"nevermore-ledger: the contents of a shared file";
+const FILE_BODY: &[u8] = b"whistle-ledger: the contents of a shared file";
 
 fn cfg(t: &Arc<MemTransport>, dir: &Path, key: Option<atrest::DataKey>) -> ClientConfig {
     let mut c = ClientConfig::new(dir.to_path_buf());
@@ -148,7 +148,7 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
     carol.join_channel(net, CHANNEL).await.unwrap();
     poll(&[&alice, &bob, &carol]).await;
     alice
-        .send(&ch, "first message: the eagle lands", None)
+        .send(&ch, "first message: the orca surfaces", None)
         .await
         .unwrap();
     poll(&[&alice, &bob, &carol]).await;
@@ -165,7 +165,7 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
     poll(&[&alice, &bob, &carol]).await;
     // A shared file both open: its bytes land in their caches (carol's still plaintext).
     let file_id = alice
-        .send_file_bytes(&ch, "ledgerofravens.txt", FILE_BODY.to_vec(), "", None)
+        .send_file_bytes(&ch, "ledgeroforcas.txt", FILE_BODY.to_vec(), "", None)
         .await
         .unwrap();
     poll(&[&alice, &bob, &carol]).await;
@@ -221,13 +221,13 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
         "hushedconclave",
         "behind closed doors",
         TOPIC,
-        "the eagle lands",
+        "the orca surfaces",
         "private whisper",
         "after the switch",
         "server sleeps",
         "bob queued",
-        "ledgerofravens",
-        "nevermore-ledger",
+        "ledgeroforcas",
+        "whistle-ledger",
         "mem.test",
     ]
     .iter()
@@ -236,7 +236,7 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
     needles.extend(secrets_of(dirs[0].path()));
     // Sanity: the plaintext dir does contain them, so the scan would catch a leak.
     let alice_files = files(dirs[0].path());
-    for n in [&b"carolnickname"[..], b"the eagle lands", b"mem.test"] {
+    for n in [&b"carolnickname"[..], b"the orca surfaces", b"mem.test"] {
         assert!(
             alice_files.iter().any(|(_, b)| find(b, n)),
             "{:?}",
@@ -287,7 +287,7 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
         .map(|l| l.text)
         .collect();
     for want in [
-        "first message: the eagle lands",
+        "first message: the orca surfaces",
         "second message after the switch",
         "queued while the server sleeps",
         "bob queued this one too",
@@ -361,7 +361,7 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
         .map(|l| l.text)
         .collect();
     assert!(
-        h.iter().any(|t| t == "first message: the eagle lands"),
+        h.iter().any(|t| t == "first message: the orca surfaces"),
         "{h:?}"
     );
     assert!(h.iter().any(|t| t == "plaintext again"), "{h:?}");

@@ -569,7 +569,7 @@ impl App {
     /// Build the UI state from the backend's current local state. `store` decides where
     /// TUI settings live (`None` dir = in memory).
     pub async fn new(backend: Arc<dyn Backend>, tz_offset_secs: i32, store: Store) -> App {
-        let default_nick = std::env::var("USER").unwrap_or_else(|_| "raven".into());
+        let default_nick = std::env::var("USER").unwrap_or_else(|_| "orca".into());
         let (cfg, warnings) = store.load();
         crate::theme::set_light(cfg.light);
         let (jobs_tx, jobs_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1153,9 +1153,10 @@ impl App {
         }
     }
 
-    /// `sealed → muninn corvus poe +you` (most recent speakers first), or `sealed → 23`
-    /// once the names wouldn't fit. `None` where nothing I type is sent.
-    pub fn audience(&self) -> Option<String> {
+    /// `sealed → blackberry ruffles granny +you` (most recent speakers first), or `sealed → 23`
+    /// once the names don't fit in `room` columns; `None` if even that doesn't fit, or where
+    /// nothing I type is sent.
+    pub fn audience(&self, room: usize) -> Option<String> {
         let b = self.current();
         match &b.info.id {
             BufferId::Status => None,
@@ -1168,12 +1169,10 @@ impl App {
                 let recent = recent_speakers(&b.lines);
                 let mut others: Vec<String> = self.nicklist.iter().filter(|m| !m.is_me).map(|m| one_line(&m.nick)).collect();
                 others.sort_by_key(|n| (recent.iter().position(|r| r == n).unwrap_or(usize::MAX), n.to_lowercase()));
-                if others.len() <= 4 {
-                    let names = if others.is_empty() { String::new() } else { format!("{} ", others.join(" ")) };
-                    Some(format!("sealed → {names}+you"))
-                } else {
-                    Some(format!("sealed → {}", self.nicklist.len()))
-                }
+                let names = if others.is_empty() { String::new() } else { format!("{} ", others.join(" ")) };
+                let named = format!("sealed → {names}+you");
+                let counted = format!("sealed → {}", self.nicklist.len());
+                [named, counted].into_iter().find(|s| unicode_width::UnicodeWidthStr::width(s.as_str()) <= room)
             }
         }
     }
@@ -1446,7 +1445,7 @@ impl App {
                     self.server_lost(&server_url);
                 }
             }
-            // An in-progress seam ("removing lenore…") settled: same line, final words.
+            // An in-progress seam ("removing scarlet…") settled: same line, final words.
             Event::SeamUpdated(l) => {
                 if let Some(i) = self.idx_of(&l.buffer)
                     && let Some(e) = self.bufs[i].lines.iter_mut().find(|e| !e.local && e.line.seq == l.seq)
@@ -3011,7 +3010,7 @@ impl App {
                     self.pending_switch = None;
                     self.switch_to(i);
                 }
-                self.info(&format!("network {name} created; /network invite to bring in the flock"));
+                self.info(&format!("network {name} created; /network invite to bring people in"));
             }
             Command::NetworkInvite => self.network_invite(None).await?,
             Command::NetworkJoin { link, nick } => {

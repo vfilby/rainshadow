@@ -90,7 +90,7 @@ export function comparedOf(m: unknown): { state: ComparedState; ms: number | nul
   return { state: norm(c), ms: at };
 }
 
-/** The `#name` and `~tag` parts of a buffer title (`#nest~n7edv4`). */
+/** The `#name` and `~tag` parts of a buffer title (`#offshore~n7edv4`). */
 export function splitTag(title: string): { name: string; tag: string | null } {
   const i = title.indexOf("~");
   return i > 0 ? { name: title.slice(0, i), tag: title.slice(i) } : { name: title, tag: null };

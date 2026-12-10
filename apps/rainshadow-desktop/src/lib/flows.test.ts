@@ -48,6 +48,6 @@ describe("helpers", () => {
   it("checks nicks", () => {
     expect(nickProblem(" ")).toMatch(/Pick/);
     expect(nickProblem("a b")).toMatch(/spaces/);
-    expect(nickProblem("muninn")).toBeNull();
+    expect(nickProblem("blackberry")).toBeNull();
   });
 });

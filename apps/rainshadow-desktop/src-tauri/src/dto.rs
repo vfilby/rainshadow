@@ -461,7 +461,7 @@ pub enum MemberChangeKindDto {
     /// `member` asked to leave and can still read until the removal lands ("leaving…").
     Leaving,
     Left,
-    /// `member` left the network and is being taken out ("removing lenore…").
+    /// `member` left the network and is being taken out ("removing scarlet…").
     Removing,
     /// `actor` (if known) removed `member`.
     Removed,
@@ -1537,7 +1537,7 @@ mod tests {
         BufferInfo {
             id: chan(),
             title: "#general".into(),
-            topic: Some("caw".into()),
+            topic: Some("click".into()),
             unread: 4,
             closed: false,
             invite_only: true,
@@ -1555,14 +1555,14 @@ mod tests {
             id: Some(MsgId([9; 32])),
             buffer: chan(),
             from: Some(MemberId([3; 16])),
-            nick: "muninn".into(),
+            nick: "blackberry".into(),
             ts_ms: 5,
             kind: LineKind::Action,
-            text: "caws".into(),
+            text: "breaches".into(),
             reply_to: Some(MsgId([8; 32])),
             reply_count: 1,
             edited: true,
-            reactions: vec![Reaction { emoji: "🪶".into(), nicks: vec!["huginn".into()] }],
+            reactions: vec![Reaction { emoji: "🌊".into(), nicks: vec!["tahlequah".into()] }],
             mine: false,
             mentions_me: true,
             seq: 42,
@@ -1577,26 +1577,26 @@ mod tests {
     /// rainshadow-commands. The expected results are generated from the real parser into
     /// `commands.fixture.json`; a vitest checks the mock against it (review L5).
     const PARSE_CASES: &[&str] = &[
-        "", "   ", "hello flock", "//not a command", "/me caws", "/me",
+        "", "   ", "hello pod", "//not a command", "/me breaches", "/me",
         "/server add http://h:7878 tok", "/server add http://h:7878", "/server list", "/server",
-        "/network create ravenmoot", "/network create ravenmoot alice",
-        "/network create rainshadow://h:7878/create?v=3&tls=0&t=abc ravenmoot",
-        "/network create rainshadow://h:7878/create?v=3&tls=0&t=abc ravenmoot alice",
+        "/network create kpod", "/network create kpod alice",
+        "/network create rainshadow://h:7878/create?v=3&tls=0&t=abc kpod",
+        "/network create rainshadow://h:7878/create?v=3&tls=0&t=abc kpod alice",
         "/network create rainshadow://h:7878/create?v=3&tls=0&t=abc", "/network invite",
         "/network kick carol", "/network kick carol too noisy", "/network kick",
         "/network join rainshadow://h/join?v=3 bob", "/network join bob", "/network join",
         "/network list", "/network", "/network leave", "/network part", "/network pending",
         "/network cancel 0123456789abcdef", "/network invites", "/network revoke 0123456789abcdef",
-        "/network bogus", "/nick huginn", "/nick", "/join #general", "/join general",
+        "/network bogus", "/nick tahlequah", "/nick", "/join #general", "/join general",
         "/join #Ops +s", "/join #Ops secret", "/join #Ops +i", "/join #Ops closed", "/join ops open", "/join #ops closed now", "/join #ops +x", "/join", "/invite bob", "/invite bob #ops", "/invite", "/part",
         "/part bye all", "/topic", "/topic new topic here", "/list", "/names", "/whois bob",
-        "/whois", "/query muninn", "/query", "/msg bob hi there", "/msg #general hi", "/msg bob",
+        "/whois", "/query blackberry", "/query", "/msg bob hi there", "/msg #general hi", "/msg bob",
         "/reply a64a yes", "/reply a64a", "/thread a64a", "/thread", "/edit a64a fixed",
-        "/edit a64a", "/react a64a 🪶", "/react a64a", "/op bob", "/deop bob", "/op",
+        "/edit a64a", "/react a64a 🌊", "/react a64a", "/op bob", "/deop bob", "/op",
         "/kick bob", "/kick bob #general", "/kick bob #general too noisy", "/kick bob too noisy",
-        "/kick", "/search raven", "/find raven", "/search", "/unread a64a", "/unread",
+        "/kick", "/search orca", "/find orca", "/search", "/unread a64a", "/unread",
         "/buffer 3", "/buffer", "/close", "/poll", "/ids", "/help", "/help kick", "/quit",
-        "/frobnicate", "/QUERY Muninn", "/rename #lobby", "/rename Lobby", "/rename",
+        "/frobnicate", "/QUERY Blackberry", "/rename #lobby", "/rename Lobby", "/rename",
         "/rename #a #b", "/mode", "/mode invite", "/mode Invite-Only", "/mode open", "/mode +i",
         "/group", "/group  Side projects ", "/ungroup", "/dev", "/dev on", "/dev OFF", "/dev maybe",
         "/attach ~/a.png", "/attach ~/a.png look at this", "/attach \"My Report.pdf\" q3",
@@ -1604,11 +1604,11 @@ mod tests {
         "/save a64a ~/x.pdf", "/save a64a two words", "/save xyz", "/save", "/save ~/Desktop",
         "/save \"./out dir\"", "/save x.pdf", "/open", "/open A64A", "/open a64a b", "/open xyz",
         // phase R (REDESIGN §5, §12)
-        "/network invite for poe from the meetup", "/catchup", "/catch-up", "/catchup now", "/done",
-        "/done corvidae", "/done a b", "/follow", "/follow a64a", "/follow xyz", "/unfollow a64a",
+        "/network invite for granny from the meetup", "/catchup", "/catch-up", "/catchup now", "/done",
+        "/done jpod", "/done a b", "/follow", "/follow a64a", "/follow xyz", "/unfollow a64a",
         "/notify", "/notify all", "/notify You", "/notify quiet", "/notify loud", "/highlight",
-        "/highlight list", "/highlight add raven", "/highlight del raven", "/highlight add", "/hl add caw",
-        "/verify muninn", "/verify", "/unverify muninn", "/why a64a", "/why", "/privacy",
+        "/highlight list", "/highlight add orca", "/highlight del orca", "/highlight add", "/hl add click",
+        "/verify blackberry", "/verify", "/unverify blackberry", "/why a64a", "/why", "/privacy",
         "/privacy server", "/privacy network", "/privacy here", "/privacy elsewhere", "/next", "/back",
     ];
 
@@ -1663,7 +1663,7 @@ mod tests {
     /// Messages the app's markdown port (src/lib/markdown.ts) must parse exactly like
     /// `rainshadow_commands::markdown` (the TUI's).
     const MARKDOWN_CASES: &[&str] = &[
-        "", "hello flock", "a **bold** move", "*i* _j_ ***both*** ~~gone~~", "*a **b** c*",
+        "", "hello pod", "a **bold** move", "*i* _j_ ***both*** ~~gone~~", "*a **b** c*",
         "snake_case_name", "2 * 3 * 4", "**unclosed", "a ** b ** c", "~5 min", "~single~",
         "file_*.rs", r"\*not\* italic", r"C:\path", "run `cargo *test*` now", "`` a ` b ``",
         "a ` b", "*a `*` b*", "see https://example.org/x_(y).", "[the docs](https://ex.org/d) ok",
@@ -1671,7 +1671,7 @@ mod tests {
         "# Title\n> quoted *bit*\n- one\n  - two\n3. three\nplain #general\n#nothash", ">_<", ">",
         "```rust\nfn main() {}\n  x\n```\nafter", "```ls -la```", "```oops\nmore", "```\n**x**\n```",
         "```two words\nbody\n```", "1) first\n10. tenth\n1234. no", "+ plus\n\t- tab", "## h2 **b**\n### h3\n#### h4",
-        "line one\r\nline two", "🐦‍⬛ *ravén* _ñandú_ **日本**", "_a_b_", "a_b_ c", "__dunder__ x",
+        "line one\r\nline two", "🧑‍🔬 *orcá* _salmón_ **日本**", "_a_b_", "a_b_ c", "__dunder__ x",
         "* item with *it*", "-not a list", "*", "**", "``", "[](https://a.b)", "[a](https://a.b c)",
     ];
 
@@ -1707,7 +1707,7 @@ mod tests {
     #[test]
     fn effects_fixture_is_up_to_date() {
         use rainshadow_commands::effects::EFFECTS;
-        let sample = [("nick", "lenore"), ("chan", "#nest~n7edv4"), ("network", "corvidae"), ("word", "raven"), ("emoji", "🪶")];
+        let sample = [("nick", "scarlet"), ("chan", "#offshore~n7edv4"), ("network", "jpod"), ("word", "orca"), ("emoji", "🌊")];
         let cases: Vec<serde_json::Value> = EFFECTS
             .iter()
             .map(|e| {
@@ -1723,9 +1723,9 @@ mod tests {
 
     #[test]
     fn command_effects_fill_and_label() {
-        let k = CommandEffectDto::new(rainshadow_commands::effects::effect("kick").unwrap(), &[("nick", "lenore")]);
+        let k = CommandEffectDto::new(rainshadow_commands::effects::effect("kick").unwrap(), &[("nick", "scarlet")]);
         assert_eq!((k.name.as_str(), k.undo), ("kick", UndoKindDto::Irreversible));
-        assert!(k.preview.starts_with("Removes lenore from this channel"), "{}", k.preview);
+        assert!(k.preview.starts_with("Removes scarlet from this channel"), "{}", k.preview);
         let labels: Vec<_> = k.rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels, ["what happens", "who sees what", "the person affected", "what the server sees", "undo"]);
         assert!(k.rows.iter().all(|r| !r.text.contains('{')));
@@ -1736,11 +1736,11 @@ mod tests {
         let mut l = line();
         l.nick = "mal\u{202e}lory".into();
         l.text = "pay \u{202e}0001\u{200b} now\u{7}".into();
-        l.reactions = vec![Reaction { emoji: "🪶\u{202e}".into(), nicks: vec!["x\u{2066}y".into()] }];
+        l.reactions = vec![Reaction { emoji: "🌊\u{202e}".into(), nicks: vec!["x\u{2066}y".into()] }];
         let d = ChatLineDto::from(&l);
         assert_eq!(d.nick, "mallory");
         assert_eq!(d.text, "pay 0001 now");
-        assert_eq!(d.reactions[0].emoji, "🪶");
+        assert_eq!(d.reactions[0].emoji, "🌊");
         assert_eq!(d.reactions[0].nicks, vec!["xy".to_string()]);
         let ev = EventDto::from(&Event::Topic {
             buffer: chan(),
@@ -1750,14 +1750,14 @@ mod tests {
         let EventDto::Topic { topic, by, .. } = ev else { panic!() };
         assert_eq!((topic.as_str(), by.as_deref()), ("topic", Some("ab")));
         let mut n = net();
-        n.name = "corv\u{202e}idae".into();
-        assert_eq!(NetworkDto::from(&n).name, "corvidae");
+        n.name = "j\u{202e}pod".into();
+        assert_eq!(NetworkDto::from(&n).name, "jpod");
     }
 
     fn net() -> NetworkInfo {
         NetworkInfo {
             id: NET,
-            name: "corvidae".into(),
+            name: "jpod".into(),
             server_url: "http://127.0.0.1:7878".into(),
             my_member: MemberId([1; 16]),
             my_nick: "alice".into(),
@@ -1804,7 +1804,7 @@ mod tests {
                 Event::ComparedKeyChanged {
                     network: NET,
                     member: MemberId([3; 16]),
-                    nick: "mun\u{202e}inn".into(),
+                    nick: "black\u{202e}berry".into(),
                     compared_ms: 4,
                 },
                 "compared_key_changed",
@@ -1825,13 +1825,13 @@ mod tests {
             EventDto::from(&Event::ComparedKeyChanged {
                 network: NET,
                 member: MemberId([3; 16]),
-                nick: "mun\u{202e}inn".into(),
+                nick: "black\u{202e}berry".into(),
                 compared_ms: 4,
             }),
             EventDto::ComparedKeyChanged {
                 network: "07".repeat(16),
                 member: MemberId([3; 16]).to_b64(),
-                nick: "muninn".into(),
+                nick: "blackberry".into(),
                 compared_ms: 4,
             }
         );
@@ -1845,7 +1845,7 @@ mod tests {
         assert_eq!(l.kind, LineKindDto::Action);
         assert!(l.mentions_me && l.edited && !l.mine);
         assert_eq!((l.seq, l.reply_count, l.ts_ms), (42, 1, 5));
-        assert_eq!(l.reactions, vec![ReactionDto { emoji: "🪶".into(), nicks: vec!["huginn".into()] }]);
+        assert_eq!(l.reactions, vec![ReactionDto { emoji: "🌊".into(), nicks: vec!["tahlequah".into()] }]);
         assert_eq!(l.for_you, Some(ForYouReasonDto::Mention));
 
         let b = BufferDto::from(&info());
@@ -1913,11 +1913,11 @@ mod tests {
             id: "ffeeddccbbaa9988".into(),
             created_ms: 3,
             used: true,
-            note: Some("for p\u{202e}oe".into()),
+            note: Some("for gran\u{202e}ny".into()),
         });
         assert_eq!(
             i,
-            InviteDto { id: "ffeeddccbbaa9988".into(), created_ms: 3, used: true, note: Some("for poe".into()) }
+            InviteDto { id: "ffeeddccbbaa9988".into(), created_ms: 3, used: true, note: Some("for granny".into()) }
         );
     }
 
@@ -1926,7 +1926,7 @@ mod tests {
             buffer: chan(),
             root: MsgId([8; 32]),
             replies: 3,
-            repliers: vec!["corvus".into(), "p\u{200b}oe".into()],
+            repliers: vec!["ruffles".into(), "gran\u{200b}ny".into()],
             last_reply_ms: 51,
             new_replies: 1,
             following: true,
@@ -1950,7 +1950,7 @@ mod tests {
 
         let mut m = Member {
             id: MemberId([3; 16]),
-            nick: "muninn".into(),
+            nick: "blackberry".into(),
             op: false,
             fingerprint: rainshadow_core::Fingerprint([0xcd; 16]),
             is_me: false,
@@ -1966,11 +1966,11 @@ mod tests {
         let mark = ComparedMarkDto::from(&ComparedMark {
             network: NET,
             member: MemberId([3; 16]),
-            nick: "mun\u{202e}inn".into(),
+            nick: "black\u{202e}berry".into(),
             fingerprint: rainshadow_core::Fingerprint([0xcd; 16]),
             at_ms: 4,
         });
-        assert_eq!((mark.network, mark.nick.as_str(), mark.at_ms), ("07".repeat(16), "muninn", 4));
+        assert_eq!((mark.network, mark.nick.as_str(), mark.at_ms), ("07".repeat(16), "blackberry", 4));
         assert_eq!(mark.fingerprint, rainshadow_core::Fingerprint([0xcd; 16]).grouped());
     }
 
@@ -1992,17 +1992,17 @@ mod tests {
             l.change = Some(MemberChange {
                 kind,
                 member: Some(MemberId([4; 16])),
-                nick: "po\u{202e}e".into(),
+                nick: "gr\u{202e}anny".into(),
                 me: false,
                 actor: Some(MemberId([3; 16])),
-                actor_nick: Some("muninn".into()),
+                actor_nick: Some("blackberry".into()),
                 reason: Some("no longer on the network\u{200f}".into()),
                 can_read: (!in_progress).then_some(5),
             });
             let d = ChatLineDto::from(&l).change.unwrap();
             assert_eq!(serde_json::to_value(d.kind).unwrap(), name);
             assert_eq!(d.in_progress, in_progress, "{name}");
-            assert_eq!((d.nick.as_str(), d.reason.as_deref()), ("poe", Some("no longer on the network")));
+            assert_eq!((d.nick.as_str(), d.reason.as_deref()), ("granny", Some("no longer on the network")));
             assert_eq!(d.member, Some(MemberId([4; 16]).to_b64()));
             assert_eq!(d.can_read, (!in_progress).then_some(5));
         }
@@ -2014,7 +2014,7 @@ mod tests {
         let reasons = [
             (ForYouReason::Direct, serde_json::json!({ "kind": "direct" })),
             (ForYouReason::Mention, serde_json::json!({ "kind": "mention" })),
-            (ForYouReason::Highlight("ra\u{200b}ven".into()), serde_json::json!({ "kind": "highlight", "word": "raven" })),
+            (ForYouReason::Highlight("or\u{200b}ca".into()), serde_json::json!({ "kind": "highlight", "word": "orca" })),
             (ForYouReason::ReplyToMe, serde_json::json!({ "kind": "reply_to_me" })),
             (
                 ForYouReason::FollowedThread { root: MsgId([8; 32]) },
@@ -2043,7 +2043,7 @@ mod tests {
 
         let t = ThreadSummaryDto::from(&summary());
         assert_eq!(t.root, "08".repeat(32));
-        assert_eq!(t.repliers, vec!["corvus".to_string(), "poe".to_string()]);
+        assert_eq!(t.repliers, vec!["ruffles".to_string(), "granny".to_string()]);
         assert_eq!((t.replies, t.new_replies, t.last_reply_ms, t.following), (3, 1, 51, true));
 
         let mut p = MessagePath {
@@ -2053,14 +2053,14 @@ mod tests {
             state: LineState::Sent,
             written_ms: 1,
             sent_ms: Some(2),
-            server_url: "http://corvidae:7878".into(),
+            server_url: "http://jpod:7878".into(),
             ttl_secs: 14 * 86_400,
             held_until_ms: 2 + 14 * 86_400_000,
-            members_now: vec!["corvus".into(), "mun\u{202e}inn".into()],
+            members_now: vec!["ruffles".into(), "black\u{202e}berry".into()],
         };
         let d = MessagePathDto::from(&p);
         assert_eq!((d.state, d.failure.as_deref(), d.sent_ms), (LineStateDto::Sent, None, Some(2)));
-        assert_eq!(d.members_now, vec!["corvus".to_string(), "muninn".to_string()]);
+        assert_eq!(d.members_now, vec!["ruffles".to_string(), "blackberry".to_string()]);
         assert_eq!((d.ttl_secs, d.held_until_ms), (14 * 86_400, 2 + 14 * 86_400_000));
         p.state = LineState::Failed("refused".into());
         p.sent_ms = None;
@@ -2073,7 +2073,7 @@ mod tests {
         let mb = |s: &str| DevMailbox { inner: format!("{s}-in"), stored: format!("{s}-st"), cursor: 3 };
         let d = DevNetworkDto::from(&DevNetworkInfo {
             network_id: "07".repeat(16),
-            name: "corv\u{202e}idae".into(),
+            name: "j\u{202e}pod".into(),
             server_url: "http://x".into(),
             server_network: "c2VydmVy".into(),
             generation: 2,
@@ -2107,7 +2107,7 @@ mod tests {
                 join_slot: Some(mb("slot")),
             }],
         });
-        assert_eq!((d.name.as_str(), d.members[0].nick.as_str()), ("corvidae", "alice"));
+        assert_eq!((d.name.as_str(), d.members[0].nick.as_str()), ("jpod", "alice"));
         assert_eq!((d.generation, d.epoch, d.write_key_id.as_str()), (2, 9, "0011223344556677"));
         assert_eq!(d.kp_store.as_ref().map(|m| m.stored.as_str()), Some("kp-st"));
         assert_eq!(d.groups[0].buffer, BufferRef::Channel { network: "07".repeat(16), id: "03".repeat(16) });

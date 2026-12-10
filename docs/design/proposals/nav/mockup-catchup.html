@@ -17,7 +17,7 @@
   --border: #1f2642; --border-strong: #343d63;
   --net-a: #79b4cc; --net-a-soft: rgba(121,180,204,.13);
   --net-b: #a3c48c; --net-b-soft: rgba(163,196,140,.13);
-  --n-huginn: #f5a25d; --n-muninn: #e6cf6a; --n-corvus: #d98be0; --n-lenore: #f08f86; --n-poe: #b4a0f5;
+  --n-tahlequah: #f5a25d; --n-blackberry: #e6cf6a; --n-ruffles: #d98be0; --n-scarlet: #f08f86; --n-granny: #b4a0f5;
 }
 :root.light {
   color-scheme: light;
@@ -30,7 +30,7 @@
   --border: #ddd5bf; --border-strong: #c4bba0;
   --net-a: #2f7f9c; --net-a-soft: rgba(47,127,156,.1);
   --net-b: #4f7d36; --net-b-soft: rgba(79,125,54,.1);
-  --n-huginn: #b35a10; --n-muninn: #8a6d00; --n-corvus: #9b3ea6; --n-lenore: #b8433a; --n-poe: #6146c4;
+  --n-tahlequah: #b35a10; --n-blackberry: #8a6d00; --n-ruffles: #9b3ea6; --n-scarlet: #b8433a; --n-granny: #6146c4;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 13px/1.45 var(--font-ui); -webkit-font-smoothing: antialiased; overflow: hidden; }
@@ -138,17 +138,17 @@ kbd { font: 10.5px var(--font-mono); color: var(--fg-dim); border: 1px solid var
     <div class="jump"><span>Jump, search, /run…</span><kbd>⌘K</kbd></div>
     <div class="catch on"><svg><use href="#ridge"/></svg><span class="grow">Catch-up</span><span class="pill">4</span><kbd>⌘0</kbd></div>
     <div class="list">
-      <div class="band" style="color: var(--net-a)"><svg><use href="#ridge"/></svg><span class="n">corvidae</span><span class="as">as <b>huginn</b> <i>@</i></span></div>
+      <div class="band" style="color: var(--net-a)"><svg><use href="#ridge"/></svg><span class="n">jpod</span><span class="as">as <b>tahlequah</b> <i>@</i></span></div>
       <div class="row unread"><span class="num">1</span><span class="g">#</span><span class="nm">general</span><span class="pill">2</span></div>
-      <div class="row unread"><span class="num">2</span><span class="g">#</span><span class="nm">nest<span class="tag">~n7edv4</span></span><span class="dot"></span></div>
+      <div class="row unread"><span class="num">2</span><span class="g">#</span><span class="nm">offshore<span class="tag">~n7edv4</span></span><span class="dot"></span></div>
       <div class="grp">projects</div>
-      <div class="row unread"><span class="num">3</span><span class="g">#</span><span class="nm">roost</span><span class="dot"></span></div>
-      <div class="row quiet"><span class="num">4</span><span class="g">#</span><span class="nm">lore</span><span class="mute">quiet</span></div>
-      <div class="row unread"><span class="num">5</span><span class="g"></span><span class="nm" style="color: var(--n-muninn)">muninn</span><span class="pill">2</span></div>
-      <div class="band" style="color: var(--net-b)"><svg><use href="#ridge"/></svg><span class="n">night-watch</span><span class="as">as <b>thought</b></span></div>
+      <div class="row unread"><span class="num">3</span><span class="g">#</span><span class="nm">shallows</span><span class="dot"></span></div>
+      <div class="row quiet"><span class="num">4</span><span class="g">#</span><span class="nm">songs</span><span class="mute">quiet</span></div>
+      <div class="row unread"><span class="num">5</span><span class="g"></span><span class="nm" style="color: var(--n-blackberry)">blackberry</span><span class="pill">2</span></div>
+      <div class="band" style="color: var(--net-b)"><svg><use href="#ridge"/></svg><span class="n">lpod</span><span class="as">as <b>thought</b></span></div>
       <div class="row unread"><span class="num">6</span><span class="g">#</span><span class="nm">watch</span><span class="pill">1</span></div>
-      <div class="row unread"><span class="num">7</span><span class="g">#</span><span class="nm">lanterns</span><span class="dot"></span></div>
-      <div class="row"><span class="num">8</span><span class="g"></span><span class="nm" style="color: var(--n-lenore)">lenore</span></div>
+      <div class="row unread"><span class="num">7</span><span class="g">#</span><span class="nm">beacons</span><span class="dot"></span></div>
+      <div class="row"><span class="num">8</span><span class="g"></span><span class="nm" style="color: var(--n-scarlet)">scarlet</span></div>
     </div>
     <div class="rail-foot"><span class="grow"><span class="okdot"></span>2 servers reachable</span><span>+ network</span><span>⚙</span></div>
   </nav>
@@ -165,58 +165,58 @@ kbd { font: 10.5px var(--font-mono); color: var(--fg-dim); border: 1px solid var
     </div>
 
     <div class="cols">
-      <!-- ===== corvidae ===== -->
+      <!-- ===== jpod ===== -->
       <section class="col" style="--c: var(--net-a)">
-        <div class="nb"><svg><use href="#ridge"/></svg><span class="n">corvidae</span><span class="as">as <b>huginn</b> <i>@</i></span><span class="grow"></span><span class="done">✓ Done here</span></div>
+        <div class="nb"><svg><use href="#ridge"/></svg><span class="n">jpod</span><span class="as">as <b>tahlequah</b> <i>@</i></span><span class="grow"></span><span class="done">✓ Done here</span></div>
 
         <div class="sec">For you <span>3</span></div>
 
         <div class="card sel">
-          <div class="ch"><span class="k" style="color:var(--n-muninn)">muninn</span><span class="why">direct message</span><span class="grow"></span><span class="go">open ↵</span></div>
-          <div class="ln"><span class="ts">18:52</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx">got a minute for the rotation bug?</span></div>
-          <div class="ln"><span class="ts">18:53</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx">no rush, after dinner is fine</span></div>
-          <div class="reply"><span class="who"><svg style="color:var(--net-a)"><use href="#ridge"/></svg>huginn<em>@corvidae</em></span><span class="grow">Reply to muninn…</span><kbd>r</kbd></div>
+          <div class="ch"><span class="k" style="color:var(--n-blackberry)">blackberry</span><span class="why">direct message</span><span class="grow"></span><span class="go">open ↵</span></div>
+          <div class="ln"><span class="ts">18:52</span><span class="nk" style="color:var(--n-blackberry)">blackberry</span><span class="tx">got a minute for the rotation bug?</span></div>
+          <div class="ln"><span class="ts">18:53</span><span class="nk" style="color:var(--n-blackberry)">blackberry</span><span class="tx">no rush, after dinner is fine</span></div>
+          <div class="reply"><span class="who"><svg style="color:var(--net-a)"><use href="#ridge"/></svg>tahlequah<em>@jpod</em></span><span class="grow">Reply to blackberry…</span><kbd>r</kbd></div>
         </div>
 
         <div class="card">
           <div class="ch"><span class="k">#general</span><span class="why">mentioned you</span><span class="grow"></span><span class="go">open</span></div>
-          <div class="ln ctx"><span class="ts">18:43</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx">has anyone seen a stale join slot after an external commit?</span></div>
-          <div class="ln hit"><span class="ts">18:45</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx"><b>huginn</b>: can you look at the GroupInfo republish path?</span></div>
+          <div class="ln ctx"><span class="ts">18:43</span><span class="nk" style="color:var(--n-blackberry)">blackberry</span><span class="tx">has anyone seen a stale join slot after an external commit?</span></div>
+          <div class="ln hit"><span class="ts">18:45</span><span class="nk" style="color:var(--n-blackberry)">blackberry</span><span class="tx"><b>tahlequah</b>: can you look at the GroupInfo republish path?</span></div>
           <div class="pad"></div>
         </div>
 
         <div class="card">
           <div class="ch"><span class="k">↳ stale join slot</span><span>in #general</span><span class="why">· thread you follow</span><span class="grow"></span><span class="go">open</span></div>
-          <div class="ln ctx"><span class="ts">18:44</span><span class="nk" style="color:var(--n-poe)">poe</span><span class="tx">quoth the server: 409</span></div>
-          <div class="ln"><span class="ts">19:02</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx">reproduced with two clients: the slot is republished one epoch late</span></div>
+          <div class="ln ctx"><span class="ts">18:44</span><span class="nk" style="color:var(--n-granny)">granny</span><span class="tx">the server says: 409</span></div>
+          <div class="ln"><span class="ts">19:02</span><span class="nk" style="color:var(--n-blackberry)">blackberry</span><span class="tx">reproduced with two clients: the slot is republished one epoch late</span></div>
           <div class="pad"></div>
         </div>
 
         <div class="sec">Also here</div>
-        <div class="also"><span class="b"><span class="g">#</span>roost</span><span class="s"><span style="color:var(--n-poe)">poe</span>: pushed the rotation fix to the slot branch</span><span class="c">4 new</span></div>
-        <div class="also"><span class="b"><span class="g">#</span>nest<span class="tag">~n7edv4</span></span><span class="s"><span style="color:var(--n-lenore)">lenore</span>: 📎 ridge-at-dusk.jpg</span><span class="c">1 new</span></div>
-        <div class="also q"><span class="b"><span class="g">#</span>lore</span><span class="s">quiet buffer · corvus, lenore, poe</span><span class="c">12 new</span></div>
-        <div class="also q"><span class="b">network</span><span class="s">corvus set the topic in #roost</span><span class="c">18:58</span></div>
+        <div class="also"><span class="b"><span class="g">#</span>shallows</span><span class="s"><span style="color:var(--n-granny)">granny</span>: pushed the rotation fix to the slot branch</span><span class="c">4 new</span></div>
+        <div class="also"><span class="b"><span class="g">#</span>offshore<span class="tag">~n7edv4</span></span><span class="s"><span style="color:var(--n-scarlet)">scarlet</span>: 📎 ridge-at-dusk.jpg</span><span class="c">1 new</span></div>
+        <div class="also q"><span class="b"><span class="g">#</span>songs</span><span class="s">quiet buffer · ruffles, scarlet, granny</span><span class="c">12 new</span></div>
+        <div class="also q"><span class="b">network</span><span class="s">ruffles set the topic in #shallows</span><span class="c">18:58</span></div>
       </section>
 
-      <!-- ===== night-watch ===== -->
+      <!-- ===== lpod ===== -->
       <section class="col" style="--c: var(--net-b)">
-        <div class="nb"><svg><use href="#ridge"/></svg><span class="n">night-watch</span><span class="as">as <b>thought</b></span><span class="grow"></span><span class="done">✓ Done here</span></div>
+        <div class="nb"><svg><use href="#ridge"/></svg><span class="n">lpod</span><span class="as">as <b>thought</b></span><span class="grow"></span><span class="done">✓ Done here</span></div>
 
         <div class="sec">For you <span>1</span></div>
         <div class="card">
           <div class="ch"><span class="k">#watch</span><span class="why">mentioned you</span><span class="grow"></span><span class="go">open</span></div>
-          <div class="ln ctx"><span class="ts">19:01</span><span class="nk" style="color:var(--n-poe)">poe</span><span class="tx">this week's rota is in the topic</span></div>
-          <div class="ln hit"><span class="ts">19:05</span><span class="nk" style="color:var(--n-lenore)">lenore</span><span class="tx"><b>thought</b>, are you on tonight?</span></div>
+          <div class="ln ctx"><span class="ts">19:01</span><span class="nk" style="color:var(--n-granny)">granny</span><span class="tx">this week's rota is in the topic</span></div>
+          <div class="ln hit"><span class="ts">19:05</span><span class="nk" style="color:var(--n-scarlet)">scarlet</span><span class="tx"><b>thought</b>, are you on tonight?</span></div>
           <div class="pad"></div>
         </div>
 
         <div class="sec">Also here</div>
-        <div class="also"><span class="b"><span class="g">#</span>lanterns</span><span class="s"><span style="color:var(--n-poe)">poe</span>: swapped the east lamp</span><span class="c">2 new</span></div>
+        <div class="also"><span class="b"><span class="g">#</span>beacons</span><span class="s"><span style="color:var(--n-granny)">granny</span>: swapped the east lamp</span><span class="c">2 new</span></div>
 
         <div class="sec">Notices</div>
         <div class="sys"><span class="i">◌</span><span>Server unreachable 18:02–18:09. Your 2 queued lines in #watch went out at 18:09.</span></div>
-        <div class="sys"><span class="i">◌</span><span><b>lenore</b> here and <b>lenore</b> on corvidae are not known to be the same person: nicks are per network. <u>Compare fingerprints</u></span></div>
+        <div class="sys"><span class="i">◌</span><span><b>scarlet</b> here and <b>scarlet</b> on jpod are not known to be the same person: nicks are per network. <u>Compare fingerprints</u></span></div>
       </section>
     </div>
 

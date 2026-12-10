@@ -33,7 +33,7 @@ test.describe("screens", () => {
       await page.screenshot({ path: `${DIR}/${theme}-thread.png` });
       await page.keyboard.press("Escape");
 
-      await page.getByTestId("net-corvidae").hover();
+      await page.getByTestId("net-jpod").hover();
       await page.keyboard.press("Meta+i");
       await expect(page.getByTestId("invite-dialog")).toBeVisible();
       await page.waitForTimeout(200);

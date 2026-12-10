@@ -55,10 +55,10 @@ describe("trust copy wording", () => {
   });
 
   it("states the leaks", () => {
-    const can = trust.serverCanSee("corvidae").map((c) => c.lead + c.rest).join(" ");
+    const can = trust.serverCanSee("jpod").map((c) => c.lead + c.rest).join(" ");
     expect(can).toMatch(/who shares a group with whom/);
     expect(can).toMatch(/who uploaded, who downloaded/);
-    const infer = trust.networkInfers("corvidae").map((c) => c.lead + c.rest).join(" ");
+    const infer = trust.networkInfers("jpod").map((c) => c.lead + c.rest).join(" ");
     expect(infer).toMatch(/invitation/);
   });
 

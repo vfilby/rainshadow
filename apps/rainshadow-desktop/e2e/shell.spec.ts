@@ -14,20 +14,20 @@ test("sidebar: Catch-up row, For you with reasons, numbered buffers, network ban
   await expect(page.getByTestId("catchup-row")).toContainText("Catch-up");
   const fy = page.getByTestId("for-you");
   await expect(fy).toContainText("for you");
-  await expect(fy.getByTestId("for-you-row").filter({ hasText: "muninn" })).toContainText("direct");
+  await expect(fy.getByTestId("for-you-row").filter({ hasText: "blackberry" })).toContainText("direct");
   await expect(fy).toContainText("in a thread you follow");
   // numbers follow the sidebar order, across the channels / direct messages headings
   await expect(page.getByTestId("buf-#general")).toContainText("1");
-  await expect(page.getByTestId("buf-muninn")).toContainText("4");
-  await expect(page.getByTestId("sub-direct-corvidae")).toBeVisible();
+  await expect(page.getByTestId("buf-blackberry")).toContainText("4");
+  await expect(page.getByTestId("sub-direct-jpod")).toBeVisible();
   // secret channels show a lock in place of `#`, then their tag
-  await expect(page.getByTestId("buf-#nest~n7edv4")).toContainText("~n7edv4");
-  await expect(page.getByTestId("buf-#nest~n7edv4").locator('.hash [data-icon="lock"]')).toBeVisible();
+  await expect(page.getByTestId("buf-#offshore~n7edv4")).toContainText("~n7edv4");
+  await expect(page.getByTestId("buf-#offshore~n7edv4").locator('.hash [data-icon="lock"]')).toBeVisible();
   // bands say who you are there
-  await expect(page.getByTestId("net-corvidae")).toContainText("as huginn");
+  await expect(page.getByTestId("net-jpod")).toContainText("as tahlequah");
   // counts only for what's for you; ordinary unread is a dot
-  await expect(page.getByTestId("buf-muninn").locator(".count")).toHaveText("1");
-  await expect(page.getByTestId("buf-#roost").locator(".dot")).toHaveCount(1);
+  await expect(page.getByTestId("buf-blackberry").locator(".count")).toHaveText("1");
+  await expect(page.getByTestId("buf-#shallows").locator(".dot")).toHaveCount(1);
   await expect(page.getByTestId("horizon")).toContainText("clear · 2 networks");
 });
 
@@ -36,12 +36,12 @@ test("Catch-up on launch when something is for you; Done here; j/k/↩", async (
   const cu = page.getByTestId("catchup");
   await expect(cu).toBeVisible();
   await expect(page.getByTestId("buffer-title")).toHaveText("Catch-up");
-  await expect(page.getByTestId("catchup-col-corvidae")).toContainText("direct message");
-  await expect(page.getByTestId("catchup-col-night-watch")).toContainText("#watch");
+  await expect(page.getByTestId("catchup-col-jpod")).toContainText("direct message");
+  await expect(page.getByTestId("catchup-col-lpod")).toContainText("#watch");
   await expect(cu).toContainText("Reading here marks lines read on this Mac only. Nobody is told.");
   // Done here clears one network
-  await page.getByTestId("catchup-col-night-watch").getByTestId("done-here").click();
-  await expect(page.getByTestId("catchup-col-night-watch")).toHaveCount(0);
+  await page.getByTestId("catchup-col-lpod").getByTestId("done-here").click();
+  await expect(page.getByTestId("catchup-col-lpod")).toHaveCount(0);
   // ↩ opens the selected card's buffer (first card: newest for-you item)
   await cu.focus();
   await page.keyboard.press("j");
@@ -60,7 +60,7 @@ test("inline reply from a Catch-up card", async ({ page }) => {
   await card.getByTestId("catchup-reply").fill("on my way");
   await card.getByTestId("catchup-reply").press("Enter");
   await expect(page.getByTestId("catchup-card").filter({ hasText: "direct message" })).toHaveCount(0);
-  await page.getByTestId("buf-muninn").click();
+  await page.getByTestId("buf-blackberry").click();
   await expect(page.getByTestId("messages")).toContainText("on my way");
 });
 
@@ -68,11 +68,11 @@ test("keymap: ⌘1–9 numbers, ⌥A next for you, ⌥⇥ previous, ⌘[ back", 
   await open(page);
   await expect(page.getByTestId("buffer-title")).toHaveText("#general");
   await page.keyboard.press("ControlOrMeta+3");
-  await expect(page.getByTestId("buffer-title")).toHaveText("#roost");
+  await expect(page.getByTestId("buffer-title")).toHaveText("#shallows");
   await page.keyboard.press("Alt+Tab");
   await expect(page.getByTestId("buffer-title")).toHaveText("#general");
   await page.keyboard.press("ControlOrMeta+[");
-  await expect(page.getByTestId("buffer-title")).toHaveText("#roost");
+  await expect(page.getByTestId("buffer-title")).toHaveText("#shallows");
   await page.keyboard.press("ControlOrMeta+]");
   await expect(page.getByTestId("buffer-title")).toHaveText("#general");
   // ⌥A (code KeyA) jumps to something for you; it types while the composer has text
@@ -87,24 +87,24 @@ test("keymap: ⌘1–9 numbers, ⌥A next for you, ⌥⇥ previous, ⌘[ back", 
 test("title bar: breadcrumb, kind pill, roster → nick card; who can read lives on Details", async ({ page }) => {
   await open(page);
   await expect(page.getByTestId("kind-pill")).toHaveText(/open\s+·\s5 can read/);
-  await page.getByTestId("roster-poe").click();
+  await page.getByTestId("roster-granny").click();
   const card = page.getByTestId("nick-card");
   await expect(card).toContainText("no presence");
   await expect(card).toContainText("fingerprint");
   await card.getByTestId("nick-card-compare").click();
   await card.getByTestId("nick-card-mark").click();
-  await expect(page.getByTestId("toast-command")).toContainText("/verify poe");
+  await expect(page.getByTestId("toast-command")).toContainText("/verify granny");
   // one place for who can read: the Details sheet. No side panel, no separate ⓘ button.
   await expect(page.getByTestId("open-details")).toHaveCount(0);
   await expect(page.getByTestId("right-column")).toHaveCount(0);
   // ⌘⇧L opens it on Members, with the member actions
   await page.keyboard.press("ControlOrMeta+Shift+L");
   const sheet = page.getByTestId("details-dialog");
-  await expect(sheet.getByTestId("nicklist").getByTestId("nick-poe")).toContainText("compared");
+  await expect(sheet.getByTestId("nicklist").getByTestId("nick-granny")).toContainText("compared");
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
   // the kind pill opens it on Who sees what
-  await page.getByTestId("buf-#nest~n7edv4").click();
+  await page.getByTestId("buf-#offshore~n7edv4").click();
   await expect(page.getByTestId("kind-pill")).toContainText("secret");
   await page.getByTestId("kind-pill").click();
   await expect(sheet.getByTestId("details-who")).toBeVisible();
@@ -112,11 +112,11 @@ test("title bar: breadcrumb, kind pill, roster → nick card; who can read lives
 
 test("⋯ menu: notify level with an echo toast; Letter / Log for this buffer", async ({ page }) => {
   await open(page);
-  await page.getByTestId("buf-#roost").click();
+  await page.getByTestId("buf-#shallows").click();
   await page.getByTestId("more-menu").click();
   await page.getByTestId("notify-quiet").click();
   await expect(page.getByTestId("toast-command")).toContainText("/notify quiet");
-  await expect(page.getByTestId("buf-#roost")).toContainText("quiet");
+  await expect(page.getByTestId("buf-#shallows")).toContainText("quiet");
   await page.getByTestId("more-menu").click();
   await expect(page.getByTestId("notify-quiet")).toHaveAttribute("aria-checked", "true");
   await page.getByTestId("density-log").click();
@@ -160,7 +160,7 @@ test("offline: no banner for a short outage, the horizon rains; banner after two
   await page.clock.install();
   await open(page);
   await page.evaluate(() => (globalThis as unknown as { __rainshadowMock: { setReachable(r: boolean): void } }).__rainshadowMock.setReachable(false));
-  await expect(page.getByTestId("horizon")).toContainText("rain over corvidae");
+  await expect(page.getByTestId("horizon")).toContainText("rain over jpod");
   await expect(page.getByTestId("offline-banner")).toHaveCount(0);
   await expect(page.getByTestId("announcer")).toContainText("out of reach");
   await page.clock.fastForward(125_000);
@@ -178,8 +178,8 @@ test("narrow windows: right column gives way, the sidebar becomes an overlay", a
   await expect(page.locator("nav.sidebar")).toBeHidden();
   await page.getByRole("button", { name: "Show the sidebar" }).click();
   await expect(page.locator("nav.sidebar")).toBeVisible();
-  await page.getByTestId("buf-#roost").click();
-  await expect(page.getByTestId("buffer-title")).toHaveText("#roost");
+  await page.getByTestId("buf-#shallows").click();
+  await expect(page.getByTestId("buffer-title")).toHaveText("#shallows");
   await expect(page.locator("nav.sidebar")).toBeHidden();
   await expect(page.getByTestId("right-column")).toHaveCount(0);
 });

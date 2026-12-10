@@ -80,18 +80,18 @@ describe("sidebar rules", () => {
   it("title bar pill and roster", () => {
     expect(kindPill({ kind: "channel", closed: true, inviteOnly: false, members: 4 })).toBe("secret · 4 can read");
     expect(kindPill({ kind: "channel", closed: false, inviteOnly: false, members: 5 })).toBe("open · 5 can read");
-    expect(kindPill({ kind: "query", closed: false, inviteOnly: false, members: 2, peer: "muninn" })).toBe("direct · muninn");
-    const ms = ["poe", "corvus", "lenore", "muninn", "a", "b", "c", "d", "e"].map((nick) => ({ nick, op: nick === "muninn" }));
+    expect(kindPill({ kind: "query", closed: false, inviteOnly: false, members: 2, peer: "blackberry" })).toBe("direct · blackberry");
+    const ms = ["granny", "ruffles", "scarlet", "blackberry", "a", "b", "c", "d", "e"].map((nick) => ({ nick, op: nick === "blackberry" }));
     const r = rosterNames(ms);
     expect(r.more).toBe(7);
-    expect(r.shown[0]!.nick).toBe("muninn");
+    expect(r.shown[0]!.nick).toBe("blackberry");
     expect(rosterNames(ms.slice(0, 5)).more).toBe(0);
   });
 });
 
 describe("for you", () => {
   const line = (o: Partial<ChatLineDto>): ChatLineDto =>
-    ({ id: "x", buffer: { kind: "channel", network: "n", id: "c" }, nick: "poe", ts_ms: 1, text: "", mine: false, reply_to: null, ...o }) as ChatLineDto;
+    ({ id: "x", buffer: { kind: "channel", network: "n", id: "c" }, nick: "granny", ts_ms: 1, text: "", mine: false, reply_to: null, ...o }) as ChatLineDto;
   it("groups the core's lines per buffer and per followed thread, strongest reason first", () => {
     const q = { kind: "query", network: "n", peer: "m" } as const;
     const items: ForYouItemDto[] = [
@@ -100,7 +100,7 @@ describe("for you", () => {
       { line: line({ id: "3", ts_ms: 40, buffer: q }), reason: { kind: "direct" } },
       { line: line({ id: "4", ts_ms: 10, reply_to: "r" }), reason: { kind: "followed_thread", root: "r" } },
     ];
-    const g = groupForYou(items, () => ({ title: "#general", network: "n", networkName: "corvidae" }), () => "stale join slot");
+    const g = groupForYou(items, () => ({ title: "#general", network: "n", networkName: "jpod" }), () => "stale join slot");
     expect(g.map((i) => [i.reason, i.count])).toEqual([
       ["direct", 1],
       ["mention", 2],
@@ -123,7 +123,7 @@ describe("offline timing", () => {
 
   it("the horizon says it in words", () => {
     expect(horizonText({ networks: 2, down: [], queued: 0 })).toBe("clear · 2 networks");
-    expect(horizonText({ networks: 2, down: ["corvidae"], queued: 1 })).toBe("rain over corvidae · 1 waiting");
+    expect(horizonText({ networks: 2, down: ["jpod"], queued: 1 })).toBe("rain over jpod · 1 waiting");
   });
 });
 
@@ -134,13 +134,13 @@ describe("shell with the mock", () => {
     const fy = app.shell.forYou;
     expect(fy.map((i) => [i.reason, i.title])).toEqual(
       expect.arrayContaining([
-        ["direct", "muninn"],
+        ["direct", "blackberry"],
         ["mention", "#general"],
         ["followed", "has anyone seen a…"],
       ]),
     );
     const m = app.shell.catchUp!;
-    expect(m.columns.map((c) => c.net.name)).toEqual(["corvidae", "night-watch"]);
+    expect(m.columns.map((c) => c.net.name)).toEqual(["jpod", "lpod"]);
     expect(m.columns[1]!.also.map((a) => a.view.dto.title)).toEqual(["#watch"]);
     expect(m.newLines).toBeGreaterThan(0);
   });
@@ -173,7 +173,7 @@ describe("shell with the mock", () => {
 
   it("numbers buffers per the sidebar, without the network rows", async () => {
     const { app } = await boot();
-    expect(app.shell.numbered.map((b) => b.dto.title)).toEqual(["#general", "#nest~n7edv4", "#roost", "muninn", "#watch"]);
+    expect(app.shell.numbered.map((b) => b.dto.title)).toEqual(["#general", "#offshore~n7edv4", "#shallows", "blackberry", "#watch"]);
     expect(app.shell.numberOf(bufferKey(app.shell.numbered[3]!.dto.id))).toBe(4);
   });
 
@@ -192,26 +192,26 @@ describe("shell with the mock", () => {
     const { be, app } = await boot();
     const net = app.networks[0]!.id;
     const ms = await app.refreshMembers({ kind: "network", network: net });
-    const poe = ms.find((m) => m.nick === "poe")!;
-    expect(app.shell.comparedOf(net, poe)).toBe("no");
-    await app.shell.setCompared(net, poe, true);
-    let fresh = app.members[bufferKey({ kind: "network", network: net })]!.find((m) => m.nick === "poe")!;
+    const granny = ms.find((m) => m.nick === "granny")!;
+    expect(app.shell.comparedOf(net, granny)).toBe("no");
+    await app.shell.setCompared(net, granny, true);
+    let fresh = app.members[bufferKey({ kind: "network", network: net })]!.find((m) => m.nick === "granny")!;
     expect(app.shell.comparedOf(net, fresh)).toBe("yes");
-    expect(app.toasts.at(-1)?.command).toBe("/verify poe");
+    expect(app.toasts.at(-1)?.command).toBe("/verify granny");
     const seen: EventDto[] = [];
     await be.onEvent((e) => seen.push(e));
-    be.changeKey(net, "poe");
+    be.changeKey(net, "granny");
     await tick();
-    expect(seen.some((e) => e.type === "compared_key_changed" && e.nick === "poe")).toBe(true);
-    fresh = (await be.names({ kind: "network", network: net })).find((m) => m.nick === "poe")!;
+    expect(seen.some((e) => e.type === "compared_key_changed" && e.nick === "granny")).toBe(true);
+    fresh = (await be.names({ kind: "network", network: net })).find((m) => m.nick === "granny")!;
     expect(app.shell.comparedOf(net, fresh)).toBe("changed");
   });
 
   it("Done here marks one network read; Mark all read the rest", async () => {
     const { app } = await boot({ catchUp: true });
-    const [corv, nw] = app.networks;
-    await app.shell.doneWith(corv!.id);
-    expect(app.shell.forYou.filter((i) => i.network === corv!.id)).toEqual([]);
+    const [jpod, nw] = app.networks;
+    await app.shell.doneWith(jpod!.id);
+    expect(app.shell.forYou.filter((i) => i.network === jpod!.id)).toEqual([]);
     expect(app.shell.catchUp!.columns.map((c) => c.net.id)).toEqual([nw!.id]);
     await app.shell.markAllRead();
     expect(app.shell.catchUp!.columns).toEqual([]);
@@ -223,7 +223,7 @@ describe("shell with the mock", () => {
     await tick();
     expect(app.offlineServers.length).toBe(1);
     expect(app.shell.bannerServers).toEqual([]);
-    expect(app.shell.announcement).toMatch(/corvidae and night-watch is out of reach|out of reach/);
+    expect(app.shell.announcement).toMatch(/jpod and lpod is out of reach|out of reach/);
     app.shell.now = Date.now() + BANNER_AFTER_MS + 1000;
     expect(app.shell.bannerServers.length).toBe(1);
     be.setReachable(true);
@@ -265,9 +265,9 @@ describe("mock C14–C21", () => {
     const g = app.current!;
     const seen: EventDto[] = [];
     await be.onEvent((e) => seen.push(e));
-    await be.kick(g.dto.id, "lenore", "off to #lore");
+    await be.kick(g.dto.id, "scarlet", "off to #songs");
     const notice = seen.find((e) => e.type === "line" && e.line.change)!;
-    expect(notice.type === "line" && notice.line.change).toMatchObject({ kind: "removing", nick: "lenore", in_progress: true, reason: "off to #lore" });
+    expect(notice.type === "line" && notice.line.change).toMatchObject({ kind: "removing", nick: "scarlet", in_progress: true, reason: "off to #songs" });
     await tick(10);
     const settled = seen.find((e) => e.type === "seam_updated");
     expect(settled?.type === "seam_updated" && settled.line.change).toMatchObject({ kind: "removed", in_progress: false });
@@ -279,18 +279,18 @@ describe("mock C14–C21", () => {
     const p = await be.messagePath(app.current!.dto.id, id);
     expect(p.mine).toBe(true);
     expect(p.sent_ms).not.toBeNull();
-    expect(p.members_now).toContain("muninn");
+    expect(p.members_now).toContain("blackberry");
     expect(p.held_until_ms - p.written_ms).toBe(14 * 86400 * 1000);
   });
 
   it("follow (C15) and highlight words (C17)", async () => {
     const { be, app } = await boot();
     const net = app.networks[0]!.id;
-    expect(await be.addHighlight(net, "raven")).toEqual(["raven"]);
-    expect(await be.addHighlight(net, "Raven ")).toEqual(["raven"]);
-    expect(await be.removeHighlight(net, "RAVEN")).toEqual([]);
+    expect(await be.addHighlight(net, "orca")).toEqual(["orca"]);
+    expect(await be.addHighlight(net, "Orca ")).toEqual(["orca"]);
+    expect(await be.removeHighlight(net, "ORCA")).toEqual([]);
     const followed = await be.followedThreads();
-    expect(followed.map((t) => [t.following, t.new_replies, t.repliers])).toEqual([[true, 1, ["corvus", "poe", "muninn"]]]);
+    expect(followed.map((t) => [t.following, t.new_replies, t.repliers])).toEqual([[true, 1, ["ruffles", "granny", "blackberry"]]]);
     // reading the thread clears its news; For you drops it
     await be.markThreadRead(followed[0]!.buffer, followed[0]!.root);
     expect((await be.followedThreads())[0]!.new_replies).toBe(0);

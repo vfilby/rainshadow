@@ -39,7 +39,7 @@
   const sampleNick = $derived.by(() => {
     const inHere = app.members[bufferKey(here)] ?? [];
     const outside = people.find((p) => p.network === hereNet && !inHere.some((m) => m.nick === p.nick));
-    return outside?.nick ?? inHere.find((m) => !m.is_me)?.nick ?? "poe";
+    return outside?.nick ?? inHere.find((m) => !m.is_me)?.nick ?? "granny";
   });
 
   function loadRecents(): NonNullable<Sources["recents"]> {
@@ -151,7 +151,7 @@
       .split(" · ")[0]!
       .replace(/<nick(\|#chan)?>/, sampleNick)
       .replace(/\[#chan\]|<#chan>|#chan/, here.kind === "channel" && hereTitle ? hereTitle : "#general")
-      .replace(/<text>|\[reason\]/, "caw")
+      .replace(/<text>|\[reason\]/, "click")
       .replace(/\s*\[[^\]]*\]/g, "");
   }
 

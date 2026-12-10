@@ -45,7 +45,7 @@
 so the recommendation is to combine them: audit's fixes first, then identity's look with calm's reading layout, then nav's
 sidebar with keys' keyboard model, with trust's privacy wording throughout.</p>
 <p class="note">Each folder in <code>docs/design/proposals/</code> is one designer's proposal: a <code>PROPOSAL.md</code>,
-static HTML mockups and screenshots. Click any image for full size. Today's app is shown first with a dashed border.</p>
+static HTML mockups and screenshots. Click any image for full size. The app as built after the redesign (<code>docs/design/after/</code>) is shown first with a dashed border.</p>
 <nav class="toc">
   <a href="#main">1 · The main window, seven ways</a>
   <a href="#table">2 · Side-by-side table</a>
@@ -56,13 +56,13 @@ static HTML mockups and screenshots. Click any image for full size. Today's app 
 </nav>
 
 <!-- ============================================================ -->
-<h2 id="main">1 · The main window: today, then each proposal</h2>
-<p class="note">The same channel (#general on corvidae) as each designer would draw it.</p>
+<h2 id="main">1 · The main window: as built, then each proposal</h2>
+<p class="note">The same channel (#general on jpod) as each designer would draw it.</p>
 <div class="grid">
   <figure class="today">
-    <a href="current/dark-general.png" target="_blank"><img src="current/dark-general.png" alt="today"></a>
-    <figcaption><span class="tag">today</span><b>The current app</b><br>
-      IRC-style lines (time, nick, text) on every message. Sidebar grouped into Channels / Direct messages. Member list always open. Red "new messages" line. Unlabelled icons in the top bar.</figcaption>
+    <a href="after/dark-general.png" target="_blank"><img src="after/dark-general.png" alt="as built"></a>
+    <figcaption><span class="tag">as built</span><b>The app after the redesign</b><br>
+      What shipped once the proposals were combined (see <code>REDESIGN.md</code>).</figcaption>
   </figure>
   <figure>
     <a href="proposals/calm/channel-dark.png" target="_blank"><img src="proposals/calm/channel-dark.png" alt="calm"></a>
@@ -79,13 +79,13 @@ static HTML mockups and screenshots. Click any image for full size. Today's app 
   <figure>
     <a href="proposals/trust/channel-dark.png" target="_blank"><img src="proposals/trust/channel-dark.png" alt="trust"></a>
     <figcaption><span class="tag">trust</span><b>Says who can read it</b><br>
-      "Sealed for muninn, corvus, poe and you" above the composer. Joins and leaves show their consequence in the timeline. A "Who can read #nest" panel replaces the member list. Message states are honest: queued, in the drop, failed. No padlocks.
+      "Sealed for blackberry, ruffles, granny and you" above the composer. Joins and leaves show their consequence in the timeline. A "Who can read #offshore" panel replaces the member list. Message states are honest: queued, in the drop, failed. No padlocks.
       <div class="links"><a href="proposals/trust/PROPOSAL.md">proposal</a> · <a href="proposals/trust/mockup-channel.html">mockup</a></div></figcaption>
   </figure>
   <figure>
     <a href="proposals/nav/layout-dark.png" target="_blank"><img src="proposals/nav/layout-dark.png" alt="nav"></a>
     <figcaption><span class="tag">nav</span><b>A map and a "For you" list</b><br>
-      Flat numbered list under a coloured band per network ("corvidae, as huginn"). No Channels/DMs headings. A short "For you" list on top (DMs, mentions, replies, followed threads), each saying why it's there. Thread panel on the right.
+      Flat numbered list under a coloured band per network ("jpod, as tahlequah"). No Channels/DMs headings. A short "For you" list on top (DMs, mentions, replies, followed threads), each saying why it's there. Thread panel on the right.
       <div class="links"><a href="proposals/nav/PROPOSAL.md">proposal</a> · <a href="proposals/nav/mockup-layout.html">mockup</a></div></figcaption>
   </figure>
   <figure>
@@ -117,7 +117,7 @@ static HTML mockups and screenshots. Click any image for full size. Today's app 
       <td>Medium</td><td>Leave events with actor and reason; local "compared" marks</td><td>Same words: <code>/privacy</code>, <code>/verify</code>, <code>/why</code></td></tr>
   <tr><td>nav</td><td>Separate "where things are" from "what needs you"</td>
       <td>Numbered list with network bands, "For you" list, Catch-up home screen (⌘0), followed threads, roster in the title bar, notify levels</td>
-      <td>Medium</td><td>Unread positions saved across restarts; followed threads</td><td>Hotlist, a catch-up buffer, <code>[huginn@corvidae]</code> prompt</td></tr>
+      <td>Medium</td><td>Unread positions saved across restarts; followed threads</td><td>Hotlist, a catch-up buffer, <code>[tahlequah@jpod]</code> prompt</td></tr>
   <tr><td>identity</td><td>Look like the lee of a mountain range at night</td>
       <td>New palette as drop-in tokens, one icon set, serif for places, ridge and horizon mark, even nick colours, motion, empty states</td>
       <td>Small to medium</td><td>No</td><td>Same nick colours and meaning of colours; no serif or icons</td></tr>
@@ -132,14 +132,14 @@ static HTML mockups and screenshots. Click any image for full size. Today's app 
 
 <h3>Threads</h3>
 <div class="row">
-  <figure class="today"><a href="current/dark-thread.png" target="_blank"><img src="current/dark-thread.png"></a><figcaption><span class="tag">today</span>360px thread panel, root squeezed into three lines.</figcaption></figure>
+  <figure class="today"><a href="after/dark-thread.png" target="_blank"><img src="after/dark-thread.png"></a><figcaption><span class="tag">as built</span>The thread panel as built.</figcaption></figure>
   <figure><a href="proposals/calm/thread-dark.png" target="_blank"><img src="proposals/calm/thread-dark.png"></a><figcaption><span class="tag">calm</span>Wider panel, root set once in large type, replies grouped.</figcaption></figure>
   <figure><a href="proposals/calm/thread-light.png" target="_blank"><img src="proposals/calm/thread-light.png"></a><figcaption><span class="tag">calm</span>The same, light theme.</figcaption></figure>
 </div>
 
 <h3>Commands and the palette</h3>
 <div class="row">
-  <figure class="today"><a href="current/dark-palette-commands.png" target="_blank"><img src="current/dark-palette-commands.png"></a><figcaption><span class="tag">today</span>⌘K lists command names only.</figcaption></figure>
+  <figure class="today"><a href="after/dark-palette-commands.png" target="_blank"><img src="after/dark-palette-commands.png"></a><figcaption><span class="tag">as built</span>⌘K with commands, as built.</figcaption></figure>
   <figure><a href="proposals/keys/compose-dark.png" target="_blank"><img src="proposals/keys/compose-dark.png"></a><figcaption><span class="tag">keys</span>Typing <code>/kick</code> shows what will happen, who sees it, what the server sees, and that it can't be undone.</figcaption></figure>
   <figure><a href="proposals/keys/palette-dark.png" target="_blank"><img src="proposals/keys/palette-dark.png"></a><figcaption><span class="tag">keys</span>⌘K with a details pane, shortcuts and recent commands.</figcaption></figure>
   <figure><a href="proposals/keys/keys-dark.png" target="_blank"><img src="proposals/keys/keys-dark.png"></a><figcaption><span class="tag">keys</span>One keymap sheet for GUI and terminal (⌘/).</figcaption></figure>
@@ -155,10 +155,10 @@ static HTML mockups and screenshots. Click any image for full size. Today's app 
 
 <h3>Getting in: first run and invites</h3>
 <div class="row">
-  <figure class="today"><a href="current/dark-first-run.png" target="_blank"><img src="current/dark-first-run.png"></a><figcaption><span class="tag">today</span>First run: two doors (create / join).</figcaption></figure>
+  <figure class="today"><a href="after/dark-first-run.png" target="_blank"><img src="after/dark-first-run.png"></a><figcaption><span class="tag">as built</span>First run as built.</figcaption></figure>
   <figure><a href="proposals/audit/mockup-first-run-2-link-read.png" target="_blank"><img src="proposals/audit/mockup-first-run-2-link-read.png"></a><figcaption><span class="tag">audit</span>One paste field; check the inviter's fingerprint out loud.</figcaption></figure>
   <figure><a href="proposals/audit/mockup-first-run-3-waiting.png" target="_blank"><img src="proposals/audit/mockup-first-run-3-waiting.png"></a><figcaption><span class="tag">audit</span>A waiting room that says who you're waiting on.</figcaption></figure>
-  <figure class="today"><a href="current/dark-invite.png" target="_blank"><img src="current/dark-invite.png"></a><figcaption><span class="tag">today</span>Invite sheet: makes a new link every time it opens.</figcaption></figure>
+  <figure class="today"><a href="after/dark-invite.png" target="_blank"><img src="after/dark-invite.png"></a><figcaption><span class="tag">as built</span>Invite sheet as built.</figcaption></figure>
   <figure><a href="proposals/audit/mockup-invite-2-send.png" target="_blank"><img src="proposals/audit/mockup-invite-2-send.png"></a><figcaption><span class="tag">audit</span>Invite: copy the link and read your fingerprint, side by side.</figcaption></figure>
   <figure><a href="proposals/trust/invite-dark.png" target="_blank"><img src="proposals/trust/invite-dark.png"></a><figcaption><span class="tag">trust</span>Invite as numbered steps, ending in a fingerprint check.</figcaption></figure>
   <figure><a href="proposals/trust/invite-channel-dark.png" target="_blank"><img src="proposals/trust/invite-channel-dark.png"></a><figcaption><span class="tag">trust</span>Adding someone to a channel shows what they will and won't see.</figcaption></figure>
@@ -172,14 +172,14 @@ static HTML mockups and screenshots. Click any image for full size. Today's app 
 
 <h3>Offline</h3>
 <div class="row">
-  <figure class="today"><a href="current/dark-offline-queued.png" target="_blank"><img src="current/dark-offline-queued.png"></a><figcaption><span class="tag">today</span>Amber banner across the top, plus dots and footer text.</figcaption></figure>
+  <figure class="today"><a href="after/dark-offline-queued.png" target="_blank"><img src="after/dark-offline-queued.png"></a><figcaption><span class="tag">as built</span>Offline with a queued message, as built.</figcaption></figure>
   <figure><a href="proposals/calm/channel-light-offline.png" target="_blank"><img src="proposals/calm/channel-light-offline.png"></a><figcaption><span class="tag">calm</span>"offline · 1 waiting" in the sidebar and composer; banner only after 2 minutes.</figcaption></figure>
-  <figure><a href="proposals/identity/offline-dark.png" target="_blank"><img src="proposals/identity/offline-dark.png"></a><figcaption><span class="tag">identity</span>"Rain over corvidae": calm blue-grey, not an alarm.</figcaption></figure>
+  <figure><a href="proposals/identity/offline-dark.png" target="_blank"><img src="proposals/identity/offline-dark.png"></a><figcaption><span class="tag">identity</span>"Rain over jpod": calm blue-grey, not an alarm.</figcaption></figure>
 </div>
 
 <h3>Light theme, density and the style guide</h3>
 <div class="row">
-  <figure class="today"><a href="current/light-general.png" target="_blank"><img src="current/light-general.png"></a><figcaption><span class="tag">today</span>Light theme.</figcaption></figure>
+  <figure class="today"><a href="after/light-general.png" target="_blank"><img src="after/light-general.png"></a><figcaption><span class="tag">as built</span>Light theme as built.</figcaption></figure>
   <figure><a href="proposals/identity/main-light.png" target="_blank"><img src="proposals/identity/main-light.png"></a><figcaption><span class="tag">identity</span>Light theme: sandstone paper.</figcaption></figure>
   <figure><a href="proposals/nav/layout-light.png" target="_blank"><img src="proposals/nav/layout-light.png"></a><figcaption><span class="tag">nav</span>Light theme layout.</figcaption></figure>
   <figure><a href="proposals/calm/density-dark.png" target="_blank"><img src="proposals/calm/density-dark.png"></a><figcaption><span class="tag">calm</span>Letter, Cozy and Log densities.</figcaption></figure>
@@ -195,7 +195,7 @@ static HTML mockups and screenshots. Click any image for full size. Today's app 
   <li><b>Closed channels are marked by their tag, not a padlock.</b> Everything is encrypted; the padlock wrongly suggests other channels aren't. (trust, keys, nav)</li>
   <li><b>Unread is calm.</b> No red line; counts only for things that are for you (DMs, mentions, followed threads), a dot for the rest. (calm, identity, nav)</li>
   <li><b>Show the buffer numbers</b> and drop the Channels / Direct messages headings. (keys, nav)</li>
-  <li><b>Show which network and nick you're speaking as</b>: <code>huginn@corvidae</code>. (nav, trust, keys)</li>
+  <li><b>Show which network and nick you're speaking as</b>: <code>tahlequah@jpod</code>. (nav, trust, keys)</li>
   <li><b>Offline is weather, not an alarm.</b> Red only for messages that failed for good. (calm, identity)</li>
   <li><b>A serif for place names</b> (channel and network titles). (calm, identity)</li>
   <li><b>Mentions highlight your nick, not the whole row.</b> (calm, identity, audit)</li>

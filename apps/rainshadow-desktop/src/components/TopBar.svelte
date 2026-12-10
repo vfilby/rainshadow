@@ -1,7 +1,7 @@
 <!--
-  Title bar (REDESIGN §2.2; nav P5, P6; trust P4; audit U3). Line one: `corvidae / #general`
+  Title bar (REDESIGN §2.2; nav P5, P6; trust P4; audit U3). Line one: `jpod / #general`
   (sans; the network dim; a secret channel's lock in place of `#`), the kind pill (`open · 5
-  can read`, `secret · 4 can read`, `direct · muninn`; click → Who can read), labelled tools
+  can read`, `secret · 4 can read`, `direct · blackberry`; click → Who can read), labelled tools
   (Find, Details, ⋯). Line two: the topic (click to change) and the roster in nick colours; a
   nick opens its card.
 -->

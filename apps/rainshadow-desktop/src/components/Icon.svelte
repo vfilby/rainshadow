@@ -15,7 +15,7 @@
     | "person-plus"
     | "tune"
     | "envelope"
-    | "flock"
+    | "members"
     | "lock"
     | "clip"
     | "file"

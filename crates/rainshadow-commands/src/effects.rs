@@ -393,10 +393,10 @@ mod tests {
     #[test]
     fn fill_uses_values_then_neutral_words() {
         let k = effect("kick").unwrap();
-        assert!(k.preview(&[("nick", "lenore"), ("chan", "#nest~n7edv4")]).starts_with("Removes lenore from #nest~n7edv4"));
+        assert!(k.preview(&[("nick", "scarlet"), ("chan", "#offshore~n7edv4")]).starts_with("Removes scarlet from #offshore~n7edv4"));
         assert!(k.preview(&[]).starts_with("Removes this person from this channel"));
         assert!(effect("query").unwrap().rows(&[])[1].1.starts_with("This person gets"), "sentence starts get a capital");
-        assert_eq!(Undo::Reversible("/deop poe").line(), "undo: /deop poe");
+        assert_eq!(Undo::Reversible("/deop granny").line(), "undo: /deop granny");
     }
 
     /// The text is written against SPEC for protocol 3; a protocol bump must reread it.

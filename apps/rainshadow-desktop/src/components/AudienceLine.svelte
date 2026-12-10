@@ -1,7 +1,7 @@
 <!--
   The audience line above the composer (trust P1), shown only when it matters: when the
   people who can read this buffer changed since you last wrote here (or since you opened it).
-  "poe joined · now sealed for muninn, corvus, poe and you". Sending acknowledges it
+  "granny joined · now sealed for blackberry, ruffles, granny and you". Sending acknowledges it
   (`acknowledgeAudience`). The standing audience lives in the title bar's kind pill and the
   Who can read panel, so the composer stays clear the rest of the time.
 -->

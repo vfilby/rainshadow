@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn hash_slots_are_stable() {
         // Same FNV-1a as format.ts nickColorIndex.
-        assert_eq!(nick_index("Huginn"), nick_index("huginn"));
+        assert_eq!(nick_index("Tahlequah"), nick_index("tahlequah"));
         assert_eq!(nick_index(""), (0x811c9dc5u32 as usize) % 12);
     }
 }

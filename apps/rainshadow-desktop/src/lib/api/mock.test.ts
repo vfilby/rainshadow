@@ -6,7 +6,7 @@ describe("MockBackend", () => {
   it("seeds the canned world", async () => {
     const be = new MockBackend({ botDelayMs: 0 });
     const titles = (await be.buffers()).map((b) => b.title);
-    expect(titles).toEqual(expect.arrayContaining(["status", "corvidae", "#general", "#nest~n7edv4", "muninn", "#watch"]));
+    expect(titles).toEqual(expect.arrayContaining(["status", "jpod", "#general", "#offshore~n7edv4", "blackberry", "#watch"]));
   });
 
   it("echoes my message and a bot threads a reply to a question", async () => {
@@ -34,14 +34,14 @@ describe("MockBackend", () => {
 describe("MockBackend channel management", () => {
   it("lists invite-only, group and can_manage like core", async () => {
     const be = new MockBackend({ botDelayMs: 0 });
-    const [corv, nw] = await be.networks();
-    const cs = await be.listChannels(corv!.id);
+    const [jpod, nw] = await be.networks();
+    const cs = await be.listChannels(jpod!.id);
     const pick = (n: string) => cs.find((c) => c.name === n)!;
     expect(pick("#general")).toMatchObject({ can_manage: true, invite_only: false, group: null });
     expect(pick("#council")).toMatchObject({ can_manage: false, invite_only: true, group: "Projects", joined: false });
-    expect(pick("#nest").can_manage).toBe(false); // closed
+    expect(pick("#offshore").can_manage).toBe(false); // closed
     expect((await be.listChannels(nw!.id))[0]!.can_manage).toBe(false); // not op, not creator
-    await expect(be.joinChannel(corv!.id, "#council")).rejects.toMatchObject({ kind: "not_permitted" });
+    await expect(be.joinChannel(jpod!.id, "#council")).rejects.toMatchObject({ kind: "not_permitted" });
   });
 
   it("rename keeps the buffer and its history (a channel is its group), then says so in it", async () => {
@@ -57,7 +57,7 @@ describe("MockBackend channel management", () => {
     const h = await be.history(general, 500);
     expect(h.length).toBe(n + 1);
     expect(h.at(-1)!.text).toContain("renamed #general to #lobby");
-    const net = (await be.networks()).find((x) => x.name === "corvidae")!.id;
+    const net = (await be.networks()).find((x) => x.name === "jpod")!.id;
     expect(await be.resolveChannel(net, "#lobby")).toEqual(general);
   });
 });
@@ -67,9 +67,9 @@ describe("MockBackend v3 networks", () => {
     const be = new MockBackend({ botDelayMs: 0, empty: true });
     expect(await be.servers()).toEqual([]);
     const link = "rainshadow://chat.example:8443/create?v=3&tls=1&t=Tk_9-a";
-    await expect(be.createNetwork("https://chat.example", "flock", "alice")).rejects.toMatchObject({ kind: "protocol" });
-    await expect(be.createNetwork(link.replace("v=3", "v=2"), "flock", "alice")).rejects.toMatchObject({ kind: "protocol" });
-    const id = await be.createNetwork(link, "flock", "alice");
+    await expect(be.createNetwork("https://chat.example", "pod", "alice")).rejects.toMatchObject({ kind: "protocol" });
+    await expect(be.createNetwork(link.replace("v=3", "v=2"), "pod", "alice")).rejects.toMatchObject({ kind: "protocol" });
+    const id = await be.createNetwork(link, "pod", "alice");
     expect((await be.networks())[0]).toMatchObject({ id, server_url: "https://chat.example:8443", i_am_op: true });
     expect((await be.servers()).map((s) => s.url)).toEqual(["https://chat.example:8443"]);
     await expect(be.createNetwork(link, "again", "alice")).rejects.toMatchObject({
@@ -89,7 +89,7 @@ describe("MockBackend v3 networks", () => {
 
   it("network kick drops their query; dev info has stable IDs and no secrets", async () => {
     const be = new MockBackend({ botDelayMs: 0 });
-    const net = (await be.networks()).find((n) => n.name === "corvidae")!.id;
+    const net = (await be.networks()).find((n) => n.name === "jpod")!.id;
     const a = await be.devInfo(net);
     expect(a).toMatchObject({ network_id: net, generation: 0, key_registered: true });
     expect(a.write_key_id).toMatch(/^[0-9a-f]{16}$/);
@@ -97,18 +97,18 @@ describe("MockBackend v3 networks", () => {
     const general = a.groups.find((g) => g.title === "#general")!;
     expect(general).toMatchObject({ kind: "channel", members: 5 });
     expect(general.join_slot).not.toBeNull();
-    expect(a.groups.find((g) => g.title === "#nest~n7edv4")).toMatchObject({ kind: "secret channel", group_id: "00".repeat(16), join_slot: null });
+    expect(a.groups.find((g) => g.title === "#offshore~n7edv4")).toMatchObject({ kind: "secret channel", group_id: "00".repeat(16), join_slot: null });
     // No secrets or tokens (the kind name "secret channel" is not one).
     expect(JSON.stringify(a).replaceAll('"kind":"secret channel"', "")).not.toMatch(/secret|tok=/i);
     expect(await be.devCheckKey(net)).toEqual({ valid: true, expires_in: null });
     const seen: EventDto[] = [];
     await be.onEvent((e) => seen.push(e));
-    await be.kickFromNetwork(net, "muninn", null);
+    await be.kickFromNetwork(net, "blackberry", null);
     expect(seen.some((e) => e.type === "buffer_closed" && e.buffer.kind === "query")).toBe(true);
     const b = await be.devInfo(net);
     expect(b.generation).toBe(1);
     expect(b.prev_welcome_inbox).toMatchObject({ inner: a.welcome_inbox!.inner, stored: a.welcome_inbox!.stored });
-    expect(b.groups.some((g) => g.title === "muninn")).toBe(false);
+    expect(b.groups.some((g) => g.title === "blackberry")).toBe(false);
     be.setReachable(false);
     await expect(be.devCheckKey(net)).rejects.toMatchObject({ kind: "offline" });
   });
@@ -146,10 +146,10 @@ describe("helpers", () => {
 
   it("parseMock mirrors the common rainshadow-commands forms", () => {
     expect(parseMock("hello")).toEqual({ kind: "say", args: "hello" });
-    expect(parseMock("/join lore +i")).toEqual({ kind: "join", args: { channel: "#lore", closed: true } });
-    expect(parseMock("/join lore closed")).toEqual({ kind: "join", args: { channel: "#lore", closed: true } });
-    expect(parseMock("/join lore +s")).toEqual({ kind: "join", args: { channel: "#lore", closed: true } });
-    expect(parseMock("/join lore secret")).toEqual({ kind: "join", args: { channel: "#lore", closed: true } });
+    expect(parseMock("/join songs +i")).toEqual({ kind: "join", args: { channel: "#songs", closed: true } });
+    expect(parseMock("/join songs closed")).toEqual({ kind: "join", args: { channel: "#songs", closed: true } });
+    expect(parseMock("/join songs +s")).toEqual({ kind: "join", args: { channel: "#songs", closed: true } });
+    expect(parseMock("/join songs secret")).toEqual({ kind: "join", args: { channel: "#songs", closed: true } });
     expect(parseMock("/network join bob")).toEqual({ kind: "network_join", args: { link: null, nick: "bob" } });
     expect(() => parseMock("/nick")).toThrow();
   });
@@ -161,43 +161,43 @@ describe("MockBackend files", () => {
   it("shares a file, previews only real images, saves without overwriting", async () => {
     const be = new MockBackend({ botDelayMs: 0 });
     const general = (await be.buffers()).find((b) => b.title === "#general")!.id;
-    const img = await be.sendFile(general, "../crow.png", PNG, "look", null);
+    const img = await be.sendFile(general, "../orca.png", PNG, "look", null);
     const doc = await be.sendFile(general, "notes.png", new TextEncoder().encode("not a png"), "", null);
     const h = await be.history(general, 100);
     const line = h.find((l) => l.id === img)!;
     expect(line.text).toBe("look");
-    expect(line.file).toMatchObject({ name: "_crow.png", mime: "image/png", size: PNG.length, cached: true, previewable: true });
+    expect(line.file).toMatchObject({ name: "_orca.png", mime: "image/png", size: PNG.length, cached: true, previewable: true });
     expect(new Uint8Array(await be.filePreview(general, img))).toEqual(PNG);
     // Claims to be a PNG, isn't: no inline preview.
     await expect(be.filePreview(general, doc)).rejects.toMatchObject({ kind: "not_image" });
     const p1 = await be.saveFile(general, img);
     const p2 = await be.saveFile(general, img);
-    expect(p1).toBe("/Users/mock/Downloads/_crow.png");
-    expect(p2).toBe("/Users/mock/Downloads/_crow (1).png");
+    expect(p1).toBe("/Users/mock/Downloads/_orca.png");
+    expect(p2).toBe("/Users/mock/Downloads/_orca (1).png");
     await be.revealFile(p2);
     await expect(be.revealFile("/etc/passwd")).rejects.toMatchObject({ kind: "invalid" });
   });
 
   it("plays only real audio, previews only real PDFs, opens only what it saved", async () => {
     const be = new MockBackend({ botDelayMs: 0 });
-    const roost = (await be.buffers()).find((b) => b.title === "#roost")!.id;
-    const h = await be.history(roost, 100);
+    const shallows = (await be.buffers()).find((b) => b.title === "#shallows")!.id;
+    const h = await be.history(shallows, 100);
     const pdf = h.find((l) => l.file?.media === "pdf")!;
     const wav = h.find((l) => l.file?.media === "audio")!;
-    expect(pdf.file).toMatchObject({ name: "nest-schematics.pdf", openable: true });
-    expect(new TextDecoder().decode(new Uint8Array(await be.filePdf(roost, pdf.id!)).slice(0, 5))).toBe("%PDF-");
-    expect(new Uint8Array(await be.fileMedia(roost, wav.id!)).slice(8, 12)).toEqual(new TextEncoder().encode("WAVE"));
-    await expect(be.fileMedia(roost, pdf.id!)).rejects.toMatchObject({ kind: "not_media" });
-    await expect(be.filePdf(roost, wav.id!)).rejects.toMatchObject({ kind: "not_pdf" });
+    expect(pdf.file).toMatchObject({ name: "kelp-survey.pdf", openable: true });
+    expect(new TextDecoder().decode(new Uint8Array(await be.filePdf(shallows, pdf.id!)).slice(0, 5))).toBe("%PDF-");
+    expect(new Uint8Array(await be.fileMedia(shallows, wav.id!)).slice(8, 12)).toEqual(new TextEncoder().encode("WAVE"));
+    await expect(be.fileMedia(shallows, pdf.id!)).rejects.toMatchObject({ kind: "not_media" });
+    await expect(be.filePdf(shallows, wav.id!)).rejects.toMatchObject({ kind: "not_pdf" });
     expect(be.fetches[wav.id!]).toBe(2);
-    await expect(be.openFile("/Users/mock/Downloads/nest-schematics.pdf")).rejects.toMatchObject({ kind: "invalid" });
-    const p = await be.saveFile(roost, pdf.id!);
+    await expect(be.openFile("/Users/mock/Downloads/kelp-survey.pdf")).rejects.toMatchObject({ kind: "invalid" });
+    const p = await be.saveFile(shallows, pdf.id!);
     await be.openFile(p);
     expect(be.opened).toEqual([p]);
     // an app is saved but never opened
-    const app = await be.sendFile(roost, "Installer.app", new Uint8Array(4), "", null);
-    expect((await be.history(roost, 100)).find((l) => l.id === app)!.file!.openable).toBe(false);
-    await expect(be.openFile(await be.saveFile(roost, app))).rejects.toMatchObject({ kind: "not_permitted" });
+    const app = await be.sendFile(shallows, "Installer.app", new Uint8Array(4), "", null);
+    expect((await be.history(shallows, 100)).find((l) => l.id === app)!.file!.openable).toBe(false);
+    await expect(be.openFile(await be.saveFile(shallows, app))).rejects.toMatchObject({ kind: "not_permitted" });
   });
 
   it("needs the server and a channel or query", async () => {

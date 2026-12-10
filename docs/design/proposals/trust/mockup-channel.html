@@ -20,7 +20,7 @@
   --border: #232a45; --border-strong: #343d63;
   --seam: #2c355c; --seam-fg: #b9bdd8; --seam-bg: rgba(143,156,243,.05);
   --shadow: 0 18px 50px rgba(0,0,0,.55), 0 2px 8px rgba(0,0,0,.35);
-  --n-huginn: #f5a25d; --n-muninn: #e6cf6a; --n-corvus: #d98be0; --n-lenore: #f08f86; --n-poe: #8fb6f5;
+  --n-tahlequah: #f5a25d; --n-blackberry: #e6cf6a; --n-ruffles: #d98be0; --n-scarlet: #f08f86; --n-granny: #8fb6f5;
 }
 [data-theme="light"] {
   color-scheme: light;
@@ -33,7 +33,7 @@
   --border: #d9d2bd; --border-strong: #c4bba0;
   --seam: #cfc6ab; --seam-fg: #4a4e66; --seam-bg: rgba(61,74,168,.04);
   --shadow: 0 18px 50px rgba(40,30,10,.18), 0 2px 8px rgba(40,30,10,.1);
-  --n-huginn: #b35a10; --n-muninn: #8a6d00; --n-corvus: #9b3ea6; --n-lenore: #b8433a; --n-poe: #2f5fb8;
+  --n-tahlequah: #b35a10; --n-blackberry: #8a6d00; --n-ruffles: #9b3ea6; --n-scarlet: #b8433a; --n-granny: #2f5fb8;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { width: 1280px; height: 800px; overflow: hidden; }
@@ -85,8 +85,8 @@ body { font: 13px/1.45 var(--font-ui); color: var(--fg); background: var(--bg-ch
 .l.queued .tx, .l.queued .nick { opacity: .62; }
 .l.queued .st { color: var(--warn); opacity: 1; }
 .l.hover { background: var(--bg-hover); }
-.n-huginn { color: var(--n-huginn); } .n-muninn { color: var(--n-muninn); } .n-corvus { color: var(--n-corvus); }
-.n-lenore { color: var(--n-lenore); } .n-poe { color: var(--n-poe); }
+.n-tahlequah { color: var(--n-tahlequah); } .n-blackberry { color: var(--n-blackberry); } .n-ruffles { color: var(--n-ruffles); }
+.n-scarlet { color: var(--n-scarlet); } .n-granny { color: var(--n-granny); }
 code { font: 12px var(--font-mono); background: var(--bg-sunk); padding: 0 4px; border-radius: 4px; }
 
 /* origin line: the channel's birth certificate */
@@ -166,21 +166,21 @@ code { font: 12px var(--font-mono); background: var(--bg-sunk); padding: 0 4px; 
   <!-- ===== sidebar ===== -->
   <nav class="side">
     <div class="jump"><span>Jump to or run…</span><kbd>⌘K</kbd></div>
-    <div class="net">corvidae <span class="op">@</span></div>
+    <div class="net">jpod <span class="op">@</span></div>
     <div class="sec">Channels</div>
     <div class="item"><span class="g">#</span>general</div>
     <div class="item"><span class="g">#</span>council<span class="kind">invite</span></div>
-    <div class="item active"><span class="g">#</span>nest<span class="tag">~n7edv4</span></div>
+    <div class="item active"><span class="g">#</span>offshore<span class="tag">~n7edv4</span></div>
     <div class="sec">Projects</div>
-    <div class="item unread"><span class="g">#</span>roost<span class="badge">1</span></div>
+    <div class="item unread"><span class="g">#</span>shallows<span class="badge">1</span></div>
     <div class="sec">Direct messages</div>
-    <div class="item unread"><span class="g"><span class="ring"></span></span>muninn<span class="badge m">1</span></div>
-    <div class="net" style="margin-top:8px">night-watch</div>
+    <div class="item unread"><span class="g"><span class="ring"></span></span>blackberry<span class="badge m">1</span></div>
+    <div class="net" style="margin-top:8px">lpod</div>
     <div class="sec">Channels</div>
     <div class="item unread"><span class="g">#</span>watch<span class="badge">1</span></div>
     <div class="grow"></div>
     <div class="foot">
-      <div class="row"><span class="dot"></span><span>corvidae.example</span><span>2s ago</span></div>
+      <div class="row"><span class="dot"></span><span>jpod.example</span><span>2s ago</span></div>
       <div class="row"><span style="width:6px"></span><span>this Mac: encrypted at rest</span><span>⚙</span></div>
     </div>
   </nav>
@@ -188,47 +188,47 @@ code { font: 12px var(--font-mono); background: var(--bg-sunk); padding: 0 4px; 
   <!-- ===== centre ===== -->
   <main class="main">
     <header class="top">
-      <h1>#nest<span class="tag">~n7edv4</span></h1>
+      <h1>#offshore<span class="tag">~n7edv4</span></h1>
       <span class="kindpill"><b>closed</b> · 4 can read</span>
-      <span class="topic">eggs, rotas, the usual · set by muninn</span>
+      <span class="topic">eggs, rotas, the usual · set by blackberry</span>
       <button class="tbtn">⌕</button>
       <button class="tbtn">Details</button>
     </header>
 
     <section class="log">
       <div class="origin">
-        <b>huginn made #nest~n7edv4 on 2 Dec</b> as a <b>closed</b> channel. It isn't listed: the rest of
-        corvidae can't see its name, topic or who is in it. The tag <span class="mono">~n7edv4</span> comes from the
+        <b>tahlequah made #offshore~n7edv4 on 2 Dec</b> as a <b>closed</b> channel. It isn't listed: the rest of
+        jpod can't see its name, topic or who is in it. The tag <span class="mono">~n7edv4</span> comes from the
         channel itself and is the same on every member's screen.
       </div>
 
       <div class="day">Yesterday</div>
-      <div class="l"><span class="ts">21:12</span><span class="nick n-muninn">muninn</span><span class="tx">rota for the long night is up, check your slots</span></div>
-      <div class="l"><span class="ts">21:14</span><span class="nick n-lenore">lenore</span><span class="tx">I'll take the first watch, again</span></div>
-      <div class="l"><span class="ts">21:15</span><span class="nick n-corvus">corvus</span><span class="tx">second for me. who's asking poe?</span></div>
-      <div class="l"><span class="ts">21:17</span><span class="nick n-muninn">muninn</span><span class="tx">adding poe now</span></div>
+      <div class="l"><span class="ts">21:12</span><span class="nick n-blackberry">blackberry</span><span class="tx">rota for the long night is up, check your slots</span></div>
+      <div class="l"><span class="ts">21:14</span><span class="nick n-scarlet">scarlet</span><span class="tx">I'll take the first watch, again</span></div>
+      <div class="l"><span class="ts">21:15</span><span class="nick n-ruffles">ruffles</span><span class="tx">second for me. who's asking granny?</span></div>
+      <div class="l"><span class="ts">21:17</span><span class="nick n-blackberry">blackberry</span><span class="tx">adding granny now</span></div>
 
       <div class="seam">
         <span class="ts">21:20</span>
         <div class="bar">
-          <div class="what"><span class="delta add">+ poe</span><span><b>muninn added poe.</b> 5 can read from here on.</span></div>
-          <div class="why">poe sees what's said after this line. The 38 messages above stay with the people who were here for them.</div>
+          <div class="what"><span class="delta add">+ granny</span><span><b>blackberry added granny.</b> 5 can read from here on.</span></div>
+          <div class="why">granny sees what's said after this line. The 38 messages above stay with the people who were here for them.</div>
         </div>
       </div>
 
-      <div class="l"><span class="ts">21:21</span><span class="nick n-poe">poe</span><span class="tx">quoth the raven: thanks for having me</span></div>
+      <div class="l"><span class="ts">21:21</span><span class="nick n-granny">granny</span><span class="tx">the pod says: thanks for having me</span></div>
 
       <div class="day">Today</div>
 
       <div class="seam">
         <span class="ts">10:14</span>
         <div class="bar">
-          <div class="what"><span class="delta rem">− lenore</span><span><b>lenore left #nest</b> ("off to #lore"). 4 can read from here on.</span></div>
-          <div class="why">Nothing after this line reaches lenore. What lenore saw before stays on lenore's device; rainshadow can't take it back.</div>
+          <div class="what"><span class="delta rem">− scarlet</span><span><b>scarlet left #offshore</b> ("off to #songs"). 4 can read from here on.</span></div>
+          <div class="why">Nothing after this line reaches scarlet. What scarlet saw before stays on scarlet's device; rainshadow can't take it back.</div>
         </div>
       </div>
 
-      <div class="l"><span class="ts">18:31</span><span class="nick n-corvus">corvus</span>
+      <div class="l"><span class="ts">18:31</span><span class="nick n-ruffles">ruffles</span>
         <span class="tx">the rota, as a file so it survives the scroll
           <div class="file">
             <div class="ic">PDF</div>
@@ -240,15 +240,15 @@ code { font: 12px var(--font-mono); background: var(--bg-sunk); padding: 0 4px; 
             <span class="sv">Save</span>
           </div>
         </span><span class="st"></span></div>
-      <div class="l"><span class="ts">18:40</span><span class="nick n-muninn">muninn</span><span class="tx">poe, you're on the third watch with corvus</span><span class="st"></span></div>
-      <div class="l hover"><span class="ts">18:52</span><span class="nick n-huginn">huginn</span><span class="tx">I can swap with poe if the train is late</span><span class="st">in the drop</span></div>
-      <div class="l queued"><span class="ts">18:53</span><span class="nick n-huginn">huginn</span><span class="tx">will confirm when I land</span><span class="st">◷ queued on this Mac</span></div>
+      <div class="l"><span class="ts">18:40</span><span class="nick n-blackberry">blackberry</span><span class="tx">granny, you're on the third watch with ruffles</span><span class="st"></span></div>
+      <div class="l hover"><span class="ts">18:52</span><span class="nick n-tahlequah">tahlequah</span><span class="tx">I can swap with granny if the train is late</span><span class="st">in the drop</span></div>
+      <div class="l queued"><span class="ts">18:53</span><span class="nick n-tahlequah">tahlequah</span><span class="tx">will confirm when I land</span><span class="st">◷ queued on this Mac</span></div>
 
       <div class="pop">
         <h4>Your message at 18:52</h4>
         <div class="steps">
-          <div class="step"><span class="k"></span><span><b>Sealed</b> for huginn, muninn, corvus, poe</span><span class="t">18:52:03</span></div>
-          <div class="step"><span class="k"></span><span><b>In the drop</b> on corvidae.example, held 14 days</span><span class="t">18:52:04</span></div>
+          <div class="step"><span class="k"></span><span><b>Sealed</b> for tahlequah, blackberry, ruffles, granny</span><span class="t">18:52:03</span></div>
+          <div class="step"><span class="k"></span><span><b>In the drop</b> on jpod.example, held 14 days</span><span class="t">18:52:04</span></div>
           <div class="step no"><span class="k"></span><span><b>Read?</b> rainshadow can't know. The server is never told who fetched it.</span><span class="t"></span></div>
         </div>
       </div>
@@ -257,38 +257,38 @@ code { font: 12px var(--font-mono); background: var(--bg-sunk); padding: 0 4px; 
     <div class="comp">
       <div class="aud">
         <span class="lab">Sealed for</span>
-        <span class="who"><b class="n-muninn">muninn</b>, <b class="n-corvus">corvus</b>, <b class="n-poe">poe</b> and you</span>
-        <span class="rest">nobody else on corvidae knows #nest exists</span>
+        <span class="who"><b class="n-blackberry">blackberry</b>, <b class="n-ruffles">ruffles</b>, <b class="n-granny">granny</b> and you</span>
+        <span class="rest">nobody else on jpod knows #offshore exists</span>
       </div>
-      <div class="box"><span class="pr">[huginn]</span><span class="clip">⎘</span><span>message #nest~n7edv4 · / for commands</span></div>
+      <div class="box"><span class="pr">[tahlequah]</span><span class="clip">⎘</span><span>message #offshore~n7edv4 · / for commands</span></div>
     </div>
   </main>
 
   <!-- ===== right panel ===== -->
   <aside class="panel">
     <div class="ph">
-      <h3>Who can read #nest</h3>
+      <h3>Who can read #offshore</h3>
       <p>4 people, you included. Only they can add someone.</p>
     </div>
     <div class="mem">
-      <div class="m"><span class="at">@</span><span class="nm n-huginn">huginn</span><span class="chk not">you</span><span class="sub">made this channel · 2 Dec</span></div>
-      <div class="m"><span class="at">@</span><span class="nm n-muninn">muninn</span><span class="chk">✓ compared</span><span class="sub">fingerprint matched in person · 3 Dec</span></div>
-      <div class="m"><span class="at"></span><span class="nm n-corvus">corvus</span><span class="chk not">not compared</span><span class="sub">in #nest since 2 Dec</span></div>
-      <div class="m"><span class="at"></span><span class="nm n-poe">poe</span><span class="chk not">not compared</span><span class="sub">added by muninn yesterday · sees from 21:20</span></div>
+      <div class="m"><span class="at">@</span><span class="nm n-tahlequah">tahlequah</span><span class="chk not">you</span><span class="sub">made this channel · 2 Dec</span></div>
+      <div class="m"><span class="at">@</span><span class="nm n-blackberry">blackberry</span><span class="chk">✓ compared</span><span class="sub">fingerprint matched in person · 3 Dec</span></div>
+      <div class="m"><span class="at"></span><span class="nm n-ruffles">ruffles</span><span class="chk not">not compared</span><span class="sub">in #offshore since 2 Dec</span></div>
+      <div class="m"><span class="at"></span><span class="nm n-granny">granny</span><span class="chk not">not compared</span><span class="sub">added by blackberry yesterday · sees from 21:20</span></div>
     </div>
 
     <div class="hr"></div>
     <div class="out">
       <div class="o">
-        <h5>Rest of corvidae <span>lenore</span></h5>
+        <h5>Rest of jpod <span>scarlet</span></h5>
         <p>Can't see the name, topic, members or anything said. May notice <em>that</em> someone got an invitation, and when, but not to what.</p>
       </div>
       <div class="o">
-        <h5>Earlier members <span>lenore, until 10:14 today</span></h5>
-        <p>Keeps what was seen while in #nest. Can't read anything after.</p>
+        <h5>Earlier members <span>scarlet, until 10:14 today</span></h5>
+        <p>Keeps what was seen while in #offshore. Can't read anything after.</p>
       </div>
       <div class="o">
-        <h5>The server <span>corvidae.example</span></h5>
+        <h5>The server <span>jpod.example</span></h5>
         <p>Sees sealed blobs, their rough size and timing. Never names or text. Can tell which devices fetch the same mailboxes, so it could guess <em>that</em> four devices share a group.</p>
       </div>
     </div>

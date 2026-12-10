@@ -19,7 +19,7 @@
   /* network ridges: a local, per-network colour the user picks (never sent anywhere) */
   --net-a: #79b4cc; --net-a-soft: rgba(121,180,204,.13);
   --net-b: #a3c48c; --net-b-soft: rgba(163,196,140,.13);
-  --n-huginn: #f5a25d; --n-muninn: #e6cf6a; --n-corvus: #d98be0; --n-lenore: #f08f86; --n-poe: #b4a0f5;
+  --n-tahlequah: #f5a25d; --n-blackberry: #e6cf6a; --n-ruffles: #d98be0; --n-scarlet: #f08f86; --n-granny: #b4a0f5;
 }
 :root.light {
   color-scheme: light;
@@ -33,7 +33,7 @@
   --shadow: 0 18px 50px rgba(40,30,10,.16), 0 2px 8px rgba(40,30,10,.1);
   --net-a: #2f7f9c; --net-a-soft: rgba(47,127,156,.1);
   --net-b: #4f7d36; --net-b-soft: rgba(79,125,54,.1);
-  --n-huginn: #b35a10; --n-muninn: #8a6d00; --n-corvus: #9b3ea6; --n-lenore: #b8433a; --n-poe: #6146c4;
+  --n-tahlequah: #b35a10; --n-blackberry: #8a6d00; --n-ruffles: #9b3ea6; --n-scarlet: #b8433a; --n-granny: #6146c4;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 13px/1.45 var(--font-ui); -webkit-font-smoothing: antialiased; overflow: hidden; }
@@ -133,7 +133,7 @@ code { font: 12px var(--font-mono); background: var(--bg-raised); border: 1px so
 /* roster popover */
 .pop { display: none; position: absolute; top: 46px; right: 52px; width: 288px; background: var(--bg-raised); border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--shadow); padding: 12px 14px 12px; z-index: 5; }
 .pop .h { display: flex; align-items: baseline; gap: 8px; }
-.pop .h b { font-size: 14px; color: var(--n-poe); }
+.pop .h b { font-size: 14px; color: var(--n-granny); }
 .pop .h span { color: var(--fg-faint); font-size: 12px; }
 .pop dl { margin: 10px 0 10px; display: grid; grid-template-columns: 78px 1fr; row-gap: 4px; font-size: 12px; }
 .pop dt { color: var(--fg-faint); }
@@ -186,7 +186,7 @@ if (location.search.includes("roster")) document.documentElement.classList.add("
 
     <div class="label"><span>For you</span><span>⌥↓ next</span></div>
     <div class="hot" style="--c: var(--net-a)">
-      <div class="t">muninn <small>· direct</small></div><div class="w">18:52</div>
+      <div class="t">blackberry <small>· direct</small></div><div class="w">18:52</div>
       <div class="s">got a minute for the rotation bug?</div>
     </div>
     <div class="hot" style="--c: var(--net-a)">
@@ -194,23 +194,23 @@ if (location.search.includes("roster")) document.documentElement.classList.add("
       <div class="s"><b>1 new reply</b> in a thread you follow</div>
     </div>
     <div class="hot" style="--c: var(--net-b)">
-      <div class="t">#watch <small>· night-watch</small></div><div class="w">19:05</div>
-      <div class="s">lenore: <b>thought</b>, are you on tonight?</div>
+      <div class="t">#watch <small>· lpod</small></div><div class="w">19:05</div>
+      <div class="s">scarlet: <b>thought</b>, are you on tonight?</div>
     </div>
 
     <div class="list">
-      <div class="band" style="color: var(--net-a)"><svg><use href="#ridge"/></svg><span class="n">corvidae</span><span class="as">as <b>huginn</b> <i>@</i></span></div>
+      <div class="band" style="color: var(--net-a)"><svg><use href="#ridge"/></svg><span class="n">jpod</span><span class="as">as <b>tahlequah</b> <i>@</i></span></div>
       <div class="row active" style="--c: var(--net-a)"><span class="num">1</span><span class="g">#</span><span class="nm">general</span></div>
-      <div class="row"><span class="num">2</span><span class="g">#</span><span class="nm">nest<span class="tag">~n7edv4</span></span><span class="mute" title="closed">closed</span></div>
+      <div class="row"><span class="num">2</span><span class="g">#</span><span class="nm">offshore<span class="tag">~n7edv4</span></span><span class="mute" title="closed">closed</span></div>
       <div class="grp">projects</div>
-      <div class="row unread"><span class="num">3</span><span class="g">#</span><span class="nm">roost</span><span class="dot"></span></div>
-      <div class="row quiet"><span class="num">4</span><span class="g">#</span><span class="nm">lore</span><span class="mute">quiet</span></div>
-      <div class="row dm unread"><span class="num">5</span><span class="g"></span><span class="nm" style="color: var(--n-muninn)">muninn</span><span class="pill">1</span></div>
+      <div class="row unread"><span class="num">3</span><span class="g">#</span><span class="nm">shallows</span><span class="dot"></span></div>
+      <div class="row quiet"><span class="num">4</span><span class="g">#</span><span class="nm">songs</span><span class="mute">quiet</span></div>
+      <div class="row dm unread"><span class="num">5</span><span class="g"></span><span class="nm" style="color: var(--n-blackberry)">blackberry</span><span class="pill">1</span></div>
 
-      <div class="band" style="color: var(--net-b)"><svg><use href="#ridge"/></svg><span class="n">night-watch</span><span class="as">as <b>thought</b></span></div>
+      <div class="band" style="color: var(--net-b)"><svg><use href="#ridge"/></svg><span class="n">lpod</span><span class="as">as <b>thought</b></span></div>
       <div class="row unread"><span class="num">6</span><span class="g">#</span><span class="nm">watch</span><span class="pill">1</span></div>
-      <div class="row"><span class="num">7</span><span class="g">#</span><span class="nm">lanterns</span></div>
-      <div class="row dm"><span class="num">8</span><span class="g"></span><span class="nm" style="color: var(--n-lenore)">lenore</span></div>
+      <div class="row"><span class="num">7</span><span class="g">#</span><span class="nm">beacons</span></div>
+      <div class="row dm"><span class="num">8</span><span class="g"></span><span class="nm" style="color: var(--n-scarlet)">scarlet</span></div>
     </div>
 
     <div class="rail-foot"><span class="grow"><span class="okdot"></span>2 servers reachable</span><span>+ network</span><span>⚙</span></div>
@@ -219,25 +219,25 @@ if (location.search.includes("roster")) document.documentElement.classList.add("
   <!-- ================= center ================= -->
   <main class="center">
     <div class="top">
-      <div class="crumb"><span class="net">corvidae</span><span class="sep">/</span><span class="ch">#general</span></div>
-      <div class="topic">Nevermore · be kind to the flock</div>
+      <div class="crumb"><span class="net">jpod</span><span class="sep">/</span><span class="ch">#general</span></div>
+      <div class="topic">Salish Sea · be kind to the pod</div>
       <div class="roster">
-        <span><b class="op">@</b><span style="color:var(--n-huginn);padding:0">huginn</span></span>
-        <span><b class="op">@</b><span style="color:var(--n-muninn);padding:0">muninn</span></span>
-        <span style="color:var(--n-corvus)">corvus</span>
-        <span style="color:var(--n-lenore)">lenore</span>
-        <span class="open" style="color:var(--n-poe)">poe</span>
+        <span><b class="op">@</b><span style="color:var(--n-tahlequah);padding:0">tahlequah</span></span>
+        <span><b class="op">@</b><span style="color:var(--n-blackberry);padding:0">blackberry</span></span>
+        <span style="color:var(--n-ruffles)">ruffles</span>
+        <span style="color:var(--n-scarlet)">scarlet</span>
+        <span class="open" style="color:var(--n-granny)">granny</span>
       </div>
       <div class="icon">⌕</div>
       <div class="icon">⚙</div>
     </div>
 
     <div class="pop">
-      <div class="h"><b>poe</b><span>on corvidae · member</span></div>
+      <div class="h"><b>granny</b><span>on jpod · member</span></div>
       <dl>
         <dt>fingerprint</dt><dd class="fp">3f2a 9c1e 77d0 b4e8</dd>
         <dt>last spoke</dt><dd>18:44 in a thread in #general</dd>
-        <dt>also in</dt><dd>#roost, #lore</dd>
+        <dt>also in</dt><dd>#shallows, #songs</dd>
       </dl>
       <div class="note">From this Mac's history. rainshadow has no presence: nobody, the server included, knows who is online.</div>
       <div class="btns"><span class="btn pri">Message</span><span class="btn">Mention</span><span class="btn">Whois</span></div>
@@ -245,26 +245,26 @@ if (location.search.includes("roster")) document.documentElement.classList.add("
 
     <div class="msgs">
       <div class="day">Yesterday</div>
-      <div class="line"><span class="ts">22:10</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx">heading out, the KP store top-up looks right now</span></div>
-      <div class="line"><span class="ts">22:14</span><span class="nk" style="color:var(--n-poe)">poe</span><span class="tx">night all</span></div>
-      <div class="line notice"><span class="ts">22:31</span><span class="nk">--</span><span class="tx">muninn set the topic: Nevermore · be kind to the flock</span></div>
+      <div class="line"><span class="ts">22:10</span><span class="nk" style="color:var(--n-blackberry)">blackberry</span><span class="tx">heading out, the KP store top-up looks right now</span></div>
+      <div class="line"><span class="ts">22:14</span><span class="nk" style="color:var(--n-granny)">granny</span><span class="tx">night all</span></div>
+      <div class="line notice"><span class="ts">22:31</span><span class="nk">--</span><span class="tx">blackberry set the topic: Salish Sea · be kind to the pod</span></div>
       <div class="day">Today</div>
-      <div class="line notice"><span class="ts">17:58</span><span class="nk">--&gt;</span><span class="tx">poe joined #general</span></div>
-      <div class="line"><span class="ts">18:12</span><span class="nk" style="color:var(--n-corvus)">corvus</span><span class="tx">epoch 41 merged cleanly on all three clients</span></div>
-      <div class="line"><span class="ts">18:20</span><span class="nk" style="color:var(--n-huginn)">huginn</span><span class="tx">nice. I'll look at the external-commit path next</span></div>
+      <div class="line notice"><span class="ts">17:58</span><span class="nk">--&gt;</span><span class="tx">granny joined #general</span></div>
+      <div class="line"><span class="ts">18:12</span><span class="nk" style="color:var(--n-ruffles)">ruffles</span><span class="tx">epoch 41 merged cleanly on all three clients</span></div>
+      <div class="line"><span class="ts">18:20</span><span class="nk" style="color:var(--n-tahlequah)">tahlequah</span><span class="tx">nice. I'll look at the external-commit path next</span></div>
       <div class="newdiv">new since 18:40</div>
-      <div class="line focus"><span class="ts">18:43</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx">has anyone seen a stale join slot after an external commit?</span>
+      <div class="line focus"><span class="ts">18:43</span><span class="nk" style="color:var(--n-blackberry)">blackberry</span><span class="tx">has anyone seen a stale join slot after an external commit?</span>
         <span class="thr">↳ 3 replies <span class="new">1 new</span><span class="fol">· following</span></span></div>
-      <div class="line action"><span class="ts">18:45</span><span class="nk" style="color:var(--fg-faint)">*</span><span class="tx"><span style="color:var(--n-lenore);font-weight:600">lenore</span> caws approvingly</span></div>
-      <div class="line mention"><span class="ts">18:45</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx"><b>huginn</b>: can you look at the GroupInfo republish path?</span></div>
-      <div class="line"><span class="ts">18:46</span><span class="nk" style="color:var(--n-corvus)">corvus</span><span class="tx">mailboxes rotate every epoch, so the server can't link them</span></div>
-      <div class="line"><span class="ts">18:49</span><span class="nk" style="color:var(--n-lenore)">lenore</span><span class="tx">dropping the trace here so it's not only in my head<br><span class="file">📎 slot-trace.txt <span class="sz">· 14 KB</span></span></span></div>
-      <div class="line"><span class="ts">18:51</span><span class="nk" style="color:var(--n-corvus)">corvus</span><span class="tx">quoth the raven: lgtm</span></div>
-      <div class="line"><span class="ts">18:53</span><span class="nk" style="color:var(--n-poe)">poe</span><span class="tx">I'll write it up in <span style="color:var(--accent)">#roost</span> once we know where it breaks</span></div>
+      <div class="line action"><span class="ts">18:45</span><span class="nk" style="color:var(--fg-faint)">*</span><span class="tx"><span style="color:var(--n-scarlet);font-weight:600">scarlet</span> breaches approvingly</span></div>
+      <div class="line mention"><span class="ts">18:45</span><span class="nk" style="color:var(--n-blackberry)">blackberry</span><span class="tx"><b>tahlequah</b>: can you look at the GroupInfo republish path?</span></div>
+      <div class="line"><span class="ts">18:46</span><span class="nk" style="color:var(--n-ruffles)">ruffles</span><span class="tx">mailboxes rotate every epoch, so the server can't link them</span></div>
+      <div class="line"><span class="ts">18:49</span><span class="nk" style="color:var(--n-scarlet)">scarlet</span><span class="tx">dropping the trace here so it's not only in my head<br><span class="file">📎 slot-trace.txt <span class="sz">· 14 KB</span></span></span></div>
+      <div class="line"><span class="ts">18:51</span><span class="nk" style="color:var(--n-ruffles)">ruffles</span><span class="tx">the pod says: lgtm</span></div>
+      <div class="line"><span class="ts">18:53</span><span class="nk" style="color:var(--n-granny)">granny</span><span class="tx">I'll write it up in <span style="color:var(--accent)">#shallows</span> once we know where it breaks</span></div>
     </div>
 
     <div class="composer">
-      <span class="who"><svg style="color:var(--net-a)"><use href="#ridge"/></svg>huginn<em>@corvidae</em></span>
+      <span class="who"><svg style="color:var(--net-a)"><use href="#ridge"/></svg>tahlequah<em>@jpod</em></span>
       <span class="ph">message #general · / for commands</span>
       <span style="color:var(--fg-faint)">📎</span>
     </div>
@@ -274,14 +274,14 @@ if (location.search.includes("roster")) document.documentElement.classList.add("
   <aside class="thread">
     <div class="th-top"><span class="t">Thread</span><span class="w">in #general</span><span class="grow"></span><span class="follow">✓ following</span><div class="icon" title="open as its own buffer">⤢</div><div class="icon">✕</div></div>
     <div class="th-body">
-      <div class="tl root"><div class="h"><b style="color:var(--n-muninn)">muninn</b><span>18:43</span></div><div class="x">has anyone seen a stale join slot after an external commit?</div></div>
-      <div class="th-meta">3 replies · lenore, corvus, poe</div>
-      <div class="tl"><div class="h"><b style="color:var(--n-corvus)">corvus</b><span>18:44</span></div><div class="x">only when the committer went offline before republishing</div></div>
-      <div class="tl"><div class="h"><b style="color:var(--n-poe)">poe</b><span>18:44</span></div><div class="x">quoth the server: <code>409</code></div><span class="rx">🪶 2</span></div>
+      <div class="tl root"><div class="h"><b style="color:var(--n-blackberry)">blackberry</b><span>18:43</span></div><div class="x">has anyone seen a stale join slot after an external commit?</div></div>
+      <div class="th-meta">3 replies · scarlet, ruffles, granny</div>
+      <div class="tl"><div class="h"><b style="color:var(--n-ruffles)">ruffles</b><span>18:44</span></div><div class="x">only when the committer went offline before republishing</div></div>
+      <div class="tl"><div class="h"><b style="color:var(--n-granny)">granny</b><span>18:44</span></div><div class="x">the server says: <code>409</code></div><span class="rx">🌊 2</span></div>
       <div class="newdiv" style="margin: 8px 16px 4px">new</div>
-      <div class="tl"><div class="h"><b style="color:var(--n-muninn)">muninn</b><span>19:02</span></div><div class="x">reproduced with two clients: the slot is republished one epoch late. <span style="color:var(--mention);font-weight:600">huginn</span> want to pair on it?</div></div>
+      <div class="tl"><div class="h"><b style="color:var(--n-blackberry)">blackberry</b><span>19:02</span></div><div class="x">reproduced with two clients: the slot is republished one epoch late. <span style="color:var(--mention);font-weight:600">tahlequah</span> want to pair on it?</div></div>
     </div>
-    <div class="th-comp"><span class="who"><svg style="color:var(--net-a)"><use href="#ridge"/></svg>huginn</span>Reply to thread…</div>
+    <div class="th-comp"><span class="who"><svg style="color:var(--net-a)"><use href="#ridge"/></svg>tahlequah</span>Reply to thread…</div>
   </aside>
 </div>
 </body>

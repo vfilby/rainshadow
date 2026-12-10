@@ -26,14 +26,14 @@ test.describe("rainshadow desktop", () => {
     await page.getByTestId("link-field").fill("rainshadow://127.0.0.1:7878/create?v=3&tls=0&t=Tk_9-a");
     await page.getByTestId("link-next").click();
     await expect(page.getByTestId("create-network-form")).toContainText("network on 127.0.0.1:7878");
-    await page.getByTestId("network-name").fill("ravenmoot");
+    await page.getByTestId("network-name").fill("kpod");
     await page.getByTestId("network-nick").fill("alice");
     await page.getByTestId("create-network-submit").click();
     await expect(page.getByTestId("shell")).toBeVisible();
-    await expect(page.getByTestId("buffer-title")).toHaveText("ravenmoot");
-    await expect(page.getByTestId("messages")).toContainText("created network ravenmoot");
+    await expect(page.getByTestId("buffer-title")).toHaveText("kpod");
+    await expect(page.getByTestId("messages")).toContainText("created network kpod");
     // the network band says who I am there (the composer carries no nick chip)
-    await expect(page.getByRole("region", { name: "Network ravenmoot" })).toContainText("as alice");
+    await expect(page.getByRole("region", { name: "Network kpod" })).toContainText("as alice");
   });
 
   test("first run: inline errors for a bad or used creation link", async ({ page }) => {
@@ -51,8 +51,8 @@ test.describe("rainshadow desktop", () => {
   test("a creation link works once; the second use explains why it failed", async ({ page }) => {
     await open(page);
     const link = "rainshadow://relay.example:7878/create?v=3&tls=0&t=once";
-    await send(page, `/network create ${link} ravenmoot`);
-    await expect(page.getByTestId("buffer-title")).toHaveText("ravenmoot");
+    await send(page, `/network create ${link} kpod`);
+    await expect(page.getByTestId("buffer-title")).toHaveText("kpod");
     await page.getByTestId("add-network").click();
     const dlg = page.getByTestId("create-network-dialog");
     await expect(dlg).toContainText("/network create <link> <name> [nick]");
@@ -78,9 +78,9 @@ test.describe("rainshadow desktop", () => {
     await expect(panel.getByTestId("thread-root")).toContainText("anyone awake?");
     await expect(panel.getByTestId("line")).toHaveCount(1);
     // reply from the thread composer
-    await page.getByTestId("thread-composer").fill("thanks, raven");
+    await page.getByTestId("thread-composer").fill("thanks, orca");
     await page.getByTestId("thread-composer").press("Enter");
-    await expect(panel.getByTestId("line").filter({ hasText: "thanks, raven" })).toHaveCount(1);
+    await expect(panel.getByTestId("line").filter({ hasText: "thanks, orca" })).toHaveCount(1);
     await expect(mine.getByTestId("thread-link")).toHaveText(/2 replies/);
     // Esc closes the thread; the right column stays closed (REDESIGN §0: closed by default)
     await page.keyboard.press("Escape");
@@ -111,28 +111,28 @@ test.describe("rainshadow desktop", () => {
 
   test("↑ walks input history; ⌥↑ then e edits my last message", async ({ page }) => {
     await open(page);
-    await send(page, "teh raven");
-    await expect(lines(page).filter({ hasText: "teh raven" })).toHaveCount(1);
+    await send(page, "teh orca");
+    await expect(lines(page).filter({ hasText: "teh orca" })).toHaveCount(1);
     // ↑ in an empty composer: input history, like the TUI (REDESIGN §0)
     await composer(page).press("ArrowUp");
-    await expect(composer(page)).toHaveValue("teh raven");
+    await expect(composer(page)).toHaveValue("teh orca");
     await composer(page).fill("");
     // ⌥↑ selects the newest line (the bot's answer), ↑ moves to mine, e edits it in place
-    await expect(lines(page).last()).not.toContainText("teh raven");
+    await expect(lines(page).last()).not.toContainText("teh orca");
     await composer(page).press("Alt+ArrowUp");
     await page.keyboard.press("ArrowUp");
-    const id = await lines(page).filter({ hasText: "teh raven" }).getAttribute("data-msgid");
+    const id = await lines(page).filter({ hasText: "teh orca" }).getAttribute("data-msgid");
     const mine = page.locator(`[data-msgid="${id}"]`);
     await expect(mine).toBeFocused();
     await page.keyboard.press("e");
     const box = mine.getByRole("textbox", { name: "Edit message" });
-    await expect(box).toHaveValue("teh raven");
-    await box.fill("the raven");
+    await expect(box).toHaveValue("teh orca");
+    await box.fill("the orca");
     await box.press("Enter");
-    // by id: a bot's reply may say "quoth the raven" too
-    await expect(mine).toContainText("the raven");
+    // by id: a bot's reply may say "the pod says" too
+    await expect(mine).toContainText("the orca");
     await expect(mine).toContainText("(edited)");
-    await expect(lines(page).filter({ hasText: "teh raven" })).toHaveCount(0);
+    await expect(lines(page).filter({ hasText: "teh orca" })).toHaveCount(0);
   });
 
   test("slash commands: autocomplete, /me, usage errors inline", async ({ page }) => {
@@ -141,9 +141,9 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("command-ac")).toContainText("/join");
     await composer(page).press("Tab");
     await expect(composer(page)).toHaveValue("/join ");
-    await composer(page).fill("/me preens");
+    await composer(page).fill("/me spyhops");
     await composer(page).press("Enter");
-    await expect(lines(page).filter({ hasText: "preens" })).toHaveAttribute("data-kind", "action");
+    await expect(lines(page).filter({ hasText: "spyhops" })).toHaveAttribute("data-kind", "action");
     await composer(page).fill("/nick");
     await composer(page).press("Enter");
     await expect(page.getByTestId("composer-error")).toContainText("usage: /nick");
@@ -151,9 +151,9 @@ test.describe("rainshadow desktop", () => {
 
   test("tab completes nicks", async ({ page }) => {
     await open(page);
-    await composer(page).fill("mun");
+    await composer(page).fill("bla");
     await composer(page).press("Tab");
-    await expect(composer(page)).toHaveValue("muninn: ");
+    await expect(composer(page)).toHaveValue("blackberry: ");
   });
 
   test("invite dialog copies the link to the clipboard", async ({ page }) => {
@@ -193,7 +193,7 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("pending-join")).toBeVisible();
     // the inviter admits us → dialog closes, we land in the new network
     await expect(page.getByTestId("join-network-dialog")).toBeHidden();
-    await expect(page.getByTestId("buffer-title")).toHaveText(/^flock-/);
+    await expect(page.getByTestId("buffer-title")).toHaveText(/^pod-/);
     await expect(page.getByTestId("pending-join")).toHaveCount(0);
   });
 
@@ -201,8 +201,8 @@ test.describe("rainshadow desktop", () => {
     await open(page);
     await page.keyboard.press("ControlOrMeta+t");
     await expect(page.getByTestId("new-channel-dialog")).toBeVisible();
-    await page.getByTestId("channel-name").fill("lore");
-    await expect(page.getByTestId("join-instead")).toBeVisible(); // #lore exists
+    await page.getByTestId("channel-name").fill("songs");
+    await expect(page.getByTestId("join-instead")).toBeVisible(); // #songs exists
     await page.getByTestId("channel-name").fill("plans");
     await expect(page.getByTestId("channel-open")).toBeChecked(); // open is the default
     await page.getByTestId("channel-closed").check();
@@ -223,44 +223,44 @@ test.describe("rainshadow desktop", () => {
 
   test("invite a network member to a channel", async ({ page }) => {
     await open(page);
-    await page.getByTestId("buf-#nest~n7edv4").click();
+    await page.getByTestId("buf-#offshore~n7edv4").click();
     await expect(page.getByTestId("member-count")).toHaveText("3 can read");
     await page.getByTestId("more-menu").click();
     await page.getByTestId("invite-to-channel").click();
     const dlg = page.getByTestId("invite-channel-dialog");
-    await expect(dlg).toContainText("corvus");
-    await dlg.getByRole("radio", { name: /corvus/ }).click();
-    await expect(page.getByTestId("add-preview")).toContainText("If you add corvus");
+    await expect(dlg).toContainText("ruffles");
+    await dlg.getByRole("radio", { name: /ruffles/ }).click();
+    await expect(page.getByTestId("add-preview")).toContainText("If you add ruffles");
     await page.getByTestId("add-to-channel").click();
     await expect(dlg).toBeHidden();
-    await expect(page.getByTestId("messages")).toContainText("huginn added corvus") // a seam (C16), not a bare notice;
+    await expect(page.getByTestId("messages")).toContainText("tahlequah added ruffles") // a seam (C16), not a bare notice;
     await expect(page.getByTestId("member-count")).toHaveText("4 can read");
   });
 
   test("channels sharing a name: secret ones by tag, bare name is the open one", async ({ page }) => {
     await open(page);
-    // In secret #nest~n7edv4 already: a bare /join creates the open #nest next to it.
-    await send(page, "/join #nest");
-    await expect(page.getByTestId("buffer-title")).toHaveText("#nest");
-    await expect(page.getByTestId("buf-#nest~n7edv4")).toBeVisible();
-    // A second secret #nest is another channel with its own tag.
-    await send(page, "/join #nest secret");
-    await expect(page.getByTestId("buffer-title")).toContainText(/^nest~[a-z2-7]{6}$/);
-    await expect(page.locator('[data-testid^="buf-#nest~"]')).toHaveCount(2);
+    // In secret #offshore~n7edv4 already: a bare /join creates the open #offshore next to it.
+    await send(page, "/join #offshore");
+    await expect(page.getByTestId("buffer-title")).toHaveText("#offshore");
+    await expect(page.getByTestId("buf-#offshore~n7edv4")).toBeVisible();
+    // A second secret #offshore is another channel with its own tag.
+    await send(page, "/join #offshore secret");
+    await expect(page.getByTestId("buffer-title")).toContainText(/^offshore~[a-z2-7]{6}$/);
+    await expect(page.locator('[data-testid^="buf-#offshore~"]')).toHaveCount(2);
     // The bare name still means the open one; a tag prefix picks a secret one.
-    await send(page, "/msg #nest to the open one");
-    await page.getByTestId("buf-#nest").click();
+    await send(page, "/msg #offshore to the open one");
+    await page.getByTestId("buf-#offshore").click();
     await expect(page.getByTestId("messages")).toContainText("to the open one");
-    await send(page, "/msg #nest~n7edv4 to the first secret one");
-    await page.getByTestId("buf-#nest~n7edv4").click();
+    await send(page, "/msg #offshore~n7edv4 to the first secret one");
+    await page.getByTestId("buf-#offshore~n7edv4").click();
     await expect(page.getByTestId("messages")).toContainText("to the first secret one");
     // Leave the open one: now the bare name is ambiguous, and the error lists both.
-    await page.getByTestId("buf-#nest").click();
+    await page.getByTestId("buf-#offshore").click();
     await send(page, "/part");
-    await expect(page.getByTestId("buf-#nest")).toHaveCount(0);
-    await page.getByTestId("buf-#nest~n7edv4").click();
-    await send(page, "/msg #nest hello?");
-    await expect(page.getByTestId("composer-error")).toContainText("#nest~n7edv4");
+    await expect(page.getByTestId("buf-#offshore")).toHaveCount(0);
+    await page.getByTestId("buf-#offshore~n7edv4").click();
+    await send(page, "/msg #offshore hello?");
+    await expect(page.getByTestId("composer-error")).toContainText("#offshore~n7edv4");
     await expect(page.getByTestId("composer-error")).toContainText("could be any of");
   });
 
@@ -268,11 +268,11 @@ test.describe("rainshadow desktop", () => {
     await open(page);
     await send(page, "/list");
     const dlg = page.getByTestId("directory-dialog");
-    await expect(dlg).toContainText("#lore");
-    await expect(dlg).toContainText("myths, omens");
-    await page.getByTestId("dir-join-#lore").click();
-    await expect(page.getByTestId("buffer-title")).toHaveText("#lore");
-    await expect(page.getByTestId("topic")).toContainText("myths, omens");
+    await expect(dlg).toContainText("#songs");
+    await expect(dlg).toContainText("calls, dialects");
+    await page.getByTestId("dir-join-#songs").click();
+    await expect(page.getByTestId("buffer-title")).toHaveText("#songs");
+    await expect(page.getByTestId("topic")).toContainText("calls, dialects");
   });
 
   test("channel settings: rename, invite-only and group", async ({ page }) => {
@@ -284,8 +284,8 @@ test.describe("rainshadow desktop", () => {
     await expect(dir.getByTestId("dir-join-#council")).toHaveCount(0);
     await page.keyboard.press("Escape");
     // groups are a faint inline divider; they fold only past 5 channels (REDESIGN §2.1)
-    await expect(page.getByTestId("group-corvidae-Projects")).toBeVisible();
-    await expect(page.getByTestId("buf-#roost")).toBeVisible();
+    await expect(page.getByTestId("group-jpod-Projects")).toBeVisible();
+    await expect(page.getByTestId("buf-#shallows")).toBeVisible();
     // manage #general from its title bar's settings icon
     await page.getByTestId("open-channel-settings").click();
     // the settings entry point opens Details on its Settings tab (REDESIGN §6)
@@ -300,13 +300,13 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("title-invite-only")).toBeVisible();
     await expect(page.getByTestId("buf-#lobby")).toHaveAttribute("aria-current", "page");
     await expect(page.getByTestId("invite-only-#lobby")).toBeVisible();
-    await expect(page.getByTestId("messages")).toContainText("huginn renamed #general to #lobby");
+    await expect(page.getByTestId("messages")).toContainText("tahlequah renamed #general to #lobby");
     // read-only where I can't manage it
     await page.getByTestId("buf-#watch").click();
     await page.getByTestId("open-channel-settings").click();
     await expect(page.getByTestId("channel-settings-note")).toContainText("Only the channel's creator or a network op");
     await page.keyboard.press("Escape");
-    await page.getByTestId("buf-#nest~n7edv4").click();
+    await page.getByTestId("buf-#offshore~n7edv4").click();
     await page.getByTestId("open-channel-settings").click();
     await expect(page.getByTestId("channel-settings-note")).toContainText("Secret channels can't be renamed");
   });
@@ -320,14 +320,14 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("buffer-title")).toHaveText("#watch");
     // open a query with someone through the switcher
     await page.keyboard.press("ControlOrMeta+k");
-    await page.getByTestId("switcher-input").fill("corvus");
+    await page.getByTestId("switcher-input").fill("ruffles");
     await page.keyboard.press("Enter");
-    await expect(page.getByTestId("buffer-title")).toHaveText("corvus");
+    await expect(page.getByTestId("buffer-title")).toHaveText("ruffles");
     // ⌘1–9 follow the sidebar numbers (no network rows); ⌘[ ⌘] are back and forward
     await page.keyboard.press("ControlOrMeta+1");
     await expect(page.getByTestId("buffer-title")).toHaveText("#general");
     await page.keyboard.press("ControlOrMeta+[");
-    await expect(page.getByTestId("buffer-title")).toHaveText("corvus");
+    await expect(page.getByTestId("buffer-title")).toHaveText("ruffles");
     await page.keyboard.press("ControlOrMeta+]");
     await expect(page.getByTestId("buffer-title")).toHaveText("#general");
   });
@@ -338,10 +338,10 @@ test.describe("rainshadow desktop", () => {
     const items = page.getByTestId("palette-item");
     // # lists channels, including directory ones to join
     await page.keyboard.press("ControlOrMeta+k");
-    await input.fill("#lo");
-    await expect(items.first()).toContainText("join · corvidae");
+    await input.fill("#so");
+    await expect(items.first()).toContainText("join · jpod");
     await page.keyboard.press("Enter");
-    await expect(page.getByTestId("buffer-title")).toHaveText("#lore");
+    await expect(page.getByTestId("buffer-title")).toHaveText("#songs");
     // / lists commands: no-argument ones run
     await page.keyboard.press("ControlOrMeta+k");
     await input.fill("/ids");
@@ -366,21 +366,21 @@ test.describe("rainshadow desktop", () => {
     await page.keyboard.press("Escape");
     // @ lists people
     await page.keyboard.press("ControlOrMeta+k");
-    await input.fill("@corv");
+    await input.fill("@ruf");
     await expect(items).toHaveCount(1);
-    await expect(items.first()).toContainText("corvus");
+    await expect(items.first()).toContainText("ruffles");
     await page.keyboard.press("Enter");
-    await expect(page.getByTestId("buffer-title")).toHaveText("corvus");
+    await expect(page.getByTestId("buffer-title")).toHaveText("ruffles");
   });
 
   test("sidebar lists channels, then direct messages, under their headings", async ({ page }) => {
     await open(page);
-    const net = page.getByRole("region", { name: "Network corvidae" });
+    const net = page.getByRole("region", { name: "Network jpod" });
     const order = await net.locator(".row").evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
-    expect(order.indexOf("buf-#general")).toBeLessThan(order.indexOf("buf-muninn"));
-    expect(order.indexOf("buf-#roost")).toBeLessThan(order.indexOf("buf-muninn"));
-    await expect(net.getByTestId("sub-channels-corvidae")).toHaveText("channels");
-    await expect(net.getByTestId("sub-direct-corvidae")).toHaveText("direct messages");
+    expect(order.indexOf("buf-#general")).toBeLessThan(order.indexOf("buf-blackberry"));
+    expect(order.indexOf("buf-#shallows")).toBeLessThan(order.indexOf("buf-blackberry"));
+    await expect(net.getByTestId("sub-channels-jpod")).toHaveText("channels");
+    await expect(net.getByTestId("sub-direct-jpod")).toHaveText("direct messages");
   });
 
   test("messages render markdown", async ({ page }) => {
@@ -407,10 +407,10 @@ test.describe("rainshadow desktop", () => {
 
   test("unread badges clear when the buffer is opened", async ({ page }) => {
     await open(page);
-    const q = page.getByTestId("buf-muninn");
+    const q = page.getByTestId("buf-blackberry");
     await expect(q.locator(".count")).toHaveText("1");
     await q.click();
-    await expect(page.getByTestId("buffer-title")).toHaveText("muninn");
+    await expect(page.getByTestId("buffer-title")).toHaveText("blackberry");
     await expect(q.locator(".count")).toHaveCount(0);
     await expect(page.getByTestId("new-divider")).toBeVisible();
   });
@@ -454,12 +454,12 @@ test.describe("rainshadow desktop", () => {
     await page.getByTestId("search-input").fill("409");
     await page.getByTestId("search-input").press("Enter");
     const results = page.getByTestId("search-results");
-    await expect(results).toContainText("quoth the server: 409");
+    await expect(results).toContainText("the server says: 409");
     await results.getByRole("button").first().click();
     await expect(page.getByTestId("search-dialog")).toBeHidden();
     // A reply: threads live in the panel by default, so search opens the thread there.
     const panel = page.getByTestId("thread-panel");
-    await expect(panel.getByTestId("line").filter({ hasText: "quoth the server: 409" })).toBeInViewport();
+    await expect(panel.getByTestId("line").filter({ hasText: "the server says: 409" })).toBeInViewport();
   });
 
   test("pasting an invite link into a channel offers to join instead of sending", async ({ page }) => {
@@ -492,11 +492,11 @@ test.describe("rainshadow desktop", () => {
 
   test("leave a network from its menu", async ({ page }) => {
     await open(page);
-    await page.getByTestId("net-night-watch").hover();
-    await page.getByRole("button", { name: "More for night-watch" }).click();
+    await page.getByTestId("net-lpod").hover();
+    await page.getByRole("button", { name: "More for lpod" }).click();
     await page.getByRole("menuitem", { name: "Leave network…" }).click();
     await page.getByTestId("confirm-leave").click();
-    await expect(page.getByTestId("net-night-watch")).toHaveCount(0);
+    await expect(page.getByTestId("net-lpod")).toHaveCount(0);
     await expect(page.getByTestId("buf-#watch")).toHaveCount(0);
   });
 
@@ -510,10 +510,10 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("nicklist")).toBeVisible();
     await page.evaluate(async () => {
       const m = (globalThis as unknown as { __rainshadowMock: { emitApp: (e: unknown) => void; buffers: () => Promise<Array<{ id: unknown; title: string }>> } }).__rainshadowMock;
-      const q = (await m.buffers()).find((b) => b.title === "muninn")!;
+      const q = (await m.buffers()).find((b) => b.title === "blackberry")!;
       m.emitApp({ type: "open_buffer", buffer: q.id });
     });
-    await expect(page.getByTestId("buffer-title")).toHaveText("muninn");
+    await expect(page.getByTestId("buffer-title")).toHaveText("blackberry");
   });
 
   test("server unreachable shows an offline indicator", async ({ page }) => {
@@ -535,13 +535,13 @@ test.describe("rainshadow desktop", () => {
     await page.keyboard.press("Escape");
     await page.getByTestId("open-dev").click();
     const dev = page.getByTestId("dev-dialog");
-    await expect(dev).toContainText("Dev · corvidae");
+    await expect(dev).toContainText("Dev · jpod");
     await expect(dev.getByTestId("dev-generation")).toHaveText("0");
     await expect(dev.getByTestId("dev-network-id")).toHaveText(/^[0-9a-f]{32}$/);
     await expect(dev.getByTestId("dev-write-key")).toHaveText(/^[0-9a-f]{16}$/);
     await expect(dev.getByTestId("dev-buffer")).toContainText("#general");
     await expect(dev.getByTestId("dev-group-id")).toHaveText(/^[0-9a-f]{32}$/);
-    await expect(dev.getByTestId("dev-members")).toContainText("muninn");
+    await expect(dev.getByTestId("dev-members")).toContainText("blackberry");
     await dev.getByTestId("dev-check-key").click();
     await expect(dev.getByTestId("dev-key-status")).toHaveText("valid");
     await page.keyboard.press("Escape");
@@ -559,30 +559,30 @@ test.describe("rainshadow desktop", () => {
     await open(page);
     await send(page, "/dev on");
     await page.keyboard.press("ControlOrMeta+Shift+L");
-    await page.getByTestId("nick-lenore").click();
-    await page.getByTestId("network-kick-lenore").click();
+    await page.getByTestId("nick-scarlet").click();
+    await page.getByTestId("network-kick-scarlet").click();
     const confirm = page.getByTestId("network-kick-confirm");
-    await expect(confirm).toContainText("Remove lenore from the whole network corvidae?");
+    await expect(confirm).toContainText("Remove scarlet from the whole network jpod?");
     await confirm.getByRole("textbox", { name: "Removal reason" }).fill("bye");
     await page.getByTestId("network-kick-go").click();
-    await expect(page.getByTestId("nick-lenore")).toHaveCount(0);
+    await expect(page.getByTestId("nick-scarlet")).toHaveCount(0);
     await page.keyboard.press("Escape");
     await page.getByTestId("open-dev").click();
     await expect(page.getByTestId("dev-generation")).toHaveText("1");
-    await expect(page.getByTestId("dev-members")).not.toContainText("lenore");
+    await expect(page.getByTestId("dev-members")).not.toContainText("scarlet");
   });
 
   test("kick asks for confirmation and an optional reason", async ({ page }) => {
     await open(page);
     await page.keyboard.press("ControlOrMeta+Shift+L");
-    await page.getByTestId("nick-poe").click();
-    await page.getByTestId("kick-poe").click();
+    await page.getByTestId("nick-granny").click();
+    await page.getByTestId("kick-granny").click();
     const confirm = page.getByTestId("kick-confirm");
     await expect(confirm).toContainText("Everyone in it sees who removed them");
     await confirm.getByRole("textbox", { name: "Kick reason" }).fill("flapping");
     await page.getByTestId("kick-go").click();
-    await expect(page.getByTestId("messages")).toContainText("removed poe") // a seam (C16);
-    await expect(page.getByTestId("messages")).toContainText("removed poe: flapping");
+    await expect(page.getByTestId("messages")).toContainText("removed granny") // a seam (C16);
+    await expect(page.getByTestId("messages")).toContainText("removed granny: flapping");
   });
 
   test("locked data dir: use a different data dir instead of waiting", async ({ page }) => {
@@ -616,10 +616,10 @@ test.describe("rainshadow desktop", () => {
     await open(page);
     const msgs = page.getByTestId("messages");
     await expect(msgs).toContainText("has anyone seen a stale join slot");
-    await expect(msgs).not.toContainText("quoth the server: 409");
+    await expect(msgs).not.toContainText("the server says: 409");
     await expect(msgs.locator(".quote")).toHaveCount(0);
     await msgs.getByTestId("thread-link").first().click();
-    await expect(page.getByTestId("thread-panel")).toContainText("quoth the server: 409");
+    await expect(page.getByTestId("thread-panel")).toContainText("the server says: 409");
   });
 
   test("a reply to a closed thread marks it new; opening the thread clears it", async ({ page }) => {
@@ -640,9 +640,9 @@ test.describe("rainshadow desktop", () => {
     await page.getByTestId("open-settings").click();
     await page.getByTestId("set-threads-inline").check();
     await page.keyboard.press("Escape");
-    // In the mock's #general, corvus and poe both reply to muninn's question in a row.
+    // In the mock's #general, ruffles and granny both reply to blackberry's question in a row.
     const quotes = page.getByTestId("messages").locator(".quote");
-    await expect(page.getByTestId("messages")).toContainText("quoth the server: 409");
+    await expect(page.getByTestId("messages")).toContainText("the server says: 409");
     const n = await quotes.count();
     const marks = await page.getByTestId("messages").locator(".reply-mark").count();
     expect(marks).toBeGreaterThan(0);
@@ -658,16 +658,16 @@ test.describe("rainshadow desktop", () => {
   test("share files: pick, caption, inline image, save and show in Finder @webkit", async ({ page }) => {
     await open(page);
     await page.getByTestId("file-input").setInputFiles([
-      { name: "crow.png", mimeType: "image/png", buffer: PNG },
-      { name: "field notes.txt", mimeType: "text/plain", buffer: Buffer.from("caw caw") },
+      { name: "orca.png", mimeType: "image/png", buffer: PNG },
+      { name: "field notes.txt", mimeType: "text/plain", buffer: Buffer.from("click click") },
     ]);
     const staged = page.getByTestId("staged-files");
-    await expect(staged).toContainText("crow.png");
+    await expect(staged).toContainText("orca.png");
     await expect(staged).toContainText("field notes.txt");
-    await send(page, "two things from the roost");
+    await send(page, "two things from the shallows");
     await expect(staged).toHaveCount(0);
 
-    const img = lines(page).filter({ hasText: "two things from the roost" });
+    const img = lines(page).filter({ hasText: "two things from the shallows" });
     await expect(img.getByTestId("file-image").locator("img")).toBeVisible();
     expect(await img.locator("img").evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
     // The second file has no caption and no preview: a card.
@@ -679,9 +679,9 @@ test.describe("rainshadow desktop", () => {
 
     // Full size on click; Esc closes.
     await img.getByTestId("file-image").click();
-    await expect(page.getByRole("dialog", { name: "crow.png" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "orca.png" })).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("dialog", { name: "crow.png" })).toHaveCount(0);
+    await expect(page.getByRole("dialog", { name: "orca.png" })).toHaveCount(0);
   });
 
   test("drop a file anywhere to stage it; /attach opens the picker", async ({ page }) => {

@@ -126,7 +126,7 @@
 
   /* nick colours: 12 slots, same FNV-1a hash as the TUI (format.ts nickColorIndex). One OKLCH
      ramp at equal lightness (L .80, C .085) so no nick shouts; hues are the places on the slope.
-     Slot -> hue keeps the TUI's ANSI family where it can (huginn is orange in both clients). */
+     Slot -> hue keeps the TUI's ANSI family where it can (tahlequah is orange in both clients). */
   --nick-0: #78cdda;  /* glacier    (was cyan) */
   --nick-1: #98cd9f;  /* sage       (green) */
   --nick-2: #d5bb7d;  /* ochre      (yellow) */
@@ -406,7 +406,7 @@ code { font: 11.5px var(--font-mono); padding: 1px 5px; border-radius: var(--rad
   <symbol id="i-person-plus" viewBox="0 0 16 16"><circle cx="6.5" cy="5.5" r="2.5"/><path d="M2 13.5c.3-2.4 2.1-4 4.5-4s4.2 1.6 4.5 4M12.5 4.5v4M10.5 6.5h4"/></symbol>
   <symbol id="i-tune" viewBox="0 0 16 16"><path d="M2.5 5h6.5M12.5 5h1M2.5 11h1M7 11h6.5"/><circle cx="10.75" cy="5" r="1.75"/><circle cx="5.25" cy="11" r="1.75"/></symbol>
   <symbol id="i-envelope" viewBox="0 0 16 16"><rect x="2.25" y="3.75" width="11.5" height="8.5" rx="1.5"/><path d="M2.75 4.75 8 8.75l5.25-4"/></symbol>
-  <symbol id="i-flock" viewBox="0 0 16 16"><circle cx="6" cy="5.5" r="2.25"/><path d="M2 13.25c.3-2.2 1.8-3.6 4-3.6s3.7 1.4 4 3.6"/><path d="M10.25 3.6a2.1 2.1 0 1 1 .6 4.1M11.5 9.8c1.4.4 2.3 1.6 2.5 3.45"/></symbol>
+  <symbol id="i-members" viewBox="0 0 16 16"><circle cx="6" cy="5.5" r="2.25"/><path d="M2 13.25c.3-2.2 1.8-3.6 4-3.6s3.7 1.4 4 3.6"/><path d="M10.25 3.6a2.1 2.1 0 1 1 .6 4.1M11.5 9.8c1.4.4 2.3 1.6 2.5 3.45"/></symbol>
   <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.5" y="7.25" width="9" height="6.25" rx="1.5"/><path d="M5.5 7.25V5.5a2.5 2.5 0 0 1 5 0v1.75"/></symbol>
   <symbol id="i-clip" viewBox="0 0 16 16"><path d="M10.6 5.2 6 9.8a1.3 1.3 0 0 0 1.85 1.85l4.75-4.75a2.75 2.75 0 0 0-3.9-3.9L3.9 7.8a4.15 4.15 0 0 0 5.9 5.9l3.45-3.45"/></symbol>
   <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></symbol>
@@ -432,7 +432,7 @@ code { font: 11.5px var(--font-mono); padding: 1px 5px; border-radius: var(--rad
 <div class="weather" role="status">
   <div class="lights"><span></span><span></span><span></span></div>
   <svg class="i"><use href="#i-rain"/></svg>
-  <span><b>corvidae is out of reach</b> <span class="url">relay.corvid.house:7878</span></span>
+  <span><b>jpod is out of reach</b> <span class="url">relay.orca.house:7878</span></span>
   <span class="sep">·</span><span class="meta">trying again in 8 s</span>
   <span class="sep">·</span><span class="meta">2 messages waiting to go out</span>
   <span class="spacer"></span>
@@ -446,19 +446,19 @@ code { font: 11.5px var(--font-mono); padding: 1px 5px; border-radius: var(--rad
     <div class="jump"><svg class="i sm"><use href="#i-search"/></svg><span class="grow">Jump to…</span><kbd>⌘K</kbd></div>
     <div class="nav">
       <div class="net cut">
-        <div class="net-h"><svg class="i"><use href="#i-ridge"/></svg><span class="name">corvidae</span><span class="op" title="you are an op">@</span><span class="grow"></span><span class="wx"><svg class="i sm"><use href="#i-rain"/></svg></span></div>
+        <div class="net-h"><svg class="i"><use href="#i-ridge"/></svg><span class="name">jpod</span><span class="op" title="you are an op">@</span><span class="grow"></span><span class="wx"><svg class="i sm"><use href="#i-rain"/></svg></span></div>
         <div class="label">channels</div>
         <div class="row" id="r-general"><span class="pre">#</span><span class="t">general</span></div>
-        <div class="row"><span class="pre"><svg class="i"><use href="#i-lock"/></svg></span><span class="t">nest<span class="tag">~n7edv4</span></span></div>
+        <div class="row"><span class="pre"><svg class="i"><use href="#i-lock"/></svg></span><span class="t">offshore<span class="tag">~n7edv4</span></span></div>
         <div class="label"><svg class="i"><use href="#i-chevron"/></svg>projects</div>
-        <div class="row unread" id="r-roost"><span class="pre">#</span><span class="t">roost</span><span class="badge">1</span></div>
-        <div class="row"><span class="pre">#</span><span class="t">quoth</span></div>
+        <div class="row unread" id="r-shallows"><span class="pre">#</span><span class="t">shallows</span><span class="badge">1</span></div>
+        <div class="row"><span class="pre">#</span><span class="t">spyhop</span></div>
         <div class="label">direct</div>
-        <div class="row unread"><span class="pre"><span class="mono-av" style="color:var(--nick-6)">m</span></span><span class="t">muninn</span><span class="badge me">1</span></div>
-        <div class="row"><span class="pre"><span class="mono-av" style="color:var(--nick-11)">p</span></span><span class="t">poe</span></div>
+        <div class="row unread"><span class="pre"><span class="mono-av" style="color:var(--nick-6)">m</span></span><span class="t">blackberry</span><span class="badge me">1</span></div>
+        <div class="row"><span class="pre"><span class="mono-av" style="color:var(--nick-11)">p</span></span><span class="t">granny</span></div>
       </div>
       <div class="net">
-        <div class="net-h"><svg class="i"><use href="#i-ridge"/></svg><span class="name">night-watch</span><span class="grow"></span></div>
+        <div class="net-h"><svg class="i"><use href="#i-ridge"/></svg><span class="name">lpod</span><span class="grow"></span></div>
         <div class="label">channels</div>
         <div class="row unread"><span class="pre">#</span><span class="t">watch</span><span class="badge">3</span></div>
         <div class="row add"><span class="pre"><svg class="i"><use href="#i-plus"/></svg></span><span class="t">message someone…</span></div>
@@ -474,7 +474,7 @@ code { font: 11.5px var(--font-mono); padding: 1px 5px; border-radius: var(--rad
         <path class="ridge" d="M-2 44 L22 34 L36 38 L58 26 L68 30 L88 8 L106 26 L116 22 L140 34 L152 31 L174 38 L198 33 L234 42 L234 86 L-2 86 Z"/>
       </svg>
       <div class="foot">
-        <span class="st"><svg class="i"><use href="#i-moon"/></svg><span class="ok-t">clear · 2 networks</span><span class="off-t">rain over corvidae</span></span>
+        <span class="st"><svg class="i"><use href="#i-moon"/></svg><span class="ok-t">clear · 2 networks</span><span class="off-t">rain over jpod</span></span>
         <span class="ib"><svg class="i"><use href="#i-plus"/></svg></span>
         <span class="ib"><svg class="i"><use href="#i-tune"/></svg></span>
       </div>
@@ -485,13 +485,13 @@ code { font: 11.5px var(--font-mono); padding: 1px 5px; border-radius: var(--rad
   <section class="main">
     <header class="topbar">
       <div class="title" id="title"><span class="h">#</span><span id="tname">general</span></div>
-      <div class="topic" id="topic">Nevermore · be kind to the flock</div>
+      <div class="topic" id="topic">Salish Sea · be kind to the pod</div>
       <div class="tools">
         <span class="ib" title="Search this Mac (⌘F)"><svg class="i"><use href="#i-search"/></svg></span>
         <span class="ib" title="Invite to #general"><svg class="i"><use href="#i-person-plus"/></svg></span>
         <span class="ib" title="Channel settings"><svg class="i"><use href="#i-tune"/></svg></span>
-        <span class="ib" title="Invite to corvidae (⌘I)"><svg class="i"><use href="#i-envelope"/></svg></span>
-        <span class="members-t"><svg class="i sm"><use href="#i-flock"/></svg><span id="mcount">5</span></span>
+        <span class="ib" title="Invite to jpod (⌘I)"><svg class="i"><use href="#i-envelope"/></svg></span>
+        <span class="members-t"><svg class="i sm"><use href="#i-members"/></svg><span id="mcount">5</span></span>
       </div>
     </header>
 
@@ -499,21 +499,21 @@ code { font: 11.5px var(--font-mono); padding: 1px 5px; border-radius: var(--rad
       <div class="origin">
         <svg viewBox="0 0 340 34"><path d="M0 32 L34 22 L52 26 L84 13 L96 17 L122 2 L144 15 L158 11 L190 23 L204 21 L236 30 L262 27 L292 32 L340 32"/><circle cx="186" cy="7" r="3"/></svg>
         <div class="o-t">The beginning of #general</div>
-        <div class="o-s">Open channel on corvidae · started by muninn on 3 December · 5 members</div>
+        <div class="o-s">Open channel on jpod · started by blackberry on 3 December · 5 members</div>
       </div>
       <div class="day">Tuesday 8 December</div>
-      <div class="line notice"><span class="ts">19:41</span><span class="nk">→</span><span class="tx">huginn joined #general</span></div>
-      <div class="line notice"><span class="ts">19:42</span><span class="nk">—</span><span class="tx">muninn set the topic: Nevermore · be kind to the flock</span></div>
+      <div class="line notice"><span class="ts">19:41</span><span class="nk">→</span><span class="tx">tahlequah joined #general</span></div>
+      <div class="line notice"><span class="ts">19:42</span><span class="nk">—</span><span class="tx">blackberry set the topic: Salish Sea · be kind to the pod</span></div>
       <div class="day">Today</div>
-      <div class="line"><span class="ts">18:40</span><span class="nk" style="color:var(--nick-3)">corvus</span><div class="tx">has anyone seen a stale join slot after an external commit?
+      <div class="line"><span class="ts">18:40</span><span class="nk" style="color:var(--nick-3)">ruffles</span><div class="tx">has anyone seen a stale join slot after an external commit?
         <div class="cont"><span class="thread-l"><svg class="i"><use href="#i-thread"/></svg>2 replies <span class="last">· last 18:44</span></span></div></div></div>
-      <div class="line action"><span class="ts">18:42</span><span class="nk" style="color:var(--fg-faint)">*</span><span class="tx"><b style="color:var(--nick-4);font-style:normal">lenore</b> caws approvingly</span></div>
+      <div class="line action"><span class="ts">18:42</span><span class="nk" style="color:var(--fg-faint)">*</span><span class="tx"><b style="color:var(--nick-4);font-style:normal">scarlet</b> breaches approvingly</span></div>
       <div class="newline">new since you left</div>
-      <div class="line mention"><span class="ts">18:45</span><span class="nk" style="color:var(--nick-6)">muninn</span><span class="tx"><span class="at">huginn</span>: can you look at the GroupInfo republish path?</span></div>
-      <div class="line hover"><span class="ts">18:46</span><span class="nk" style="color:var(--nick-3)">corvus</span><div class="tx">mailboxes rotate every epoch, so the server can't link them
-        <div class="cont"><span class="chip mine">🪶 2</span><span class="chip">👀 1</span></div></div>
+      <div class="line mention"><span class="ts">18:45</span><span class="nk" style="color:var(--nick-6)">blackberry</span><span class="tx"><span class="at">tahlequah</span>: can you look at the GroupInfo republish path?</span></div>
+      <div class="line hover"><span class="ts">18:46</span><span class="nk" style="color:var(--nick-3)">ruffles</span><div class="tx">mailboxes rotate every epoch, so the server can't link them
+        <div class="cont"><span class="chip mine">🌊 2</span><span class="chip">👀 1</span></div></div>
         <div class="actions"><span class="ib"><svg class="i"><use href="#i-reply"/></svg></span><span class="ib"><svg class="i"><use href="#i-react"/></svg></span><span class="ib"><svg class="i"><use href="#i-unread"/></svg></span><span class="ib"><svg class="i"><use href="#i-more"/></svg></span><span class="id">a00292</span></div></div>
-      <div class="line"><span class="ts">18:48</span><span class="nk" style="color:var(--nick-11)">poe</span><div class="tx">the view from the lee tonight
+      <div class="line"><span class="ts">18:48</span><span class="nk" style="color:var(--nick-11)">granny</span><div class="tx">the view from the lee tonight
         <div class="filecard">
           <svg class="photo" viewBox="0 0 300 150" preserveAspectRatio="xMidYMid slice">
             <defs><linearGradient id="dusk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b3157"/><stop offset=".55" stop-color="#8b5f7a"/><stop offset=".85" stop-color="#e8a27f"/><stop offset="1" stop-color="#f3c79b"/></linearGradient></defs>
@@ -525,9 +525,9 @@ code { font: 11.5px var(--font-mono); padding: 1px 5px; border-radius: var(--rad
           </svg>
           <div class="meta"><svg class="i sm"><use href="#i-file"/></svg><b>lee-at-dusk.jpg</b><span class="mono">1.2 MB</span><span class="grow"></span><span class="ib" style="width:22px;height:22px"><svg class="i sm"><use href="#i-more"/></svg></span></div>
         </div></div></div>
-      <div class="line queued"><span class="ts">18:50</span><span class="nk" style="color:var(--nick-10)">huginn</span><span class="tx"><code>cargo test -p rainshadow-core</code> passes here, pushing the fix tonight<span class="qnote" id="q1" style="display:none"><svg class="i"><use href="#i-cloud"/></svg>waiting</span></span></div>
-      <div class="line" id="last"><span class="ts">18:51</span><span class="nk" style="color:var(--nick-11)">poe</span><span class="tx">quoth the raven: <b>lgtm</b></span></div>
-      <div class="line failed" id="fail" style="display:none"><span class="ts">18:52</span><span class="nk" style="color:var(--nick-10)">huginn</span><div class="tx">and here's the trace from the 409
+      <div class="line queued"><span class="ts">18:50</span><span class="nk" style="color:var(--nick-10)">tahlequah</span><span class="tx"><code>cargo test -p rainshadow-core</code> passes here, pushing the fix tonight<span class="qnote" id="q1" style="display:none"><svg class="i"><use href="#i-cloud"/></svg>waiting</span></span></div>
+      <div class="line" id="last"><span class="ts">18:51</span><span class="nk" style="color:var(--nick-11)">granny</span><span class="tx">the pod says: <b>lgtm</b></span></div>
+      <div class="line failed" id="fail" style="display:none"><span class="ts">18:52</span><span class="nk" style="color:var(--nick-10)">tahlequah</span><div class="tx">and here's the trace from the 409
         <div class="fnote"><svg class="i"><use href="#i-failed"/></svg>Not sent: the server refused it for good (payload too large). <a>Send again</a> <a>Discard</a></div></div></div>
     </div>
 
@@ -538,23 +538,23 @@ code { font: 11.5px var(--font-mono); padding: 1px 5px; border-radius: var(--rad
         <circle class="e-moon" cx="284" cy="30" r="9"/>
       </svg>
       <h2>Quiet up here.</h2>
-      <p>Nothing has been said in #roost yet. Whatever you write is sealed for its 3 members on this Mac, before it leaves for the server.</p>
+      <p>Nothing has been said in #shallows yet. Whatever you write is sealed for its 3 members on this Mac, before it leaves for the server.</p>
       <div class="acts"><span class="btn"><svg class="i"><use href="#i-person-plus"/></svg>Invite someone</span><span class="btn"><svg class="i"><use href="#i-tune"/></svg>Set a topic</span></div>
     </div>
 
-    <div class="composer focus"><span class="who" style="color:var(--nick-10)">huginn</span><span class="ph"><span class="caret"></span><span id="ph">message #general</span></span><span class="hint"><kbd>/</kbd> commands</span><span class="ib"><svg class="i"><use href="#i-clip"/></svg></span></div>
+    <div class="composer focus"><span class="who" style="color:var(--nick-10)">tahlequah</span><span class="ph"><span class="caret"></span><span id="ph">message #general</span></span><span class="hint"><kbd>/</kbd> commands</span><span class="ib"><svg class="i"><use href="#i-clip"/></svg></span></div>
   </section>
 
   <!-- ================= nicks ================= -->
   <aside class="nicks">
     <div class="head"><b>members</b><span id="mc2">5</span></div>
     <div class="grp">ops</div>
-    <div class="nick"><span class="op">@</span><span class="nm" style="color:var(--nick-10)">huginn</span><span class="you">you</span></div>
-    <div class="nick"><span class="op">@</span><span class="nm" style="color:var(--nick-6)">muninn</span><span class="fp">7f2a·c91e</span></div>
+    <div class="nick"><span class="op">@</span><span class="nm" style="color:var(--nick-10)">tahlequah</span><span class="you">you</span></div>
+    <div class="nick"><span class="op">@</span><span class="nm" style="color:var(--nick-6)">blackberry</span><span class="fp">7f2a·c91e</span></div>
     <div class="grp">members</div>
-    <div class="nick"><span class="op"></span><span class="nm" style="color:var(--nick-3)">corvus</span><span class="fp">0be4·51d0</span></div>
-    <div class="nick"><span class="op"></span><span class="nm" style="color:var(--nick-4)">lenore</span><span class="fp">c33f·9a07</span></div>
-    <div class="nick"><span class="op"></span><span class="nm" style="color:var(--nick-11)">poe</span><span class="fp">5e18·e2b4</span></div>
+    <div class="nick"><span class="op"></span><span class="nm" style="color:var(--nick-3)">ruffles</span><span class="fp">0be4·51d0</span></div>
+    <div class="nick"><span class="op"></span><span class="nm" style="color:var(--nick-4)">scarlet</span><span class="fp">c33f·9a07</span></div>
+    <div class="nick"><span class="op"></span><span class="nm" style="color:var(--nick-11)">granny</span><span class="fp">5e18·e2b4</span></div>
     <div class="note"><svg class="i"><use href="#i-lock"/></svg>Only these five can read #general. The server sees sealed blobs in rotating mailboxes, not names.</div>
   </aside>
 </div>
@@ -572,13 +572,13 @@ code { font: 11.5px var(--font-mono); padding: 1px 5px; border-radius: var(--rad
     document.querySelector(".line.queued").classList.remove("queued");
   }
   if (st === "empty") {
-    const r = $("r-roost"); r.classList.add("active"); r.classList.remove("unread"); r.querySelector(".badge").remove();
-    $("tname").textContent = "roost";
+    const r = $("r-shallows"); r.classList.add("active"); r.classList.remove("unread"); r.querySelector(".badge").remove();
+    $("tname").textContent = "shallows";
     $("topic").innerHTML = '<span style="color:var(--fg-muted);font-style:italic">no topic yet</span>';
     $("mcount").textContent = "3"; $("mc2").textContent = "3";
     document.querySelectorAll(".nick")[3].remove(); document.querySelectorAll(".nick")[3].remove();
-    document.querySelector(".nicks .note").innerHTML = document.querySelector(".nicks .note").innerHTML.replace("these five", "these three").replace("#general", "#roost");
-    $("ph").textContent = "message #roost";
+    document.querySelector(".nicks .note").innerHTML = document.querySelector(".nicks .note").innerHTML.replace("these five", "these three").replace("#general", "#shallows");
+    $("ph").textContent = "message #shallows";
   }
 </script>
 </body>

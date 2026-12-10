@@ -23,24 +23,24 @@ use rainshadow_core::{BufferId, ChatLine, Client, ClientConfig, Event, LineKind,
 use rainshadow_server::{AppState, Clock, Db, ServerConfig, SystemClock};
 
 // Distinctive plaintext that must never reach the server in the clear.
-const NETWORK: &str = "ravenmoot-network";
-const ALICE: &str = "huginnick";
-const BOB: &str = "muninnick";
-const CAROL: &str = "corvusnick";
-const OPEN_CHAN: &str = "#rookhollow";
-const SECRET_CHAN: &str = "#secretnest";
-const TOPIC: &str = "acorns are cached under the third oak";
-const MSG_ROOT: &str = "the eagle flies at midnight";
+const NETWORK: &str = "kpod-network";
+const ALICE: &str = "tahlequahnick";
+const BOB: &str = "blackberrynick";
+const CAROL: &str = "rufflesnick";
+const OPEN_CHAN: &str = "#kelphollow";
+const SECRET_CHAN: &str = "#secretoffshore";
+const TOPIC: &str = "salmon run past the third reef";
+const MSG_ROOT: &str = "the orca surfaces at midnight";
 const MSG_REPLY: &str = "acknowledged in the thread";
-const MSG_EDIT: &str = "the eagle flies at dawn instead";
-const MSG_SECRET: &str = "nest coordinates are classified";
+const MSG_EDIT: &str = "the pod surfaces at dawn instead";
+const MSG_SECRET: &str = "offshore coordinates are classified";
 const SECRET_TOPIC: &str = "only the inner circle reads this";
-const MSG_QUERY: &str = "private word between corvids";
-const MSG_ACTION: &str = "preens its glossy feathers";
+const MSG_QUERY: &str = "private word between orcas";
+const MSG_ACTION: &str = "spyhops above the kelp";
 const MSG_AFTER_PART: &str = "still here after carol left";
 const MSG_RESTART: &str = "alice is back after a restart";
-const PART_REASON: &str = "flying south for the winter";
-const MSG_AFTER_KICK: &str = "the flock is smaller now";
+const PART_REASON: &str = "heading out to sea for the winter";
+const MSG_AFTER_KICK: &str = "the pod is smaller now";
 
 struct Server {
     url: String,
@@ -82,7 +82,7 @@ async fn start_server() -> Server {
     }
 }
 
-const PASSCODE: &str = "nevermore, quoth the passcode";
+const PASSCODE: &str = "whistle, says the passcode";
 
 async fn client(dir: &Path) -> Client {
     let mut cfg = ClientConfig::new(dir.to_path_buf());
@@ -172,7 +172,7 @@ async fn full_flow_over_http_leaks_no_plaintext() {
         assert_eq!(nets[0].member_count, 3);
         assert_eq!(
             nicks(c, &BufferId::Network(net)).await,
-            vec![format!("@{ALICE}"), CAROL.to_string(), BOB.to_string()]
+            vec![format!("@{ALICE}"), BOB.to_string(), CAROL.to_string()]
         );
     }
     // fingerprints agree across clients (safety numbers)
@@ -182,9 +182,9 @@ async fn full_flow_over_http_leaks_no_plaintext() {
     );
 
     // --- nick change -------------------------------------------------------------------
-    bob.set_nick(net, "muninrenamed").await.unwrap();
+    bob.set_nick(net, "berryrenamed").await.unwrap();
     poll(&[&alice, &bob, &carol]).await;
-    assert!(nicks(&carol, &BufferId::Network(net)).await.contains(&"muninrenamed".into()));
+    assert!(nicks(&carol, &BufferId::Network(net)).await.contains(&"berryrenamed".into()));
     bob.set_nick(net, BOB).await.unwrap();
     poll(&[&alice, &bob, &carol]).await;
 
@@ -212,8 +212,8 @@ async fn full_flow_over_http_leaks_no_plaintext() {
     poll(&[&alice, &bob, &carol]).await;
     alice.edit(&open, root, MSG_EDIT).await.unwrap();
     assert!(bob.edit(&open, root, "hijack").await.is_err(), "edit is own-only");
-    bob.react(&open, root, "🐦‍⬛", false).await.unwrap();
-    carol.react(&open, root, "🐦‍⬛", false).await.unwrap();
+    bob.react(&open, root, "🧑‍🔬", false).await.unwrap();
+    carol.react(&open, root, "🧑‍🔬", false).await.unwrap();
     poll(&[&alice, &bob, &carol]).await;
     for c in [&alice, &bob, &carol] {
         let h = c.history(&open, 100).await.unwrap();
@@ -327,7 +327,7 @@ async fn full_flow_over_http_leaks_no_plaintext() {
 
     // --- metadata scan of the real server DB ------------------------------------------
     let mut needles: Vec<(String, Vec<u8>)> = [
-        NETWORK, ALICE, BOB, CAROL, "davenick", "muninrenamed", OPEN_CHAN, SECRET_CHAN,
+        NETWORK, ALICE, BOB, CAROL, "davenick", "berryrenamed", OPEN_CHAN, SECRET_CHAN,
         &OPEN_CHAN[1..], &SECRET_CHAN[1..], TOPIC, SECRET_TOPIC, MSG_ROOT, MSG_REPLY, MSG_EDIT, MSG_SECRET,
         MSG_QUERY, MSG_ACTION, MSG_AFTER_PART, MSG_RESTART, PART_REASON,
     ]
@@ -534,8 +534,8 @@ fn scan_db(path: &Path, needles: &[(String, Vec<u8>)]) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_over_http_leak_nothing() {
     use rainshadow_core::files::CHUNK_LEN;
-    const NAME: &str = "rookery-ledger.pdf";
-    const CAPTION: &str = "the ledger of every cached acorn";
+    const NAME: &str = "kelp-ledger.pdf";
+    const CAPTION: &str = "the ledger of every salmon counted";
     let server = start_server().await;
     let dirs: Vec<tempfile::TempDir> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
     let alice = client(dirs[0].path()).await;
@@ -568,7 +568,7 @@ async fn files_over_http_leak_nothing() {
         c.shutdown().await.unwrap();
     }
     let mut needles: Vec<(String, Vec<u8>)> =
-        [NAME, "rookery-ledger", CAPTION].iter().map(|s| (s.to_string(), s.as_bytes().to_vec())).collect();
+        [NAME, "kelp-ledger", CAPTION].iter().map(|s| (s.to_string(), s.as_bytes().to_vec())).collect();
     for at in [0, 1000, CHUNK_LEN - 16, CHUNK_LEN + 7, 2 * CHUNK_LEN + 100] {
         needles.push((format!("file bytes at {at}"), data[at..at + 24].to_vec()));
     }
@@ -584,7 +584,7 @@ fn scanner_detects_planted_plaintext() {
     let path = dir.path().join("plant.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch("CREATE TABLE t (a BLOB, b TEXT)").unwrap();
-    let secret = "the raven knows the way";
+    let secret = "the orca knows the way";
     let mut rows: Vec<Vec<u8>> = encodings(secret.as_bytes()).into_iter().map(|(_, e)| e).collect();
     // full base64 of the secret behind 0, 1 and 2 bytes of junk
     for pad in 0..3usize {

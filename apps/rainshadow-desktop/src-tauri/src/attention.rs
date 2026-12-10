@@ -148,7 +148,7 @@ mod tests {
             id: None,
             buffer,
             from: Some(MemberId([2; 16])),
-            nick: "muninn".into(),
+            nick: "blackberry".into(),
             ts_ms: 0,
             kind: LineKind::Privmsg,
             text: text.into(),
@@ -219,17 +219,17 @@ mod tests {
         // Only for-you lines notify, whatever the buffer's level.
         assert_eq!(notification_for(&line(chan(), "hi all", false), g, None, &away, &s), None);
         assert_eq!(notification_for(&l, g, None, &watching, &s), None);
-        let n = notification_for(&l, g, Some("corvidae"), &away, &s).unwrap();
-        assert_eq!(n.title, "muninn in #general · corvidae");
+        let n = notification_for(&l, g, Some("jpod"), &away, &s).unwrap();
+        assert_eq!(n.title, "blackberry in #general · jpod");
         assert_eq!(n.body.as_deref(), Some("alice: ping"));
         assert!(notification_for(&l, g, None, &elsewhere, &s).is_some());
 
         let q = notification_for(&line(query(), "psst", true), None, None, &away, &s).unwrap();
-        assert_eq!(q.title, "muninn (direct)");
+        assert_eq!(q.title, "blackberry (direct)");
 
         let mut act = line(query(), "waves", true);
         act.kind = LineKind::Action;
-        assert_eq!(notification_for(&act, g, None, &away, &s).unwrap().body.as_deref(), Some("* muninn waves"));
+        assert_eq!(notification_for(&act, g, None, &away, &s).unwrap().body.as_deref(), Some("* blackberry waves"));
 
         let mut mine = l.clone();
         mine.mine = true;
@@ -240,10 +240,10 @@ mod tests {
 
         let quiet = SettingsDto { notification_detail: NotificationDetail::NameOnly, ..s.clone() };
         let named = notification_for(&l, g, None, &away, &quiet).unwrap();
-        assert_eq!((named.title.as_str(), named.body), ("muninn in #general", None));
+        assert_eq!((named.title.as_str(), named.body), ("blackberry in #general", None));
         let hidden = SettingsDto { notification_detail: NotificationDetail::Hidden, ..s.clone() };
         assert_eq!(
-            notification_for(&l, g, Some("corvidae"), &away, &hidden),
+            notification_for(&l, g, Some("jpod"), &away, &hidden),
             Some(Notice { title: "rainshadow".into(), body: Some("new message".into()) })
         );
         assert_eq!(SettingsDto::default().notification_detail, NotificationDetail::NameOnly);
@@ -270,7 +270,7 @@ mod tests {
             let b = mk((&chan()).into(), "#general", 1, level);
             assert_eq!(notification_for(&line(chan(), "alice: ping", true), Some(&b), None, &away, &s).is_some(), notifies);
             assert_eq!(notification_for(&line(chan(), "hi all", false), Some(&b), None, &away, &s), None);
-            let d = mk((&query()).into(), "muninn", 1, level);
+            let d = mk((&query()).into(), "blackberry", 1, level);
             assert_eq!(notification_for(&line(query(), "psst", true), Some(&d), None, &away, &s).is_some(), notifies);
         }
     }
@@ -308,7 +308,7 @@ mod tests {
     fn badge_counts_for_you_items_only() {
         let bufs = vec![
             mk((&chan()).into(), "#general", 2, NotifyLevelDto::All),
-            mk((&query()).into(), "muninn", 3, NotifyLevelDto::All),
+            mk((&query()).into(), "blackberry", 3, NotifyLevelDto::All),
             mk(BufferRef::Status, "status", 0, NotifyLevelDto::ForYou),
         ];
         assert_eq!(badge_count(&bufs), Some(5), "ordinary unread lines (40 each) don't count");

@@ -21,16 +21,16 @@ and the consequences, and it does that in the same words in the TUI.
 1. **Who can read this is never on screen.** `dark-general.png` shows a member list (`NickList.svelte`)
    labelled "5 MEMBERS". It doesn't say that membership is the audience, that new members won't get
    history, or that open-channel membership is public to the whole network.
-2. **The padlock means something it doesn't look like.** `nest~n7edv4` in the sidebar has a 🔒
+2. **The padlock means something it doesn't look like.** `offshore~n7edv4` in the sidebar has a 🔒
    (`Sidebar.svelte`). GUI.md §3 itself has to explain that it means "not listed", not "more encrypted".
    Next to it, `#general` looks unlocked, which suggests it's less protected. It isn't.
 3. **Membership changes are near-silent.** GUI.md §10 lists "others leaving a network or channel
    without a kick are silent apart from the member list". Joins are `-->` notices in the same grey as
    topic changes. The most security-relevant event in a group chat, the audience changing, carries the
    same weight as a topic edit.
-4. **A green dot implies presence.** In `dark-general.png` the query `muninn` has a green `●`
+4. **A green dot implies presence.** In `dark-general.png` the query `blackberry` has a green `●`
    (`Sidebar.svelte:64`), and the sidebar footer uses the same green `●` for "server reachable". A
-   reader will take it as "muninn is online". The protocol has no presence and must never imply it.
+   reader will take it as "blackberry is online". The protocol has no presence and must never imply it.
 5. **Message state is one glyph.** Queued shows `◷` with a tooltip (`MessageLine.svelte:101`); sent
    shows nothing. Fine for density, but nobody can learn what "sent" means here (sealed, sitting in a
    dead drop for 14 days) or why there's no "read".
@@ -50,7 +50,7 @@ and the consequences, and it does that in the same words in the TUI.
 
 1. **Mark exceptions, not the norm.** Everything is E2EE, so no padlocks, shields or "secure" badges.
    UI weight goes to what's unusual: queued, failed, not compared, changed audience, expiring.
-2. **Say who, not how.** "Sealed for muninn, corvus, poe and you" beats "MLS epoch 41". Names, counts,
+2. **Say who, not how.** "Sealed for blackberry, ruffles, granny and you" beats "MLS epoch 41". Names, counts,
    times. Crypto words only in Dev mode.
 3. **Show consequences at the moment of action.** Before you add someone, say what they will and
    won't see, and who notices. After, leave a boundary in the log.
@@ -64,10 +64,10 @@ and the consequences, and it does that in the same words in the TUI.
 ## Proposals
 
 ### P1. Audience line above the composer
-**What:** One quiet line above the input: "Sealed for **muninn**, **corvus**, **poe** and you", and on
-the right, the one fact that matters for this kind of channel ("nobody else on corvidae knows #nest
-exists"; for an open channel, "anyone on corvidae can join and read from then on"; for a query, "only
-muninn"). Over about 6 people it becomes "Sealed for 23 people · who?". It updates live when
+**What:** One quiet line above the input: "Sealed for **blackberry**, **ruffles**, **granny** and you", and on
+the right, the one fact that matters for this kind of channel ("nobody else on jpod knows #offshore
+exists"; for an open channel, "anyone on jpod can join and read from then on"; for a query, "only
+blackberry"). Over about 6 people it becomes "Sealed for 23 people · who?". It updates live when
 membership changes, so you never type into a room whose audience just changed without seeing it.
 **Why:** It's the envelope's address line. It answers "who will read this" where the question comes up.
 **Mockup:** `channel-dark.png`, `channel-light.png` (bottom). **Impact H · Effort S.**
@@ -75,11 +75,11 @@ membership changes, so you never type into a room whose audience just changed wi
 
 ### P2. Membership seams in the timeline
 **What:** Adds, joins, leaves and removals render as a **seam**, a full-width boundary rather than a
-grey notice: `+ poe  muninn added poe. 5 can read from here on.` with a second line spelling out the
-consequence ("poe sees what's said after this line. The 38 messages above stay with the people who
-were here for them." / "Nothing after this line reaches lenore. What lenore saw before stays on
-lenore's device; rainshadow can't take it back."). A closed channel opens with an **origin card** that
-explains its kind and tag once. For a removal, the seam says "removing lenore…" until the cascade
+grey notice: `+ granny  blackberry added granny. 5 can read from here on.` with a second line spelling out the
+consequence ("granny sees what's said after this line. The 38 messages above stay with the people who
+were here for them." / "Nothing after this line reaches scarlet. What scarlet saw before stays on
+scarlet's device; rainshadow can't take it back."). A closed channel opens with an **origin card** that
+explains its kind and tag once. For a removal, the seam says "removing scarlet…" until the cascade
 commit lands (SPEC §14 "Window"), then settles. That's the honest state for those ≥10 s.
 **Why:** The audience changing is the single most important security event in a group. Today it's
 silent for leaves (GUI.md §10).
@@ -98,8 +98,8 @@ receipts?" forever. "In the drop" is already the app's own phrase (`JoinNetworkF
 **Touches:** `MessageLine.svelte`; seal time comes from the outbox (`line_updated`), no protocol change.
 
 ### P4. "Who can read" panel replaces the bare nick list
-**What:** The right panel's header becomes **Who can read #nest** with a sentence ("4 people, you
-included. Only they can add someone." / "Anyone on corvidae can join and read from then on."). Each
+**What:** The right panel's header becomes **Who can read #offshore** with a sentence ("4 people, you
+included. Only they can add someone." / "Anyone on jpod can join and read from then on."). Each
 member shows when they arrived ("sees from 21:20") and whether *you* compared fingerprints. Below the
 list, three short blocks: **Rest of the network**, **Earlier members**, **The server**, each one or
 two plain sentences from SPEC §13/§13.1, plus "What the server sees, in full →". A footer states the
@@ -113,9 +113,9 @@ read" replaces the 👥 count).
 The first tab is a small matrix: rows *Members / Rest of network / Earlier members / The server*,
 columns *Name, topic, that it exists / Who is in it / Messages and files*, cells with a filled, half
 or empty dot **and a sentence**. The dot is never the only signal. Beside it: **Its tag** ("if someone
-mentions a #nest with a different tag, it's a different channel with different people"), **How long
+mentions a #offshore with a different tag, it's a different channel with different people"), **How long
 things last** (server 14 days; this Mac until you leave, encrypted at rest or not; others' devices up
-to them), and **Add someone**. A grey box contrasts the other kind ("If #nest were listed instead…"),
+to them), and **Add someone**. A grey box contrasts the other kind ("If #offshore were listed instead…"),
 which teaches open vs closed better than any onboarding. Settings (rename, mode, group) moves to its
 own tab, unchanged.
 **Mockup:** `details-light.png`. **Impact H · Effort M.**
@@ -136,10 +136,10 @@ little `dev_info`-style data that is already safe to show: outer ID prefix, buck
 
 ### P7. Invite and join as one shared path, ending in a comparison
 **What:** Both sides see a numbered path with live state. Inviter: *Link made* (single-use, 7 days, no
-server password in it) → *You sent it privately* → *A request arrived, calling itself "poe"* (with the
+server password in it) → *You sent it privately* → *A request arrived, calling itself "granny"* (with the
 honest line "your rainshadow let it in on its own, because it was open") → **Compare fingerprints** →
-*Mark as compared (only on this Mac)*. Joiner: *Link from huginn* → *Request left in the drop* → *Let
-in by the link's fingerprint* → **Compare with huginn**, plus "You can see now / You can't see". The
+*Mark as compared (only on this Mac)*. Joiner: *Link from tahlequah* → *Request left in the drop* → *Let
+in by the link's fingerprint* → **Compare with tahlequah**, plus "You can see now / You can't see". The
 fingerprint is big, in four-character groups, meant to be read aloud. "It doesn't match…" leads to
 leaving and warning the inviter out of band. The giant "Copy invite link" button stays, but on step 1.
 **Mockup:** `invite-dark.png`. **Impact H · Effort M.**
@@ -147,8 +147,8 @@ leaving and warning the inviter out of band. The giant "Copy invite link" button
 and `invites` (C9).
 
 ### P8. Add-to-channel shows consequences first
-**What:** The invite-to-channel picker shows each candidate's context ("left #nest today 10:14",
-compared or not) and an **If you add lenore** preview: will see / won't see (with real counts: "the 6
+**What:** The invite-to-channel picker shows each candidate's context ("left #offshore today 10:14",
+compared or not) and an **If you add scarlet** preview: will see / won't see (with real counts: "the 6
 messages and 1 file since 10:14"), the exact seam everyone will see, and what the rest of the network
 can infer. The command is in the footer.
 **Mockup:** `invite-channel-dark.png`. **Impact M · Effort S.**
@@ -157,7 +157,7 @@ can infer. The command is in the footer.
 ### P9. Local "compared" marks
 **What:** A per-member, local-only flag, *compared on <date>* (`/verify <nick>` in both clients). It
 appears quietly in the audience panel and pickers, and **resets loudly if that member's fingerprint ever
-changes** (a re-join gives a new key): "poe's key changed since you compared. Compare again?" It is
+changes** (a re-join gives a new key): "granny's key changed since you compared. Compare again?" It is
 never sent and never shown to others.
 **Why:** Today the fingerprint check is ceremony with no memory, so nobody does it twice.
 **Impact M · Effort M** (core: a small local table keyed by network + member ID + fingerprint).
@@ -165,11 +165,11 @@ never sent and never shown to others.
 
 ### P10. Smaller honesty fixes
 - **Remove the presence-looking dot** for queries; use a hollow ring (a DM glyph, not a status).
-  Keep green only for the server-reachability footer, written out as "corvidae.example · 2s ago". *(H · S)*
+  Keep green only for the server-reachability footer, written out as "jpod.example · 2s ago". *(H · S)*
 - **File cards state expiry:** "On the server until 23 Dec, then only in copies people opened. Kept on
   this Mac." After expiry, without a local copy: "Gone from the server on 23 Dec." *(M · S;
   `FileCard.svelte`; needs the line's server time, already known.)*
-- **Closed channels lose the padlock.** The **tag is the marker**: `#nest ~n7edv4`, tag in faint mono.
+- **Closed channels lose the padlock.** The **tag is the marker**: `#offshore ~n7edv4`, tag in faint mono.
   Invite-only listed channels get a faint word `invite`, not an icon. *(M · S; `Sidebar.svelte`)*
 - **Edits say what they can't do:** the `(edited)` tooltip reads "Everyone who received the original
   still has it." *(L · S)*
@@ -179,11 +179,11 @@ never sent and never shown to others.
 ## TUI follow-through
 
 Carries over, same words:
-- **Audience line** in the status bar: `[sealed → muninn corvus poe +you]`, collapsing to
+- **Audience line** in the status bar: `[sealed → blackberry ruffles granny +you]`, collapsing to
   `[sealed → 23]`.
 - **Seams** as notices with their consequence on a second dim line:
-  `-- poe added by muninn · 5 can read from here on` /
-  `   poe sees what follows; earlier history is not shared`.
+  `-- granny added by blackberry · 5 can read from here on` /
+  `   granny sees what follows; earlier history is not shared`.
 - **States**: `◷` queued, nothing for sent, `!` failed, as today. `/why <msgid>` prints the path
   (sealed for…, in the drop on…, "rainshadow can't know who read it").
 - **`/privacy [server|network|here]`** prints the same matrix and lists as P5/P6, as text.
@@ -211,7 +211,7 @@ yes / partly / no), and colour as the only carrier of meaning anywhere.
    a forking server still goes unnoticed. Worth stating in P6 until fixed.
 5. **Counts like "the 38 messages above"** come from local history, which can be incomplete (paging,
    joined late). Where the count isn't known exactly, say "earlier messages" instead.
-6. **The origin card** ("huginn made #nest on 2 Dec") is only known to members who were there. Late
+6. **The origin card** ("tahlequah made #offshore on 2 Dec") is only known to members who were there. Late
    joiners should see "You joined here" instead, never a guess.
 7. **Audience line on big open channels** risks becoming noise. The collapse rule (names up to ~6,
    then a count) needs testing with real networks.

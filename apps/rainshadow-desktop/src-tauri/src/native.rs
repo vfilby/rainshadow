@@ -58,7 +58,7 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let about = AboutMetadataBuilder::new()
         .name(Some("rainshadow"))
         .version(Some(env!("CARGO_PKG_VERSION")))
-        .comments(Some("Dead drops for the flock. MLS + X-Wing (post-quantum), no IDs on the server."))
+        .comments(Some("Private chat for small groups. MLS + X-Wing (post-quantum), no IDs on the server."))
         .build();
 
     let app_menu = SubmenuBuilder::new(app, "rainshadow")

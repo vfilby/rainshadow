@@ -1,6 +1,6 @@
 // In-browser fake rainshadow for `pnpm dev` and Playwright tests (no server, no crypto).
 // Same canned world as the TUI's FakeBackend (crates/rainshadow-tui/src/fake.rs): you are
-// "huginn" on two networks; bots answer your messages (threaded if they end in "?").
+// "tahlequah" on two networks; bots answer your messages (threaded if they end in "?").
 //
 // Fidelity rules (match the real bridge / core):
 // * BufferOpened before a switch; local echo as a Line event; LineUpdated on the parent
@@ -32,7 +32,7 @@ import { bufferKey, MAX_FILE_SIZE } from "./backend";
 import * as chantag from "../chantag";
 import { commandEffect } from "../effects";
 import { mediaKind, mimeFor, openableName, sniffAudio, sniffImage, sniffPdf } from "../files";
-import { SCHEMATICS_PDF, toneWav } from "./fixtures";
+import { KELP_SURVEY_PDF, toneWav } from "./fixtures";
 import type {
   AppEventDto,
   AppInfoDto,
@@ -73,10 +73,10 @@ const SERVER_HOST = "127.0.0.1:7878";
 /** Mock reconnect backoff while offline (core probes on its own schedule). */
 const RETRY_MS = 8000;
 const BOT_LINES = [
-  "caw.",
-  "nevermore.",
-  "noted, flying it over to the drop",
-  "quoth the raven: lgtm",
+  "click.",
+  "whistle.",
+  "noted, swimming it over",
+  "the pod says: lgtm",
   "the mailbox rotated; read you on the next epoch",
 ];
 
@@ -543,39 +543,39 @@ export class MockBackend implements Backend {
 
   private seed() {
     this.servers_.push({ url: SERVER, ttl_secs: 14 * 86400 });
-    const mun = this.member("muninn", true, false);
-    const corvus = this.member("corvus", false, false);
-    const poe = this.member("poe", false, false);
-    const lenore = this.member("lenore", false, false);
-    const corv = this.addNet("corvidae", "huginn", true, [mun, corvus, poe, lenore]);
-    const nid = corv.dto.id;
-    corv.channels = [
-      mockChan("#general", "Nevermore · be kind to the flock", { joined: true, member_count: 5 }),
-      mockChan("#lore", "myths, omens, Odin's ravens", { member_count: 3 }),
-      // A fixed group ID, so #nest's tag (and every screenshot) is the same each run: #nest~n7edv4.
-      mockChan("#nest", "ops only", { gid: "00".repeat(16), closed: true, joined: true, member_count: 2, i_created: true }),
-      mockChan("#roost", "where the flock builds things", { joined: true, member_count: 3, group: "Projects" }),
+    const berry = this.member("blackberry", true, false);
+    const ruffles = this.member("ruffles", false, false);
+    const granny = this.member("granny", false, false);
+    const scarlet = this.member("scarlet", false, false);
+    const jpod = this.addNet("jpod", "tahlequah", true, [berry, ruffles, granny, scarlet]);
+    const nid = jpod.dto.id;
+    jpod.channels = [
+      mockChan("#general", "Salish Sea · be kind to the pod", { joined: true, member_count: 5 }),
+      mockChan("#songs", "calls, dialects, old stories", { member_count: 3 }),
+      // A fixed group ID, so #offshore's tag (and every screenshot) is the same each run: #offshore~n7edv4.
+      mockChan("#offshore", "ops only", { gid: "00".repeat(16), closed: true, joined: true, member_count: 2, i_created: true }),
+      mockChan("#shallows", "where the pod builds things", { joined: true, member_count: 3, group: "Projects" }),
       mockChan("#council", "elders only; ask for an invite", { member_count: 2, invite_only: true, group: "Projects" }),
     ];
-    this.notice({ kind: "network", network: nid }, "--", "network corvidae: 5 members, you are an op");
+    this.notice({ kind: "network", network: nid }, "--", "network jpod: 5 members, you are an op");
 
-    const general = this.chanRef(nid, corv.channels[0]!);
-    this.openBuffer(general, "#general", "Nevermore · be kind to the flock", false);
-    this.notice(general, "-->", "huginn joined #general");
-    this.notice(general, "--", "topic: Nevermore · be kind to the flock (set by muninn)");
+    const general = this.chanRef(nid, jpod.channels[0]!);
+    this.openBuffer(general, "#general", "Salish Sea · be kind to the pod", false);
+    this.notice(general, "-->", "tahlequah joined #general");
+    this.notice(general, "--", "topic: Salish Sea · be kind to the pod (set by blackberry)");
     // A morning run (fe-conversation: runs, reactions naming people), then a gap.
-    const morning = this.push(general, mun, "muninn", "privmsg", "morning, flock. the relay went down for a few minutes around six; it's back now.", null);
-    this.push(general, mun, "muninn", "privmsg", "if anything in your outbox looks stuck, that's why. it should drain on its own.", null);
-    this.push(general, corvus, "corvus", "privmsg", "mine flushed by itself. two queued lines went out the moment it came back, in order.", null);
-    morning.reactions.push({ emoji: "🪶", nicks: ["corvus", "poe"] });
+    const morning = this.push(general, berry, "blackberry", "privmsg", "morning, pod. the relay went down for a few minutes around six; it's back now.", null);
+    this.push(general, berry, "blackberry", "privmsg", "if anything in your outbox looks stuck, that's why. it should drain on its own.", null);
+    this.push(general, ruffles, "ruffles", "privmsg", "mine flushed by itself. two queued lines went out the moment it came back, in order.", null);
+    morning.reactions.push({ emoji: "🌊", nicks: ["ruffles", "granny"] });
     this.now += 20 * 60_000;
-    const root = this.push(general, mun, "muninn", "privmsg", "has anyone seen a stale join slot after an external commit?", null);
-    this.push(general, corvus, "corvus", "privmsg", "only when the committer went offline before republishing", root.id);
-    const r2 = this.push(general, poe, "poe", "privmsg", "quoth the server: 409", root.id);
+    const root = this.push(general, berry, "blackberry", "privmsg", "has anyone seen a stale join slot after an external commit?", null);
+    this.push(general, ruffles, "ruffles", "privmsg", "only when the committer went offline before republishing", root.id);
+    const r2 = this.push(general, granny, "granny", "privmsg", "the server says: 409", root.id);
     {
       // a file in the thread (trust P10: the card says how long the server keeps it)
       const bytes = new TextEncoder().encode("18:39 slot claimed\n18:39 republish skipped\n");
-      const trace = this.push(general, poe, "poe", "privmsg", "trace from the second device, slot claimed at 18:39 and never released:", root.id, {
+      const trace = this.push(general, granny, "granny", "privmsg", "trace from the second device, slot claimed at 18:39 and never released:", root.id, {
         name: "join-slot-trace.log",
         mime: "text/plain",
         size: 38_211,
@@ -586,35 +586,35 @@ export class MockBackend implements Backend {
       });
       this.files.set(trace.id!, bytes);
     }
-    this.push(general, lenore, "lenore", "action", "caws approvingly", null);
-    this.push(general, mun, "muninn", "privmsg", "huginn: can you look at the GroupInfo republish path?", null);
-    this.push(general, corvus, "corvus", "privmsg", "mailboxes rotate every epoch, so the server can't link them", null);
-    r2.reactions.push({ emoji: "🪶", nicks: ["huginn", "lenore"] });
+    this.push(general, scarlet, "scarlet", "action", "breaches approvingly", null);
+    this.push(general, berry, "blackberry", "privmsg", "tahlequah: can you look at the GroupInfo republish path?", null);
+    this.push(general, ruffles, "ruffles", "privmsg", "mailboxes rotate every epoch, so the server can't link them", null);
+    r2.reactions.push({ emoji: "🌊", nicks: ["tahlequah", "scarlet"] });
 
-    const nest = this.chanRef(nid, corv.channels[2]!);
-    const nestName = this.shown(corv, corv.channels[2]!);
-    this.openBuffer(nest, nestName, "ops only", true);
-    this.notice(nest, "-->", `you have created ${nestName} (secret: not listed; members invite others)`);
+    const offshore = this.chanRef(nid, jpod.channels[2]!);
+    const offshoreName = this.shown(jpod, jpod.channels[2]!);
+    this.openBuffer(offshore, offshoreName, "ops only", true);
+    this.notice(offshore, "-->", `you have created ${offshoreName} (secret: not listed; members invite others)`);
     // Membership seams in a closed channel (trust P2).
-    this.push(nest, mun, "muninn", "privmsg", "rota for the long night is up, check your slots", null);
-    this.push(nest, corv.members[0]!, "huginn", "privmsg", "second for me. who's asking poe?", null);
+    this.push(offshore, berry, "blackberry", "privmsg", "rota for the long night is up, check your slots", null);
+    this.push(offshore, jpod.members[0]!, "tahlequah", "privmsg", "second for me. who's asking granny?", null);
     this.nextExtra = {
-      change: { kind: "added", member: poe.id, nick: "poe", me: false, actor: mun.id, actor_nick: "muninn", reason: null, can_read: 3, in_progress: false },
+      change: { kind: "added", member: granny.id, nick: "granny", me: false, actor: berry.id, actor_nick: "blackberry", reason: null, can_read: 3, in_progress: false },
     };
-    this.notice(nest, "-->", "muninn added poe");
-    corv.channels[2]!.members = [corv.members[0]!.id, mun.id, poe.id];
-    corv.channels[2]!.member_count = 3;
-    this.push(nest, poe, "poe", "privmsg", "quoth the raven: thanks for having me", null);
+    this.notice(offshore, "-->", "blackberry added granny");
+    jpod.channels[2]!.members = [jpod.members[0]!.id, berry.id, granny.id];
+    jpod.channels[2]!.member_count = 3;
+    this.push(offshore, granny, "granny", "privmsg", "the pod says: thanks for having me", null);
 
-    const roost = this.chanRef(nid, corv.channels[3]!);
-    this.openBuffer(roost, "#roost", "where the flock builds things", false, corv.channels[3]);
-    this.notice(roost, "-->", "huginn joined #roost");
-    this.push(roost, corvus, "corvus", "privmsg", "the new nest schematics are up", null);
+    const shallows = this.chanRef(nid, jpod.channels[3]!);
+    this.openBuffer(shallows, "#shallows", "where the pod builds things", false, jpod.channels[3]);
+    this.notice(shallows, "-->", "tahlequah joined #shallows");
+    this.push(shallows, ruffles, "ruffles", "privmsg", "the new kelp survey is up", null);
     {
       // A PDF and a voice note (files: page preview, player), real bytes so both render.
-      const pdf = SCHEMATICS_PDF();
-      const p = this.push(roost, corvus, "corvus", "privmsg", "", null, {
-        name: "nest-schematics.pdf",
+      const pdf = KELP_SURVEY_PDF();
+      const p = this.push(shallows, ruffles, "ruffles", "privmsg", "", null, {
+        name: "kelp-survey.pdf",
         mime: "application/pdf",
         size: pdf.length,
         cached: false,
@@ -624,8 +624,8 @@ export class MockBackend implements Backend {
       });
       this.files.set(p.id!, pdf);
       const wav = toneWav();
-      const a = this.push(roost, lenore, "lenore", "privmsg", "the call I heard at the old oak:", null, {
-        name: "oak-call.wav",
+      const a = this.push(shallows, scarlet, "scarlet", "privmsg", "the call I heard off Lime Kiln:", null, {
+        name: "pod-call.wav",
         mime: "audio/wav",
         size: wav.length,
         cached: false,
@@ -636,13 +636,13 @@ export class MockBackend implements Backend {
       this.files.set(a.id!, wav);
     }
 
-    const q: BufferRef = { kind: "query", network: nid, peer: mun.id };
-    this.openBuffer(q, "muninn", null, false);
-    this.push(q, mun, "muninn", "privmsg", "thought and memory, reporting in", null);
-    this.push(q, corv.members[0]!, "huginn", "privmsg", "flying out at dawn", null);
+    const q: BufferRef = { kind: "query", network: nid, peer: berry.id };
+    this.openBuffer(q, "blackberry", null, false);
+    this.push(q, berry, "blackberry", "privmsg", "echolocating, reporting in", null);
+    this.push(q, jpod.members[0]!, "tahlequah", "privmsg", "surfacing at dawn", null);
 
     const sent = this.member("sentinel", true, false);
-    const nw = this.addNet("night-watch", "huginn", false, [sent]);
+    const nw = this.addNet("lpod", "tahlequah", false, [sent]);
     nw.channels = [mockChan("#watch", "all quiet", { joined: true, member_count: 2 })];
     const w = this.chanRef(nw.dto.id, nw.channels[0]!);
     this.openBuffer(w, "#watch", "all quiet", false);
@@ -654,7 +654,7 @@ export class MockBackend implements Backend {
     this.push(w, sent, "sentinel", "privmsg", "all quiet on the wall", null);
     const wb = this.buf(w);
     wb.unread = 1;
-    this.seedPhaseR(general, mun);
+    this.seedPhaseR(general, berry);
   }
 
   // ----- helpers -----
@@ -1062,7 +1062,7 @@ export class MockBackend implements Backend {
       this.pending = this.pending.filter((p) => p.id !== pj.id);
       this.usedLinks.delete(`pending:${clean}`);
       const inviter = { ...this.member("inviter", true, false), fingerprint: pj.inviter_fingerprint };
-      const n = this.addNet(`flock-${hex(3)}`, nick, false, [inviter]);
+      const n = this.addNet(`pod-${hex(3)}`, nick, false, [inviter]);
       n.dto.server_url = serverUrl;
       this.usedLinks.set(clean, n.dto.name);
       this.notice({ kind: "network", network: n.dto.id }, "-->", `${nick} joined ${n.dto.name}`);
@@ -1755,12 +1755,12 @@ export class MockBackend implements Backend {
   }
 
   /** The followed thread in #general (nav mockup: "1 new reply in a thread you follow"). */
-  private seedPhaseR(general: BufferRef, mun: MemberDto) {
+  private seedPhaseR(general: BufferRef, berry: MemberDto) {
     const k = bufferKey(general);
     const root = this.lines.get(k)!.find((l) => /stale join slot/.test(l.text));
     if (!root?.id) return;
     this.followed.set(k, new Set([root.id]));
-    this.push(general, mun, "muninn", "privmsg", "reproduced with two clients: the slot is republished one epoch late. want to pair on it?", root.id);
+    this.push(general, berry, "blackberry", "privmsg", "reproduced with two clients: the slot is republished one epoch late. want to pair on it?", root.id);
   }
 
   /** Lines after a buffer's read position, as core's `since`. */

@@ -1,15 +1,15 @@
 // Shared files beyond images: the PDF page preview and viewer, the audio player (bytes only
-// on play), Open, and s / o in select mode. MockBackend seeds #roost with a real three-page
+// on play), Open, and s / o in select mode. MockBackend seeds #shallows with a real three-page
 // PDF and a one-second WAV.
 import { expect, test, type Page } from "@playwright/test";
 
 type Mock = { fetches: Record<string, number>; saved: string[]; opened: string[] };
 
-async function roost(page: Page) {
+async function shallows(page: Page) {
   await page.goto("/?fresh");
   await expect(page.getByTestId("shell")).toBeVisible();
-  await page.getByTestId("buf-#roost").click();
-  await expect(page.getByTestId("buffer-title")).toContainText("#roost");
+  await page.getByTestId("buf-#shallows").click();
+  await expect(page.getByTestId("buffer-title")).toContainText("#shallows");
 }
 
 const fetches = (page: Page) =>
@@ -17,7 +17,7 @@ const fetches = (page: Page) =>
 
 test.describe("files", () => {
   test("PDF: first page on the card, then a viewer that pages with ← → @webkit", async ({ page }) => {
-    await roost(page);
+    await shallows(page);
     const thumb = page.getByTestId("file-pdf");
     await expect(thumb).toBeVisible();
     await expect(page.getByTestId("file-pages")).toHaveText("3 pages");
@@ -43,7 +43,7 @@ test.describe("files", () => {
   });
 
   test("audio: bytes load only when play is pressed @webkit", async ({ page }) => {
-    await roost(page);
+    await shallows(page);
     const play = page.getByTestId("file-play");
     await expect(play).toBeVisible();
     await expect(page.getByTestId("file-scrub")).toBeDisabled();
@@ -64,19 +64,19 @@ test.describe("files", () => {
   });
 
   test("Open saves to Downloads, then opens that copy", async ({ page }) => {
-    await roost(page);
-    const card = page.getByTestId("file").filter({ hasText: "nest-schematics.pdf" });
+    await shallows(page);
+    const card = page.getByTestId("file").filter({ hasText: "kelp-survey.pdf" });
     await card.getByTestId("file-open").click();
     await expect(card.getByTestId("file-reveal")).toBeVisible();
     const m = await page.evaluate(() => {
       const x = (globalThis as unknown as { __rainshadowMock: Mock }).__rainshadowMock;
       return { saved: [...x.saved], opened: [...x.opened] };
     });
-    expect(m).toEqual({ saved: ["/Users/mock/Downloads/nest-schematics.pdf"], opened: ["/Users/mock/Downloads/nest-schematics.pdf"] });
+    expect(m).toEqual({ saved: ["/Users/mock/Downloads/kelp-survey.pdf"], opened: ["/Users/mock/Downloads/kelp-survey.pdf"] });
   });
 
   test("select mode: s saves and o opens the selected line's file; shown only on file lines", async ({ page }) => {
-    await roost(page);
+    await shallows(page);
     const composer = page.getByTestId("composer");
     await composer.focus();
     await composer.press("Alt+ArrowUp"); // the last line: the audio note
@@ -84,10 +84,10 @@ test.describe("files", () => {
     await expect(mode).toContainText("s save");
     await expect(mode).toContainText("o open");
     await page.keyboard.press("s");
-    await expect(page.getByTestId("toast")).toContainText("saved to ~/Downloads/oak-call.wav");
+    await expect(page.getByTestId("toast")).toContainText("saved to ~/Downloads/pod-call.wav");
     await page.keyboard.press("o");
     await expect.poll(() => page.evaluate(() => [...(globalThis as unknown as { __rainshadowMock: Mock }).__rainshadowMock.opened])).toEqual([
-      "/Users/mock/Downloads/oak-call.wav",
+      "/Users/mock/Downloads/pod-call.wav",
     ]);
     // the PDF line, then a line without a file: no s / o
     await page.keyboard.press("ArrowUp");
@@ -99,11 +99,11 @@ test.describe("files", () => {
   });
 
   test("anything but documents, pictures, audio and video is saved and shown, never opened", async ({ page }) => {
-    await roost(page);
+    await shallows(page);
     await page.evaluate(async () => {
       const m = (globalThis as unknown as { __rainshadowMock: { buffers(): Promise<Array<{ title: string; id: unknown }>>; sendFile(b: unknown, n: string, x: Uint8Array, c: string, r: null): Promise<string> } }).__rainshadowMock;
-      const roost = (await m.buffers()).find((b) => b.title === "#roost")!.id;
-      await m.sendFile(roost, "install.command", new TextEncoder().encode("#!/bin/sh\n"), "", null);
+      const shallows = (await m.buffers()).find((b) => b.title === "#shallows")!.id;
+      await m.sendFile(shallows, "install.command", new TextEncoder().encode("#!/bin/sh\n"), "", null);
     });
     const card = page.getByTestId("file").filter({ hasText: "install.command" });
     await expect(card.getByTestId("file-open")).toHaveCount(0);

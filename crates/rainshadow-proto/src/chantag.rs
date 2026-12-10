@@ -206,9 +206,9 @@ mod tests {
         let t = channel_tag(b"anything");
         assert_eq!(t.len(), TAG_LEN);
         assert!(is_tag_text(&t));
-        assert_eq!(display_closed("#nest", &t, 6), format!("#nest~{}", &t[..6]));
+        assert_eq!(display_closed("#offshore", &t, 6), format!("#offshore~{}", &t[..6]));
         // Never shorter than the minimum.
-        assert_eq!(display_closed("#nest", &t, 2), format!("#nest~{}", &t[..6]));
+        assert_eq!(display_closed("#offshore", &t, 2), format!("#offshore~{}", &t[..6]));
     }
 
     fn ch<'a>(name: &'a str, tag: Option<&'a str>) -> Chan<'a> {

@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(sniff_audio(b"fLaC\0"), Some("audio/flac"));
         assert_eq!(sniff_audio(&[0xFF, 0xD8, 0xFF, 0xE0]), None, "jpeg");
         assert_eq!(sniff_audio(b"%PDF-1.7"), None);
-        assert!(openable_name("Q3 report.PDF") && openable_name("oak-call.mp3"));
+        assert!(openable_name("Q3 report.PDF") && openable_name("pod-call.mp3"));
         for bad in ["Installer.app", "run.command", "x.sh", "setup.pkg", "a.dmg", "Makefile", "a.webloc", "a.zip", ".pdf"] {
             assert!(!openable_name(bad), "{bad}");
         }

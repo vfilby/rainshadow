@@ -155,16 +155,16 @@ pub const FUZZY_CASES: &[(&str, &str)] = &[
     ("#gen", "#general"),
     ("gnrl", "#general"),
     ("xyz", "#general"),
-    ("mun", "muninn"),
-    ("nin", "muninn"),
+    ("bla", "blackberry"),
+    ("ber", "blackberry"),
     ("net inv", "network invite"),
     ("ni", "network invite"),
     ("join", "join"),
     ("jn", "join"),
     ("Q", "query"),
     ("wtch", "#watch"),
-    ("lore", "#lore"),
-    ("cor", "corvidae"),
+    ("songs", "#songs"),
+    ("jpo", "jpod"),
     ("se", "server list"),
 ];
 
@@ -177,7 +177,7 @@ mod tests {
         let s = |q, t| fuzzy_score(q, t);
         assert!(s("xyz", "#general").is_none());
         assert!(s("gen", "#general").unwrap() > s("gnrl", "#general").unwrap());
-        assert!(s("mun", "muninn").unwrap() > s("nin", "muninn").unwrap());
+        assert!(s("bla", "blackberry").unwrap() > s("ber", "blackberry").unwrap());
         assert!(s("join", "join").unwrap() > s("join", "#rejoinder").unwrap());
         assert_eq!(s("", "x"), Some(0.0));
         assert!(s("ni", "network invite").is_some());
@@ -186,7 +186,7 @@ mod tests {
     #[test]
     fn scopes() {
         assert_eq!(scope_of("/net"), (Scope::Commands, "net"));
-        assert_eq!(scope_of("@mun"), (Scope::People, "mun"));
+        assert_eq!(scope_of("@bla"), (Scope::People, "bla"));
         assert_eq!(scope_of("#gen"), (Scope::Channels, "#gen"));
         assert_eq!(scope_of("gen"), (Scope::All, "gen"));
     }

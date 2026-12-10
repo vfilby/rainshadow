@@ -208,9 +208,9 @@ export interface ForYouItem {
   network: string;
   buffer: BufferRef;
   reason: ForYouReason;
-  /** `muninn`, `#general`, or the thread's first words. */
+  /** `blackberry`, `#general`, or the thread's first words. */
   title: string;
-  /** Where it is, for the dim suffix: `direct`, `#general`, `night-watch`. */
+  /** Where it is, for the dim suffix: `direct`, `#general`, `lpod`. */
   where: string;
   /** The newest line that put it here (one line of context). */
   line: ChatLineDto | null;
@@ -337,7 +337,7 @@ export function showBanner(o: { offlineSince: number | null; now: number; lastEr
   return o.now - o.offlineSince >= BANNER_AFTER_MS;
 }
 
-/** "clear · 2 networks", "rain over corvidae · 1 waiting". */
+/** "clear · 2 networks", "rain over jpod · 1 waiting". */
 export function horizonText(o: { networks: number; down: string[]; queued: number }): string {
   if (o.networks === 0) return "no networks yet";
   if (o.down.length === 0) return `clear · ${o.networks} ${o.networks === 1 ? "network" : "networks"}`;
@@ -348,7 +348,7 @@ export function horizonText(o: { networks: number; down: string[]; queued: numbe
 // ---------------------------------------------------------------------------------------
 // Title bar (nav P6, trust P4).
 
-/** `open · 5 can read`, `secret · 4 can read`, `direct · muninn`. */
+/** `open · 5 can read`, `secret · 4 can read`, `direct · blackberry`. */
 export function kindPill(o: { kind: BufferRef["kind"]; closed: boolean; inviteOnly: boolean; members: number | null; peer?: string }): string | null {
   if (o.kind === "query") return `direct · ${o.peer ?? ""}`;
   if (o.kind !== "channel") return null;
@@ -356,7 +356,7 @@ export function kindPill(o: { kind: BufferRef["kind"]; closed: boolean; inviteOn
   return o.members === null ? word : `${word} · ${o.members} can read`;
 }
 
-/** Up to `max` roster names in order, else "corvus, lenore +6". */
+/** Up to `max` roster names in order, else "ruffles, scarlet +6". */
 export function rosterNames<T extends { nick: string; op: boolean }>(ms: T[], max = 8): { shown: T[]; more: number } {
   const sorted = [...ms].sort((a, b) => Number(b.op) - Number(a.op) || a.nick.toLowerCase().localeCompare(b.nick.toLowerCase()));
   if (sorted.length <= max) return { shown: sorted, more: 0 };

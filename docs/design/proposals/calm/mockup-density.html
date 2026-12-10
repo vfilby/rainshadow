@@ -44,11 +44,11 @@
   --warn: #d9a25a;
   --code-bg: rgba(201, 207, 230, 0.05);
 
-  --n-huginn: #e2a774;
-  --n-muninn: #d6c27f;
-  --n-corvus: #cb9ad3;
-  --n-lenore: #e09990;
-  --n-poe:    #aca0ea;
+  --n-tahlequah: #e2a774;
+  --n-blackberry: #d6c27f;
+  --n-ruffles: #cb9ad3;
+  --n-scarlet: #e09990;
+  --n-granny:    #aca0ea;
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -73,11 +73,11 @@
   --warn: #9a6200;
   --code-bg: rgba(20, 24, 43, 0.045);
 
-  --n-huginn: #a5571a;
-  --n-muninn: #7d6400;
-  --n-corvus: #8b3e96;
-  --n-lenore: #a5433a;
-  --n-poe:    #5a46b2;
+  --n-tahlequah: #a5571a;
+  --n-blackberry: #7d6400;
+  --n-ruffles: #8b3e96;
+  --n-scarlet: #a5433a;
+  --n-granny:    #5a46b2;
 }
 
 * { box-sizing: border-box; }
@@ -356,25 +356,25 @@ body { background: var(--bg); }
       <header><b>Letter</b><span>runs · names above · 14 / 1.55</span></header>
       <div class="body">
         <div class="day">Wednesday, 9 December</div>
-        <div class="weather"><span class="g">◦</span><span><b>poe</b> joined · topic set</span></div>
+        <div class="weather"><span class="g">◦</span><span><b>granny</b> joined · topic set</span></div>
         <section class="run" style="margin-top:6px">
-          <div class="who"><span class="nick" style="color:var(--n-muninn)">muninn</span><time>18:02</time></div>
+          <div class="who"><span class="nick" style="color:var(--n-blackberry)">blackberry</span><time>18:02</time></div>
           <div class="l"><span class="t"></span><div class="x">the relay went down around six; it’s back now.</div></div>
           <div class="l"><span class="t"></span><div class="x">stuck outbox? it should drain on its own.</div></div>
         </section>
-        <div class="act"><b style="color:var(--n-lenore)">lenore</b> caws approvingly</div>
+        <div class="act"><b style="color:var(--n-scarlet)">scarlet</b> breaches approvingly</div>
         <div class="horizon"><span>3 new</span></div>
         <div class="fresh">
           <section class="run" style="margin-top:8px">
-            <div class="who"><span class="nick" style="color:var(--n-muninn)">muninn</span><time>18:43</time></div>
+            <div class="who"><span class="nick" style="color:var(--n-blackberry)">blackberry</span><time>18:43</time></div>
             <div class="l"><span class="t"></span><div class="x">anyone seen a stale join slot after an external commit?</div></div>
-            <div class="thread-hint"><span class="bar"></span><span class="n">3 replies</span><span class="who-r">corvus, poe</span></div>
+            <div class="thread-hint"><span class="bar"></span><span class="n">3 replies</span><span class="who-r">ruffles, granny</span></div>
           </section>
           <section class="run">
-            <div class="who"><span class="nick" style="color:var(--n-corvus)">corvus</span><time>18:46</time></div>
+            <div class="who"><span class="nick" style="color:var(--n-ruffles)">ruffles</span><time>18:46</time></div>
             <div class="l"><span class="t"></span><div class="x">mailboxes rotate every epoch. the cursor is the suspect.</div></div>
-            <div class="l mention"><span class="t"></span><div class="x"><span class="hl">huginn</span> can you check?</div></div>
-            <div class="reacts"><span><span class="e">🪶</span>muninn, poe</span></div>
+            <div class="l mention"><span class="t"></span><div class="x"><span class="hl">tahlequah</span> can you check?</div></div>
+            <div class="reacts"><span><span class="e">🌊</span>blackberry, granny</span></div>
           </section>
         </div>
       </div>
@@ -386,17 +386,17 @@ body { background: var(--bg); }
       <header><b>Cozy</b><span>name leads the run · 13.5 / 1.5</span></header>
       <div class="body">
         <div class="day">Wednesday, 9 December</div>
-        <div class="weather"><span class="g">◦</span><span><b>poe</b> joined · topic set</span></div>
-        <div class="cl run1"><span class="t">18:02</span><div class="x"><span class="nick" style="color:var(--n-muninn)">muninn</span>the relay went down around six; it’s back now.</div></div>
+        <div class="weather"><span class="g">◦</span><span><b>granny</b> joined · topic set</span></div>
+        <div class="cl run1"><span class="t">18:02</span><div class="x"><span class="nick" style="color:var(--n-blackberry)">blackberry</span>the relay went down around six; it’s back now.</div></div>
         <div class="cl"><span class="t"></span><div class="x">stuck outbox? it should drain on its own.</div></div>
-        <div class="act"><b style="color:var(--n-lenore)">lenore</b> caws approvingly</div>
+        <div class="act"><b style="color:var(--n-scarlet)">scarlet</b> breaches approvingly</div>
         <div class="horizon"><span>3 new</span></div>
         <div class="fresh">
-          <div class="cl run1"><span class="t">18:43</span><div class="x"><span class="nick" style="color:var(--n-muninn)">muninn</span>anyone seen a stale join slot after an external commit?</div></div>
-          <div class="thread-hint"><span class="bar"></span><span class="n">3 replies</span><span class="who-r">corvus, poe</span></div>
-          <div class="cl run1"><span class="t">18:46</span><div class="x"><span class="nick" style="color:var(--n-corvus)">corvus</span>mailboxes rotate every epoch. the cursor is the suspect.</div></div>
-          <div class="cl mention"><span class="t"></span><div class="x"><span class="hl">huginn</span> can you check?</div></div>
-          <div class="reacts"><span><span class="e">🪶</span>muninn, poe</span></div>
+          <div class="cl run1"><span class="t">18:43</span><div class="x"><span class="nick" style="color:var(--n-blackberry)">blackberry</span>anyone seen a stale join slot after an external commit?</div></div>
+          <div class="thread-hint"><span class="bar"></span><span class="n">3 replies</span><span class="who-r">ruffles, granny</span></div>
+          <div class="cl run1"><span class="t">18:46</span><div class="x"><span class="nick" style="color:var(--n-ruffles)">ruffles</span>mailboxes rotate every epoch. the cursor is the suspect.</div></div>
+          <div class="cl mention"><span class="t"></span><div class="x"><span class="hl">tahlequah</span> can you check?</div></div>
+          <div class="reacts"><span><span class="e">🌊</span>blackberry, granny</span></div>
         </div>
       </div>
       <footer>The middle ground: about a third more lines per screen than Letter, still grouped into runs.</footer>
@@ -407,16 +407,16 @@ body { background: var(--bg); }
       <header><b>Log</b><span>one line each · IRC columns</span></header>
       <div class="body">
         <div class="day">Wednesday, 9 December</div>
-        <div class="ll ev"><span class="t">17:58</span><span class="n">◦</span><span class="x">poe joined · topic set by muninn</span></div>
-        <div class="ll"><span class="t">18:02</span><span class="n" style="color:var(--n-muninn)">muninn</span><span class="x">the relay went down around six; it’s back now.</span></div>
-        <div class="ll"><span class="t">18:02</span><span class="n" style="color:var(--n-muninn)">muninn</span><span class="x">stuck outbox? it should drain on its own.</span></div>
-        <div class="ll me"><span class="t">18:05</span><span class="n">*</span><span class="x"><b style="color:var(--n-lenore);font-style:normal">lenore</b> caws approvingly</span></div>
+        <div class="ll ev"><span class="t">17:58</span><span class="n">◦</span><span class="x">granny joined · topic set by blackberry</span></div>
+        <div class="ll"><span class="t">18:02</span><span class="n" style="color:var(--n-blackberry)">blackberry</span><span class="x">the relay went down around six; it’s back now.</span></div>
+        <div class="ll"><span class="t">18:02</span><span class="n" style="color:var(--n-blackberry)">blackberry</span><span class="x">stuck outbox? it should drain on its own.</span></div>
+        <div class="ll me"><span class="t">18:05</span><span class="n">*</span><span class="x"><b style="color:var(--n-scarlet);font-style:normal">scarlet</b> breaches approvingly</span></div>
         <div class="horizon"><span>3 new</span></div>
         <div class="fresh">
-          <div class="ll"><span class="t">18:43</span><span class="n" style="color:var(--n-muninn)">muninn</span><span class="x">anyone seen a stale join slot after an external commit?</span></div>
-          <div class="sub"><span class="n">↳ 3 replies</span> · corvus, poe</div>
-          <div class="ll"><span class="t">18:46</span><span class="n" style="color:var(--n-corvus)">corvus</span><span class="x">mailboxes rotate every epoch. the cursor is the suspect. <span style="color:var(--fg-faint)">🪶 2</span></span></div>
-          <div class="ll mention"><span class="t">18:46</span><span class="n" style="color:var(--n-corvus)">corvus</span><span class="x"><span class="hl">huginn</span> can you check?</span></div>
+          <div class="ll"><span class="t">18:43</span><span class="n" style="color:var(--n-blackberry)">blackberry</span><span class="x">anyone seen a stale join slot after an external commit?</span></div>
+          <div class="sub"><span class="n">↳ 3 replies</span> · ruffles, granny</div>
+          <div class="ll"><span class="t">18:46</span><span class="n" style="color:var(--n-ruffles)">ruffles</span><span class="x">mailboxes rotate every epoch. the cursor is the suspect. <span style="color:var(--fg-faint)">🌊 2</span></span></div>
+          <div class="ll mention"><span class="t">18:46</span><span class="n" style="color:var(--n-ruffles)">ruffles</span><span class="x"><span class="hl">tahlequah</span> can you check?</span></div>
         </div>
       </div>
       <footer>Today’s layout, calmed: ghost timestamps, no row tints, the same horizon and weather line.</footer>

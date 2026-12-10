@@ -3,7 +3,7 @@
   (1) Who is it for? A local note (C20) and three plain facts; nothing is minted until
       "Create invite link" (audit U2).
   (2) Send and confirm: Copy the link | read them your fingerprint, side by side, so the link
-      and the code obviously travel separately; then the path (request arrives as "poe" →
+      and the code obviously travel separately; then the path (request arrives as "granny" →
       compare → mark compared, C18).
   (3) Invites: note, made, used / not used, Revoke (C9).
 -->
@@ -156,7 +156,7 @@
       <p class="lead">Each invite is a one-time link for one person. You'll send it to them yourself, over something you already trust.</p>
       <label class="field">
         <span>Who is it for?</span>
-        <input class="input big" bind:value={note} placeholder="lenore" autocomplete="off" spellcheck="false" data-autofocus data-testid="invite-note" />
+        <input class="input big" bind:value={note} placeholder="scarlet" autocomplete="off" spellcheck="false" data-autofocus data-testid="invite-note" />
         <small>{copy.inviteNoteHelp(note.trim() || "them")}</small>
       </label>
       <ul class="facts">

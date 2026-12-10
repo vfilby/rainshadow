@@ -8,7 +8,7 @@
   doesn't crowd the peak. It reads down to 16 px: cloud, peak and moon stay distinct; the rain
   streaks and stars drop out.
 - `alternatives/` holds the other concepts: `mountains-A.svg` (layered ridgelines into mist under
-  a moon), `mountains-C.svg` (a range under a large moon with a raven gliding across it) and
+  a moon), `mountains-C.svg` (a range under a large moon) and
   `mountains-B.svg` (a copy of the chosen mark).
 - The terminal client's braille banner lives in `crates/rainshadow-tui/src/banner.rs` and is
   generated from the shapes in `rainshadow.svg` by `scripts/banner.sh` (variants: `rainshadow`,
