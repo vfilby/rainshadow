@@ -1,0 +1,615 @@
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// What a sheet on the chat screen shows.
+enum ChatSheet: Identifiable {
+    case info
+    case thread(ChatLine)
+    case path(ChatLine)
+    case react(ChatLine)
+    case image(ChatLine)
+
+    var id: String {
+        switch self {
+        case .info: return "info"
+        case .thread(let l): return "thread:\(l.key)"
+        case .path(let l): return "path:\(l.key)"
+        case .react(let l): return "react:\(l.key)"
+        case .image(let l): return "image:\(l.key)"
+        }
+    }
+}
+
+struct ChatView: View {
+    @Environment(AppModel.self) private var model
+    let buffer: BufferRef
+    @Binding var sheet: HomeSheet?
+    @State private var chatSheet: ChatSheet?
+    @State private var composer = ComposerState()
+    @State private var loadingOlder = false
+
+    private var info: BufferDTO? { model.buffers[buffer.id] }
+    /// Thread replies live in the thread sheet; the main list shows roots and the rest.
+    private var lines: [ChatLine] { (model.lines[buffer.id] ?? []).filter { $0.replyTo == nil } }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            messages
+            Composer(buffer: buffer, state: composer, homeSheet: $sheet, chatSheet: $chatSheet)
+        }
+        .background(Theme.chat)
+        .navigationTitle(info?.title ?? "")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Button { chatSheet = .info } label: {
+                    VStack(spacing: 0) {
+                        Text(info?.title ?? "").font(.headline).foregroundStyle(Theme.fg).lineLimit(1)
+                        if let t = info?.topic, !t.isEmpty {
+                            Text(t).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("chat-title")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button { chatSheet = .info } label: { Image(systemName: "info.circle") }
+                    .accessibilityLabel("Details")
+            }
+        }
+        .task {
+            await model.loadIfNeeded(buffer)
+            model.markRead(buffer)
+        }
+        .sheet(item: $chatSheet) { s in
+            NavigationStack {
+                switch s {
+                case .info: BufferInfoView(buffer: buffer, homeSheet: $sheet)
+                case .thread(let root): ThreadView(buffer: buffer, root: root)
+                case .path(let l): MessagePathView(line: l)
+                case .react(let l): ReactionPicker(line: l)
+                case .image(let l): ImageViewer(line: l)
+                }
+            }
+            .environment(model)
+            .presentationDetents(detents(s))
+        }
+    }
+
+    private func detents(_ s: ChatSheet) -> Set<PresentationDetent> {
+        switch s {
+        case .react: return [.height(260)]
+        case .path: return [.medium, .large]
+        default: return [.large]
+        }
+    }
+
+    private var messages: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if model.hasOlder(buffer) {
+                        Button {
+                            Task {
+                                loadingOlder = true
+                                await model.loadOlder(buffer)
+                                loadingOlder = false
+                            }
+                        } label: {
+                            if loadingOlder { ProgressView() } else { Text("Load earlier messages").font(.footnote) }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(12)
+                    } else if model.lines[buffer.id] != nil {
+                        Text("This is the beginning of what this device has.")
+                            .font(.caption).foregroundStyle(Theme.faint)
+                            .frame(maxWidth: .infinity).padding(16)
+                    }
+                    ForEach(Array(lines.enumerated()), id: \.element.key) { i, l in
+                        let prev = i > 0 ? lines[i - 1] : nil
+                        if prev == nil || !Calendar.current.isDate(prev!.date, inSameDayAs: l.date) {
+                            DaySeparator(date: l.date)
+                        }
+                        MessageRow(line: l, continued: continues(prev, l), actions: actions)
+                            .id(l.key)
+                    }
+                    Color.clear.frame(height: 4).id("bottom")
+                }
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            // The bottom anchor keeps a reader at the bottom as lines arrive; my own sends
+            // jump there even when scrolled up.
+            .onChange(of: lines.last?.key) { _, _ in
+                if lines.last?.mine == true {
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
+            }
+        }
+    }
+
+    /// Same sender within five minutes: no repeated nick header (Letter layout).
+    private func continues(_ prev: ChatLine?, _ l: ChatLine) -> Bool {
+        guard let p = prev, p.kind == .privmsg, l.kind == .privmsg, p.from == l.from, p.change == nil else { return false }
+        return l.tsMs - p.tsMs < 5 * 60 * 1000
+    }
+
+    private var actions: MessageActions {
+        MessageActions(
+            reply: { l in chatSheet = .thread(l) },
+            react: { l in chatSheet = .react(l) },
+            quickReact: { l, e in Task { await model.react(l, emoji: e) } },
+            edit: { l in composer.editing = l; composer.text = l.text },
+            info: { l in chatSheet = .path(l) },
+            openThread: { l in chatSheet = .thread(l) },
+            openImage: { l in chatSheet = .image(l) },
+            markUnread: { l in
+                guard let id = l.id else { return }
+                Task { try? await Core.shared.run("mark_unread", ["buffer": buffer.json, "from": .s(id)]) }
+            }
+        )
+    }
+}
+
+struct DaySeparator: View {
+    let date: Date
+    var body: some View {
+        HStack {
+            Rectangle().fill(Theme.border).frame(height: 1)
+            Text(Fmt.day(date)).font(.caption2.weight(.medium)).foregroundStyle(Theme.muted).fixedSize()
+            Rectangle().fill(Theme.border).frame(height: 1)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+}
+
+struct MessageActions {
+    let reply: (ChatLine) -> Void
+    let react: (ChatLine) -> Void
+    let quickReact: (ChatLine, String) -> Void
+    let edit: (ChatLine) -> Void
+    let info: (ChatLine) -> Void
+    let openThread: (ChatLine) -> Void
+    let openImage: (ChatLine) -> Void
+    let markUnread: (ChatLine) -> Void
+}
+
+/// The reactions offered first (the desktop's picker).
+let quickEmoji = ["👍", "🌊", "😂", "👀", "❤️"]
+
+struct MessageRow: View {
+    @Environment(AppModel.self) private var model
+    let line: ChatLine
+    var continued = false
+    var inThread = false
+    let actions: MessageActions
+
+    var body: some View {
+        if line.kind == .notice || line.change != nil {
+            notice
+        } else {
+            message
+        }
+    }
+
+    private var notice: some View {
+        Text(line.text)
+            .font(.caption)
+            .foregroundStyle(Theme.muted)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 4)
+    }
+
+    private var message: some View {
+        HStack(alignment: .top, spacing: 0) {
+            Rectangle().fill(line.mentionsMe ? Theme.accent : .clear).frame(width: 3)
+            VStack(alignment: .leading, spacing: 3) {
+                if !continued {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(line.nick).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.nick(line.nick))
+                        Text(Fmt.time(line.date)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.muted)
+                    }
+                    .padding(.top, 6)
+                }
+                if !inThread, let parent = line.replyTo {
+                    ReplyQuote(buffer: line.buffer, parentId: parent)
+                }
+                if line.kind == .action {
+                    (Text("* ").foregroundStyle(Theme.muted) + Text(line.nick).foregroundStyle(Theme.nick(line.nick)) + Text(" ") + MarkdownText.inline(line.text))
+                        .italic()
+                } else if !line.text.isEmpty {
+                    MarkdownText(text: line.text).foregroundStyle(Theme.fg)
+                }
+                if let f = line.file {
+                    FileView(line: line, file: f, openImage: { actions.openImage(line) })
+                }
+                if line.edited {
+                    Text("(edited)").font(.caption2).foregroundStyle(Theme.muted)
+                }
+                if !line.reactions.isEmpty { reactions }
+                if !inThread && line.replyCount > 0 {
+                    Button { actions.openThread(line) } label: {
+                        Label("\(line.replyCount) repl\(line.replyCount == 1 ? "y" : "ies")", systemImage: "arrowshape.turn.up.left.2")
+                            .font(.caption.weight(.medium)).foregroundStyle(Theme.link)
+                    }
+                    .buttonStyle(.plain)
+                }
+                stateView
+            }
+            .padding(.leading, 13)
+            .padding(.trailing, 16)
+            .padding(.vertical, 2)
+            Spacer(minLength: 0)
+        }
+        .background(line.mentionsMe ? Theme.accent.opacity(0.07) : .clear)
+        .contentShape(Rectangle())
+        .contextMenu { menu }
+        .opacity(line.state == .pending ? 0.6 : 1)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var reactions: some View {
+        let me = model.network(line.buffer.network)?.myNick
+        return FlowRow(spacing: 6) {
+            ForEach(line.reactions, id: \.emoji) { r in
+                let mine = me.map { r.nicks.contains($0) } ?? false
+                Button { actions.quickReact(line, r.emoji) } label: {
+                    Text("\(r.emoji) \(r.nicks.count)")
+                        .font(.caption)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(mine ? Theme.accent.opacity(0.18) : Theme.raised))
+                        .overlay(Capsule().stroke(mine ? Theme.accent : Theme.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(r.emoji) by \(r.nicks.joined(separator: ", "))")
+            }
+        }
+    }
+
+    @ViewBuilder private var stateView: some View {
+        switch line.state {
+        case .sent: EmptyView()
+        case .pending:
+            Label("Waiting to send", systemImage: "clock").font(.caption2).foregroundStyle(Theme.rain)
+        case .failed:
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Not sent\(line.failure.map { ": \($0)" } ?? "")", systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(Theme.danger)
+                if let id = line.id {
+                    HStack {
+                        Button("Retry") {
+                            Task {
+                                try? await Core.shared.run("retry_pending", ["id": .s(id)])
+                                try? await Core.shared.run("retry_now")
+                            }
+                        }
+                        Button("Discard", role: .destructive) {
+                            Task { try? await Core.shared.run("discard_pending", ["id": .s(id)]) }
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderless)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var menu: some View {
+        if line.id != nil {
+            if !inThread {
+                Button { actions.reply(line) } label: { Label("Reply in thread", systemImage: "arrowshape.turn.up.left") }
+            }
+            Menu {
+                ForEach(quickEmoji, id: \.self) { e in Button(e) { actions.quickReact(line, e) } }
+                Button("Other…") { actions.react(line) }
+            } label: { Label("React", systemImage: "face.smiling") }
+            if line.mine && line.kind != .notice && line.file == nil {
+                Button { actions.edit(line) } label: { Label("Edit", systemImage: "pencil") }
+            }
+        }
+        if !line.text.isEmpty {
+            Button { Platform.copy(line.text) } label: { Label("Copy text", systemImage: "doc.on.doc") }
+        }
+        if line.id != nil {
+            Button { actions.info(line) } label: { Label("Message info", systemImage: "info.circle") }
+            Button { actions.markUnread(line) } label: { Label("Mark unread from here", systemImage: "envelope.badge") }
+        }
+    }
+}
+
+private struct ReplyQuote: View {
+    @Environment(AppModel.self) private var model
+    let buffer: BufferRef
+    let parentId: String
+
+    var body: some View {
+        let p = model.line(buffer, id: parentId)
+        HStack(spacing: 4) {
+            Image(systemName: "arrow.turn.down.right").font(.caption2)
+            Text(p.map { "\($0.nick): \($0.text)" } ?? "an earlier message").lineLimit(1)
+        }
+        .font(.caption)
+        .foregroundStyle(Theme.muted)
+    }
+}
+
+/// Wraps chips onto new lines.
+struct FlowRow: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0, maxX: CGFloat = 0
+        for s in subviews {
+            let d = s.sizeThatFits(.unspecified)
+            if x > 0 && x + d.width > width { x = 0; y += row + spacing; row = 0 }
+            x += d.width + spacing
+            row = max(row, d.height)
+            maxX = max(maxX, x)
+        }
+        return CGSize(width: min(maxX, width), height: y + row)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, row: CGFloat = 0
+        for s in subviews {
+            let d = s.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + d.width > bounds.maxX { x = bounds.minX; y += row + spacing; row = 0 }
+            s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(d))
+            x += d.width + spacing
+            row = max(row, d.height)
+        }
+    }
+}
+
+// MARK: - Composer
+
+@Observable
+final class ComposerState {
+    var text = ""
+    var editing: ChatLine?
+    var error: String?
+    var sending: String?
+}
+
+struct Composer: View {
+    @Environment(AppModel.self) private var model
+    let buffer: BufferRef
+    /// When set, replies go to this thread root.
+    var threadRoot: ChatLine? = nil
+    @Bindable var state: ComposerState
+    @Binding var homeSheet: HomeSheet?
+    @Binding var chatSheet: ChatSheet?
+    @State private var photo: PhotosPickerItem?
+    @State private var showPhotos = false
+    @State private var showFiles = false
+    @FocusState private var focused: Bool
+
+    private var myNick: String { model.network(buffer.network)?.myNick ?? "" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let e = state.editing {
+                HStack {
+                    Label("Editing", systemImage: "pencil").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
+                    Text(e.text).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+                    Spacer()
+                    Button { state.editing = nil; state.text = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .foregroundStyle(Theme.muted)
+                        .accessibilityLabel("Cancel edit")
+                }
+            }
+            if let s = state.sending {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(s).font(.caption).foregroundStyle(Theme.muted)
+                }
+            }
+            if let e = state.error {
+                Text(e).font(.caption).foregroundStyle(Theme.danger)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                if threadRoot == nil && state.editing == nil {
+                    Menu {
+                        Button { showPhotos = true } label: { Label("Photo", systemImage: "photo") }
+                        Button { showFiles = true } label: { Label("File", systemImage: "doc") }
+                    } label: {
+                        Image(systemName: "paperclip").font(.title3).foregroundStyle(Theme.dim).frame(width: 32, height: 36)
+                    }
+                    .accessibilityLabel("Attach")
+                }
+                TextField(placeholder, text: $state.text, axis: .vertical)
+                    .lineLimit(1...6)
+                    .focused($focused)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 18).fill(Theme.raised))
+                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.border))
+                    .accessibilityIdentifier("composer")
+                    .onChange(of: state.text) { _, t in
+                        state.error = nil
+                        // A pasted invite link is never sent to a channel by accident.
+                        if t.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("rainshadow://") && !t.contains(" ") {
+                            state.error = "That's a rainshadow link. Sending it here would share it with everyone in this conversation."
+                        }
+                    }
+                Button { Task { await submit() } } label: {
+                    Image(systemName: state.editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill")
+                        .font(.system(size: 30))
+                        .foregroundStyle(canSend ? Theme.accent : Theme.faint)
+                }
+                .disabled(!canSend)
+                .accessibilityLabel(state.editing == nil ? "Send" : "Save edit")
+                .accessibilityIdentifier("send")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Theme.bg)
+        .photosPicker(isPresented: $showPhotos, selection: $photo, matching: .images)
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item]) { r in
+            if case .success(let url) = r { Task { await sendFile(url: url) } }
+        }
+        .onChange(of: photo) { _, item in
+            guard let item else { return }
+            photo = nil
+            Task { await sendPhoto(item) }
+        }
+    }
+
+    private var placeholder: String {
+        if threadRoot != nil { return "Reply in thread" }
+        return "Message \(model.buffers[buffer.id]?.title ?? "")"
+    }
+
+    private var canSend: Bool {
+        !state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && state.sending == nil
+            && !(state.text.hasPrefix("rainshadow://"))
+    }
+
+    private func submit() async {
+        let text = state.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        state.error = nil
+        do {
+            if let e = state.editing, let id = e.id {
+                try await Core.shared.run("edit", ["buffer": buffer.json, "target": .s(id), "text": .s(text)])
+                state.editing = nil
+            } else if text.hasPrefix("/") && !text.hasPrefix("//") {
+                try await runCommand(text)
+            } else {
+                // `//text` sends a literal leading slash, like IRC clients.
+                let t = text.hasPrefix("//") ? String(text.dropFirst()) : text
+                try await model.send(buffer, text: t, replyTo: threadRoot?.id)
+            }
+            state.text = ""
+        } catch {
+            state.error = error.localizedDescription
+        }
+    }
+
+    // MARK: slash commands (parsed by the shared Rust parser)
+
+    private func runCommand(_ text: String) async throws {
+        let c: ParsedCommand = try await Core.shared.call("parse_command", ["input": .s(text)])
+        let net = buffer.network.map(J.s) ?? .null
+        let a = c.args
+        switch c.kind {
+        case "say": try await model.send(buffer, text: a?.string ?? "", replyTo: threadRoot?.id)
+        case "me": try await model.send(buffer, text: a?.string ?? "", replyTo: threadRoot?.id, action: true)
+        case "nick": try await Core.shared.run("set_nick", ["network": net, "nick": .s(a?.string ?? "")])
+        case "topic":
+            if let t = a?.string { try await Core.shared.run("set_topic", ["channel": buffer.json, "topic": .s(t)]) }
+            else { chatSheet = .info }
+        case "join":
+            guard let n = buffer.network else { break }
+            _ = try await model.joinOrCreate(network: n, name: a?["channel"]?.string ?? "", secret: a?["closed"]?.bool ?? false)
+        case "part", "close":
+            try await Core.shared.run("part", ["buffer": buffer.json, "reason": .opt(a?.string)])
+        case "query":
+            let _: BufferRef = try await Core.shared.call("open_query", ["network": net, "nick": .s(a?.string ?? "")])
+        case "msg":
+            let target = a?["target"]?.string ?? ""
+            let b: BufferRef = target.hasPrefix("#")
+                ? try await Core.shared.call("resolve_channel", ["network": net, "input": .s(target)])
+                : try await Core.shared.call("open_query", ["network": net, "nick": .s(target)])
+            try await model.send(b, text: a?["text"]?.string ?? "")
+        case "invite":
+            var ch = buffer
+            if let name = a?["channel"]?.string { ch = try await Core.shared.call("resolve_channel", ["network": net, "input": .s(name)]) }
+            try await Core.shared.run("invite", ["channel": ch.json, "nick": .s(a?["nick"]?.string ?? "")])
+        case "kick":
+            try await Core.shared.run("kick", ["channel": buffer.json, "nick": .s(a?["nick"]?.string ?? ""), "reason": .opt(a?["reason"]?.string)])
+        case "network_kick":
+            try await Core.shared.run("kick_from_network", ["network": net, "nick": .s(a?["nick"]?.string ?? ""), "reason": .opt(a?["reason"]?.string)])
+        case "op", "deop":
+            try await Core.shared.run("set_op", ["network": net, "nick": .s(a?.string ?? ""), "grant": .b(c.kind == "op")])
+        case "rename":
+            let _: BufferRef = try await Core.shared.call("rename_channel", ["channel": buffer.json, "newName": .s(a?.string ?? "")])
+        case "mode":
+            if let invite = a?.bool { try await Core.shared.run("set_channel_invite_only", ["channel": buffer.json, "inviteOnly": .b(invite)]) }
+            else { chatSheet = .info }
+        case "group": try await Core.shared.run("set_channel_group", ["channel": buffer.json, "group": .opt(a?.string)])
+        case "ungroup": try await Core.shared.run("set_channel_group", ["channel": buffer.json, "group": .null])
+        case "notify":
+            let level = ["all": "all", "you": "for_you", "quiet": "quiet"][a?.string ?? ""] ?? "all"
+            if a?.string == nil { chatSheet = .info } else {
+                try await Core.shared.run("set_notify", ["buffer": buffer.json, "level": .s(level)])
+            }
+        case "names", "whois", "verify", "unverify": chatSheet = .info
+        case "list": if let n = buffer.network { homeSheet = .directory(n) }
+        case "network_invite", "network_invite_note": if let n = buffer.network { homeSheet = .invite(n) }
+        case "network_join": homeSheet = .join(link: a?["link"]?.string ?? "")
+        case "network_create": homeSheet = .create(link: a?["link"]?.string ?? "")
+        case "network_leave", "network_list": if let n = buffer.network { homeSheet = .network(n) }
+        case "catch_up": homeSheet = .forYou
+        case "done": try await Core.shared.run("mark_all_read", ["network": net])
+        case "poll": try await Core.shared.run("poll_now")
+        case "dev": model.devMode = a?.bool ?? !model.devMode
+        case "reply", "edit", "react", "thread", "why":
+            let prefix = a?["prefix"]?.string ?? a?.string ?? ""
+            let id: String = try await Core.shared.call("resolve_msgid", ["buffer": buffer.json, "prefix": .s(prefix)])
+            guard let l = model.line(buffer, id: id) else { throw CoreError(kind: "invalid", message: "that message isn't loaded here") }
+            switch c.kind {
+            case "reply": try await model.send(buffer, text: a?["text"]?.string ?? "", replyTo: id)
+            case "edit": try await Core.shared.run("edit", ["buffer": buffer.json, "target": .s(id), "text": .s(a?["text"]?.string ?? "")])
+            case "react": await model.react(l, emoji: a?["emoji"]?.string ?? "👍")
+            case "thread": chatSheet = .thread(l)
+            default: chatSheet = .path(l)
+            }
+        case "help":
+            throw CoreError(kind: "usage", message: "Commands work as in the terminal and desktop clients: /me /join /part /topic /nick /query /msg /invite /kick /op /rename /mode /group /notify /list /names /done /dev …")
+        default:
+            throw CoreError(kind: "usage", message: "/\(c.kind.replacingOccurrences(of: "_", with: " ")) isn't available on iPhone yet.")
+        }
+    }
+
+    // MARK: files
+
+    private func sendPhoto(_ item: PhotosPickerItem) async {
+        guard let data = try? await item.loadTransferable(type: Data.self) else {
+            state.error = "Couldn't read that photo."
+            return
+        }
+        // Re-encode: drops EXIF/GPS and other metadata the photo carries.
+        guard let img = UIImage(data: data), let jpeg = img.jpegData(compressionQuality: 0.85) else {
+            state.error = "That photo couldn't be prepared."
+            return
+        }
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        await upload(name: "Photo \(f.string(from: Date())).jpg", data: jpeg)
+    }
+
+    private func sendFile(url: URL) async {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        if size > 64 * 1024 * 1024 {
+            state.error = "Files can be at most 64 MB."
+            return
+        }
+        guard let data = try? Data(contentsOf: url) else {
+            state.error = "Couldn't read that file."
+            return
+        }
+        await upload(name: url.lastPathComponent, data: data)
+    }
+
+    private func upload(name: String, data: Data) async {
+        let caption = state.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        state.sending = "Encrypting and uploading \(name)…"
+        defer { state.sending = nil }
+        do {
+            let _: String = try await Core.shared.call("send_file",
+                ["buffer": buffer.json, "name": .s(name), "caption": .s(caption), "replyTo": .opt(threadRoot?.id)], body: data)
+            state.text = ""
+        } catch {
+            state.error = error.localizedDescription
+        }
+    }
+}

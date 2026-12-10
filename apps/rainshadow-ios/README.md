@@ -1,0 +1,88 @@
+# rainshadow for iOS (proof of concept)
+
+A native SwiftUI app (iOS 17+, iPhone and iPad) on the same Rust core as the TUI and the
+desktop app. No React Native, no Expo, no web view, no third-party Swift packages.
+
+```
+SwiftUI (apps/rainshadow-ios)
+   │  JSON args / DTOs, file bytes                    ← display data only
+   ▼
+rainshadow-ffi (crates/rainshadow-ffi, staticlib)     C ABI: rs_init, rs_call
+   │  same methods and argument names as the desktop bridge (bridge.rs)
+   ▼
+rainshadow-core (MLS / X-Wing, mailboxes, outbox, at-rest encryption)
+```
+
+Keys, MLS state and passcodes never leave Rust. Swift sees the display DTOs the desktop's
+webview sees (`crates/rainshadow-dto`, shared with the desktop).
+
+## Build and run
+
+Needs Xcode 16+, [xcodegen](https://github.com/yonaskolb/XcodeGen) and the repo's pinned Rust
+toolchain (`rustup` installs it). The iOS Rust targets are added on first build.
+
+```sh
+cd apps/rainshadow-ios
+xcodegen generate              # writes Rainshadow.xcodeproj (not committed)
+open Rainshadow.xcodeproj      # Run on a simulator or device
+```
+
+The target's first build phase runs `scripts/build-rust.sh`, which builds `rainshadow-ffi`
+(always optimized) for the slice being built:
+`target/aarch64-apple-ios-sim/release` or `target/aarch64-apple-ios/release`. By hand:
+`scripts/build-rust.sh sim|device`.
+
+On a device: set your team in Signing & Capabilities (`DEVELOPMENT_TEAM` in `project.yml`).
+Face ID unlock needs a signed build on a device with Face ID set up; on the simulator Settings
+says it's unavailable and the passcode is used.
+
+A server to talk to: from the repo root, `scripts/demo.sh` starts one reachable on the LAN and
+prints a creation link. In the app: get started → passcode → **Create a network** → paste the
+link (or scan it as a QR code). Invite people from the network's ⋯ menu (QR code, copy, share).
+
+### End-to-end test
+
+```sh
+scripts/e2e.sh        # on the "Rainshadow-POC" simulator, or pass a simulator id
+```
+
+Starts a real `rainshadow-server` and a headless second user
+(`crates/rainshadow-ffi/examples/peer.rs`), then a UI test drives the app: first-run passcode,
+create a network from a creation link, make an invite (read off the QR sheet and handed to
+the peer), create `#general`, wait for the peer to join, exchange messages, background the
+app (it locks), wrong passcode refused, right passcode unlocks. Screenshots:
+`build/e2e-shots/`. `cargo test -p rainshadow-ffi` covers the bridge itself (lifecycle,
+two clients through the C ABI against a real server, files, no plaintext on disk).
+
+## Security model
+
+Everything the desktop does (SPEC §9.1, GUI.md §2), plus what a phone needs:
+
+| | |
+|---|---|
+| Encrypted at rest, always | First run asks for a passcode (8+ characters) before anything is written. Core's `atrest::create_encrypted` makes the vault first, so no identity key ever touches flash in plaintext. Argon2id (64 MiB, 3 passes). |
+| Face ID | Optional. A random wrapping key in the Keychain behind `BiometryCurrentSet`, `WhenPasscodeSetThisDeviceOnly`, not synced. Re-enrolling a face invalidates it; the passcode always works. |
+| Locks when you leave | Going to the background shuts the core down (the data key is dropped; `lock` waits until the engine is really gone) and every decrypted line and image is dropped from memory. Coming back needs Face ID or the passcode. |
+| App switcher | Content is covered by the mark whenever the app isn't active, so no message lands in a system snapshot. |
+| iOS file protection | Data dir is `NSFileProtectionComplete` (entitlement default plus explicitly on the dir and its files), excluded from iCloud/device backups (restored MLS state would fork groups), not exposed in the Files app. |
+| Keyboards | Third-party keyboards are refused app-wide (they can log what you type). |
+| Pasteboard | Invite links are copied local-only (no Universal Clipboard) and expire after 2 minutes; other copies are local-only. Pasting uses `PasteButton`, so the app never reads the clipboard on its own. |
+| Links | Message links are styled but never tappable or fetched; a label that differs from its URL shows the URL. A pasted `rainshadow://` link can't be sent into a conversation by accident. |
+| Photos | Re-encoded before sending, which drops EXIF/GPS. |
+| Files | Received files open nowhere: the share sheet hands them to what you choose, from a protected temp copy that's deleted afterwards. Image previews stay in memory. |
+| QR scanning | VisionKit, on device; only `rainshadow://` codes are accepted. |
+| No URL scheme | Other apps can't push links into rainshadow. |
+| Remote strings | Control and bidi characters are stripped in Rust before display (as on the desktop). |
+| Plain-HTTP servers | Network details warn when the server doesn't use TLS (content is still end-to-end encrypted; the connection itself is visible). |
+
+Erasing (Settings) needs the passcode, removes the Keychain item and the data dir.
+
+## Limits of the POC
+
+- Messages arrive only while the app is open: the server has no accounts, so there's no push
+  (APNs would need a per-device token the server could link). Background fetch is off because
+  the app locks in the background by design.
+- One data dir per install; no import from the desktop (MLS state can't safely be copied).
+- Not ported yet: catch-up screen (For you is), search, highlights, channel rename/group from
+  the UI (the slash commands work), the full command receipts.
+- Screen recording isn't blocked (iOS can't prevent it); screenshots aren't either.

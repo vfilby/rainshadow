@@ -35,6 +35,7 @@ struct Ctx(*mut c_void);
 unsafe impl Send for Ctx {}
 unsafe impl Sync for Ctx {}
 
+/// `RsHandle` in the C header.
 pub struct Handle {
     state: Arc<State>,
 }

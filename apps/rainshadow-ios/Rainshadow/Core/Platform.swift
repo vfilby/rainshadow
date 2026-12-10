@@ -1,0 +1,96 @@
+// iOS-side hardening around the core's own encryption at rest.
+
+import Foundation
+import UIKit
+import UniformTypeIdentifiers
+
+enum Platform {
+    /// `Library/Application Support/rainshadow` inside the app container: not visible in
+    /// the Files app, excluded from iCloud/iTunes backups (MLS state restored on another
+    /// device would fork the group and break forward secrecy), and NSFileProtectionComplete
+    /// (unreadable while the device is locked; new files inherit the directory's class).
+    static func dataDir() -> URL {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        var dir = base.appendingPathComponent("rainshadow", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true,
+                                attributes: [.protectionKey: FileProtectionType.complete,
+                                             .posixPermissions: 0o700])
+        harden(dir)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? dir.setResourceValues(values)
+        return dir
+    }
+
+    /// Re-apply complete protection to the dir and everything in it (files the core
+    /// created inherit it, but this also fixes anything from an older build).
+    static func harden(_ dir: URL) {
+        let fm = FileManager.default
+        try? fm.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: dir.path)
+        guard let e = fm.enumerator(at: dir, includingPropertiesForKeys: nil) else { return }
+        for case let url as URL in e {
+            try? fm.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
+        }
+    }
+
+    /// Copy a secret (an invite link): this device only (no Universal Clipboard / Handoff)
+    /// and gone from the pasteboard after two minutes.
+    static func copySecret(_ text: String) {
+        UIPasteboard.general.setItems([[UTType.plainText.identifier: text]],
+                                      options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+    }
+
+    /// Ordinary copy (message text, fingerprints): still local-only.
+    static func copy(_ text: String) {
+        UIPasteboard.general.setItems([[UTType.plainText.identifier: text]], options: [.localOnly: true])
+    }
+
+    /// A shared file written for the share sheet: complete protection, in a private temp
+    /// dir that `cleanExports` empties (on launch and after sharing).
+    static func exportFile(name: String, data: Data) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("exports", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safe = name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+        let url = dir.appendingPathComponent(safe.isEmpty ? "file" : safe)
+        try data.write(to: url, options: [.completeFileProtection, .atomic])
+        return url
+    }
+
+    static func cleanExports() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("exports", isDirectory: true)
+        try? FileManager.default.removeItem(at: dir)
+    }
+}
+
+/// Small display helpers shared by views.
+enum Fmt {
+    /// Fingerprints arrive grouped from the core (`Fingerprint::grouped`), the same text
+    /// every client shows for comparing out loud.
+    static func fingerprint(_ s: String) -> String { s }
+
+    static func size(_ n: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file)
+    }
+
+    static func time(_ d: Date) -> String {
+        d.formatted(date: .omitted, time: .shortened)
+    }
+
+    static func day(_ d: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(d) { return "Today" }
+        if cal.isDateInYesterday(d) { return "Yesterday" }
+        return d.formatted(.dateTime.weekday(.wide).day().month(.wide))
+    }
+
+    static func ago(ms: Int) -> String {
+        let d = Date(timeIntervalSince1970: Double(ms) / 1000)
+        return d.formatted(.relative(presentation: .named))
+    }
+
+    /// Host of a server URL, for banners.
+    static func host(_ url: String) -> String {
+        URL(string: url)?.host() ?? url
+    }
+}

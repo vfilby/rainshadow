@@ -1,0 +1,5 @@
+module RainshadowFFI {
+    header "rainshadow_ffi.h"
+    link "rainshadow_ffi"
+    export *
+}

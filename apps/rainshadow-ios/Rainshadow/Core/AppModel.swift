@@ -1,0 +1,338 @@
+// App state rendered from core queries plus events (GUI.md §2.4: re-query on structural
+// events, apply line events incrementally). Main-actor only.
+
+import Foundation
+import LocalAuthentication
+import Observation
+import SwiftUI
+
+@MainActor
+@Observable
+final class AppModel {
+    // ----- lifecycle -----
+    private(set) var info: AppInfo?
+    private(set) var booted = false
+    /// The last lock-screen / setup error, shown inline.
+    var authError: String?
+    var busy = false
+
+    // ----- state (empty whenever locked) -----
+    private(set) var networks: [NetworkDTO] = []
+    private(set) var buffers: [String: BufferDTO] = [:]
+    private(set) var lines: [String: [ChatLine]] = [:]
+    /// Paging cursor per buffer: `nil` once the start of history is loaded.
+    private(set) var older: [String: Int?] = [:]
+    private(set) var offline: [String: (queued: Int, since: Date)] = [:]
+    private(set) var pendingJoins: [PendingJoinDTO] = []
+    /// Bumped on `members_changed` / `directory_changed` so open views re-query.
+    private(set) var membersVersion: [String: Int] = [:]
+    private(set) var directoryVersion: [String: Int] = [:]
+    /// Bumped on any thread-relevant line event, so an open thread re-queries.
+    private(set) var threadVersion = 0
+    /// A transient notice ("You were removed from #x", background errors).
+    var toast: String?
+    /// The buffer on screen, so its lines are marked read as they arrive.
+    var visibleBuffer: BufferRef?
+
+    /// Shows IDs, epochs and mailboxes (SPEC §10.1; never secrets). Not sensitive, so plain
+    /// UserDefaults.
+    var devMode = UserDefaults.standard.bool(forKey: "devMode") {
+        didSet { UserDefaults.standard.set(devMode, forKey: "devMode") }
+    }
+    private(set) var pollMs = UserDefaults.standard.object(forKey: "pollMs") as? Int ?? 2000 {
+        didSet { UserDefaults.standard.set(pollMs, forKey: "pollMs") }
+    }
+
+    private let core = Core.shared
+
+    var phase: AppInfo.Phase? { info?.phase }
+
+    func boot() async {
+        guard !booted else { return }
+        booted = true
+        Platform.cleanExports()
+        let dir = Platform.dataDir()
+        core.start(dataDir: dir, pollMs: UInt64(pollMs)) { data in
+            // Rust thread → main queue, FIFO, so events apply in order.
+            guard let ev = try? Core.decoder.decode(CoreEvent.self, from: data) else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { AppModel.current?.apply(ev) }
+            }
+        }
+        AppModel.current = self
+        await refreshInfo()
+    }
+
+    /// Events go to the one live model.
+    nonisolated(unsafe) static weak var current: AppModel?
+
+    func refreshInfo() async {
+        info = try? await core.call("app_info")
+    }
+
+    // ----- setup, unlock, lock -----
+
+    func setup(passcode: String, enableBiometric: Bool) async {
+        await auth { [self] in
+            self.info = try await self.core.call("setup", ["passcode": .s(passcode)])
+            if enableBiometric, self.biometricOffered {
+                // Failing here (e.g. no Face ID enrolled) isn't fatal: the passcode works.
+                if let i: AppInfo = try? await self.core.call("set_biometric", ["enabled": .b(true)]) { self.info = i }
+            }
+        }
+    }
+
+    func unlock(passcode: String) async {
+        await auth { [self] in self.info = try await self.core.call("unlock", ["passcode": .s(passcode)]) }
+    }
+
+    /// Face ID can be set up: the Keychain accepts biometry-bound items here *and*
+    /// LocalAuthentication confirms biometrics are enrolled. The second check matters: the
+    /// simulator stores (and returns) biometry-bound items without any prompt.
+    var biometricOffered: Bool { info?.biometricAvailable == true && Self.biometryEnrolled }
+    /// Offer Face ID on the lock screen.
+    var biometricReady: Bool { info?.biometricUnlock == true && Self.biometryEnrolled }
+
+    static var biometryEnrolled: Bool {
+        LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+    }
+
+    func unlockBiometric() async {
+        guard biometricReady else { return }
+        await auth { [self] in self.info = try await self.core.call("unlock_biometric") }
+    }
+
+    private func auth(_ f: @escaping () async throws -> Void) async {
+        busy = true
+        authError = nil
+        defer { busy = false }
+        do {
+            try await f()
+            if phase == .running {
+                live = true
+                Platform.harden(Platform.dataDir())
+                await reloadAll()
+            }
+        } catch let e as CoreError {
+            authError = e.kind == "wrong_passcode" ? "That passcode isn't right." : e.message
+        } catch {
+            authError = error.localizedDescription
+        }
+    }
+
+    /// Stop the core (dropping the data key) and forget everything decrypted.
+    func lock() async {
+        live = false
+        wipeMemory()
+        do {
+            info = try await core.call("lock")
+        } catch {
+            NSLog("rainshadow: lock failed: %@", String(describing: error))
+        }
+        // Anything a reload in flight brought back while the core was stopping.
+        wipeMemory()
+    }
+
+    /// Core events and reloads are applied only between an unlock and the next lock.
+    private var live = false
+
+    private func wipeMemory() {
+        networks = []
+        buffers = [:]
+        lines = [:]
+        older = [:]
+        offline = [:]
+        pendingJoins = []
+        toast = nil
+        visibleBuffer = nil
+        ImageCache.clear()
+    }
+
+    func eraseAll(passcode: String) async throws {
+        let i: AppInfo = try await core.call("erase_all", ["passcode": .s(passcode)])
+        live = false
+        wipeMemory()
+        info = i
+    }
+
+    func changePasscode(old: String, new: String) async throws {
+        info = try await core.call("change_passcode", ["old": .s(old), "new": .s(new)])
+    }
+
+    func setBiometric(_ on: Bool) async throws {
+        if on && !biometricOffered {
+            throw CoreError(kind: "biometric", message: "Set up Face ID in iOS Settings first.")
+        }
+        info = try await core.call("set_biometric", ["enabled": .b(on)])
+    }
+
+    func setPollMs(_ ms: Int) async {
+        pollMs = ms
+        _ = try? await core.raw("set_poll_ms", ["ms": .i(ms)])
+    }
+
+    // ----- loading -----
+
+    func reloadAll() async {
+        guard live, phase == .running else { return }
+        async let n: [NetworkDTO] = core.call("networks")
+        async let b: [BufferDTO] = core.call("buffers")
+        async let c: [ConnectivityDTO] = core.call("connectivity")
+        async let p: [PendingJoinDTO] = core.call("pending_joins")
+        networks = (try? await n) ?? []
+        buffers = Dictionary(((try? await b) ?? []).map { ($0.id.id, $0) }, uniquingKeysWith: { _, x in x })
+        offline = [:]
+        for s in (try? await c) ?? [] where !s.online {
+            offline[s.url] = (s.queued, Date(timeIntervalSince1970: Double(s.sinceMs) / 1000))
+        }
+        pendingJoins = (try? await p) ?? []
+        // Loaded buffers: reload their newest page.
+        for key in Array(lines.keys) {
+            if let b = buffers[key]?.id { await loadNewest(b) } else { lines[key] = nil }
+        }
+    }
+
+    func refreshPendingJoins() async {
+        pendingJoins = (try? await core.call("pending_joins")) ?? pendingJoins
+    }
+
+    func loadNewest(_ b: BufferRef) async {
+        guard let page: HistoryPage = try? await core.call("history_before", ["buffer": b.json, "limit": .i(100)]) else { return }
+        lines[b.id] = page.lines
+        older[b.id] = page.before
+    }
+
+    func loadIfNeeded(_ b: BufferRef) async {
+        if lines[b.id] == nil { await loadNewest(b) }
+    }
+
+    func loadOlder(_ b: BufferRef) async {
+        guard let cursor = older[b.id] ?? nil else { return }
+        guard let page: HistoryPage = try? await core.call("history_before", ["buffer": b.json, "before": .i(cursor), "limit": .i(100)]) else { return }
+        let have = Set((lines[b.id] ?? []).map(\.key))
+        lines[b.id] = page.lines.filter { !have.contains($0.key) } + (lines[b.id] ?? [])
+        older[b.id] = page.before
+    }
+
+    func hasOlder(_ b: BufferRef) -> Bool { (older[b.id] ?? nil) != nil }
+
+    func markRead(_ b: BufferRef) {
+        guard let buf = buffers[b.id], buf.unread > 0 || buf.mentions > 0 || buf.forYou > 0 else { return }
+        Task { try? await core.run("mark_read", ["buffer": b.json]) }
+    }
+
+    // ----- derived -----
+
+    func network(_ id: String?) -> NetworkDTO? { networks.first { $0.id == id } }
+
+    /// Channels of a network, by group then name; queries by last activity.
+    func channels(of net: String) -> [BufferDTO] {
+        buffers.values.filter { $0.id.isChannel && $0.id.network == net && !$0.closed }
+            .sorted { ($0.group ?? "", $0.title.lowercased()) < ($1.group ?? "", $1.title.lowercased()) }
+    }
+
+    func queries(of net: String) -> [BufferDTO] {
+        buffers.values.filter { $0.id.isQuery && $0.id.network == net && !$0.closed }
+            .sorted { $0.lastActivityMs > $1.lastActivityMs }
+    }
+
+    var forYouTotal: Int { buffers.values.reduce(0) { $0 + $1.forYou } }
+
+    func line(_ b: BufferRef, id: String) -> ChatLine? { lines[b.id]?.first { $0.id == id } }
+
+    // ----- events -----
+
+    func apply(_ ev: CoreEvent) {
+        guard live, phase == .running else { return }
+        switch ev {
+        case .line(let l):
+            if lines[l.buffer.id] != nil { upsert(l, append: true) }
+            if l.replyTo != nil { threadVersion &+= 1 }
+            if visibleBuffer == l.buffer { markRead(l.buffer) }
+        case .lineUpdated(let l):
+            upsert(l, append: false)
+            threadVersion &+= 1
+        case .lineRemoved(let b, let id):
+            lines[b.id]?.removeAll { $0.id == id }
+            threadVersion &+= 1
+        case .bufferOpened(let b), .bufferUpdated(let b):
+            buffers[b.id.id] = b
+        case .bufferClosed(let b):
+            buffers[b.id] = nil
+            lines[b.id] = nil
+            if visibleBuffer == b { visibleBuffer = nil }
+        case .bufferRenamed(let from, let to):
+            buffers[from.id] = nil
+            buffers[to.id.id] = to
+        case .topic(let b, let topic, _):
+            buffers[b.id]?.topic = topic
+        case .membersChanged(let b):
+            membersVersion[b.id, default: 0] &+= 1
+            if let n = b.network { membersVersion["net:\(n)", default: 0] &+= 1 }
+        case .networkJoined(let n), .networkUpdated(let n):
+            if let i = networks.firstIndex(where: { $0.id == n.id }) { networks[i] = n } else { networks.append(n) }
+            if case .networkJoined = ev { Task { await refreshPendingJoins() } }
+        case .networkLeft(let id):
+            networks.removeAll { $0.id == id }
+            for (k, b) in buffers where b.id.network == id { buffers[k] = nil; lines[k] = nil }
+        case .directoryChanged(let n):
+            directoryVersion[n, default: 0] &+= 1
+        case .status(_, let text):
+            // Status lines that matter to the user arrive as buffer notices too; keep the
+            // banner for things with no buffer on screen.
+            _ = text
+        case .error(_, let text):
+            toast = text
+        case .connectivity(let url, let online, let queued):
+            if online { offline[url] = nil } else { offline[url] = (queued, offline[url]?.since ?? Date()) }
+        case .threadUpdated:
+            threadVersion &+= 1
+        case .comparedKeyChanged(_, let nick):
+            toast = "\(nick)'s key changed since you compared fingerprints. Compare again before trusting it."
+        case .resync:
+            Task { await reloadAll() }
+        case .other:
+            break
+        }
+    }
+
+    private func upsert(_ l: ChatLine, append: Bool) {
+        guard var arr = lines[l.buffer.id] else { return }
+        if let i = arr.lastIndex(where: { $0.key == l.key || ($0.seq == l.seq && $0.id == nil) }) {
+            arr[i] = l
+        } else if append {
+            arr.append(l)
+        } else {
+            return
+        }
+        lines[l.buffer.id] = arr
+    }
+
+    // ----- actions (thin wrappers; views call core directly for one-offs) -----
+
+    func send(_ b: BufferRef, text: String, replyTo: String? = nil, action: Bool = false) async throws {
+        try await core.run(action ? "send_action" : "send", ["buffer": b.json, "text": .s(text), "replyTo": .opt(replyTo)])
+    }
+
+    /// `/join #name [secret]`: a secret channel is always new; an open one is joined if it
+    /// exists, else created (as in the other clients).
+    func joinOrCreate(network: String, name: String, secret: Bool) async throws -> BufferRef {
+        let n = name.hasPrefix("#") ? name : "#" + name
+        if secret {
+            return try await core.call("create_channel", ["network": .s(network), "name": .s(n), "closed": .b(true)])
+        }
+        do {
+            return try await core.call("join_channel", ["network": .s(network), "name": .s(n)])
+        } catch let e as CoreError where e.kind == "no_such_channel" {
+            return try await core.call("create_channel", ["network": .s(network), "name": .s(n), "closed": .b(false)])
+        }
+    }
+
+    func react(_ l: ChatLine, emoji: String) async {
+        guard let id = l.id else { return }
+        let mine = l.reactions.first { $0.emoji == emoji }?.nicks.contains(network(l.buffer.network)?.myNick ?? "") ?? false
+        do {
+            try await core.run("react", ["buffer": l.buffer.json, "target": .s(id), "emoji": .s(emoji), "remove": .b(mine)])
+        } catch { toast = error.localizedDescription }
+    }
+}

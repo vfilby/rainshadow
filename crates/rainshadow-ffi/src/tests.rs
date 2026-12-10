@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-const PASSCODE: &str = "nevermore, quoth the raven";
+const PASSCODE: &str = "salish sea after dark";
 
 type Reply = (bool, Vec<u8>);
 
@@ -167,45 +167,45 @@ fn nothing_private_is_written_in_plaintext() {
 #[test]
 fn two_apps_talk_through_a_real_server() {
     let link = start_server();
-    let alice = App::new();
-    let bob = App::new();
-    alice.call("setup", json!({"passcode": PASSCODE}));
-    bob.call("setup", json!({"passcode": PASSCODE}));
+    let tahlequah = App::new();
+    let blackberry = App::new();
+    tahlequah.call("setup", json!({"passcode": PASSCODE}));
+    blackberry.call("setup", json!({"passcode": PASSCODE}));
 
-    let net = alice.call("create_network", json!({"link": link, "name": "ravenmoot", "nick": "alice"}));
+    let net = tahlequah.call("create_network", json!({"link": link, "name": "jpod", "nick": "tahlequah"}));
     let net = net.as_str().unwrap().to_string();
-    let chan = alice.call("create_channel", json!({"network": net, "name": "#general", "closed": false}));
+    let chan = tahlequah.call("create_channel", json!({"network": net, "name": "#general", "closed": false}));
     assert_eq!(chan["kind"], "channel");
 
-    let invite = alice.call("create_invite", json!({"network": net, "note": "for bob"}));
+    let invite = tahlequah.call("create_invite", json!({"network": net, "note": "for blackberry"}));
     let invite = invite.as_str().unwrap();
     assert!(invite.starts_with("rainshadow://"));
     // Pasted with junk around it, the way phones mangle links.
-    bob.call("join_network", json!({"link": format!("  {invite}\n"), "nick": "bob"}));
-    bob.wait_event("network_joined", |e| e["type"] == "network_joined");
-    let bob_net = bob.call("networks", json!({}))[0]["id"].as_str().unwrap().to_string();
-    let bob_chan = bob.call("join_channel", json!({"network": bob_net, "name": "#general"}));
+    blackberry.call("join_network", json!({"link": format!("  {invite}\n"), "nick": "blackberry"}));
+    blackberry.wait_event("network_joined", |e| e["type"] == "network_joined");
+    let bb_net = blackberry.call("networks", json!({}))[0]["id"].as_str().unwrap().to_string();
+    let bb_chan = blackberry.call("join_channel", json!({"network": bb_net, "name": "#general"}));
 
-    let id = bob.call("send", json!({"buffer": bob_chan, "text": "hello from **bob**"}));
+    let id = blackberry.call("send", json!({"buffer": bb_chan, "text": "hello from **blackberry**"}));
     assert_eq!(id.as_str().unwrap().len(), 64);
-    alice.wait_event("line from bob", |e| e["type"] == "line" && e["line"]["text"] == "hello from **bob**");
+    tahlequah.wait_event("line from blackberry", |e| e["type"] == "line" && e["line"]["text"] == "hello from **blackberry**");
 
-    let page = alice.call("history_before", json!({"buffer": chan, "limit": 50}));
-    assert!(page["lines"].as_array().unwrap().iter().any(|l| l["nick"] == "bob"));
+    let page = tahlequah.call("history_before", json!({"buffer": chan, "limit": 50}));
+    assert!(page["lines"].as_array().unwrap().iter().any(|l| l["nick"] == "blackberry"));
 
     // A file: bytes in as the body, bytes out from fetch_file; a PNG previews, text doesn't.
     let png: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R'];
-    let (ok, fid) = alice.raw("send_file", json!({"buffer": chan, "name": "dot.png", "caption": "a dot"}), png);
+    let (ok, fid) = tahlequah.raw("send_file", json!({"buffer": chan, "name": "dot.png", "caption": "a dot"}), png);
     assert!(ok, "{}", String::from_utf8_lossy(&fid));
     let fid: String = serde_json::from_slice(&fid).unwrap();
-    bob.wait_event("file line", |e| e["type"] == "line" && e["line"]["file"]["name"] == "dot.png");
-    let (ok, bytes) = bob.raw("fetch_file", json!({"buffer": bob_chan, "id": fid}), &[]);
+    blackberry.wait_event("file line", |e| e["type"] == "line" && e["line"]["file"]["name"] == "dot.png");
+    let (ok, bytes) = blackberry.raw("fetch_file", json!({"buffer": bb_chan, "id": fid}), &[]);
     assert!(ok);
     assert_eq!(bytes, png);
-    let (ok, tid) = alice.raw("send_file", json!({"buffer": chan, "name": "a.txt", "caption": ""}), b"plain text");
+    let (ok, tid) = tahlequah.raw("send_file", json!({"buffer": chan, "name": "a.txt", "caption": ""}), b"plain text");
     assert!(ok);
     let tid: String = serde_json::from_slice(&tid).unwrap();
-    assert_eq!(alice.err("file_preview", json!({"buffer": chan, "id": tid}))["kind"], "not_image");
+    assert_eq!(tahlequah.err("file_preview", json!({"buffer": chan, "id": tid}))["kind"], "not_image");
 }
 
 #[test]
