@@ -1,0 +1,78 @@
+# Tests the server-side crates, then builds and pushes the two images to Forgejo's container registry:
+#   git.l.filby.co/vfilby/rainshadow-push    git.l.filby.co/vfilby/rainshadow-server
+# Tags: the commit SHA on every run; `main` and `latest` from main; `vX.Y.Z` from a vX.Y.Z tag. Pull requests build
+# without pushing.
+#
+# Needs a Forgejo Actions runner with the `docker` label that can run Docker (socket or DinD), and a repository
+# secret REGISTRY_TOKEN: a Forgejo access token with package write scope (the built-in token can't push packages).
+name: images
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Dockerfile"
+      - ".dockerignore"
+      - ".forgejo/workflows/images.yml"
+  pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Dockerfile"
+  workflow_dispatch:
+
+env:
+  REGISTRY: git.l.filby.co
+
+jobs:
+  # Tests run in the Dockerfile's `test` stage, so the runner needs Docker and nothing else.
+  test:
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Test proto, server and push relay
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: test
+          push: false
+
+  image:
+    needs: test
+    runs-on: docker
+    strategy:
+      matrix:
+        target: [push, server]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.REGISTRY_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/rainshadow-${{ matrix.target }}
+          tags: |
+            type=sha,format=long,prefix=
+            type=ref,event=branch
+            type=semver,pattern=v{{version}}
+            type=raw,value=latest,enable={{is_default_branch}}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ github.repository_owner }}/rainshadow-${{ matrix.target }}:buildcache
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0}/{1}/rainshadow-{2}:buildcache,mode=max', env.REGISTRY, github.repository_owner, matrix.target) || '' }}

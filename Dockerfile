@@ -24,6 +24,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
  && mkdir -p /out/data \
  && cp target/release/rainshadow-push target/release/rainshadow-server /out/
 
+# CI: `docker build --target test .` runs the server-side tests in the same toolchain.
+FROM build AS test
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    cargo test --locked -p rainshadow-proto -p rainshadow-server -p rainshadow-push
+
 FROM gcr.io/distroless/cc-debian12:nonroot AS push
 LABEL org.opencontainers.image.title="rainshadow-push" \
       org.opencontainers.image.description="rainshadow push relay (wake caps to APNs)" \
