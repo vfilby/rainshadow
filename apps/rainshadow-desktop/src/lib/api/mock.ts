@@ -25,6 +25,8 @@
 //   retry_startup succeeds.
 // * `?encrypted`: app_info.locked until unlock(MOCK_PASSCODE); core calls fail with kind
 //   "encrypted" meanwhile. `?touchid` makes Touch ID unlock available.
+// * `?setup`: a new data dir: app_info.needs_setup until setup_encryption (encrypted) or
+//   skip_encryption (plaintext); core calls fail with kind "setup" meanwhile.
 // The slash-command parser here approximates rainshadow-commands; the real one runs in Rust.
 
 import type { Backend, Unsubscribe } from "./backend";
@@ -211,6 +213,8 @@ export interface MockOptions {
   catchUp?: boolean;
   /** Touch ID unlock is available (and, with `encrypted`, already set up). */
   touchId?: boolean;
+  /** A new data dir: the setup screen (encrypt, or continue without) comes first. */
+  needsSetup?: boolean;
 }
 
 /** The mock's passcode for `?encrypted`. */
@@ -223,6 +227,8 @@ const NO_CORE = new Set([
   "retryStartup",
   "unlock",
   "unlockTouchId",
+  "setupEncryption",
+  "skipEncryption",
   "revealDataDir",
   "useDataDir",
   "onEvent",
@@ -261,6 +267,8 @@ export class MockBackend implements Backend {
   /** Encryption at rest: the passcode (null = plaintext), locked until unlocked. */
   private passcode: string | null;
   private dirLocked: boolean;
+  /** New data dir waiting for the setup screen. */
+  private needsSetup: boolean;
   private touchIdAvailable: boolean;
   private touchId: boolean;
   /** Offline simulation: sends queue here until the server is reachable again. */
@@ -282,6 +290,7 @@ export class MockBackend implements Backend {
     this.startupError = opts.locked ? LOCKED_MESSAGE : null;
     this.passcode = opts.encrypted ? MOCK_PASSCODE : null;
     this.dirLocked = !!opts.encrypted;
+    this.needsSetup = !!opts.needsSetup && !opts.encrypted;
     this.touchIdAvailable = !!opts.touchId;
     this.touchId = !!opts.encrypted && !!opts.touchId;
     this.openBuffer({ kind: "status" }, "status", null, false);
@@ -311,6 +320,10 @@ export class MockBackend implements Backend {
           if (t.dirLocked)
             return async () => {
               throw err("encrypted", "unlock rainshadow first");
+            };
+          if (t.needsSetup)
+            return async () => {
+              throw err("setup", "set up rainshadow first");
             };
         }
         return v;
@@ -740,7 +753,26 @@ export class MockBackend implements Backend {
       startup_error: this.startupError,
       locked: !this.startupError && this.dirLocked,
       touch_id_unlock: !this.startupError && this.dirLocked && this.touchId,
+      needs_setup: !this.startupError && this.needsSetup,
+      touch_id_available: this.touchIdAvailable,
+      min_passcode_len: MIN_PASSCODE,
     };
+  }
+
+  async setupEncryption(passcode: string): Promise<AppInfoDto> {
+    if (!this.needsSetup) throw err("invalid", "invalid input: this data dir is already set up");
+    // Not `this.checkNew`: `this` is the proxy, which fails core calls until setup is done.
+    if ([...passcode].length < MIN_PASSCODE) throw err("invalid", `invalid input: the passcode needs at least ${MIN_PASSCODE} characters`);
+    await new Promise((r) => setTimeout(r, 150)); // Argon2id isn't instant either
+    this.passcode = passcode;
+    this.needsSetup = false;
+    return this.appInfo();
+  }
+
+  async skipEncryption(): Promise<AppInfoDto> {
+    if (!this.needsSetup) throw err("invalid", "invalid input: this data dir is already set up");
+    this.needsSetup = false;
+    return this.appInfo();
   }
 
   // ----- encryption at rest -----
@@ -943,6 +975,13 @@ export class MockBackend implements Backend {
 
   async servers() {
     return [...this.servers_];
+  }
+
+  async moveServer(from: string, to: string) {
+    const s = this.servers_.find((x) => x.url === from.replace(/\/+$/, ""));
+    if (!s) throw err("invalid", `nothing uses ${from}`);
+    s.url = to.replace(/\/+$/, "");
+    return 0;
   }
 
   /** Servers come with links: remember one the first time a link names it. */
@@ -2250,6 +2289,8 @@ export function parseMock(input: string): Command {
         throw err("usage", "servers aren't added by hand anymore: create a network with a creation link from the server's owner (/network create <link> <name>), or join one with an invite link (/network join <link> <nick>)");
       }
       if ((sub === "list" || sub === "") && r.length === 0) return { kind: "server_list" };
+      const [from, to] = r;
+      if (sub === "move" && r.length === 2 && from && to) return { kind: "server_move", args: { from, to } };
       throw usage();
     }
     default:

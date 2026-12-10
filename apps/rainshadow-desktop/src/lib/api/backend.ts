@@ -66,6 +66,11 @@ export interface Backend {
   unlock(passcode: string): Promise<AppInfoDto>;
   /** Unlock with Touch ID (system prompt) and start. */
   unlockTouchId(): Promise<AppInfoDto>;
+  /** `app_info.needs_setup`: create the new data dir encrypted with `passcode` and start.
+   *  Rejects {kind:"invalid"} for a short passcode. Touch ID is `setTouchId(true)` after. */
+  setupEncryption(passcode: string): Promise<AppInfoDto>;
+  /** `app_info.needs_setup`: start the new data dir in plaintext (the explicit opt-out). */
+  skipEncryption(): Promise<AppInfoDto>;
   encryptionStatus(): Promise<EncryptionDto>;
   enableEncryption(passcode: string): Promise<EncryptionDto>;
   changePasscode(old: string, next: string): Promise<EncryptionDto>;
@@ -95,6 +100,8 @@ export interface Backend {
 
   // servers: implicit, named by creation and invite links
   servers(): Promise<ServerDto[]>;
+  /** `/server move`: the same server at a new URL; returns how many networks moved. */
+  moveServer(from: string, to: string): Promise<number>;
 
   // networks
   networks(): Promise<NetworkDto[]>;

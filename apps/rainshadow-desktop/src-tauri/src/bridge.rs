@@ -60,6 +60,9 @@ pub struct AppState {
     /// The data dir is encrypted and waiting for `unlock` (SPEC §9.1); inside: the Keychain
     /// account of its Touch ID unlock, if it has one.
     locked: Mutex<Option<Option<String>>>,
+    /// The data dir is new and waiting for the setup screen: `setup_encryption` (the
+    /// default) or `skip_encryption` (SPEC §9.1).
+    needs_setup: Mutex<bool>,
     /// Files `save_file` wrote this session: the only paths `reveal_file` shows and `open_file` opens.
     saved_files: Mutex<std::collections::HashSet<PathBuf>>,
 }
@@ -83,6 +86,7 @@ impl AppState {
             badge_buffers: Mutex::new(HashMap::new()),
             network_names: Mutex::new(HashMap::new()),
             locked: Mutex::new(None),
+            needs_setup: Mutex::new(false),
             saved_files: Mutex::new(Default::default()),
         }
     }
@@ -94,6 +98,9 @@ impl AppState {
         }
         if self.locked.lock().expect("locked lock").is_some() {
             return Err(ErrorDto { kind: "encrypted".into(), message: "unlock rainshadow first".into() });
+        }
+        if *self.needs_setup.lock().expect("setup lock") {
+            return Err(ErrorDto { kind: "setup".into(), message: "set up rainshadow first".into() });
         }
         let msg = self
             .startup_error
@@ -121,21 +128,39 @@ impl AppState {
         self.start_with(app, None).await
     }
 
-    /// [`AppState::start`] with the data key of an encrypted dir (from `unlock*`).
+    /// [`AppState::start`] with the data key of an encrypted dir (from `unlock*`, or
+    /// `setup_encryption` for a new one). Without a key, a new data dir isn't opened: it's
+    /// marked for the setup screen, which encrypts it unless the user opts out (SPEC §9.1).
     pub async fn start_with(&self, app: &AppHandle, key: Option<DataKey>) -> Result<(), String> {
+        self.open(app, key, false).await
+    }
+
+    /// `plaintext_ok`: the user chose "Continue without encryption" for a new dir.
+    async fn open(&self, app: &AppHandle, key: Option<DataKey>, plaintext_ok: bool) -> Result<(), String> {
         let mut slot = self.client.write().await;
         if slot.is_some() {
             return Ok(());
         }
         let dir = self.data_dir();
+        *self.needs_setup.lock().expect("setup lock") = false;
         if key.is_none() {
-            match atrest::inspect(&dir) {
-                Ok(AtRest::Encrypted { keychain }) => {
+            let status = atrest::inspect(&dir).and_then(|s| match s {
+                AtRest::Plaintext if !plaintext_ok => atrest::is_new(&dir).map(|new| (s, new)),
+                s => Ok((s, false)),
+            });
+            match status {
+                Ok((AtRest::Encrypted { keychain }, _)) => {
                     *self.locked.lock().expect("locked lock") = Some(keychain);
                     *self.startup_error.lock().expect("startup lock") = None;
                     return Err(format!("{} is encrypted; unlock it first", dir.display()));
                 }
-                Ok(AtRest::Plaintext) => *self.locked.lock().expect("locked lock") = None,
+                Ok((AtRest::Plaintext, true)) => {
+                    *self.locked.lock().expect("locked lock") = None;
+                    *self.needs_setup.lock().expect("setup lock") = true;
+                    *self.startup_error.lock().expect("startup lock") = None;
+                    return Err(format!("{} is new; set it up first", dir.display()));
+                }
+                Ok((AtRest::Plaintext, false)) => *self.locked.lock().expect("locked lock") = None,
                 Err(e) => {
                     // E.g. another client holds it; not "locked" in the encryption sense.
                     *self.locked.lock().expect("locked lock") = None;
@@ -269,7 +294,45 @@ pub async fn app_info(state: State<'_, AppState>) -> R<AppInfoDto> {
         startup_error: state.startup_error.lock().expect("startup lock").clone(),
         locked: locked.is_some(),
         touch_id_unlock: matches!(locked, Some(Some(_))) && keychain::availability().is_ok(),
+        needs_setup: *state.needs_setup.lock().expect("setup lock"),
+        touch_id_available: keychain::availability().is_ok(),
+        min_passcode_len: atrest::MIN_PASSCODE_LEN as u32,
     })
+}
+
+fn setup_err() -> ErrorDto {
+    ErrorDto::invalid("this data dir is already set up")
+}
+
+/// Setup screen (new data dir): create it encrypted with `passcode` from the first byte,
+/// then start the core. Touch ID is a separate `set_touch_id` call once it's running.
+/// Argon2id takes about a second; runs off the async runtime.
+#[tauri::command]
+pub async fn setup_encryption(app: AppHandle, state: State<'_, AppState>, passcode: String) -> R<AppInfoDto> {
+    let passcode = Zeroizing::new(passcode);
+    if !*state.needs_setup.lock().expect("setup lock") {
+        return Err(setup_err());
+    }
+    let dir = state.data_dir();
+    let key = tauri::async_runtime::spawn_blocking(move || {
+        atrest::create_encrypted(&dir, &passcode, atrest::KdfParams::DEFAULT)
+    })
+    .await
+    .map_err(|e| ErrorDto::invalid(e.to_string()))??;
+    let _ = state.start_with(&app, Some(key)).await;
+    app_info(state).await
+}
+
+/// Setup screen's opt-out: start the new data dir in plaintext. Opening it writes
+/// `state.json`, so the dir isn't new any more and the setup screen doesn't come back
+/// (Settings → Encryption can still turn encryption on later).
+#[tauri::command]
+pub async fn skip_encryption(app: AppHandle, state: State<'_, AppState>) -> R<AppInfoDto> {
+    if !*state.needs_setup.lock().expect("setup lock") {
+        return Err(setup_err());
+    }
+    let _ = state.open(&app, None, true).await;
+    app_info(state).await
 }
 
 // ----- encryption at rest (SPEC §9.1) -----
@@ -529,6 +592,12 @@ pub async fn set_view_state(state: State<'_, AppState>, focused_buffer: Option<B
 #[tauri::command]
 pub async fn servers(state: State<'_, AppState>) -> R<Vec<ServerDto>> {
     Ok(state.client().await?.servers().await.iter().map(Into::into).collect())
+}
+
+/// `/server move`: the same server at a new URL (SPEC §6.7). Returns how many networks moved.
+#[tauri::command]
+pub async fn move_server(state: State<'_, AppState>, from: String, to: String) -> R<usize> {
+    Ok(state.client().await?.move_server(&from, &to).await?)
 }
 
 // ----- networks -----
@@ -1232,6 +1301,8 @@ macro_rules! bridge_handlers {
             $crate::bridge::retry_startup,
             $crate::bridge::unlock,
             $crate::bridge::unlock_touch_id,
+            $crate::bridge::setup_encryption,
+            $crate::bridge::skip_encryption,
             $crate::bridge::encryption_status,
             $crate::bridge::enable_encryption,
             $crate::bridge::change_passcode,
@@ -1249,6 +1320,7 @@ macro_rules! bridge_handlers {
             $crate::e2e::e2e_report,
             $crate::bridge::use_data_dir,
             $crate::bridge::servers,
+            $crate::bridge::move_server,
             $crate::bridge::networks,
             $crate::bridge::create_network,
             $crate::bridge::create_invite,
@@ -1322,4 +1394,41 @@ macro_rules! bridge_handlers {
             $crate::bridge::dev_check_key,
         ]
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "Continue without encryption" must stick: once the core has opened a new dir in
+    /// plaintext it is no longer new, so the setup screen doesn't come back on next launch.
+    #[tokio::test]
+    async fn opening_a_new_dir_in_plaintext_makes_it_not_new() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("data");
+        assert!(atrest::is_new(&dir).unwrap());
+        let client = Client::open(ClientConfig::new(dir.clone())).await.unwrap();
+        let _ = client.shutdown().await;
+        drop(client);
+        assert!(!atrest::is_new(&dir).unwrap());
+        assert_eq!(atrest::inspect(&dir).unwrap(), AtRest::Plaintext);
+    }
+
+    /// The setup screen's default: a new dir encrypted from the first byte, which the core
+    /// then opens with that key (and which is locked, not new, next time).
+    #[tokio::test]
+    async fn new_dir_created_encrypted_opens_with_its_key() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("data");
+        assert!(atrest::check_new_passcode("short").is_err());
+        let key = atrest::create_encrypted(&dir, "long enough pass", atrest::KdfParams::INSECURE_TEST).unwrap();
+        assert!(atrest::inspect(&dir).unwrap().is_encrypted());
+        assert!(!atrest::is_new(&dir).unwrap());
+        let mut cfg = ClientConfig::new(dir.clone());
+        cfg.data_key = Some(key);
+        let client = Client::open(cfg).await.unwrap();
+        let _ = client.shutdown().await;
+        drop(client);
+        assert!(Client::open(ClientConfig::new(dir)).await.is_err());
+    }
 }

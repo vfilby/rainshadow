@@ -124,6 +124,21 @@ describe("MockBackend encryption at rest", () => {
     expect((await be.buffers()).length).toBeGreaterThan(0);
   });
 
+  it("a new data dir waits for setup: encrypt it, or skip", async () => {
+    const be = new MockBackend({ botDelayMs: 0, needsSetup: true });
+    expect(await be.appInfo()).toMatchObject({ needs_setup: true, locked: false, min_passcode_len: 8, touch_id_available: false });
+    await expect(be.buffers()).rejects.toMatchObject({ kind: "setup" });
+    await expect(be.setupEncryption("short")).rejects.toMatchObject({ kind: "invalid" });
+    expect((await be.setupEncryption("long enough")).needs_setup).toBe(false);
+    expect((await be.encryptionStatus()).encrypted).toBe(true);
+    await expect(be.skipEncryption()).rejects.toMatchObject({ kind: "invalid" });
+
+    const plain = new MockBackend({ botDelayMs: 0, needsSetup: true });
+    expect((await plain.skipEncryption()).needs_setup).toBe(false);
+    expect((await plain.encryptionStatus()).encrypted).toBe(false);
+    expect((await plain.buffers()).length).toBeGreaterThan(0);
+  });
+
   it("enable, change, Touch ID and disable follow the core's rules", async () => {
     const be = new MockBackend({ botDelayMs: 0, touchId: true });
     expect((await be.encryptionStatus()).encrypted).toBe(false);

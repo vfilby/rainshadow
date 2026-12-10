@@ -16,6 +16,7 @@
   import MessageList from "./components/MessageList.svelte";
   import NickCard from "./components/NickCard.svelte";
   import OfflineBanner from "./components/OfflineBanner.svelte";
+  import Setup from "./components/Setup.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import StartupError from "./components/StartupError.svelte";
   import ThreadPanel from "./components/ThreadPanel.svelte";
@@ -249,6 +250,8 @@
   <StartupError message={app.fatal} fatal />
 {:else if app.startupError}
   <StartupError message={app.startupError} />
+{:else if app.needsSetup}
+  <Setup />
 {:else if app.locked}
   <Unlock />
 {:else if !app.ready}

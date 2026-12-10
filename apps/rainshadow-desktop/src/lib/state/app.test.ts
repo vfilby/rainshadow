@@ -117,6 +117,28 @@ describe("AppState", () => {
     expect(app.ready).toBe(true);
   });
 
+  it("a new data dir shows setup first; a passcode encrypts it and starts (Touch ID after)", async () => {
+    const { be, app } = await boot({ needsSetup: true, empty: true, touchId: true });
+    expect(app.needsSetup).toBe(true);
+    expect(app.ready).toBe(false);
+    expect(app.touchIdAvailable).toBe(true);
+    expect(await app.setUp("short")).toMatch(/at least 8/);
+    expect(app.needsSetup).toBe(true);
+    expect(await app.setUp("long enough", true)).toBeNull();
+    expect(app.needsSetup).toBe(false);
+    expect(app.ready).toBe(true);
+    expect(app.firstRun).toBe(true);
+    expect(await be.encryptionStatus()).toMatchObject({ encrypted: true, touch_id: true });
+  });
+
+  it("continuing without encryption starts in plaintext", async () => {
+    const { be, app } = await boot({ needsSetup: true });
+    expect(await app.setUp(null)).toBeNull();
+    expect(app.needsSetup).toBe(false);
+    expect(app.ready).toBe(true);
+    expect((await be.encryptionStatus()).encrypted).toBe(false);
+  });
+
   it("stores settings through the backend (clamped)", async () => {
     const { app } = await boot();
     await app.updateSettings({ poll_ms: 10, theme: "dark" });

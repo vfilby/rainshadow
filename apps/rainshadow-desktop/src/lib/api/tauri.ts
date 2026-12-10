@@ -54,6 +54,8 @@ export class TauriBackend implements Backend {
   useDataDir = (path: string | null) => invoke<AppInfoDto>("use_data_dir", { path });
   unlock = (passcode: string) => invoke<AppInfoDto>("unlock", { passcode });
   unlockTouchId = () => invoke<AppInfoDto>("unlock_touch_id");
+  setupEncryption = (passcode: string) => invoke<AppInfoDto>("setup_encryption", { passcode });
+  skipEncryption = () => invoke<AppInfoDto>("skip_encryption");
   encryptionStatus = () => invoke<EncryptionDto>("encryption_status");
   enableEncryption = (passcode: string) => invoke<EncryptionDto>("enable_encryption", { passcode });
   changePasscode = (old: string, next: string) => invoke<EncryptionDto>("change_passcode", { old, new: next });
@@ -73,6 +75,7 @@ export class TauriBackend implements Backend {
   setViewState = (focusedBuffer: BufferRef | null) => invoke<void>("set_view_state", { focusedBuffer });
 
   servers = () => invoke<ServerDto[]>("servers");
+  moveServer = (from: string, to: string) => invoke<number>("move_server", { from, to });
 
   networks = () => invoke<NetworkDto[]>("networks");
   createNetwork = (link: string, name: string, nick: string) =>

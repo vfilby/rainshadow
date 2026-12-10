@@ -3,6 +3,7 @@
 //
 // Mock URL parameters (dev and Playwright): `?empty` first run, `?locked` data dir held by
 // another client, `?encrypted` encrypted data dir (unlock screen; `?touchid` adds Touch ID),
+// `?setup` a new data dir (the encryption setup screen; add `?empty` for a real first run),
 // `?catchup` open Catch-up on launch under `?fresh` (the app's default when something is for you),
 // `?offline` server unreachable (sends queue; with a dev control to bring
 // it back), `?dev` the dev control only, `?botdelay=ms`, `?joindelay=ms`.
@@ -33,6 +34,7 @@ export function createBackend(): Backend {
     locked: params?.has("locked") ?? false,
     encrypted: params?.has("encrypted") ?? false,
     touchId: params?.has("touchid") ?? false,
+    needsSetup: params?.has("setup") ?? false,
     offline: params?.has("offline") ?? false,
     botDelayMs: num("botdelay"),
     joinDelayMs: num("joindelay"),

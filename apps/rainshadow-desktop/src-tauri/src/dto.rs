@@ -28,6 +28,14 @@ pub struct AppInfoDto {
     pub locked: bool,
     /// Offer "Unlock with Touch ID" on the unlock screen.
     pub touch_id_unlock: bool,
+    /// The data dir is new (no vault, no state): show the one-time setup screen before
+    /// anything else (SPEC §9.1: encrypted by default). `setup_encryption` creates it
+    /// encrypted; `skip_encryption` starts it in plaintext. The core isn't running.
+    pub needs_setup: bool,
+    /// Touch ID unlock can be set up in this build on this Mac (the setup screen's toggle).
+    pub touch_id_available: bool,
+    /// Shortest passcode the core accepts (`atrest::MIN_PASSCODE_LEN`).
+    pub min_passcode_len: u32,
 }
 
 /// Encryption at rest for Settings (SPEC §9.1).

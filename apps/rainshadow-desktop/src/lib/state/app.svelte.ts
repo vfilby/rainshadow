@@ -194,6 +194,12 @@ export class AppState {
   /** The unlock screen offers Touch ID. */
   touchIdUnlock = $state(false);
   unlocking = $state(false);
+  /** The data dir is new: the one-time setup screen (encrypt it, or continue without). */
+  needsSetup = $state(false);
+  /** Touch ID unlock can be set up on this Mac (the setup screen's toggle). */
+  touchIdAvailable = $state(false);
+  minPasscodeLen = $state(8);
+  settingUp = $state(false);
 
   version = $state("");
   dataDir = $state("");
@@ -344,14 +350,40 @@ export class AppState {
     }
   }
 
-  /** Follow app info: startup error and unlock screen block; otherwise start. */
+  /** Follow app info: startup error, unlock and setup screens block; otherwise start. */
   private async applyInfo(info: AppInfoDto): Promise<void> {
     this.dataDir = info.data_dir;
     this.pollMs = info.poll_ms;
     this.startupError = info.startup_error;
     this.locked = info.locked;
     this.touchIdUnlock = info.touch_id_unlock;
-    if (!info.startup_error && !info.locked) await this.start();
+    this.needsSetup = info.needs_setup;
+    this.touchIdAvailable = info.touch_id_available;
+    this.minPasscodeLen = info.min_passcode_len;
+    if (!info.startup_error && !info.locked && !info.needs_setup) await this.start();
+  }
+
+  /** Setup screen (new data dir): encrypt it with `passcode` (and optionally Touch ID), or
+   *  `null` to continue without encryption. Returns an error to show. Touch ID failing
+   *  doesn't undo the encryption: it's a toast, and Settings → Encryption can retry. */
+  async setUp(passcode: string | null, touchId = false): Promise<string | null> {
+    this.settingUp = true;
+    try {
+      const info = passcode === null ? await this.backend.skipEncryption() : await this.backend.setupEncryption(passcode);
+      if (passcode !== null && touchId && !info.startup_error) {
+        try {
+          await this.backend.setTouchId(true);
+        } catch (e) {
+          this.toast(`Touch ID unlock isn't on: ${errText(e)}. Try again in Settings → Encryption.`);
+        }
+      }
+      await this.applyInfo(info);
+      return null;
+    } catch (e) {
+      return errText(e);
+    } finally {
+      this.settingUp = false;
+    }
   }
 
   /** Retry opening the data dir after the other client quit. */

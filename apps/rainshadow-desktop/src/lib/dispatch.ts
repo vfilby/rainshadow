@@ -107,6 +107,13 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       for (const s of ss) app.info(`server ${s.url}  ttl ${Math.round(s.ttl_secs / 86400)}d`);
       return;
     }
+    case "server_move": {
+      const n = await be.moveServer(cmd.args.from, cmd.args.to);
+      await app.refreshNetworks();
+      await app.refreshServers();
+      app.info(`${n} network(s) now use ${cmd.args.to}`);
+      return;
+    }
     case "network_create": {
       const nick = cmd.args.nick ?? app.myNick(t.buffer.kind === "status" ? null : t.buffer.network) ?? "orca";
       if (!cmd.args.link) {

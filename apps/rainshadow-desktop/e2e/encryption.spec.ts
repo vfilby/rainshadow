@@ -24,6 +24,50 @@ test.describe("encryption at rest", () => {
     await expect(page.getByTestId("buffer-title")).toHaveText("#general");
   });
 
+  test("new data dir: setup screen, mismatched then good passcode, encrypted from the start @webkit", async ({ page }) => {
+    await page.goto("/?fresh&setup&empty");
+    await expect(page.getByTestId("setup")).toBeVisible();
+    await expect(page.getByTestId("shell")).toHaveCount(0);
+    const field = page.getByTestId("setup-passcode");
+    await expect(field).toHaveAttribute("autocomplete", "new-password");
+    await expect(field).toBeFocused();
+    await expect(page.getByTestId("setup-touch-id")).toHaveCount(0); // not in the mock without ?touchid
+    await field.fill("short");
+    await page.getByTestId("setup-again").fill("short");
+    await page.getByTestId("setup-submit").click();
+    await expect(page.getByTestId("setup-error")).toContainText("at least 8");
+    await field.fill("a long passcode");
+    await page.getByTestId("setup-again").fill("a long passcodE");
+    await page.getByTestId("setup-again").press("Enter");
+    await expect(page.getByTestId("setup-error")).toHaveText("The passcodes don't match.");
+    await page.getByTestId("setup-again").fill("a long passcode");
+    await page.getByTestId("setup-submit").click();
+    await expect(page.getByTestId("first-run")).toBeVisible();
+    await expect(page.getByTestId("setup")).toHaveCount(0);
+  });
+
+  test("new data dir: Touch ID toggle where available", async ({ page }) => {
+    await page.goto("/?fresh&setup&touchid");
+    await page.getByTestId("setup-passcode").fill("a long passcode");
+    await page.getByTestId("setup-again").fill("a long passcode");
+    await page.getByTestId("setup-touch-id").check();
+    await page.getByTestId("setup-submit").click();
+    await expect(page.getByTestId("shell")).toBeVisible();
+    await page.getByTestId("open-settings").click();
+    const s = page.getByTestId("encryption-settings");
+    await expect(s.getByTestId("encryption-state")).toContainText("Encrypted.");
+    await expect(s.getByTestId("touch-id")).toBeChecked();
+  });
+
+  test("new data dir: continue without encryption", async ({ page }) => {
+    await page.goto("/?fresh&setup");
+    await expect(page.getByTestId("setup")).toContainText("FileVault");
+    await page.getByTestId("setup-skip").click();
+    await expect(page.getByTestId("shell")).toBeVisible();
+    await page.getByTestId("open-settings").click();
+    await expect(page.getByTestId("encryption-settings").getByTestId("encryption-state")).toContainText("Not encrypted");
+  });
+
   test("Touch ID unlock when it's set up", async ({ page }) => {
     await page.goto("/?fresh&encrypted&touchid");
     await page.getByTestId("unlock-touch-id").click();

@@ -13,7 +13,8 @@ pnpm dev                 # UI in a browser against MockBackend (no Rust, no cryp
 pnpm tauri dev           # the real app, hot-reloading the UI
 ```
 
-`pnpm dev` opens `http://localhost:1420`; add `?empty` to start at first run. Inside the app
+`pnpm dev` opens `http://localhost:1420`; add `?empty` to start at first run, `?setup` for the
+new-data-dir encryption screen (`?setup&empty` is a real first launch). Inside the app
 `createBackend()` picks the Tauri backend automatically. The mock takes any well-formed
 creation link (`rainshadow://127.0.0.1:7878/create?v=3&tls=0&t=<anything>`), once per ticket;
 against a real server, mint one with `rainshadow-server --db <db> ticket --url <public url>`.
@@ -71,9 +72,19 @@ set `bundle.macOS.signingIdentity` in `src-tauri/tauri.conf.json` (or `APPLE_SIG
 then `APPLE_ID` / `APPLE_PASSWORD` (app-specific) / `APPLE_TEAM_ID` for `tauri build` to
 notarize and staple. Out of scope for the prototype.
 
+### Encryption at rest
+
+New data dirs are encrypted by default (SPEC §9.1). When the data dir is new (no vault, no
+state files), the app shows a one-time setup screen before the core starts: choose a
+passcode (and "Unlock with Touch ID too" where the build allows it), and the dir is created
+encrypted from the first byte. "Continue without encryption" is the explicit opt-out; it
+starts the core in plaintext, which writes `state.json`, so the dir is no longer new and the
+screen doesn't come back. Settings → Encryption can encrypt, change the passcode, or decrypt
+later. Existing plaintext dirs (e.g. one the TUI made) open as before.
+
 ### Touch ID unlock (needs real signing; untested)
 
-Encryption at rest (Settings → Encryption, SPEC §9.1) works in every build with the passcode.
+Encryption at rest works in every build with the passcode.
 "Unlock with Touch ID" keeps a wrapping key in the **data-protection Keychain**
 (`kSecUseDataProtectionKeychain`) behind `kSecAccessControlBiometryCurrentSet`. macOS only
 allows that for an app signed with a keychain access group, which is a restricted
@@ -126,5 +137,9 @@ RAINSHADOW_E2E_STDIN=1 RAINSHADOW_DATA_DIR=/tmp/rk-alice \
   ../../target/debug/bundle/macos/rainshadow.app/Contents/MacOS/rainshadow-desktop < /tmp/rk-in &
 echo 'window.__TAURI_INTERNALS__.invoke("e2e_report", { text: document.title })' > /tmp/rk-in
 ```
+
+A new data dir opens on the encryption setup screen; to get past it from the driver, send
+`window.__TAURI_INTERNALS__.invoke("skip_encryption")` (plaintext) or
+`invoke("setup_encryption", { passcode: "…" })`, then reload the page (`location.reload()`).
 
 Pair it with a `rainshadow-server` on a spare port and a `rainshadow` TUI (in tmux) as the other user.
