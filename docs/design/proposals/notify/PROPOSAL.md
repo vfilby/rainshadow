@@ -10,6 +10,9 @@
 2. **Republish on joins too**, not only removals: joiners never see caps published before they
    arrived.
 3. `WakeCap` carries an explicit `tier`; previews are padded to 64-byte steps.
+4. **Previews can be spoofed by insiders** (found in review): any member of a group holds the
+   cap and notify key, so they can post a preview naming any sender. Listed in SPEC §14; fix is
+   signed previews checked against a roster in the shared keychain.
 
 ## Decision
 

@@ -67,7 +67,7 @@ pub struct PushIn {
 impl PushIn {
     pub fn into_settings(self) -> R<PushSettings> {
         let hex = |s: &str| -> R<Vec<u8>> {
-            if s.len() % 2 != 0 {
+            if !s.len().is_multiple_of(2) {
                 return Err(ErrorDto::invalid("APNs token isn't hex"));
             }
             (0..s.len())
