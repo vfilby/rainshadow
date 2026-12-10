@@ -264,3 +264,59 @@ fn wrong_passcodes_back_off() {
     std::thread::sleep(Duration::from_millis(1100));
     assert_eq!(app.call("unlock", json!({"passcode": PASSCODE}))["phase"], "running");
 }
+
+#[test]
+fn push_settings_through_the_c_abi() {
+    use rainshadow_proto::{b64, wake};
+    let app = App::new();
+    // The allowlist can be set before setup/unlock.
+    app.call("set_push_relays", json!({"relays": ["https://push.test"]}));
+    app.call("setup", json!({"passcode": PASSCODE}));
+    let link = start_server();
+    app.call("create_network", json!({"link": link, "name": "jpod", "nick": "tahlequah"}));
+    assert_eq!(app.call("push_settings", json!({}))["enabled"], false);
+
+    let relay = wake::KeyPair::generate();
+    let settings = json!({
+        "relayUrl": "https://push.test", "relayKeyId": 0,
+        "relayPublicKey": b64::encode(&relay.public_key()),
+        "apnsToken": "0a".repeat(32), "apnsEnv": "sandbox", "tier": "full", "level": "direct",
+    });
+    assert_eq!(app.err("set_push", json!({"settings": {"relayUrl": "x"}}))["kind"], "invalid");
+    app.call("set_push", json!({"settings": settings}));
+    app.wait_event("push_keys_changed", |e| e["type"] == "push_keys_changed");
+    let s = app.call("push_settings", json!({}));
+    assert_eq!(s["enabled"], true);
+    assert_eq!(s["tier"], "full");
+    assert_eq!(s["level"], "direct");
+    assert!(s.get("apns_token").is_none(), "settings never echo the token");
+    let seeds = app.call("push_notify_seeds", json!({}));
+    assert_eq!(seeds.as_array().unwrap().len(), 1, "one group: the network");
+
+    // The extension's entry point opens a preview sealed to that key.
+    let seed: [u8; 32] = b64::decode_array(seeds[0].as_str().unwrap()).unwrap();
+    let sealed = wake::seal_preview(
+        &wake::KeyPair::from_seed(seed).public_key(),
+        &wake::Preview {
+            network: "jpod".into(),
+            channel: None,
+            sender: "blackberry".into(),
+            text: Some("hi".into()),
+            invite: false,
+        },
+    )
+    .unwrap();
+    let args = json!({"seeds": seeds, "preview": b64::encode(&sealed)}).to_string();
+    let (tx, rx) = mpsc::channel::<Reply>();
+    let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
+    unsafe { rs_open_preview(args.as_ptr(), args.len(), on_done, ctx) };
+    let (ok, bytes) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(ok);
+    let p: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(p["sender"], "blackberry");
+    assert_eq!(p["channel"], Value::Null);
+
+    app.call("set_push", json!({"settings": null}));
+    assert_eq!(app.call("push_settings", json!({}))["enabled"], false);
+    assert_eq!(app.call("push_notify_seeds", json!({})), json!([]));
+}

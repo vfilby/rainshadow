@@ -32,6 +32,12 @@ void rs_call(const RsHandle *h, const char *method,
              const uint8_t *body, size_t body_len,
              RsCallback done, void *ctx);
 
+/// For the Notification Service Extension (no handle needed): open a sealed preview.
+/// `args` = {"seeds": [base64url, ...], "preview": base64url}. `done` is called once,
+/// before this returns: ok = true with {"network", "channel", "sender", "text", "invite"},
+/// or ok = false with an ErrorDto (kind "no_key" when no seed opens it).
+void rs_open_preview(const uint8_t *args, size_t args_len, RsCallback done, void *ctx);
+
 #ifdef __cplusplus
 }
 #endif

@@ -15,6 +15,7 @@
 
 mod dispatch;
 mod keychain;
+mod push;
 mod state;
 
 use std::ffi::{CStr, c_char, c_void};
@@ -143,6 +144,28 @@ pub unsafe extern "C" fn rs_call(
             Err(e) => fail(ErrorDto { kind: "internal".into(), message: format!("rainshadow failed: {e}") }),
         }
     });
+}
+
+/// For the Notification Service Extension, which has no core: open a sealed preview with
+/// the notify seeds the app left in the shared keychain (SPEC §8.9). `args` is
+/// `{"seeds": [b64url…], "preview": b64url}`; `done` is called once, before this returns,
+/// with the preview JSON (`network`, `channel`, `sender`, `text`, `invite`) or an
+/// `ErrorDto` (`no_key` when no seed opens it).
+///
+/// # Safety
+/// `args` must point to `args_len` readable bytes (or be null with length 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rs_open_preview(args: *const u8, args_len: usize, done: RsCallback, ctx: *mut c_void) {
+    let args = zeroize::Zeroizing::new(if args.is_null() || args_len == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(args, args_len) }.to_vec()
+    });
+    let (ok, json) = match push::open_preview(&args) {
+        Ok(p) => (true, serde_json::to_vec(&p).unwrap_or_default()),
+        Err(e) => (false, serde_json::to_vec(&e).unwrap_or_default()),
+    };
+    done(ctx, ok, json.as_ptr(), json.len());
 }
 
 #[cfg(test)]

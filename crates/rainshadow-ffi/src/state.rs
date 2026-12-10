@@ -44,6 +44,9 @@ pub struct State {
     /// Wrong passcodes in a row, and when the last one was: after three, each try waits
     /// longer (on top of Argon2id's cost).
     failures: Mutex<(u32, Option<Instant>)>,
+    /// Relays this device posts wakes to (SPEC §8.9), from the app's build settings.
+    /// Settable while locked; used at the next start.
+    push_relays: Mutex<Vec<String>>,
 }
 
 /// What the app shows first, and what Settings → Security can offer.
@@ -75,7 +78,12 @@ impl State {
             inflight: Mutex::new(HashMap::new()),
             next_call: AtomicU64::new(0),
             failures: Mutex::new((0, None)),
+            push_relays: Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn set_push_relays(&self, relays: Vec<String>) {
+        *self.push_relays.lock().expect("relays lock") = relays;
     }
 
     /// Register a call in flight; `lock` aborts what's still running.
@@ -255,6 +263,7 @@ impl State {
         cfg.poll_interval = Duration::from_millis(*self.poll_ms.lock().expect("poll lock"));
         cfg.data_key = key;
         cfg.kdf_params = self.kdf;
+        cfg.push_relays.extend(self.push_relays.lock().expect("relays lock").iter().cloned());
         match Client::open(cfg).await {
             Ok(client) => {
                 self.forward_events(&client);

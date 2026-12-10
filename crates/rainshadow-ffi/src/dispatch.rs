@@ -336,6 +336,37 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
             let a = args!(args, { limit: usize });
             ok(CatchUpDto::from(&st.client().await?.catch_up(a.limit.min(200)).await))
         }
+        // ----- notifications (SPEC §8.9) -----
+        "set_push_relays" => {
+            // Works while locked: the allowlist is applied when the core starts.
+            let a = args!(args, { relays: Vec<String> });
+            st.set_push_relays(a.relays);
+            ok(())
+        }
+        "push_settings" => ok(crate::push::settings_out(st.client().await?.push_settings().await)),
+        "set_push" => {
+            let a = args!(args, { settings: Option<crate::push::PushIn> });
+            let s = a.settings.map(|s| s.into_settings()).transpose()?;
+            st.client().await?.set_push(s).await?;
+            ok(())
+        }
+        "set_network_push" => {
+            let a = args!(args, { network: String, push: Option<crate::push::NetworkPushIn> });
+            let p = a.push.map(|p| p.into_push()).transpose()?;
+            st.client().await?.set_network_push(crate::push::network(&a.network)?, p).await?;
+            ok(())
+        }
+        // The one call that hands Swift secrets: the notify seeds, for the keychain group
+        // the Notification Service Extension reads (see push.rs).
+        "push_notify_seeds" => ok(st
+            .client()
+            .await?
+            .push_notify_seeds()
+            .await
+            .iter()
+            .map(|s| rainshadow_proto::b64::encode(s))
+            .collect::<Vec<_>>()),
+
         "set_notify" => {
             let a = args!(args, { buffer: BufferRef, level: NotifyLevelDto });
             st.client().await?.set_notify(&buf(&a.buffer)?, a.level.into()).await?;
