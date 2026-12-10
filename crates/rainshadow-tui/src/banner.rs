@@ -28,6 +28,6 @@ pub fn banner_lines() -> Vec<String> {
     v.push(format!("   {TAGLINE}"));
     v.push(format!("   {DETAILS}"));
     v.push(String::new());
-    v.push("   /help for commands · /server add <url> <token> · /network create <name> <nick>".into());
+    v.push("   /help for commands · /network create <creation link> <name> · /network join <link> <nick>".into());
     v
 }

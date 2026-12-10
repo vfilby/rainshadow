@@ -8,10 +8,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rainshadow_core::chantag;
+use rainshadow_core::transport::TransportError;
 use rainshadow_core::{
-    BufferId, BufferInfo, ChannelId, ChannelInfo, ChatLine, ClientError, Event, Fingerprint, HistoryPage,
-    InviteInfo, LineKind, LineState, Member, MemberId, MsgId, NetworkId, NetworkInfo, PendingInfo,
-    PendingJoinInfo, Reaction, Result, ServerConnectivity, ServerEntry,
+    BufferId, BufferInfo, ChannelId, ChannelInfo, ChatLine, ClientError, DevGroup, DevInvite, DevMailbox,
+    DevMember, DevNetworkInfo, Event, Fingerprint, HistoryPage, InviteInfo, KeyStatus, LineKind,
+    LineState, Member,
+    MemberId, MsgId, NetworkId, NetworkInfo, PendingInfo, PendingJoinInfo, Reaction, Result,
+    ServerConnectivity, ServerEntry,
 };
 use tokio::sync::broadcast;
 
@@ -49,6 +52,26 @@ pub fn is_highlight(text: &str, nick: &str) -> bool {
 
 fn hex16(seed: u64) -> String {
     bytes::<8>(seed).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// A canned mailbox for dev mode: the inner and stored IDs only look the part.
+fn dev_mailbox(seed: u64, cursor: u64) -> DevMailbox {
+    DevMailbox { inner: hex16(seed), stored: hex16(seed ^ 0x5707ed), cursor }
+}
+
+/// `rainshadow://host[:port]/create?v=3&tls=<0|1>&t=<ticket>` → (server URL, ticket).
+fn parse_creation_link(link: &str) -> Result<(String, String)> {
+    let bad = || ClientError::Invalid("not a creation link (rainshadow://host/create?v=3&tls=0&t=…)".into());
+    let rest = link.trim().strip_prefix("rainshadow://").ok_or_else(bad)?;
+    let (host, query) = rest.split_once("/create?").ok_or_else(bad)?;
+    let param = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('='));
+    let ticket = param("t").filter(|t| !t.is_empty()).ok_or_else(bad)?;
+    let scheme = if param("tls") == Some("1") { "https" } else { "http" };
+    Ok((format!("{scheme}://{host}"), ticket.into()))
 }
 
 /// A channel: its group ID is its identity; `info.display` / `info.buffer` are filled in
@@ -167,6 +190,8 @@ struct State {
     lines: BTreeMap<BufferId, Vec<ChatLine>>,
     pending: Vec<PendingJoinInfo>,
     invites: BTreeMap<NetworkId, Vec<InviteInfo>>,
+    /// Dev mode: `(generation, network epoch)` per network; absent = `(0, 1)`.
+    epochs: BTreeMap<NetworkId, (u32, u64)>,
     counter: u64,
     now_ms: u64,
     /// Interactive (`--fake`): new lines use wall-clock time. Tests keep a fixed clock.
@@ -455,6 +480,7 @@ impl FakeBackend {
             lines: BTreeMap::new(),
             pending: vec![],
             invites: BTreeMap::new(),
+            epochs: BTreeMap::new(),
             counter: 0,
             now_ms: start_ms,
             live: false,
@@ -584,6 +610,9 @@ impl FakeBackend {
             ],
         );
 
+        // Someone was removed from corvidae once: generation 1.
+        st.epochs.insert(corv, (1, 9));
+
         st.live = bots;
         FakeBackend { st: Arc::new(Mutex::new(st)), tx, bots }
     }
@@ -598,6 +627,7 @@ impl FakeBackend {
             lines: BTreeMap::new(),
             pending: vec![],
             invites: BTreeMap::new(),
+            epochs: BTreeMap::new(),
             counter: 0,
             now_ms: start_ms,
             live: bots,
@@ -804,26 +834,22 @@ impl Backend for FakeBackend {
         Ok(())
     }
 
-    async fn add_server(&self, url: &str, _write_token: &str) -> Result<ServerEntry> {
-        let e = ServerEntry { url: url.into(), ttl_secs: 14 * 86400 };
-        let mut st = self.lock();
-        if !st.servers.iter().any(|s| s.url == url) {
-            st.servers.push(e.clone());
-        }
-        Ok(e)
-    }
-
     async fn servers(&self) -> Vec<ServerEntry> {
         self.lock().servers.clone()
     }
 
-    async fn create_network(&self, server: Option<&str>, name: &str, nick: &str) -> Result<NetworkId> {
+    async fn create_network(&self, creation_link: &str, name: &str, nick: &str) -> Result<NetworkId> {
+        let (url, ticket) = parse_creation_link(creation_link)?;
+        self.need_server("/network create")?;
+        // `t=used` stands in for a ticket the server refuses.
+        if ticket == "used" {
+            return Err(ClientError::Transport(TransportError::BadTicket));
+        }
         let (info, buf, note) = {
             let mut st = self.lock();
-            let url = match server {
-                Some(s) => s.to_string(),
-                None => st.servers.first().map(|s| s.url.clone()).ok_or(ClientError::NoServer)?,
-            };
+            if !st.servers.iter().any(|s| s.url == url) {
+                st.servers.push(ServerEntry { url: url.clone(), ttl_secs: 14 * 86400 });
+            }
             st.counter += 1;
             let id = NetworkId(bytes(900 + st.counter));
             let me = member(1000 + st.counter, nick, true, true);
@@ -861,13 +887,156 @@ impl Backend for FakeBackend {
         let (c, now) = (st.counter, st.now_ms);
         st.invites.entry(network).or_default().push(InviteInfo { id: hex16(8800 + c), created_ms: now, used: false });
         let n = st.net(network)?;
-        let tok = MsgId(bytes(4242 + st.counter)).to_hex();
+        let secret = MsgId(bytes(4242 + st.counter)).to_hex();
         Ok(format!(
-            "rainshadow://127.0.0.1:7878/i/{}?k={}#fp={}",
-            &tok[..22],
-            &tok[22..],
+            "rainshadow://127.0.0.1:7878/join?v=3&tls=0&s={secret}&fp={}",
             n.info.my_fingerprint.to_hex()
         ))
+    }
+
+    async fn kick_from_network(&self, network: NetworkId, nick: &str, reason: Option<&str>) -> Result<()> {
+        self.need_server("/network kick")?;
+        let nb = BufferId::Network(network);
+        let (note, chans, queries) = {
+            let mut st = self.lock();
+            let me = st.me(network)?;
+            if !st.net(network)?.info.i_am_op {
+                return Err(ClientError::NotPermitted("only ops can remove someone from the network".into()));
+            }
+            let target = st.member_by_nick(network, nick)?;
+            if target.is_me {
+                return Err(ClientError::Invalid("use /network leave to leave".into()));
+            }
+            let n = st.net_mut(network)?;
+            n.members.retain(|m| m.id != target.id);
+            n.info.member_count = n.members.len();
+            let name = n.info.name.clone();
+            // The cascade: out of every channel; queries with them are dropped.
+            let mut chans = vec![];
+            for c in n.chans.iter_mut().filter(|c| c.members.contains(&target.id)) {
+                c.members.retain(|m| *m != target.id);
+                if c.info.joined {
+                    c.info.member_count = Some(c.members.len());
+                    chans.push(BufferId::Channel { network, id: c.group });
+                }
+            }
+            let gone = BufferId::Query { network, peer: target.id };
+            let queries: Vec<BufferId> = st.buffers.iter().filter(|b| b.id == gone).map(|b| b.id.clone()).collect();
+            st.buffers.retain(|b| b.id != gone);
+            st.lines.remove(&gone);
+            // A removal starts a generation (SPEC §7.4).
+            let e = st.epochs.entry(network).or_insert((0, 1));
+            *e = (e.0 + 1, e.1 + 1);
+            let note = st.notice(&nb, "<--", &format!("{} was removed from {name} by {}", target.nick, me.nick));
+            (note, chans, queries)
+        };
+        self.emit(Event::Line(note));
+        self.emit(Event::MembersChanged(nb.clone()));
+        for c in chans {
+            self.emit(Event::MembersChanged(c));
+        }
+        for q in queries {
+            self.emit(Event::BufferClosed(q));
+        }
+        if let Some(r) = reason.map(str::trim).filter(|r| !r.is_empty()) {
+            self.post(&nb, &format!("removed {nick}: {r}"), None, LineKind::Action)?;
+        }
+        Ok(())
+    }
+
+    async fn dev_info(&self, network: NetworkId) -> Result<DevNetworkInfo> {
+        let st = self.lock();
+        let n = st.net(network)?;
+        let (generation, epoch) = st.epochs.get(&network).copied().unwrap_or((0, 1));
+        let seed = (u64::from(network.0[0]) << 32) | (u64::from(generation) << 16);
+        let me = n.members.iter().find(|m| m.is_me).expect("me");
+        let members = n
+            .members
+            .iter()
+            .map(|m| DevMember {
+                member: m.id.to_hex(),
+                nick: m.nick.clone(),
+                fingerprint: m.fingerprint.grouped(),
+                op: m.op,
+                me: m.is_me,
+            })
+            .collect();
+        let mut groups: Vec<DevGroup> = n
+            .chans
+            .iter()
+            .zip(n.displays())
+            .filter(|(c, _)| c.info.joined)
+            .map(|(c, title)| {
+                let e = c.members.len() as u64 + 2;
+                let gs = u64::from_le_bytes(c.group.0[..8].try_into().expect("8 bytes"));
+                DevGroup {
+                    buffer: BufferId::Channel { network, id: c.group },
+                    title,
+                    kind: if c.info.closed { "closed channel" } else { "channel" }.into(),
+                    group_id: c.group.to_hex(),
+                    epoch: e,
+                    members: c.members.len(),
+                    mailbox: dev_mailbox(gs ^ e, 3),
+                    prev_mailbox: None,
+                    join_slot: (!c.info.closed && !c.info.invite_only).then(|| dev_mailbox(gs ^ seed, 0)),
+                }
+            })
+            .collect();
+        for b in st.buffers.iter().filter(|b| b.id.network() == Some(network)) {
+            if let BufferId::Query { peer, .. } = b.id {
+                let gs = u64::from_le_bytes(peer.0[..8].try_into().expect("8 bytes"));
+                groups.push(DevGroup {
+                    buffer: b.id.clone(),
+                    title: b.title.clone(),
+                    kind: "query".into(),
+                    group_id: hex(&bytes::<16>(gs)),
+                    epoch: 1,
+                    members: 2,
+                    mailbox: dev_mailbox(gs, 2),
+                    prev_mailbox: None,
+                    join_slot: None,
+                });
+            }
+        }
+        let invites = st
+            .invites
+            .get(&network)
+            .into_iter()
+            .flatten()
+            .filter(|i| !i.used)
+            .map(|i| DevInvite {
+                id: i.id.clone(),
+                mailbox: hex16(i.created_ms),
+                created_ms: i.created_ms,
+                expires_ms: i.created_ms + 7 * 86_400_000,
+            })
+            .collect();
+        Ok(DevNetworkInfo {
+            network_id: hex(&network.0),
+            name: n.info.name.clone(),
+            server_url: n.info.server_url.clone(),
+            server_network: hex16(seed ^ 0x5e),
+            generation,
+            epoch,
+            my_member: me.id.to_hex(),
+            my_fingerprint: me.fingerprint.grouped(),
+            write_key_id: hex16(seed ^ 0x6e7),
+            key_registered: true,
+            network_mailbox: dev_mailbox(seed ^ epoch, 4),
+            prev_network_mailbox: None,
+            welcome_inbox: Some(dev_mailbox(seed ^ 0x3e1, 0)),
+            prev_welcome_inbox: (generation > 0).then(|| dev_mailbox((seed - (1 << 16)) ^ 0x3e1, 0)),
+            kp_store: Some(dev_mailbox(seed ^ 0x6b9, 0)),
+            invites,
+            members,
+            groups,
+        })
+    }
+
+    async fn dev_check_key(&self, network: NetworkId) -> Result<KeyStatus> {
+        self.need_server("/dev")?;
+        self.lock().net(network)?;
+        Ok(KeyStatus { valid: true, expires_in: None })
     }
 
     async fn join_network(&self, link: &str, nick: &str) -> Result<()> {

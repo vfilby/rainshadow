@@ -123,6 +123,11 @@ fn draw_title(f: &mut Frame, app: &App, area: Rect, split: bool) {
     }
     let b = app.current();
     let bar = Style::default().bg(TITLE_BG).fg(Color::White);
+    // Dev mode: the buffer's group ID and epoch right after its title.
+    let title = match app.dev_marker(&b.info.id) {
+        Some(m) => format!("{} [{m}]", b.info.title),
+        None => b.info.title.clone(),
+    };
     // A topic is markdown, like messages (one line of it).
     if app.search.is_none()
         && (app.thread.is_none() || split)
@@ -130,7 +135,7 @@ fn draw_title(f: &mut Frame, app: &App, area: Rect, split: bool) {
         && let Some(t) = b.info.topic.as_ref().filter(|t| !t.is_empty())
     {
         let first = format::clean(t).lines().next().unwrap_or("").to_string();
-        let mut spans = vec![Span::styled(format!(" {}: ", format::clean(&b.info.title)), bar)];
+        let mut spans = vec![Span::styled(format!(" {}: ", format::clean(&title)), bar)];
         spans.extend(format::md_spans(&rainshadow_commands::markdown::inline(&first), bar));
         let spans = format::truncate_spans(spans, area.width as usize);
         f.render_widget(Paragraph::new(Line::from(spans)).style(bar), area);
@@ -153,9 +158,9 @@ fn draw_title(f: &mut Frame, app: &App, area: Rect, split: bool) {
     } else {
         match (&b.info.id, &b.info.topic) {
             (BufferId::Status, _) => format!(" rainshadow v{} · status", env!("CARGO_PKG_VERSION")),
-            (_, Some(t)) if !t.is_empty() => format!(" {}: {}", b.info.title, t),
-            (BufferId::Query { .. }, _) => format!(" query with {} · end-to-end encrypted (MLS, X-Wing)", b.info.title),
-            _ => format!(" {}", b.info.title),
+            (_, Some(t)) if !t.is_empty() => format!(" {title}: {t}"),
+            (BufferId::Query { .. }, _) => format!(" query with {title} · end-to-end encrypted (MLS, X-Wing)"),
+            _ => format!(" {title}"),
         }
     };
     let p = Paragraph::new(format::truncate(&format::clean(&text), area.width as usize))
@@ -1226,12 +1231,26 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         assert!(find(&s, "first steps"), "{all}");
-        assert!(find(&s, "→ 1. add a server:"), "{all}");
+        assert!(find(&s, "→ 1. get a link:"), "{all}");
+        assert!(find(&s, "/network create <creation link> <name> [nick]"), "{all}");
         app.submit("/server add http://127.0.0.1:7878 tok").await;
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "next: /network create"), "{}", s.join("\n"));
+        assert!(find(&s, "servers aren't added by hand anymore"), "{}", s.join("\n"));
         app.submit("/network create ravenmoot alice").await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "no creation link on the clipboard"), "{}", s.join("\n"));
+        app.submit("/network create rainshadow://127.0.0.1:7878/create?v=3&tls=0&t=used ravenmoot alice").await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "refused the creation ticket"), "{}", s.join("\n"));
+        assert!(app.nets.is_empty());
+        app.submit("/network create rainshadow://127.0.0.1:7878/create?v=3&tls=0&t=Tk9a ravenmoot alice").await;
         app.drain(&mut rx);
+        let _ = render(&mut app, &mut term).await;
+        assert_eq!(app.current().info.title, "ravenmoot");
+        assert_eq!(app.nets[0].my_nick, "alice");
+        app.submit("/server list").await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "server http://127.0.0.1:7878"), "the link named the server: {}", s.join("\n"));
         app.submit("/help").await;
         // Longer than a screen; check the buffer, then that the end is what's shown.
         let texts: Vec<(String, String)> =
@@ -1246,6 +1265,89 @@ mod tests {
         app.submit("/help kick").await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "e.g. /kick mallory #general spam"), "{}", s.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn network_kick_cascades() {
+        let (mut app, mut term, mut rx, _f) = setup().await;
+        app.switch_to(pos(&app, "corvidae"));
+        app.submit("/network kick huginn").await;
+        app.submit("/network kick muninn too loud").await;
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "use /network leave to leave"), "{all}");
+        assert!(find(&s, "muninn was removed from corvidae by huginn"), "{all}");
+        assert!(find(&s, "removed muninn: too loud"), "{all}");
+        assert!(!app.bufs.iter().any(|b| b.info.title == "muninn"), "their query is dropped");
+        app.switch_to(pos(&app, "#general"));
+        let _ = render(&mut app, &mut term).await;
+        assert!(!app.nicklist.iter().any(|m| m.nick == "muninn"), "cascaded out of #general");
+        // Ops only.
+        app.switch_to(pos(&app, "night-watch"));
+        app.submit("/network kick sentinel").await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "only ops can remove someone from the network"), "{}", s.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn dev_mode_title_bar_dump_and_persistence() {
+        let dir = std::env::temp_dir().join(format!("rainshadow-tui-dev-{}", std::process::id()));
+        let store = Store::new(Some(dir.clone()));
+        let (mut app, mut term, mut rx, _f) = setup_with(FakeBackend::new(T0, false), store.clone()).await;
+        app.switch_to(pos(&app, "#general"));
+        app.submit("/dev").await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "dev mode is off; /dev on"), "{}", s.join("\n"));
+        assert!(!s[0].contains("gid:"), "{}", s[0]);
+
+        app.submit("/dev on").await;
+        let s = render(&mut app, &mut term).await;
+        // #general's group ID is 0x47 × 16; 5 members → epoch 7 in the fake.
+        assert!(s[0].starts_with(" #general [gid:47474747 e:7]: Nevermore"), "{}", s.join("\n"));
+        app.switch_to(pos(&app, "corvidae"));
+        let s = render(&mut app, &mut term).await;
+        assert!(s[0].contains("corvidae [gid:") && s[0].contains(" e:9 g:1]"), "{}", s[0]);
+
+        // Bare /dev prints the network; remote strings are sanitized.
+        app.submit("/nick hug\u{202e}inn").await;
+        app.drain(&mut rx);
+        app.submit("/dev").await;
+        let texts: Vec<String> =
+            app.current().lines.iter().skip_while(|e| e.line.text != "dev: corvidae").map(|e| e.line.text.clone()).collect();
+        let has = |needle: &str| texts.iter().any(|t| t.contains(needle));
+        for needle in [
+            "dev: corvidae",
+            "generation   1  epoch 9",
+            "registered",
+            "welcome      ",
+            "    previous   ",
+            "kp store     ",
+            "invites (1):",
+            "c0ffee4b1d2a3e5f  mailbox",
+            "members (5):",
+            "(me)",
+            "#nest~n7edv4  closed channel  gid 00000000000000000000000000000000  epoch 4  2 members",
+            "join slot",
+            "muninn  query  gid",
+            "server says  write key valid",
+        ] {
+            assert!(has(needle), "{needle:?} in {texts:#?}");
+        }
+        assert!(has("@huginn ") && !texts.iter().any(|t| t.contains('\u{202e}')), "{texts:#?}");
+
+        // The setting is saved in tui.conf.
+        drop(app);
+        let (mut app2, mut term2, _r, _f2) = setup_with(FakeBackend::new(T0, false), store).await;
+        assert!(app2.cfg.dev);
+        app2.switch_to(pos(&app2, "#general"));
+        let s = render(&mut app2, &mut term2).await;
+        assert!(s[0].contains("[gid:47474747 e:7]"), "{}", s[0]);
+        app2.submit("/dev off").await;
+        let s = render(&mut app2, &mut term2).await;
+        assert!(!s[0].contains("gid:"), "{}", s[0]);
+        assert!(!app2.cfg.dev);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

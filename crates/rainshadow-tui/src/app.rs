@@ -2,14 +2,14 @@
 //! folding are synchronous, anything that talks to the backend is `async` and awaited by
 //! the loop.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use rainshadow_core::{
-    BufferId, BufferInfo, ChatLine, ClientError, Event, LineKind, LineState, Member, MsgId,
-    NetworkId, NetworkInfo,
+    BufferId, BufferInfo, ChatLine, ClientError, DevMailbox, DevNetworkInfo, Event, LineKind, LineState,
+    Member, MsgId, NetworkId, NetworkInfo,
 };
 
 use crate::backend::Backend;
@@ -33,6 +33,9 @@ pub const ONLINE_FLASH_MS: u64 = 3_000;
 /// A terminal at least this wide shows the thread panel beside the channel; narrower ones
 /// give the thread the whole chat area.
 pub const THREAD_SPLIT_MIN_W: u16 = 90;
+/// Dev mode: refresh the current network's dev info at least this often (epochs move
+/// without any event the UI folds).
+const DEV_REFRESH_MS: u64 = 5_000;
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -221,6 +224,10 @@ pub struct App {
     need_people: bool,
     /// A line chosen with the mouse, for the loop to submit.
     queued_line: Option<String>,
+    /// Dev mode: the last `dev_info` per network and when it was fetched (for the title bar).
+    pub dev: HashMap<NetworkId, (u64, DevNetworkInfo)>,
+    /// Refetch the current network's dev info on the next `sync`.
+    dev_dirty: bool,
 }
 
 pub fn now_ms() -> u64 {
@@ -329,6 +336,21 @@ fn err_text(e: &ClientError) -> String {
     e.to_string()
 }
 
+/// A remote string on one line: sanitized, newlines folded (`push_local` splits on them).
+fn one_line(s: &str) -> String {
+    crate::format::clean(s).replace('\n', " ")
+}
+
+/// `inner → stored  cursor n` (dev mode).
+fn dev_box(m: &DevMailbox) -> String {
+    format!("{} → {}  cursor {}", m.inner, m.stored, m.cursor)
+}
+
+/// The first `n` characters (dev mode IDs are ASCII hex/base64url).
+fn short(s: &str, n: usize) -> &str {
+    s.get(..n).unwrap_or(s)
+}
+
 fn in_rect(r: Rect, x: u16, y: u16) -> bool {
     x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
 }
@@ -384,6 +406,8 @@ impl App {
             palette: None,
             need_people: false,
             queued_line: None,
+            dev: HashMap::new(),
+            dev_dirty: true,
         };
         app.reload().await;
         // Already offline at launch? Banner from the first frame, not the first event.
@@ -526,6 +550,24 @@ impl App {
     }
 
     /// The flash text, if the title bar should flash now.
+    /// Dev mode's title-bar marker for a buffer: `gid:<8 hex> e:<epoch>`, plus `g:<generation>`
+    /// for a network buffer. From the cached dev info; `None` while dev mode is off.
+    pub fn dev_marker(&self, id: &BufferId) -> Option<String> {
+        if !self.cfg.dev {
+            return None;
+        }
+        let (_, d) = self.dev.get(&id.network()?)?;
+        match id {
+            BufferId::Network(_) => {
+                Some(format!("gid:{} e:{} g:{}", short(&d.network_id, 8), d.epoch, d.generation))
+            }
+            _ => {
+                let g = d.groups.iter().find(|g| &g.buffer == id)?;
+                Some(format!("gid:{} e:{}", short(&g.group_id, 8), g.epoch))
+            }
+        }
+    }
+
     pub fn flash_text(&self) -> Option<&str> {
         self.flash.as_ref().filter(|(t, _)| now_ms().saturating_sub(*t) < FLASH_MS).map(|(_, s)| s.as_str())
     }
@@ -761,6 +803,7 @@ impl App {
                 if let BufferId::Network(_) = id {
                     self.nets_dirty = true;
                 }
+                self.dev_dirty = true;
                 if self.pending_switch.as_ref() == Some(&id) {
                     self.pending_switch = None;
                     if let Some(i) = self.idx_of(&id) {
@@ -769,7 +812,10 @@ impl App {
                 }
             }
             Event::BufferClosed(id) => self.close_view(&id),
-            Event::BufferRenamed { from, to } => self.rename_view(&from, to),
+            Event::BufferRenamed { from, to } => {
+                self.dev_dirty = true;
+                self.rename_view(&from, to)
+            }
             Event::Topic { buffer, topic, .. } => {
                 let i = self.view_for(&buffer);
                 self.bufs[i].info.topic = Some(topic);
@@ -777,6 +823,7 @@ impl App {
             Event::MembersChanged(_) => {
                 self.nick_dirty = true;
                 self.nets_dirty = true;
+                self.dev_dirty = true;
             }
             Event::NetworkJoined(info) => {
                 let text = format!("joined network {} as {}", info.name, info.my_nick);
@@ -819,6 +866,7 @@ impl App {
                 }
             }
             Event::NetworkUpdated(info) => {
+                self.dev_dirty = true;
                 if let Some(n) = self.nets.iter_mut().find(|n| n.id == info.id) {
                     *n = info.clone();
                 } else {
@@ -838,6 +886,7 @@ impl App {
                     self.close_view(&b);
                 }
                 self.nets.retain(|n| n.id != id);
+                self.dev.remove(&id);
                 if self.nets.is_empty() {
                     self.show_guide(true, false);
                 }
@@ -1036,6 +1085,22 @@ impl App {
                 v.sort_by(|a, b| b.op.cmp(&a.op).then(a.nick.to_lowercase().cmp(&b.nick.to_lowercase())));
                 v
             };
+        }
+        if self.cfg.dev
+            && let Some(net) = self.cur_net()
+        {
+            let now = now_ms();
+            let stale = self.dev.get(&net).is_none_or(|(at, _)| now.saturating_sub(*at) >= DEV_REFRESH_MS);
+            if std::mem::take(&mut self.dev_dirty) || stale {
+                match self.backend.dev_info(net).await {
+                    Ok(d) => {
+                        self.dev.insert(net, (now, d));
+                    }
+                    Err(_) => {
+                        self.dev.remove(&net);
+                    }
+                }
+            }
         }
         if std::mem::take(&mut self.need_people) && self.palette.is_some() {
             let mut people = Vec::new();
@@ -1821,8 +1886,84 @@ impl App {
 
     fn need_net(&self) -> Result<NetworkId, ClientError> {
         self.cur_net().ok_or_else(|| {
-            ClientError::Invalid("no network; /network create <name> or /network join <link> <nick>".into())
+            ClientError::Invalid(
+                "no network; /network create <creation link> <name>, or /network join <link> <nick>".into(),
+            )
         })
+    }
+
+    /// Bare `/dev` (SPEC §10.1): everything dev mode knows about `net`, then the server's
+    /// view of its write key. Remote strings (names, nicks, titles) are sanitized.
+    async fn dev_dump(&mut self, net: NetworkId) -> Result<(), ClientError> {
+        let d = self.backend.dev_info(net).await?;
+        let now = now_ms();
+        self.dev.insert(net, (now, d.clone()));
+        self.push_local(None, "==", &format!("dev: {}", one_line(&d.name)), false);
+        self.info(&format!("  network id   {}", d.network_id));
+        self.info(&format!("  server       {}  network {}", d.server_url, d.server_network));
+        self.info(&format!("  generation   {}  epoch {}", d.generation, d.epoch));
+        let reg = if d.key_registered { "registered" } else { "registration pending" };
+        let key = if d.write_key_id.is_empty() { "(none yet)" } else { d.write_key_id.as_str() };
+        self.info(&format!("  write key    {key}  {reg}"));
+        self.info(&format!("  me           member {}  fp {}", d.my_member, d.my_fingerprint));
+        self.info(&format!("  net mailbox  {}", dev_box(&d.network_mailbox)));
+        if let Some(m) = &d.prev_network_mailbox {
+            self.info(&format!("    previous   {}", dev_box(m)));
+        }
+        let none = "(none)".to_string();
+        self.info(&format!("  welcome      {}", d.welcome_inbox.as_ref().map(dev_box).unwrap_or_else(|| none.clone())));
+        if let Some(m) = &d.prev_welcome_inbox {
+            self.info(&format!("    previous   {}", dev_box(m)));
+        }
+        self.info(&format!("  kp store     {}", d.kp_store.as_ref().map(dev_box).unwrap_or(none)));
+        self.info(&format!("  invites ({}):", d.invites.len()));
+        for i in &d.invites {
+            let expiry = if i.expires_ms > now {
+                // `ago` measured the other way round: from now until the expiry.
+                format!("expires in {}", ago(now, i.expires_ms))
+            } else {
+                "expired".into()
+            };
+            self.info(&format!("    {}  mailbox {}  made {} ago  {expiry}", i.id, i.mailbox, ago(i.created_ms, now)));
+        }
+        self.info(&format!("  members ({}):", d.members.len()));
+        for m in &d.members {
+            let op = if m.op { "@" } else { "" };
+            let me = if m.me { "  (me)" } else { "" };
+            let nick = format!("{op}{}", one_line(&m.nick));
+            self.info(&format!("    {nick:<14} member {}  fp {}{me}", m.member, m.fingerprint));
+        }
+        self.info(&format!("  channels and queries ({}):", d.groups.len()));
+        for g in &d.groups {
+            self.info(&format!(
+                "    {}  {}  gid {}  epoch {}  {} members",
+                one_line(&g.title),
+                g.kind,
+                g.group_id,
+                g.epoch,
+                g.members
+            ));
+            self.info(&format!("      mailbox    {}", dev_box(&g.mailbox)));
+            if let Some(m) = &g.prev_mailbox {
+                self.info(&format!("      previous   {}", dev_box(m)));
+            }
+            if let Some(m) = &g.join_slot {
+                self.info(&format!("      join slot  {}", dev_box(m)));
+            }
+        }
+        match self.backend.dev_check_key(net).await {
+            Ok(k) => {
+                let state = if k.valid { "valid" } else { "not valid" };
+                let exp = match k.expires_in {
+                    Some(0) => ", already replaced".to_string(),
+                    Some(s) => format!(", replaced: stops writing in {s}s"),
+                    None => String::new(),
+                };
+                self.info(&format!("  server says  write key {state}{exp}"));
+            }
+            Err(e) => self.error(&format!("  server key check failed: {e}")),
+        }
+        Ok(())
     }
 
     /// The buffer that message-addressing commands apply to (thread view → its channel).
@@ -1868,6 +2009,11 @@ impl App {
         let be = self.backend.clone();
         match cmd {
             Command::Say(text) => {
+                if self.target_buffer() == BufferId::Status && text.contains("/create?") {
+                    return Err(ClientError::Invalid(
+                        "that looks like a creation link; create the network with:  /network create <link> <name>".into(),
+                    ));
+                }
                 if self.target_buffer() == BufferId::Status && text.contains("rainshadow://") {
                     return Err(ClientError::Invalid(
                         "that looks like an invite link; join with:  /network join <link> <nick>".into(),
@@ -1882,26 +2028,32 @@ impl App {
                 let reply_to = self.thread_reply_to();
                 be.send_action(&b, &text, reply_to).await?;
             }
-            Command::ServerAdd { url, token } => {
-                let s = be.add_server(&url, &token).await?;
-                self.info(&format!("server {} added (messages kept {} days)", s.url, s.ttl_secs / 86400));
-                if self.nets.is_empty() {
-                    self.info("next: /network create <name> <nick>, or /network join <link> <nick>");
-                }
-            }
             Command::ServerList => {
                 let servers = be.servers().await;
                 if servers.is_empty() {
-                    self.info("no servers; /server add <url> <token>");
+                    self.info("no servers yet; they come with a creation link (/network create) or an invite link (/network join)");
                 }
                 for s in servers {
                     let state = if self.offline.contains(&s.url) { "  (unreachable)" } else { "" };
                     self.info(&format!("server {}  ttl {}d{state}", s.url, s.ttl_secs / 86400));
                 }
             }
-            Command::NetworkCreate { name, nick } => {
+            Command::NetworkCreate { link, name, nick } => {
+                let link = match link {
+                    Some(l) => l,
+                    None => match read_clipboard().filter(|c| c.contains("rainshadow://") && c.contains("/create?")) {
+                        Some(c) => command::clean_link(&c),
+                        None => {
+                            return Err(ClientError::Invalid(
+                                "no creation link on the clipboard; use /network create <creation link> <name> \
+                                 (the server's owner makes one with: rainshadow-server ticket)"
+                                    .into(),
+                            ));
+                        }
+                    },
+                };
                 let nick = nick.unwrap_or_else(|| self.default_nick.clone());
-                let id = be.create_network(None, &name, &nick).await?;
+                let id = be.create_network(&link, &name, &nick).await?;
                 self.nets = be.networks().await;
                 self.pending_switch = Some(BufferId::Network(id));
                 if let Some(i) = self.idx_of(&BufferId::Network(id)) {
@@ -2023,6 +2175,10 @@ impl App {
                     }
                     self.info("stop an open one with /network revoke <id>");
                 }
+            }
+            Command::NetworkKick { nick, reason } => {
+                let net = self.need_net()?;
+                be.kick_from_network(net, &nick, reason.as_deref()).await?;
             }
             Command::NetworkRevoke(id) => {
                 let net = self.need_net()?;
@@ -2270,6 +2426,32 @@ impl App {
                 self.info(&format!("polled: {} new events", evs.len()));
             }
             Command::Ids => self.show_ids = !self.show_ids,
+            Command::Dev(Some(on)) => {
+                self.cfg.dev = on;
+                self.dev_dirty = true;
+                if !on {
+                    self.dev.clear();
+                }
+                let what = if on {
+                    "dev mode on: group IDs and epochs in the title bar; /dev prints this network's IDs"
+                } else {
+                    "dev mode off"
+                };
+                match self.store.save(&self.cfg) {
+                    Ok(()) => self.info(what),
+                    Err(e) => self.error(&format!("{what}, but saving it failed: {e}")),
+                }
+            }
+            Command::Dev(None) if !self.cfg.dev => {
+                self.info("dev mode is off; /dev on shows protocol IDs, epochs and generations (display only)");
+            }
+            Command::Dev(None) => {
+                // Status buffer: the first network, if there is one.
+                let net = self.cur_net().or_else(|| self.nets.first().map(|n| n.id)).ok_or_else(|| {
+                    ClientError::Invalid("no network yet; /dev shows a network's IDs".into())
+                })?;
+                self.dev_dump(net).await?;
+            }
             Command::Help(None) => {
                 for l in help::all() {
                     self.help_line(&l);

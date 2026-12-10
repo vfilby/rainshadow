@@ -15,8 +15,7 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
     (
         "getting started",
         &[
-            e("server", "/server add <url> <token> · /server list", "register a dead-drop server", "/server add http://127.0.0.1:7878 3f9c…"),
-            e("network", "/network create <name> [nick]", "start a new encrypted network (you become its op)", "/network create ravenmoot alice"),
+            e("network", "/network create [<link>] <name> [nick]", "start a new encrypted network with a creation link from a server's owner (you become its op; no link: read the clipboard)", "/network create rainshadow://chat.example/create?v=3&tls=1&t=… ravenmoot alice"),
             e("invite", "/network invite", "make a single-use invite link (copied to the clipboard)", "/network invite"),
             e("join-network", "/network join [<link>] <nick>", "join from an invite link (no link: read the clipboard)", "/network join bob"),
         ],
@@ -54,18 +53,20 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
         &[
             e("op", "/op <nick> · /deop <nick>", "grant or drop network op (@)", "/op bob"),
             e("kick", "/kick <nick> [#chan] [reason]", "remove someone from a channel (ops, or the channel's creator)", "/kick mallory #general spam"),
+            e("network-kick", "/network kick <nick> [reason]", "remove someone from the whole network, and so from every channel and query (ops)", "/network kick mallory spam"),
             e("nick", "/nick <nick>", "change your nick on this network", "/nick huginn"),
             e("pending", "/network pending · /network cancel <id>", "joins waiting for an inviter; stop waiting", "/network cancel 9a1f…"),
             e("invites", "/network invites · /network revoke <id>", "invite links you made; stop an unused one", "/network revoke 51c2…"),
             e("leave", "/network leave [name]", "leave the network and delete its local history (asks to confirm)", "/network leave ravenmoot"),
-            e("networks", "/network list", "networks you're on", "/network list"),
+            e("networks", "/network list · /server list", "networks you're on; the servers they use", "/network list"),
         ],
     ),
     (
         "client",
         &[
             e("set", "/set [<key> <value>]", "show or change TUI settings (saved in tui.conf)", "/set timestamp %H:%M:%S"),
-            e("buffer", "/buffer <n>", "switch buffer (also Ctrl-K, Alt-1..9, Ctrl-N/P, or click)", "/buffer 3"),
+            e("dev", "/dev [on|off]", "dev mode: group IDs and epochs in the title bar; /dev prints the network's IDs, mailboxes and members", "/dev on"),
+            e("buffer", "/buffer <n>","switch buffer (also Ctrl-K, Alt-1..9, Ctrl-N/P, or click)", "/buffer 3"),
             e("ids", "/ids", "toggle the msgid column (also F2)", "/ids"),
             e("poll", "/poll", "check the drops now instead of waiting", "/poll"),
             e("help", "/help [command] · /help start", "this help; the first-steps guide", "/help kick"),
@@ -134,21 +135,18 @@ pub fn guide(has_server: bool, has_network: bool) -> Vec<String> {
     if has_network {
         return vec![];
     }
-    let mark = |done: bool| if done { "✓" } else { "→" };
     let mut v = vec![
         "first steps".to_string(),
-        format!(
-            " {} 1. add a server:            /server add <url> <token>",
-            mark(has_server)
-        ),
-        "        (the server's operator gives you both; for a local demo run scripts/demo.sh)".into(),
-        format!(" {} 2. start or join a network: /network create <name> <nick>", mark(false)),
+        " → 1. get a link:             a creation link from a server's owner (rainshadow-server ticket),".into(),
+        "        or an invite link from someone on a network (for a local demo run scripts/demo.sh)".into(),
+        "   2. start or join a network: /network create <creation link> <name> [nick]".into(),
         "        or, with an invite link:   /network join <link> <nick>".into(),
+        "        (leave the link out and it's read from the clipboard)".into(),
         "   3. bring others in:        /network invite   (copies a single-use link)".into(),
         "   4. talk:                   /join #general, then just type".into(),
     ];
     if has_server {
-        v.push("server added; step 2 next".into());
+        v.push("each new network needs a new creation link; /server list shows the servers you've used".into());
     }
     v
 }
@@ -166,12 +164,18 @@ mod tests {
         assert!(k[2].contains("e.g. /kick mallory"));
         assert!(one("/deop").unwrap()[0].contains("/op <nick>"));
         assert!(one("frob").is_none());
+        assert!(one("network-kick").unwrap()[0].contains("/network kick <nick> [reason]"));
+        assert!(one("dev").unwrap()[0].contains("/dev [on|off]"));
+        assert!(!a.iter().any(|l| l.contains("/server add")));
     }
 
     #[test]
     fn guide_tracks_progress() {
-        assert!(guide(false, false)[1].contains("→ 1."));
-        assert!(guide(true, false)[1].contains("✓ 1."));
+        let g = guide(false, false);
+        assert!(g[1].contains("→ 1. get a link"));
+        assert!(g.iter().any(|l| l.contains("/network create <creation link> <name>")));
+        assert!(!g.iter().any(|l| l.contains("/server add")));
+        assert!(guide(true, false).last().unwrap().contains("/server list"));
         assert!(guide(true, true).is_empty());
     }
 }

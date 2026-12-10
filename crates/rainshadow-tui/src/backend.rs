@@ -3,9 +3,9 @@
 
 use async_trait::async_trait;
 use rainshadow_core::{
-    BufferId, BufferInfo, ChannelInfo, ChatLine, Client, Event, HistoryPage, InviteInfo, Member,
-    MsgId, NetworkId, NetworkInfo, PendingInfo, PendingJoinInfo, Result, ServerConnectivity,
-    ServerEntry,
+    BufferId, BufferInfo, ChannelInfo, ChatLine, Client, DevNetworkInfo, Event, HistoryPage,
+    InviteInfo, KeyStatus, Member, MsgId, NetworkId, NetworkInfo, PendingInfo, PendingJoinInfo,
+    Result, ServerConnectivity, ServerEntry,
 };
 use tokio::sync::broadcast;
 
@@ -16,12 +16,18 @@ pub trait Backend: Send + Sync {
     async fn poll_once(&self) -> Result<Vec<Event>>;
     async fn shutdown(&self) -> Result<()>;
 
-    async fn add_server(&self, url: &str, write_token: &str) -> Result<ServerEntry>;
+    /// Servers in use; they come with creation and invite links.
     async fn servers(&self) -> Vec<ServerEntry>;
 
-    async fn create_network(&self, server: Option<&str>, name: &str, nick: &str)
-    -> Result<NetworkId>;
+    /// Redeem a creation link from a server's owner (SPEC §7.1).
+    async fn create_network(&self, creation_link: &str, name: &str, nick: &str) -> Result<NetworkId>;
     async fn create_invite(&self, network: NetworkId) -> Result<String>;
+    /// Remove someone from the whole network (ops, SPEC §7.5).
+    async fn kick_from_network(&self, network: NetworkId, nick: &str, reason: Option<&str>) -> Result<()>;
+    /// Dev mode (SPEC §10.1): the network's IDs, generation, epochs and mailboxes.
+    async fn dev_info(&self, network: NetworkId) -> Result<DevNetworkInfo>;
+    /// Dev mode: ask the server whether the network's write key is still good.
+    async fn dev_check_key(&self, network: NetworkId) -> Result<KeyStatus>;
     async fn join_network(&self, link: &str, nick: &str) -> Result<()>;
     async fn networks(&self) -> Vec<NetworkInfo>;
     async fn set_nick(&self, network: NetworkId, nick: &str) -> Result<()>;
@@ -103,22 +109,23 @@ impl Backend for Client {
     async fn shutdown(&self) -> Result<()> {
         Client::shutdown(self).await
     }
-    async fn add_server(&self, url: &str, write_token: &str) -> Result<ServerEntry> {
-        Client::add_server(self, url, write_token).await
-    }
     async fn servers(&self) -> Vec<ServerEntry> {
         Client::servers(self).await
     }
-    async fn create_network(
-        &self,
-        server: Option<&str>,
-        name: &str,
-        nick: &str,
-    ) -> Result<NetworkId> {
-        Client::create_network(self, server, name, nick).await
+    async fn create_network(&self, creation_link: &str, name: &str, nick: &str) -> Result<NetworkId> {
+        Client::create_network(self, creation_link, name, nick).await
     }
     async fn create_invite(&self, network: NetworkId) -> Result<String> {
         Client::create_invite(self, network).await
+    }
+    async fn kick_from_network(&self, network: NetworkId, nick: &str, reason: Option<&str>) -> Result<()> {
+        Client::kick_from_network(self, network, nick, reason).await
+    }
+    async fn dev_info(&self, network: NetworkId) -> Result<DevNetworkInfo> {
+        Client::dev_info(self, network).await
+    }
+    async fn dev_check_key(&self, network: NetworkId) -> Result<KeyStatus> {
+        Client::dev_check_key(self, network).await
     }
     async fn join_network(&self, link: &str, nick: &str) -> Result<()> {
         Client::join_network(self, link, nick).await

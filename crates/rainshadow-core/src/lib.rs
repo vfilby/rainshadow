@@ -13,6 +13,7 @@ mod store;
 pub mod transport;
 
 pub use api::*;
+pub use rainshadow_proto::api::KeyStatus;
 pub use rainshadow_proto::ids::{Fingerprint, MemberId, MsgId};
 /// For UIs: drop control and invisible formatting characters (bidi overrides,
 /// zero-width characters) from remote strings before display.
