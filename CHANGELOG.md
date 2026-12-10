@@ -5,6 +5,8 @@ Releases are tagged `vX.Y.Z`; container images are tagged `X.Y.Z`, `X.Y` and `la
 
 ## Unreleased
 
+## 0.1.0 (2026-12-10)
+
 First release meant for running a server for other people.
 
 ### Security

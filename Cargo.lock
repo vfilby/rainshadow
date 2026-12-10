@@ -5066,7 +5066,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rainshadow-commands"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "rainshadow-proto",
  "serde",
@@ -5075,7 +5075,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "aes",
  "argon2",
@@ -5105,7 +5105,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-desktop"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "objc2",
  "objc2-app-kit",
@@ -5131,7 +5131,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-dto"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "rainshadow-commands",
  "rainshadow-core",
@@ -5143,7 +5143,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-e2e"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5158,7 +5158,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-ffi"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "axum",
  "rainshadow-commands",
@@ -5176,7 +5176,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-proto"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -5191,7 +5191,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-server"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -5214,7 +5214,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-tui"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
