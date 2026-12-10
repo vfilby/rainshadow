@@ -10,7 +10,7 @@ class Rainshadow < Formula
   homepage "https://git.l.filby.co/vfilby/rainshadow"
   url "https://git.l.filby.co/vfilby/rainshadow.git",
       tag:      "v0.1.0",
-      revision: "0000000000000000000000000000000000000000"
+      revision: "25712281854d4c209f90e10ef5a531fbd41d28f5"
   license "AGPL-3.0-or-later"
   head "https://git.l.filby.co/vfilby/rainshadow.git", branch: "main"
 
