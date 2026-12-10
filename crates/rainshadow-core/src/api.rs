@@ -152,6 +152,13 @@ pub struct ChannelInfo {
     pub member_count: Option<usize>,
     /// I created it (listed channels only): I may kick here even without op.
     pub i_created: bool,
+    /// Listed, but joined only by invitation (SPEC §8.1a). Always false for closed ones.
+    pub invite_only: bool,
+    /// Sidebar group the channel is filed under (listed channels only).
+    pub group: Option<String>,
+    /// I may rename it, change its mode and group: I created it or I'm a network op,
+    /// and I'm in it (listed channels only).
+    pub can_manage: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,6 +181,10 @@ pub struct BufferInfo {
     pub unread: usize,
     /// True for closed channels (not in the directory, invitation only).
     pub closed: bool,
+    /// Listed channel that is joined only by invitation (SPEC §8.1a).
+    pub invite_only: bool,
+    /// Sidebar group of a listed channel (set by its creator or an op); `None` = ungrouped.
+    pub group: Option<String>,
     /// Unread lines that mention me (see [`ChatLine::mentions_me`]); every unread line in
     /// a query counts. Reset by [`Client::mark_read`].
     pub mentions: usize,
@@ -312,6 +323,9 @@ pub enum Event {
     BufferOpened(BufferInfo),
     /// A buffer went away (parted, kicked, network left).
     BufferClosed(BufferId),
+    /// A channel was renamed: `from` no longer exists, `to` is the same buffer under its
+    /// new name (history, unread counts and queued messages moved with it).
+    BufferRenamed { from: BufferId, to: BufferInfo },
     /// Topic changed (or learned on join).
     Topic { buffer: BufferId, topic: String, by: Option<String> },
     /// Membership or nicks changed; re-query [`Client::names`].
@@ -703,6 +717,23 @@ impl Client {
     /// `/topic <text>`.
     pub async fn set_topic(&self, channel: &BufferId, topic: &str) -> Result<()> {
         with_engine!(self, |e| e.set_topic(channel, topic).await)
+    }
+
+    /// `/rename #new`: rename a listed channel (its creator or a network op).
+    pub async fn rename_channel(&self, channel: &BufferId, new_name: &str) -> Result<BufferId> {
+        with_engine_net!(self, |e| e.rename_channel(channel, new_name).await)
+    }
+
+    /// `/mode invite|open`: make a listed channel invite-only, or open to self-join again
+    /// (its creator or a network op).
+    pub async fn set_channel_invite_only(&self, channel: &BufferId, invite_only: bool) -> Result<()> {
+        with_engine_net!(self, |e| e.set_channel_invite_only(channel, invite_only).await)
+    }
+
+    /// `/group <name>` / `/group -`: file a listed channel under a sidebar group, or under
+    /// none (its creator or a network op).
+    pub async fn set_channel_group(&self, channel: &BufferId, group: Option<&str>) -> Result<()> {
+        with_engine_net!(self, |e| e.set_channel_group(channel, group).await)
     }
 
     // ----- queries -----

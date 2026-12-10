@@ -1311,7 +1311,9 @@ async fn m1_label_rules_are_enforced() {
 }
 
 /// carol overwrites #general's join slot with a group that has the real group ID but is
-/// labelled as something else: the joiner refuses on the label.
+/// labelled as something else: the joiner refuses on the label. The label's *name* is not
+/// compared (a renamed channel keeps its first name's label, SPEC §8.1a); it never added
+/// anything, since whoever forges a group with the real group ID also picks its label.
 #[tokio::test]
 async fn m1_join_info_with_wrong_label_is_rejected() {
     let n = setup().await;
@@ -1327,7 +1329,6 @@ async fn m1_join_info_with_wrong_label_is_rejected() {
         .unwrap();
     for label in [
         GroupLabel::Channel { name: "#general".into(), closed: true },
-        GroupLabel::Channel { name: "#other".into(), closed: false },
         GroupLabel::Query,
     ] {
         {
@@ -1390,6 +1391,129 @@ async fn m1_closed_and_open_channel_name_clash() {
     let c = cl.iter().find(|c| c.name == "#clash").unwrap();
     assert!(c.topic.is_empty() && c.joined, "{c:?}");
     assert_eq!(c.member_count, Some(1), "carol's #clash is hers alone");
+}
+
+// ---------------------------------------------------------------------------------------
+// §8.1a: managing listed channels
+// ---------------------------------------------------------------------------------------
+
+/// The epoch of the GroupInfo in a listed channel's join slot.
+async fn join_slot_epoch(e: &mut Engine, net: NetworkId, gid: &[u8]) -> u64 {
+    let ann = e.dir_entry(net, gid).cloned().unwrap();
+    let k = kdf::join_keys(&ann.join_secret);
+    let t = e.transport_for_net(net).unwrap();
+    let sealed = t.get_slot(&k.mailbox).await.unwrap().unwrap();
+    let Payload::JoinInfo { epoch, .. } = seal::open(&k.seal, &k.mailbox, &sealed).unwrap() else {
+        panic!("join slot")
+    };
+    epoch
+}
+
+/// Invite-only is enforced by never publishing a current GroupInfo: the one left in the
+/// slot goes stale with the rotation commit, member commits don't republish, and an
+/// external join that carol (a network member, not in the channel) builds from it lands
+/// in a dead epoch.
+#[tokio::test]
+async fn invite_only_join_slot_stays_stale() {
+    let n = setup().await;
+    let ch = n.alice.create_channel(n.net, "#general", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.bob.join_channel(n.net, "#general").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.alice.set_channel_invite_only(&ch, true).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    // A member commit (alice commits bob's /part) must not republish either.
+    n.bob.part(&ch, None).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let g = GroupRef::Channel(n.net, "#general".into());
+    let (slot_epoch, epoch, gid) = {
+        let mut e = n.alice.inner.engine.lock().await;
+        let gid = e.t_group_id(&g).unwrap();
+        let grp = e.load_gref(&g).unwrap();
+        assert_eq!(grp.members().count(), 1, "bob's part was committed");
+        (join_slot_epoch(&mut e, n.net, &gid).await, grp.epoch().as_u64(), gid)
+    };
+    assert!(slot_epoch + 2 <= epoch, "slot {slot_epoch} vs group {epoch}");
+
+    let carol_id = {
+        let mut e = n.carol.inner.engine.lock().await;
+        let signer = e.signer(n.net).unwrap();
+        let cred = e.cred(n.net).unwrap();
+        let (mut grp, keys) = e.t_external_join(n.net, "#general", &signer, cred).await;
+        e.t_send_in(
+            n.net,
+            &mut grp,
+            &signer,
+            keys,
+            AppBody::Privmsg { text: "zq sneaked in".into(), reply_to: None },
+        )
+        .await;
+        e.my_member(n.net).unwrap()
+    };
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    {
+        let e = n.alice.inner.engine.lock().await;
+        assert_eq!(e.t_member_count_with(&g, &carol_id), 0);
+        assert_eq!(e.t_group_id(&g).unwrap(), gid);
+    }
+    let h = n.alice.history(&ch, 50).await.unwrap();
+    assert!(!h.iter().any(|l| l.text.contains("zq sneaked")), "{h:?}");
+}
+
+/// Only the entry's creator or an op may change it; a forged meta snapshot from anyone but
+/// the inviter, or after the first one, is ignored.
+#[tokio::test]
+async fn channel_update_and_meta_snapshot_authorization() {
+    let n = setup().await;
+    let ch = n.bob.create_channel(n.net, "#general", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let gid = {
+        let e = n.bob.inner.engine.lock().await;
+        e.t_group_id(&GroupRef::Channel(n.net, "#general".into())).unwrap()
+    };
+    // carol (not creator, not op) sends what her client would refuse to.
+    {
+        let mut e = n.carol.inner.engine.lock().await;
+        let ng = GroupRef::Network(n.net);
+        let forged = [
+            AppBody::ChannelUpdate(ChannelUpdate {
+                group_id: gid.clone(),
+                name: Some("#hijacked".into()),
+                invite_only: Some(true),
+                group: Some("Mine".into()),
+            }),
+            AppBody::ChannelMetaSnapshot(vec![ChannelMeta {
+                group_id: gid.clone(),
+                invite_only: true,
+                group: "Mine".into(),
+            }]),
+        ];
+        for body in forged {
+            e.send_app(&ng, body).await.unwrap();
+        }
+    }
+    // bob (creator) sends one that is invalid as a whole: a bad group name.
+    {
+        let mut e = n.bob.inner.engine.lock().await;
+        let ng = GroupRef::Network(n.net);
+        let body = AppBody::ChannelUpdate(ChannelUpdate {
+            group_id: gid.clone(),
+            name: Some("#renamed".into()),
+            invite_only: None,
+            group: Some("x\u{202e}y".into()),
+        });
+        e.send_app(&ng, body).await.unwrap();
+    }
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    // bob and carol joined with no meta snapshot from alice (nothing to send), so their
+    // window for one is still open: carol's forged one must still be refused.
+    assert!(n.bob.inner.engine.lock().await.net(n.net).unwrap().meta_snapshot_open);
+    for c in [&n.alice, &n.bob, &n.carol] {
+        let l = c.list_channels(n.net).await.unwrap();
+        let g = l.iter().find(|c| c.name == "#general").expect("not renamed");
+        assert!(!g.invite_only && g.group.is_none(), "{g:?}");
+    }
+    assert!(n.bob.buffers().await.iter().any(|b| b.id == ch));
 }
 
 /// State from protocol v1 (no `protocol` field) holding networks is refused with a clear

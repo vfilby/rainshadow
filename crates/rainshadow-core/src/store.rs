@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use rainshadow_proto::app::ChannelAnnouncement;
+use rainshadow_proto::app::{ChannelAnnouncement, ChannelMeta};
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::ids::{Fingerprint, MailboxId, MemberId, MsgId, SealKey, Secret32};
 use rainshadow_proto::kdf::MailboxKeys;
@@ -227,6 +227,14 @@ pub struct NetworkRec {
     /// member whose `StateSnapshot` is accepted (SPEC §7.2).
     #[serde(default)]
     pub snapshot_from: Option<MemberId>,
+    /// Directory metadata of listed channels by group ID: invite-only, group (SPEC §8.1a).
+    /// Entries for group IDs that left the directory are dropped with them.
+    #[serde(default)]
+    pub dir_meta: Vec<ChannelMeta>,
+    /// Joiners: the inviter's `ChannelMetaSnapshot` (sent right after the snapshot) is still
+    /// expected. Set when the snapshot is applied, cleared by the first one accepted.
+    #[serde(default)]
+    pub meta_snapshot_open: bool,
 }
 
 /// Serde-friendly NetworkId.

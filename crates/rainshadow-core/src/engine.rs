@@ -17,7 +17,9 @@ use openmls::prelude::{
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_traits::OpenMlsProvider as _;
 use openmls_traits::types::SignatureScheme;
-use rainshadow_proto::app::{AppBody, AppMessage, ChannelAnnouncement, NetworkSnapshot};
+use rainshadow_proto::app::{
+    AppBody, AppMessage, ChannelAnnouncement, ChannelMeta, ChannelUpdate, NetworkSnapshot,
+};
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::ids::{Fingerprint, MailboxId, MemberId, MsgId, Secret32};
 use rainshadow_proto::invite::InviteLink;
@@ -34,8 +36,8 @@ use crate::api::{
 use crate::policy::{self, Binding, Bound, CommitSummary, Committer, LeafId, Prop};
 use crate::provider::RProvider;
 use crate::store::{
-    ChannelRec, GroupRec, Hist, InviteRec, Kind, MailboxCursor, NetworkRec, Paths, PendingJoin,
-    QueryRec, ServerRec, State, StoredLine, StoredState, now_ms,
+    ChannelRec, GroupRec, Hist, InviteRec, Kind, MailboxCursor, NetworkRec, OutboxTarget, Paths,
+    PendingJoin, QueryRec, ServerRec, State, StoredLine, StoredState, now_ms,
 };
 use crate::transport::{AppendOutcome, FetchPage, FetchedEntry, HttpTransport, Transport, TransportError};
 
@@ -511,6 +513,29 @@ impl Engine {
 
     fn channel(&self, net: NetworkId, name: &str) -> Option<&ChannelRec> {
         self.net(net).ok()?.channels.iter().find(|c| c.name == name)
+    }
+
+    /// The directory entry bound to this MLS group. Listed channels are found by group ID,
+    /// never by name: names change (SPEC §8.1a), and a closed channel may share one (§8.2).
+    fn dir_entry(&self, net: NetworkId, gid: &[u8]) -> Option<&ChannelAnnouncement> {
+        self.net(net).ok()?.directory.iter().find(|d| d.group_id == gid)
+    }
+
+    /// Directory metadata of a listed group; defaults if none was ever set.
+    fn dir_meta(&self, net: NetworkId, gid: &[u8]) -> ChannelMeta {
+        self.net(net)
+            .ok()
+            .and_then(|n| n.dir_meta.iter().find(|m| m.group_id == gid).cloned())
+            .unwrap_or_else(|| ChannelMeta {
+                group_id: gid.to_vec(),
+                ..Default::default()
+            })
+    }
+
+    /// My channel's directory entry; `None` for closed channels.
+    fn listed_entry(&self, net: NetworkId, name: &str) -> Option<&ChannelAnnouncement> {
+        let c = self.channel(net, name).filter(|c| !c.closed)?;
+        self.dir_entry(net, &c.group.group_id.0)
     }
 
     fn transport_for(&mut self, url: &str) -> Result<Arc<dyn Transport>> {
@@ -1096,6 +1121,11 @@ impl Engine {
                 .is_some_and(|t| now_ms().saturating_sub(*t) < NET_FRESH_MS);
             if !fresh {
                 self.sync_mailboxes(&GroupRef::Network(net)).await?;
+                // The refresh may have renamed this channel (SPEC §8.1a); the next pass
+                // syncs it under its new name.
+                if self.grec(g).is_err() {
+                    return Ok(());
+                }
             }
         }
         self.sync_mailboxes(g).await
@@ -1276,13 +1306,11 @@ impl Engine {
             GroupRef::Query(..) => (policy::Kind::Query, Some(self.binding(g.net())?)),
         };
         let channel_creator = match g {
-            GroupRef::Channel(_, name) => {
-                let gid = before.group_id().as_slice();
-                n.directory
-                    .iter()
-                    .find(|d| &d.name == name && d.group_id == gid)
-                    .map(|d| d.created_by)
-            }
+            GroupRef::Channel(net, name) => self
+                .channel(*net, name)
+                .filter(|c| !c.closed)
+                .and_then(|_| self.dir_entry(*net, before.group_id().as_slice()))
+                .map(|d| d.created_by),
             _ => None,
         };
         let ctx = policy::Ctx {
@@ -1472,6 +1500,11 @@ impl Engine {
         let Some(js) = ch.join_secret else {
             return Ok(());
         };
+        // Invite-only: nobody publishes the group's GroupInfo, so only members can add
+        // people (SPEC §8.1a).
+        if self.dir_meta(*net, &ch.group.group_id.0).invite_only {
+            return Ok(());
+        }
         let t = self.transport_for_net(*net)?;
         let signer = self.signer(*net)?;
         let group = self.load_group(&ch.group.group_id.0)?;
@@ -1796,15 +1829,19 @@ impl Engine {
                     return;
                 }
                 let n = self.net_mut(net).unwrap();
-                match n.directory.iter_mut().find(|c| c.name == a.name) {
+                let name_taken = n.directory.iter().any(|c| c.name == a.name);
+                // Entries are bound to their group: a re-announce of a renamed channel may
+                // still carry its old name (sent by a client that missed the rename).
+                match n.directory.iter_mut().find(|c| c.group_id == a.group_id) {
                     Some(existing) => {
                         // Only the creator may update an entry, and only its topic.
-                        if existing.created_by == sender && existing.group_id == a.group_id {
+                        if existing.created_by == sender {
                             existing.topic = a.topic;
                         } else {
                             return;
                         }
                     }
+                    None if name_taken => return,
                     None => {
                         n.directory.push(a);
                         let shadowed = n.channels.iter().any(|c| c.name == name && c.closed);
@@ -1830,7 +1867,15 @@ impl Engine {
                 if !n.ops.contains(&sender) {
                     return;
                 }
-                self.net_mut(net).unwrap().directory.retain(|c| c.name != name);
+                let n = self.net_mut(net).unwrap();
+                let gone: Vec<Vec<u8>> = n
+                    .directory
+                    .iter()
+                    .filter(|c| c.name == name)
+                    .map(|c| c.group_id.clone())
+                    .collect();
+                n.directory.retain(|c| c.name != name);
+                n.dir_meta.retain(|m| !gone.contains(&m.group_id));
                 self.emit(Event::DirectoryChanged(net));
             }
             AppBody::Op { member, grant } => {
@@ -1879,11 +1924,191 @@ impl Engine {
                 }
                 n.ops = s.ops;
                 n.directory = s.channels;
+                n.meta_snapshot_open = true;
                 self.emit(Event::DirectoryChanged(net));
                 self.refresh_nicks(net, &before);
                 self.members_changed_all(net);
             }
+            AppBody::ChannelUpdate(u) => self.apply_channel_update(net, sender, u),
+            AppBody::ChannelMetaSnapshot(metas) => {
+                // Only right after the inviter's snapshot, only from the inviter.
+                if !n.meta_snapshot_open || n.snapshot_from != Some(sender) {
+                    return;
+                }
+                let n = self.net_mut(net).unwrap();
+                n.meta_snapshot_open = false;
+                let mut keep: Vec<ChannelMeta> = Vec::new();
+                for m in metas {
+                    let ok = (m.group.is_empty() || names::validate_channel_group(&m.group).is_ok())
+                        && n.directory.iter().any(|d| d.group_id == m.group_id)
+                        && !keep.iter().any(|k| k.group_id == m.group_id);
+                    if ok {
+                        keep.push(m);
+                    }
+                }
+                n.dir_meta = keep;
+                self.emit(Event::DirectoryChanged(net));
+            }
             _ => {}
+        }
+    }
+
+    /// `ChannelUpdate` (SPEC §8.1a): the entry's creator or a network op renames a listed
+    /// channel, changes its mode or its group. Applied whole or not at all, in network-log
+    /// order, so every member ends up with the same directory.
+    fn apply_channel_update(&mut self, net: NetworkId, sender: MemberId, u: ChannelUpdate) {
+        let Ok(n) = self.net(net) else { return };
+        let Some(entry) = n.directory.iter().find(|d| d.group_id == u.group_id).cloned() else {
+            return;
+        };
+        if entry.created_by != sender && !n.ops.contains(&sender) {
+            return;
+        }
+        if let Some(name) = &u.name {
+            let taken = n
+                .directory
+                .iter()
+                .any(|d| d.name == *name && d.group_id != u.group_id);
+            if names::validate_channel(name).is_err()
+                || names::normalize_channel(name) != *name
+                || taken
+            {
+                return;
+            }
+        }
+        if let Some(g) = &u.group
+            && !g.is_empty()
+            && names::validate_channel_group(g).is_err()
+        {
+            return;
+        }
+        let before = self.dir_meta(net, &u.group_id);
+        let mut meta = before.clone();
+        if let Some(io) = u.invite_only {
+            meta.invite_only = io;
+        }
+        if let Some(g) = u.group {
+            meta.group = g;
+        }
+        let old_name = entry.name.clone();
+        let new_name = u.name.filter(|x| *x != old_name);
+        {
+            let n = self.net_mut(net).unwrap();
+            n.dir_meta.retain(|m| m.group_id != u.group_id);
+            if meta.invite_only || !meta.group.is_empty() {
+                n.dir_meta.push(meta.clone());
+            }
+            if let Some(nn) = &new_name
+                && let Some(d) = n.directory.iter_mut().find(|d| d.group_id == u.group_id)
+            {
+                d.name = nn.clone();
+            }
+        }
+        self.dirty = true;
+        let by = self.display_nick(net, &sender);
+        let shown = new_name.clone().unwrap_or_else(|| old_name.clone());
+        let mut notes = Vec::new();
+        if let Some(nn) = &new_name {
+            notes.push(format!("{by} renamed {old_name} to {nn}"));
+        }
+        if meta.invite_only != before.invite_only {
+            notes.push(if meta.invite_only {
+                format!("{by} made {shown} invite-only (members /invite others)")
+            } else {
+                format!("{by} opened {shown}: anyone on the network can /join it")
+            });
+        }
+        if meta.group != before.group {
+            notes.push(if meta.group.is_empty() {
+                format!("{by} took {shown} out of its group")
+            } else {
+                format!("{by} filed {shown} under {}", meta.group)
+            });
+        }
+        // My channel bound to this entry, if I'm in it.
+        let mine = self.net(net).ok().and_then(|n| {
+            n.channels
+                .iter()
+                .find(|c| !c.closed && c.group.group_id.0 == u.group_id)
+                .map(|c| c.name.clone())
+        });
+        let nb = BufferId::Network(net);
+        match mine {
+            Some(mut local) => {
+                if let Some(nn) = &new_name {
+                    if self.channel(net, nn).is_some() {
+                        // My closed channel already has that name; both keep working.
+                        self.notice(
+                            &nb,
+                            "--",
+                            format!(
+                                "{old_name} is now listed as {nn}, but you're in a closed {nn},                                  so it stays {local} here until you /part one of them"
+                            ),
+                        );
+                    } else {
+                        self.rename_channel_local(net, &local, nn);
+                        local = nn.clone();
+                    }
+                }
+                let b = BufferId::Channel {
+                    network: net,
+                    name: local,
+                };
+                for t in notes {
+                    self.notice(&b, "--", t);
+                }
+                if let Some(bi) = self.buffer_info(&b) {
+                    self.emit(Event::BufferUpdated(bi));
+                }
+            }
+            None => {
+                for t in notes {
+                    self.notice(&nb, "--", t);
+                }
+            }
+        }
+        self.emit(Event::DirectoryChanged(net));
+    }
+
+    /// Move my channel `old` to `new` locally: its record, history, unread counts and
+    /// queued messages. The MLS group (and its label) stays as it is.
+    fn rename_channel_local(&mut self, net: NetworkId, old: &str, new: &str) {
+        let from = BufferId::Channel {
+            network: net,
+            name: old.to_string(),
+        };
+        let to = BufferId::Channel {
+            network: net,
+            name: new.to_string(),
+        };
+        self.ensure_hist(&from);
+        let Ok(n) = self.net_mut(net) else { return };
+        let Some(c) = n.channels.iter_mut().find(|c| c.name == old) else {
+            return;
+        };
+        c.name = new.to_string();
+        for e in &mut self.state.outbox {
+            if let OutboxTarget::Channel(n, name) = &mut e.target
+                && NetworkId::from(*n) == net
+                && name == old
+            {
+                *name = new.to_string();
+            }
+        }
+        if let Some(mut h) = self.hist.remove(&from) {
+            // Write it under the new name before dropping the old file.
+            h.dirty = match self.paths.save_history(&to, &h.lines) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(self.paths.history(&from));
+                    false
+                }
+                Err(_) => true,
+            };
+            self.hist.insert(to.clone(), h);
+        }
+        self.dirty = true;
+        if let Some(bi) = self.buffer_info(&to) {
+            self.emit(Event::BufferRenamed { from, to: bi });
         }
     }
 
@@ -2132,6 +2357,12 @@ impl Engine {
             let snap = self.snapshot(net)?;
             self.send_app(&GroupRef::Network(net), AppBody::StateSnapshot(snap))
                 .await?;
+            // What the snapshot's directory entries can't carry (SPEC §8.1a).
+            let meta = self.net(net)?.dir_meta.clone();
+            if !meta.is_empty() {
+                self.send_app(&GroupRef::Network(net), AppBody::ChannelMetaSnapshot(meta))
+                    .await?;
+            }
         }
         let k = kdf::invite_keys(secret);
         let t = self.transport_for_net(net)?;
@@ -2266,6 +2497,8 @@ impl Engine {
             joined_via_invite: true,
             last_kp_check_ms: 0,
             snapshot_from: inviter,
+            dir_meta: Vec::new(),
+            meta_snapshot_open: false,
         });
         self.dirty = true;
         self.sync_group(&GroupRef::Network(id)).await?;
@@ -2357,33 +2590,33 @@ impl Engine {
                         "{by} sent a Welcome to a channel with an invalid name; ignored"
                     )));
                 }
-                if self.channel(net, &name).is_some() {
-                    return Err(ClientError::Invalid(format!(
-                        "{by} invited you to {name}, but you are already in a channel with that name"
-                    )));
-                }
                 // A name in the directory belongs to one MLS group; anything else claiming
                 // that name is fake, including a closed channel of the same name (closed
                 // names never shadow directory names). Open channels must be in the
-                // directory (review H4).
-                let dir = self
-                    .net(net)?
-                    .directory
-                    .iter()
-                    .find(|c| c.name == name)
-                    .cloned();
-                match &dir {
-                    Some(d) if closed || d.group_id != gid => {
-                        return Err(ClientError::NotPermitted(format!(
-                            "{by} invited you to a group posing as {name}; ignored"
-                        )));
-                    }
+                // directory (review H4), found by group ID: a renamed channel keeps the
+                // label of its first name, and the directory says what it's called now
+                // (SPEC §8.1a).
+                let n = self.net(net)?;
+                let by_gid = n.directory.iter().find(|c| c.group_id == gid).cloned();
+                let name_listed = n.directory.iter().any(|c| c.name == name);
+                let (name, dir) = match by_gid {
+                    Some(d) if !closed => (d.name.clone(), Some(d)),
+                    None if closed && !name_listed => (name, None),
                     None if !closed => {
                         return Err(ClientError::NotPermitted(format!(
                             "{by} invited you to {name}, which isn't in the directory; ignored"
                         )));
                     }
-                    _ => {}
+                    _ => {
+                        return Err(ClientError::NotPermitted(format!(
+                            "{by} invited you to a group posing as {name}; ignored"
+                        )));
+                    }
+                };
+                if self.channel(net, &name).is_some() {
+                    return Err(ClientError::Invalid(format!(
+                        "{by} invited you to {name}, but you are already in a channel with that name"
+                    )));
                 }
                 let group = staged.into_group(&self.provider).map_err(mls)?;
                 let keys = epoch_keys(&group, &self.provider)?;
@@ -2569,6 +2802,8 @@ impl Engine {
             joined_via_invite: false,
             last_kp_check_ms: 0,
             snapshot_from: None,
+            dir_meta: Vec::new(),
+            meta_snapshot_open: false,
         });
         self.dirty = true;
         let g = GroupRef::Network(id);
@@ -2755,10 +2990,12 @@ impl Engine {
         let mine = |d: &ChannelAnnouncement| {
             n.channels
                 .iter()
-                .find(|c| c.name == d.name && !c.closed && c.group.group_id.0 == d.group_id)
+                .find(|c| !c.closed && c.group.group_id.0 == d.group_id)
         };
+        let op = n.ops.contains(&me);
         for d in &n.directory {
             let joined = mine(d);
+            let meta = self.dir_meta(net, &d.group_id);
             out.push(ChannelInfo {
                 name: d.name.clone(),
                 topic: joined.map(|c| c.topic.clone()).unwrap_or_else(|| d.topic.clone()),
@@ -2772,10 +3009,14 @@ impl Engine {
                 // Same test as kick and the commit policy: the directory entry for this
                 // exact group names me as creator.
                 i_created: d.created_by == me && joined.is_some(),
+                invite_only: meta.invite_only,
+                group: Some(meta.group).filter(|g| !g.is_empty()),
+                can_manage: joined.is_some() && (op || d.created_by == me),
             });
         }
         for c in &n.channels {
-            if out.iter().any(|o| o.name == c.name && o.joined) {
+            let listed = n.directory.iter().any(|d| d.group_id == c.group.group_id.0);
+            if !c.closed && listed {
                 continue;
             }
             out.push(ChannelInfo {
@@ -2788,6 +3029,9 @@ impl Engine {
                     .ok()
                     .map(|g| g.members().count()),
                 i_created: false,
+                invite_only: false,
+                group: None,
+                can_manage: false,
             });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -2883,6 +3127,11 @@ impl Engine {
             .find(|c| c.name == name)
             .cloned()
             .ok_or_else(|| ClientError::NoSuchChannel(name.clone()))?;
+        if self.dir_meta(net, &ann.group_id).invite_only {
+            return Err(ClientError::NotPermitted(format!(
+                "{name} is invite-only: ask someone in it to /invite you"
+            )));
+        }
         let t = self.transport_for_net(net)?;
         let signer = self.signer(net)?;
         let cred = self.cred(net)?;
@@ -2937,12 +3186,13 @@ impl Engine {
                 .map_err(mls)?
                 .finalize(&self.provider)
                 .map_err(mls)?;
-            // The group must call itself this open channel (SPEC §8.2).
-            let want = GroupLabel::Channel {
-                name: name.clone(),
-                closed: false,
-            };
-            if group_label(group.extensions()) != Some(want) {
+            // The group must call itself an open channel (SPEC §8.2). Not compared: the
+            // name, since a renamed channel keeps the label of its first name; the
+            // directory's group ID (checked above) binds the name (§8.1a).
+            if !matches!(
+                group_label(group.extensions()),
+                Some(GroupLabel::Channel { closed: false, .. })
+            ) {
                 let _ = group.delete(self.provider.storage());
                 return Err(ClientError::NotPermitted(format!(
                     "{name}'s join info is for a group labelled as something else; refusing"
@@ -3235,6 +3485,128 @@ impl Engine {
         }
     }
 
+    /// A listed channel I'm in whose entry I may change (creator or network op), checked
+    /// against a fresh directory. Returns its network and directory entry.
+    async fn manageable(
+        &mut self,
+        buffer: &BufferId,
+        what: &str,
+    ) -> Result<(NetworkId, ChannelAnnouncement)> {
+        let BufferId::Channel { network: net, name } = buffer else {
+            return Err(ClientError::Invalid(format!("{what} works in channels")));
+        };
+        let net = *net;
+        let ch = self.channel(net, name).cloned().ok_or(ClientError::NoSuchBuffer)?;
+        if ch.closed {
+            return Err(ClientError::NotPermitted(format!(
+                "{name} is closed (not listed): closed channels can't be renamed, regrouped \
+                 or opened yet"
+            )));
+        }
+        self.require_online_net(net, what)?;
+        self.sync_group(&GroupRef::Network(net)).await?;
+        let entry = self
+            .dir_entry(net, &ch.group.group_id.0)
+            .cloned()
+            .ok_or_else(|| ClientError::Invalid(format!("{name} isn't in the directory")))?;
+        let n = self.net(net)?;
+        if entry.created_by != n.my_member && !n.ops.contains(&n.my_member) {
+            return Err(ClientError::NotPermitted(format!(
+                "only {name}'s creator or a network op can {what}"
+            )));
+        }
+        Ok((net, entry))
+    }
+
+    /// Send a `ChannelUpdate` and apply it locally (own network messages aren't read back).
+    async fn send_channel_update(&mut self, net: NetworkId, u: ChannelUpdate) -> Result<()> {
+        let me = self.my_member(net)?;
+        let ng = GroupRef::Network(net);
+        let body = AppBody::ChannelUpdate(u);
+        let (id, msg) = self.send_app(&ng, body.clone()).await?;
+        self.apply_body(&ng, me, id, msg.ts_ms, body, true);
+        Ok(())
+    }
+
+    pub async fn rename_channel(&mut self, buffer: &BufferId, new_name: &str) -> Result<BufferId> {
+        let new_name = names::normalize_channel(new_name);
+        names::validate_channel(&new_name)?;
+        let (net, entry) = self.manageable(buffer, "rename it").await?;
+        if entry.name == new_name {
+            return Err(ClientError::Invalid(format!("it is already called {new_name}")));
+        }
+        if self.net(net)?.directory.iter().any(|d| d.name == new_name) {
+            return Err(ClientError::Invalid(format!("{new_name} is already listed")));
+        }
+        if self.channel(net, &new_name).is_some() {
+            return Err(ClientError::Invalid(format!(
+                "you're in a closed channel named {new_name}; pick another name"
+            )));
+        }
+        let u = ChannelUpdate {
+            group_id: entry.group_id,
+            name: Some(new_name.clone()),
+            invite_only: None,
+            group: None,
+        };
+        self.send_channel_update(net, u).await?;
+        Ok(BufferId::Channel {
+            network: net,
+            name: new_name,
+        })
+    }
+
+    pub async fn set_channel_invite_only(&mut self, buffer: &BufferId, invite_only: bool) -> Result<()> {
+        let what = if invite_only { "make it invite-only" } else { "open it" };
+        let (net, entry) = self.manageable(buffer, what).await?;
+        if self.dir_meta(net, &entry.group_id).invite_only == invite_only {
+            let is = if invite_only { "invite-only" } else { "open" };
+            self.notice(buffer, "--", format!("{} is already {is}", entry.name));
+            return Ok(());
+        }
+        let u = ChannelUpdate {
+            group_id: entry.group_id,
+            name: None,
+            invite_only: Some(invite_only),
+            group: None,
+        };
+        self.send_channel_update(net, u).await?;
+        let g = GroupRef::from_buffer(buffer)?;
+        if invite_only {
+            // The join slot still holds this epoch's GroupInfo. Move the group on so it's
+            // stale; nobody publishes a new one while the channel is invite-only.
+            self.commit_with(&g, |grp, p, s| {
+                let params = LeafNodeParameters::builder()
+                    .with_capabilities(capabilities(&[]))
+                    .build();
+                let b = grp.self_update(p, s, params).map_err(mls)?;
+                Ok(Some((b.commit().clone(), None)))
+            })
+            .await?;
+        } else {
+            self.publish_join_info(&g).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn set_channel_group(&mut self, buffer: &BufferId, group: Option<&str>) -> Result<()> {
+        let group = group.map(str::trim).unwrap_or_default().to_string();
+        if !group.is_empty() {
+            names::validate_channel_group(&group)?;
+        }
+        let (net, entry) = self.manageable(buffer, "change its group").await?;
+        if self.dir_meta(net, &entry.group_id).group == group {
+            return Ok(());
+        }
+        let u = ChannelUpdate {
+            group_id: entry.group_id,
+            name: None,
+            invite_only: None,
+            group: Some(group),
+        };
+        self.send_channel_update(net, u).await
+    }
+
     pub async fn set_topic(&mut self, buffer: &BufferId, topic: &str) -> Result<()> {
         let g = GroupRef::from_buffer(buffer)?;
         if let GroupRef::Network(_) = g {
@@ -3262,7 +3634,7 @@ impl Engine {
                 .net(*net)?
                 .directory
                 .iter()
-                .find(|c| &c.name == name && c.created_by == me && c.group_id == gid)
+                .find(|c| c.created_by == me && c.group_id == gid)
                 .cloned();
             if let Some(mut ann) = entry {
                 ann.topic = topic.to_string();
@@ -3371,11 +3743,15 @@ impl Engine {
             .get(b)
             .map(|h| (h.unread, h.mentions, h.lines.last().map(|l| l.ts_ms).unwrap_or(0)))
             .unwrap_or((0, 0, 0));
+        let mut meta = ChannelMeta::default();
         let (title, topic, closed) = match b {
             BufferId::Status => ("status".to_string(), None, false),
             BufferId::Network(n) => (self.net(*n).ok()?.name.clone(), None, false),
             BufferId::Channel { network, name } => {
                 let c = self.channel(*network, name)?;
+                if self.listed_entry(*network, name).is_some() {
+                    meta = self.dir_meta(*network, &c.group.group_id.0);
+                }
                 (
                     name.clone(),
                     Some(c.topic.clone()).filter(|t| !t.is_empty()),
@@ -3397,6 +3773,8 @@ impl Engine {
             topic,
             unread,
             closed,
+            invite_only: meta.invite_only,
+            group: Some(meta.group).filter(|g| !g.is_empty()),
             mentions,
             last_activity_ms,
         })

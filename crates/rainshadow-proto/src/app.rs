@@ -50,6 +50,36 @@ pub enum AppBody {
     /// network (first application message of the new epoch), so the newcomer can
     /// bootstrap. Existing members ignore snapshots (state is built from the log).
     StateSnapshot(NetworkSnapshot),
+
+    // ---- appended after v2 shipped: older clients can't decode these and skip them ----
+    // (postcard encodes the variant index, so new variants must only ever be appended)
+    /// The channel's creator or a network op changes a directory entry's name, mode or
+    /// group (SPEC §8.1a). `None` fields stay as they are.
+    ChannelUpdate(ChannelUpdate),
+    /// Sent by the adder right after `StateSnapshot`: what `ChannelAnnouncement` can't
+    /// carry. Accepted once, only from the snapshot's sender.
+    ChannelMetaSnapshot(Vec<ChannelMeta>),
+}
+
+/// Change to a listed channel's directory entry, addressed by group ID (names change).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelUpdate {
+    pub group_id: Vec<u8>,
+    /// New name (with `#`); must be free in the directory.
+    pub name: Option<String>,
+    /// Listed but joined only by invitation (members stop publishing join info).
+    pub invite_only: Option<bool>,
+    /// Sidebar group; `Some("")` files it under no group.
+    pub group: Option<String>,
+}
+
+/// Directory metadata of one listed channel, beyond its `ChannelAnnouncement`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelMeta {
+    pub group_id: Vec<u8>,
+    pub invite_only: bool,
+    /// Empty = no group.
+    pub group: String,
 }
 
 /// Directory entry for an open channel. Only open channels are announced; closed channels
@@ -108,6 +138,30 @@ impl AppMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Appending variants must not move the old ones: a v2 `StateSnapshot`/`Topic` still
+    /// decodes to the same index, and old decoders fail cleanly on the new ones.
+    #[test]
+    fn appended_variants_keep_old_indices() {
+        let t = AppMessage::new(AppBody::Topic { topic: "x".into() });
+        let b = t.encode();
+        // nonce (16) + ts_ms varint, then the variant index.
+        let idx_at = 16 + postcard::to_stdvec(&t.ts_ms).unwrap().len();
+        assert_eq!(b[idx_at], 4);
+        let u = AppMessage::new(AppBody::ChannelUpdate(ChannelUpdate {
+            group_id: vec![1; 16],
+            name: Some("#b".into()),
+            invite_only: Some(true),
+            group: None,
+        }));
+        assert_eq!(AppMessage::decode(&u.encode()).unwrap(), u);
+        let m = AppMessage::new(AppBody::ChannelMetaSnapshot(vec![ChannelMeta {
+            group_id: vec![2; 16],
+            invite_only: false,
+            group: "Projects".into(),
+        }]));
+        assert_eq!(AppMessage::decode(&m.encode()).unwrap(), m);
+    }
 
     #[test]
     fn roundtrip() {

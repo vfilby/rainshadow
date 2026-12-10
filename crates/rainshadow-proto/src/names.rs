@@ -6,6 +6,8 @@ pub const MAX_NICK_LEN: usize = 16;
 pub const MAX_CHANNEL_LEN: usize = 32;
 pub const MAX_NETWORK_NAME_LEN: usize = 64;
 pub const MAX_TOPIC_LEN: usize = 390;
+/// Sidebar group a listed channel is filed under (bytes).
+pub const MAX_CHANNEL_GROUP_LEN: usize = 32;
 /// Privmsg / action / edit text, in bytes. Longer remote messages are dropped on receipt.
 pub const MAX_TEXT_LEN: usize = 4096;
 /// Part reason, in bytes.
@@ -84,6 +86,20 @@ pub fn validate_network_name(n: &str) -> Result<()> {
     }
 }
 
+/// Channel group (the sidebar section a listed channel is filed under): free text, 1–32
+/// bytes, no leading/trailing space, no control or bidi/format characters. Case is kept.
+pub fn validate_channel_group(g: &str) -> Result<()> {
+    if !g.is_empty()
+        && g.len() <= MAX_CHANNEL_GROUP_LEN
+        && g.trim() == g
+        && !g.chars().any(|c| c.is_control() || is_format_char(c))
+    {
+        Ok(())
+    } else {
+        Err(ProtoError::Name(format!("invalid channel group {g:?}")))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +114,12 @@ mod tests {
         assert_eq!(normalize_channel("General"), "#general");
         assert!(validate_channel("#general").is_ok());
         assert!(validate_channel("#").is_err());
+        assert!(validate_channel_group("Projects").is_ok());
+        assert!(validate_channel_group("Social & games").is_ok());
+        assert!(validate_channel_group("").is_err());
+        assert!(validate_channel_group(" pad").is_err());
+        assert!(validate_channel_group("a\u{202e}b").is_err());
+        assert!(validate_channel_group(&"x".repeat(33)).is_err());
         assert!(validate_channel("#Gen").is_err());
         assert!(validate_network_name("fnet").is_ok());
         assert!(validate_network_name("f\u{202E}tenf").is_err());
