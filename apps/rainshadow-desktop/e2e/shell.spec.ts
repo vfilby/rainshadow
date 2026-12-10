@@ -86,7 +86,7 @@ test("keymap: ⌘1–9 numbers, ⌥A next for you, ⌥⇥ previous, ⌘[ back", 
 
 test("title bar: breadcrumb, kind pill, roster → nick card; who can read lives on Details", async ({ page }) => {
   await open(page);
-  await expect(page.getByTestId("kind-pill")).toHaveText(/open\s·\s5 can read/);
+  await expect(page.getByTestId("kind-pill")).toHaveText(/open\s+·\s5 can read/);
   await page.getByTestId("roster-poe").click();
   const card = page.getByTestId("nick-card");
   await expect(card).toContainText("no presence");

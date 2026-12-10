@@ -147,7 +147,7 @@
           <button class="crumb" style:--network-color={shell.netColor(net.id)} onclick={() => app.goTo({ kind: "network", network: net.id })} title="{net.name}: network notices and commands">{net.name}</button>
           <span class="slash" aria-hidden="true">/</span>
         {/if}
-        <h1 data-testid="buffer-title">{#if v?.dto.closed && titleParts.tag}<Sigil secret label="secret channel" />{titleParts.name.slice(1)}{:else}{titleParts.name}{/if}{#if titleParts.tag}<span class="tag">{titleParts.tag}</span>{/if}</h1>
+        <h1 data-testid="buffer-title">{#if v?.dto.closed && titleParts.tag}<Sigil secret label="secret channel" /><span class="sigil-gap" aria-hidden="true"></span>{titleParts.name.slice(1)}{:else}{titleParts.name}{/if}{#if titleParts.tag}<span class="tag">{titleParts.tag}</span>{/if}</h1>
         {#if pill}
           <button
             class="pill"
@@ -157,7 +157,7 @@
             data-testid="kind-pill"
           >
             {#if id.kind === "channel" && v?.dto.invite_only}<span data-testid="title-invite-only">{pill.split(" · ")[0]}</span>{:else}<b>{pill.split(" · ")[0]}</b>{/if}
-            {#if pill.includes(" · ")}<span class="pill-rest">·&nbsp;<span data-testid="member-count">{pill.split(" · ")[1]}</span></span>{/if}
+            {#if pill.includes(" · ")}<span class="pill-rest">&nbsp;·&nbsp;<span data-testid="member-count">{pill.split(" · ")[1]}</span></span>{/if}
           </button>
         {/if}
       {/if}
@@ -394,6 +394,11 @@
   }
   .pill-rest {
     white-space: pre;
+  }
+  /* the lock stands where # would, but # touches the name; give the lock a hair of air */
+  .sigil-gap {
+    display: inline-block;
+    width: 0.18em;
   }
   .topic {
     min-width: 0;
