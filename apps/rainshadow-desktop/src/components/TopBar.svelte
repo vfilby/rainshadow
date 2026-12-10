@@ -212,6 +212,20 @@
       <button class="tool" onclick={() => app.open({ kind: "search", scope: "buffer" })} title="Find in this buffer (⌘F)" data-testid="open-search">
         <Icon name="search" size={14} /><span class="tl">Find</span>
       </button>
+      {#if id.kind === "channel" || id.kind === "query"}
+        {@const sid = id}
+        <!-- Settings for this channel or conversation: the Details sheet (who can read, members,
+             files, settings). Channels land on Settings, conversations on Who sees what. -->
+        <button
+          class="tool"
+          onclick={() => app.open({ kind: "details", channel: sid, value: sid.kind === "channel" ? "settings" : "who" })}
+          title={sid.kind === "channel" ? "Channel settings: who can read, members, files" : "Conversation settings: who can read, files"}
+          aria-label={sid.kind === "channel" ? "Channel settings" : "Conversation settings"}
+          data-testid="open-channel-settings"
+        >
+          <Icon name="tune" size={14} />
+        </button>
+      {/if}
       {#if app.settings.dev_mode}
         <button class="tool mono" title="Dev panel: IDs, epochs, mailboxes (/dev)" onclick={() => app.open({ kind: "dev", network: id.network })} data-testid="open-dev">dev</button>
       {/if}
@@ -235,12 +249,6 @@
             <button role="menuitem" onclick={() => act(() => app.open({ kind: "new_channel", network: id.network }))}>
               <Icon name="plus" size={14} />New channel…<kbd>⌘T</kbd>
             </button>
-            {#if id.kind === "channel"}
-              {@const chan = id}
-              <button role="menuitem" onclick={() => act(() => app.open({ kind: "channel_settings", channel: chan }))} data-testid="channel-settings">
-                <Icon name="tune" size={14} />Channel settings…
-              </button>
-            {/if}
             {#if id.kind !== "network"}
               <hr />
               <div class="group" role="group" aria-label="Tell me about">

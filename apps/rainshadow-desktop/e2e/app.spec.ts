@@ -282,9 +282,8 @@ test.describe("rainshadow desktop", () => {
     // groups are a faint inline divider; they fold only past 5 channels (REDESIGN §2.1)
     await expect(page.getByTestId("group-corvidae-Projects")).toBeVisible();
     await expect(page.getByTestId("buf-#roost")).toBeVisible();
-    // manage #general from its title bar's ⋯ menu
-    await page.getByTestId("more-menu").click();
-    await page.getByTestId("channel-settings").click();
+    // manage #general from its title bar's settings icon
+    await page.getByTestId("open-channel-settings").click();
     // the settings entry point opens Details on its Settings tab (REDESIGN §6)
     const dlg = page.getByTestId("details-dialog");
     await page.getByTestId("channel-settings-name").fill("lobby");
@@ -300,13 +299,11 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("messages")).toContainText("huginn renamed #general to #lobby");
     // read-only where I can't manage it
     await page.getByTestId("buf-#watch").click();
-    await page.getByTestId("more-menu").click();
-    await page.getByTestId("channel-settings").click();
+    await page.getByTestId("open-channel-settings").click();
     await expect(page.getByTestId("channel-settings-note")).toContainText("Only the channel's creator or a network op");
     await page.keyboard.press("Escape");
     await page.getByTestId("buf-#nest~n7edv4").click();
-    await page.getByTestId("more-menu").click();
-    await page.getByTestId("channel-settings").click();
+    await page.getByTestId("open-channel-settings").click();
     await expect(page.getByTestId("channel-settings-note")).toContainText("Closed channels can't be renamed");
   });
 
