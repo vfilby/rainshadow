@@ -2882,7 +2882,7 @@ impl App {
                     e => e,
                 })?;
                 self.awaiting_join = true;
-                self.info("join request left in the drop; waiting for an op's client to admit you… (/network pending)");
+                self.info("join request left on the server; waiting for an op's client to admit you… (/network pending)");
             }
             Command::NetworkList => {
                 let nets = be.networks().await;

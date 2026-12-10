@@ -2106,7 +2106,7 @@ mod tests {
         let all = s.join("\n");
         assert!(find(&s, &format!("== │ why {short}")), "{all}");
         assert!(find(&s, "sealed by its sender for everyone in here at the time"), "{all}");
-        assert!(find(&s, "in the drop on 127.0.0.1:7878, held 14 days"), "{all}");
+        assert!(find(&s, "sent to 127.0.0.1:7878, which keeps the sealed copy 14 days"), "{all}");
         assert!(find(&s, "can't know who read it"), "{all}");
         // my own line: e puts it in the input to edit; /why says who it was sealed for
         app.sel = None;

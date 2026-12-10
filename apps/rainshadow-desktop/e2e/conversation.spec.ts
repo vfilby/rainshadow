@@ -120,7 +120,9 @@ test.describe("conversation", () => {
     await expect(mention).toBeFocused();
     await expect(page.getByTestId("select-mode")).toContainText("muninn");
     // edit applies to my lines only: dimmed here
-    await expect(page.getByTestId("select-mode").locator(".key.off")).toContainText(["edit", "why"]);
+    const off = page.getByTestId("select-mode").locator(".key.off");
+    await expect(off).toHaveCount(1);
+    await expect(off).toContainText("edit");
     // u marks unread from here
     await page.keyboard.press("u");
     await expect(page.getByTestId("toast").filter({ hasText: "marked unread from here" })).toBeVisible();
@@ -233,23 +235,50 @@ test.describe("conversation", () => {
     await expect(composer(page)).not.toBeFocused();
   });
 
-  test("my line: the path popover says what rainshadow can't know; edits keep the original", async ({ page }) => {
+  test("my line: the ⓘ popover says what rainshadow can't know; edits keep the original", async ({ page }) => {
     await open(page);
     await send(page, "I can swap with poe if the train is late");
     const id = await lines(page).filter({ hasText: "swap with poe" }).getAttribute("data-msgid");
     const mine = msgs(page).locator(`[data-msgid="${id}"]`);
     await mine.hover();
-    await mine.getByTestId("path-word").hover();
-    const path = mine.getByTestId("message-path");
+    await expect(mine.getByTestId("path-word")).toHaveAccessibleName("About this message");
+    await mine.getByTestId("path-word").click();
+    const path = page.getByTestId("message-path");
     await expect(path).toContainText("Sealed for");
-    await expect(path).toContainText("In the drop on 127.0.0.1:7878, held 14 days");
+    await expect(path).toContainText("Sent to 127.0.0.1:7878, which keeps the sealed copy 14 days");
     await expect(path).toContainText("Read? rainshadow can't know. The server is never told who fetched it.");
+    await expect(path).not.toContainText("drop");
+    await page.keyboard.press("Escape");
+    await expect(path).toHaveCount(0);
     await mine.hover();
     await mine.getByTestId("act-edit").click();
     const box = mine.getByRole("textbox", { name: "Edit message" });
     await box.fill("I can swap with poe if the train is very late");
     await box.press("Enter");
     await expect(mine.getByTestId("edited")).toHaveAttribute("title", "Everyone who received the original still has it.");
+  });
+
+  test("others' lines have the ⓘ too, and the popover stays inside the window", async ({ page }) => {
+    await open(page);
+    // the first message in the channel: its popover can't go above the window, so it flips below
+    const first = msgs(page).locator('[data-testid="line"][data-kind="privmsg"]').first();
+    await first.hover();
+    await first.getByTestId("path-word").click();
+    const path = page.getByTestId("message-path");
+    await expect(path).toContainText("Written by muninn");
+    await expect(path).toContainText("Nobody is told you read it");
+    const box = (await path.boundingBox())!;
+    const vp = page.viewportSize()!;
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(vp.height);
+    expect(box.x + box.width).toBeLessThanOrEqual(vp.width);
+    // select mode: `i` opens it on anyone's line
+    await page.keyboard.press("Escape");
+    await composer(page).focus();
+    await page.keyboard.press("Alt+ArrowUp");
+    await page.keyboard.press("i");
+    await expect(page.getByTestId("message-path")).toBeVisible();
   });
 
   test("offline: queued lines say so in words; the composer says when they go", async ({ page }) => {

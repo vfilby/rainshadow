@@ -358,7 +358,7 @@ export function selectAction(
     case "u":
       return line.mine ? null : "unread";
     case "i":
-      return line.mine ? "why" : null;
+      return line.id ? "why" : null;
   }
   return null;
 }
@@ -376,6 +376,6 @@ export function selectKeys(line: { mine: boolean; id: string | null }): Array<{ 
     { key: "e", word: "edit", on: id && line.mine },
     { key: "y", word: "copy id", on: id },
     { key: "u", word: "unread", on: id && !line.mine },
-    { key: "i", word: "why", on: id && line.mine },
+    { key: "i", word: "info", on: id },
   ];
 }

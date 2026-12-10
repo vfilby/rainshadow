@@ -120,7 +120,7 @@ pub fn why(mine: bool, readers: &[String], host: &str, ttl_days: u64, sealed_at:
     } else {
         v.push("  sealed by its sender for everyone in here at the time".into());
     }
-    v.push(format!("  in the drop on {host}, held {ttl_days} days (until {until}); the server sees a sealed blob, its size and time"));
+    v.push(format!("  sent to {host}, which keeps the sealed copy {ttl_days} days (until {until}); the server sees a sealed blob, its size and time"));
     v.push("  read? rainshadow can't know who read it, and doesn't try".into());
     v
 }
@@ -130,7 +130,7 @@ pub fn invite_steps(current: usize) -> Vec<String> {
     const STEPS: [&str; 5] = [
         "make a single-use link (done: it's on your clipboard / below)",
         "send it to them privately",
-        "they run /network join <link> <nick>; their request waits in the drop",
+        "they run /network join <link> <nick>; their request waits on the server",
         "your client admits them when it next runs; keep it running",
         "compare fingerprints out loud: theirs in /whois, yours below (then /verify <nick>)",
     ];

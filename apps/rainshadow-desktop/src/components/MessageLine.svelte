@@ -77,6 +77,7 @@
   let path = $state(false);
   let editError = $state<string | null>(null);
   let reactBtn: HTMLButtonElement | undefined = $state();
+  let pathBtn: HTMLButtonElement | undefined = $state();
 
   // Select-mode keys arrive as commands (MessageList owns the keys).
   let lastCmd = 0;
@@ -293,15 +294,18 @@
     <span class="id mono" title={line.id}>{shortId(line.id)}</span>
   {/if}
 
-  {#if line.mine && line.id && line.state === "sent" && !inThread && !editing}
-    <!-- trust P3: sent shows nothing until you look; keyboard: `i`, or ⋯ → Why no read receipt? -->
+  {#if line.id && line.state === "sent" && line.kind !== "notice" && !editing}
+    <!-- trust P3: an ⓘ on hover, focus or selection, for every sent message (mine and others');
+         keyboard: `i` in select mode, or ⋯ → About this message -->
     <button
       class="path-word"
+      bind:this={pathBtn}
       tabindex="-1"
       onclick={() => (path = !path)}
-      onmouseenter={() => (path = true)}
       aria-expanded={path}
-      data-testid="path-word">in the drop</button
+      aria-label="About this message"
+      title="About this message: who can read it, where it's kept"
+      data-testid="path-word"><Icon name="info" size={14} /></button
     >
   {/if}
 
@@ -359,7 +363,7 @@
       {#if more}
         <div class="menu" role="menu">
           <button role="menuitem" class="mono" onclick={copyId} data-testid="act-copy-id">Copy id #{shortId(line.id)}</button>
-          {#if line.mine}<button role="menuitem" onclick={() => { more = false; path = true; }}>Why no read receipt?</button>{/if}
+          <button role="menuitem" onclick={() => { more = false; path = true; }} data-testid="act-about">About this message</button>
         </div>
       {/if}
     </div>
@@ -369,7 +373,7 @@
     <ReactionPicker onpick={react} onclose={closePicker} />
   {/if}
   {#if path && line.id}
-    <MessagePath {line} {buffer} onclose={() => (path = false)} />
+    <MessagePath {line} {buffer} anchor={pathBtn ?? root} onclose={() => (path = false)} />
   {/if}
 </div>
 
@@ -583,15 +587,23 @@
   .path-word {
     position: absolute;
     right: 8px;
-    bottom: 4px;
-    padding: 0 2px;
+    bottom: 2px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
     border: 0;
+    border-radius: var(--radius-sm, 5px);
     background: transparent;
     color: var(--fg-muted);
-    font-size: 11.5px;
-    font-style: normal;
     opacity: 0;
-    cursor: help;
+    cursor: pointer;
+  }
+  .path-word:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
   }
   .line:hover .path-word,
   .line:focus-within .path-word,

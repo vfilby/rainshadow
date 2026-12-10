@@ -118,7 +118,7 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       await be.joinNetwork(cleanLink(cmd.args.link), cmd.args.nick);
       app.awaitingJoin = true;
       await app.refreshPending();
-      app.info("join request left in the drop; waiting for an op's client to admit you…");
+      app.info("join request left on the server; waiting for an op's client to admit you…");
       return;
     }
     case "network_list": {

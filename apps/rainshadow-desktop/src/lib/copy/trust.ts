@@ -298,7 +298,7 @@ export function inviterSteps(who: string, server: string) {
     { title: "You sent it privately", body: "Outside rainshadow, your choice how. Whoever holds the link can ask to join, so don't post it anywhere shared." },
     {
       title: `A request arrives, calling itself "${who}"`,
-      body: `Left in the drop on ${server}. Your rainshadow lets it in on its own, because the link was open.`,
+      body: `Left on ${server}, sealed. Your rainshadow lets it in on its own, because the link was open.`,
     },
     { title: `Compare fingerprints with ${who}`, body: `The only way to know the "${who}" who joined is the person you sent the link to. Do it by voice or in person.` },
     { title: `Mark ${who} as compared`, body: compared.explain },
@@ -341,7 +341,7 @@ export const nickHelp = "Only members see it. You can change it later with /nick
 export const networkNameHelp = "Only members ever see it; the server stores no names.";
 
 export const waiting = {
-  title: "Your request is in the drop",
+  title: "Your request is waiting on the server",
   lead: "Your inviter's rainshadow lets you in the next time it's running. There's nothing else for you to do, and no server that could do it for them.",
   steps: (server: string) => [
     { title: `Request left on ${server}`, body: "Sealed: the server can't tell who it's for or from." },

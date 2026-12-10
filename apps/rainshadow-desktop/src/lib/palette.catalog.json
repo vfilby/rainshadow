@@ -314,7 +314,7 @@
   {
     "name": "poll",
     "usage": "/poll",
-    "what": "check the drops now",
+    "what": "check the server for new messages now",
     "args": "none"
   },
   {

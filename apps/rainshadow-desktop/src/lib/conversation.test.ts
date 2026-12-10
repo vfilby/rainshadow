@@ -215,10 +215,11 @@ describe("select mode keys", () => {
     expect(selectAction({ key: "+", code: "Equal", shiftKey: true }, theirs)).toBe("react");
     expect(selectAction({ key: "u", code: "KeyU" }, theirs)).toBe("unread");
   });
-  it("edit and why only on my lines; unread only on others'", () => {
+  it("edit only on my lines; info on any; unread only on others'", () => {
     expect(selectAction({ key: "e", code: "KeyE" }, theirs)).toBeNull();
     expect(selectAction({ key: "e", code: "KeyE" }, mine)).toBe("edit");
     expect(selectAction({ key: "i", code: "KeyI" }, mine)).toBe("why");
+    expect(selectAction({ key: "i", code: "KeyI" }, theirs)).toBe("why");
     expect(selectAction({ key: "u", code: "KeyU" }, mine)).toBeNull();
   });
   it("modified keys and notices pass through", () => {
@@ -227,6 +228,6 @@ describe("select mode keys", () => {
   });
   it("mode line dims keys that don't apply", () => {
     const on = selectKeys(theirs).filter((k) => k.on).map((k) => k.key);
-    expect(on).toEqual(["r", "t", "+", "y", "u"]);
+    expect(on).toEqual(["r", "t", "+", "y", "u", "i"]);
   });
 });

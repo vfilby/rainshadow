@@ -85,7 +85,7 @@ pub const CATALOG: &[CmdInfo] = &[
     c("privacy", "/privacy [server|network|here]", "what the server, the network and this device know", Args::Optional),
     c("ids", "/ids", "toggle the message-id column", Args::None),
     c("dev", "/dev [on|off]", "dev mode: IDs, epochs, generations, fingerprints", Args::Optional),
-    c("poll", "/poll", "check the drops now", Args::None),
+    c("poll", "/poll", "check the server for new messages now", Args::None),
     c("help", "/help [command]", "commands and keys", Args::Optional),
     c("quit", "/quit", "exit", Args::None),
 ];

@@ -250,7 +250,7 @@
       void app.backend.messagePath(view.dto.id, r.id).then(
         (p) => {
           const at = (ms: number) => new Date(ms).toLocaleTimeString();
-          app.info(`why ${r.id.slice(0, 6)}: written ${at(p.written_ms)}${p.sent_ms ? `, sealed and in the drop on ${p.server_url.replace(/^\w+:\/\//, "")} at ${at(p.sent_ms)}` : ` (${p.state})`}`);
+          app.info(`why ${r.id.slice(0, 6)}: written ${at(p.written_ms)}${p.sent_ms ? `, sealed and sent to ${p.server_url.replace(/^\w+:\/\//, "")} at ${at(p.sent_ms)}` : ` (${p.state})`}`);
           app.info(`  held until ${new Date(p.held_until_ms).toLocaleString()}; read? rainshadow can't know. The server is never told who fetched it.`);
         },
         (e) => app.toast(String((e as { message?: string }).message ?? e)),

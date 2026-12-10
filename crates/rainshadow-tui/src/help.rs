@@ -89,7 +89,7 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
             e("dev", "/dev [on|off]", "dev mode: group IDs and epochs in the title bar; /dev prints the network's IDs, mailboxes and members", "/dev on"),
             e("buffer", "/buffer <n>","switch buffer, numbered from 0 (also Ctrl-K, Alt-1..9, Ctrl-N/P, or click)", "/buffer 3"),
             e("ids", "/ids", "toggle the msgid column (also F2)", "/ids"),
-            e("poll", "/poll", "check the drops now instead of waiting", "/poll"),
+            e("poll", "/poll", "check the server for new messages now instead of waiting", "/poll"),
             e("help", "/help [command] · /help start", "this help; the first-steps guide", "/help kick"),
             e("quit", "/quit", "exit (Ctrl-C too)", "/quit"),
         ],
