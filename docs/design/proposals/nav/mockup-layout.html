@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>rainshadow · nav proposal · recommended layout</title>
+<style>
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  color-scheme: dark;
+  --bg: #0e1328; --bg-chat: #0c1022; --bg-raised: #161c38; --bg-sunk: #090c1a; --bg-rail: #0a0e1f;
+  --bg-hover: #161c38; --bg-active: #1e2547;
+  --fg: #ece6d3; --fg-strong: #fbf8ef; --fg-dim: #9a97a8; --fg-faint: #62647c;
+  --accent: #8f9cf3; --accent-soft: rgba(143,156,243,.14);
+  --mention: #e0a96d; --mention-soft: rgba(224,169,109,.11); --mention-fg: #1a1206;
+  --ok: #7fc8a0;
+  --border: #1f2642; --border-strong: #343d63;
+  --shadow: 0 18px 50px rgba(0,0,0,.55), 0 2px 8px rgba(0,0,0,.35);
+  /* network ridges: a local, per-network colour the user picks (never sent anywhere) */
+  --net-a: #79b4cc; --net-a-soft: rgba(121,180,204,.13);
+  --net-b: #a3c48c; --net-b-soft: rgba(163,196,140,.13);
+  --n-huginn: #f5a25d; --n-muninn: #e6cf6a; --n-corvus: #d98be0; --n-lenore: #f08f86; --n-poe: #b4a0f5;
+}
+:root.light {
+  color-scheme: light;
+  --bg: #f3efe3; --bg-chat: #faf8f1; --bg-raised: #ffffff; --bg-sunk: #ece6d3; --bg-rail: #ebe5d2;
+  --bg-hover: #e3dcc6; --bg-active: #d9d0b4;
+  --fg: #14182b; --fg-strong: #07080c; --fg-dim: #5d6075; --fg-faint: #8b8c9c;
+  --accent: #3d4aa8; --accent-soft: rgba(61,74,168,.1);
+  --mention: #a0591c; --mention-soft: rgba(196,120,40,.11); --mention-fg: #fff;
+  --ok: #2e7d4f;
+  --border: #ddd5bf; --border-strong: #c4bba0;
+  --shadow: 0 18px 50px rgba(40,30,10,.16), 0 2px 8px rgba(40,30,10,.1);
+  --net-a: #2f7f9c; --net-a-soft: rgba(47,127,156,.1);
+  --net-b: #4f7d36; --net-b-soft: rgba(79,125,54,.1);
+  --n-huginn: #b35a10; --n-muninn: #8a6d00; --n-corvus: #9b3ea6; --n-lenore: #b8433a; --n-poe: #6146c4;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 13px/1.45 var(--font-ui); -webkit-font-smoothing: antialiased; overflow: hidden; }
+.mono { font-family: var(--font-mono); }
+.app { display: grid; grid-template-columns: 240px 1fr 330px; height: 800px; }
+
+/* ---------- rail ---------- */
+.rail { background: var(--bg-rail); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-width: 0; }
+.jump { margin: 12px 12px 8px; height: 30px; border: 1px solid var(--border-strong); border-radius: 8px; display: flex; align-items: center; padding: 0 8px 0 10px; color: var(--fg-faint); gap: 6px; }
+.jump span { flex: 1; }
+kbd { font: 10.5px var(--font-mono); color: var(--fg-dim); border: 1px solid var(--border-strong); border-radius: 4px; padding: 0 4px; line-height: 16px; }
+.catch { margin: 0 8px; display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: 7px; color: var(--fg); font-weight: 600; }
+.catch svg { width: 18px; height: 12px; color: var(--fg-dim); }
+.catch .grow { flex: 1; }
+.pill { font: 600 11px/17px var(--font-ui); min-width: 18px; text-align: center; padding: 0 6px; border-radius: 9px; background: var(--mention); color: var(--mention-fg); }
+.pill.quiet { background: transparent; color: var(--fg-faint); border: 1px solid var(--border-strong); line-height: 15px; }
+
+.label { font: 600 10.5px var(--font-ui); letter-spacing: .07em; text-transform: uppercase; color: var(--fg-faint); padding: 14px 16px 5px; display: flex; justify-content: space-between; }
+.label span:last-child { letter-spacing: 0; text-transform: none; font-weight: 500; }
+
+.hot { margin: 0 8px; padding: 5px 8px 6px 10px; border-radius: 7px; position: relative; display: grid; grid-template-columns: 1fr auto; column-gap: 6px; }
+.hot::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: var(--c); }
+.hot .t { font-weight: 600; color: var(--fg-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hot .t small { font-weight: 400; color: var(--fg-faint); font-size: 11.5px; }
+.hot .w { font: 10.5px var(--font-mono); color: var(--fg-faint); align-self: center; }
+.hot .s { grid-column: 1 / -1; color: var(--fg-dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hot .s b { color: var(--mention); font-weight: 600; }
+
+.list { flex: 1; overflow: hidden; padding-bottom: 8px; }
+.band { margin: 14px 8px 3px; padding: 0 8px; display: flex; align-items: center; gap: 7px; height: 22px; }
+.band svg { width: 20px; height: 11px; flex: none; }
+.band .n { font-weight: 700; font-size: 12.5px; color: var(--fg-strong); letter-spacing: .01em; }
+.band .as { margin-left: auto; font-size: 11.5px; color: var(--fg-faint); }
+.band .as b { font-weight: 600; color: var(--fg-dim); }
+.band .as i { font-style: normal; color: var(--accent); font-weight: 700; }
+.row { margin: 0 8px; height: 26px; display: flex; align-items: center; gap: 0; padding: 0 8px 0 6px; border-radius: 6px; color: var(--fg-dim); position: relative; }
+.row .num { width: 18px; font: 10.5px var(--font-mono); color: var(--fg-faint); text-align: left; }
+.row .g { width: 14px; color: var(--fg-faint); font-size: 12.5px; }
+.row .nm { flex: 1; white-space: nowrap; overflow: hidden; }
+.row .tag { font: 11px var(--font-mono); color: var(--fg-faint); margin-left: 1px; }
+.row.unread .nm { color: var(--fg-strong); font-weight: 600; }
+.row.active { background: var(--bg-active); color: var(--fg-strong); }
+.row.active::before { content: ""; position: absolute; left: -8px; top: 5px; bottom: 5px; width: 3px; border-radius: 0 2px 2px 0; background: var(--c); }
+.row .dot { width: 6px; height: 6px; border-radius: 3px; background: var(--fg-dim); }
+.row.quiet .nm { color: var(--fg-faint); }
+.row .mute { font-size: 10.5px; color: var(--fg-faint); }
+.grp { margin: 6px 16px 1px 38px; font-size: 11px; color: var(--fg-faint); display: flex; align-items: center; gap: 6px; }
+.grp::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.dm .nm { color: var(--fg-dim); }
+.rail-foot { border-top: 1px solid var(--border); padding: 9px 16px; display: flex; align-items: center; gap: 10px; color: var(--fg-dim); font-size: 12px; }
+.rail-foot .grow { flex: 1; }
+.okdot { width: 7px; height: 7px; border-radius: 4px; background: var(--ok); display: inline-block; margin-right: 5px; }
+
+/* ---------- center ---------- */
+.center { display: flex; flex-direction: column; background: var(--bg-chat); min-width: 0; position: relative; }
+.top { height: 50px; border-bottom: 1px solid var(--border); display: flex; align-items: center; padding: 0 14px 0 18px; gap: 10px; }
+.crumb { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.crumb .net { color: var(--net-a); font-weight: 600; font-size: 12.5px; }
+.crumb .sep { color: var(--fg-faint); }
+.crumb .ch { font-weight: 700; font-size: 15px; color: var(--fg-strong); }
+.topic { color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+.roster { display: flex; align-items: center; gap: 2px; border: 1px solid var(--border); border-radius: 15px; padding: 2px 4px 2px 9px; font-size: 12px; white-space: nowrap; }
+.roster span { padding: 1px 3px; border-radius: 4px; }
+.roster span.open { background: var(--bg-active); }
+.roster .op { color: var(--accent); font-weight: 700; margin-right: -2px; }
+.icon { width: 28px; height: 28px; display: grid; place-items: center; color: var(--fg-dim); border-radius: 6px; font-size: 14px; }
+
+.msgs { flex: 1; padding: 6px 0 12px; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
+.line { display: grid; grid-template-columns: 54px 84px 1fr; column-gap: 12px; padding: 2px 18px 2px 18px; align-items: baseline; position: relative; }
+.line .ts { font: 11px var(--font-mono); color: var(--fg-faint); }
+.line .nk { text-align: right; font-weight: 600; white-space: nowrap; }
+.line .tx { color: var(--fg); min-width: 0; }
+.line.notice .nk, .line.notice .tx { color: var(--fg-faint); font-weight: 400; }
+.line.mention { background: var(--mention-soft); }
+.line.mention::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--mention); }
+.line.mention .tx b { color: var(--mention); font-weight: 600; }
+.line.focus { background: var(--accent-soft); }
+.line.focus::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); }
+.line.action .tx { font-style: italic; }
+.thr { grid-column: 3; display: inline-flex; gap: 8px; align-items: center; margin: 3px 0 3px; font-size: 12px; color: var(--accent); }
+.thr .new { color: var(--mention); font-weight: 600; }
+.thr .fol { color: var(--fg-faint); }
+.day { display: flex; align-items: center; gap: 12px; margin: 10px 18px 6px; color: var(--fg-faint); font-size: 11.5px; font-weight: 600; }
+.day::before, .day::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.newdiv { display: flex; align-items: center; gap: 12px; margin: 8px 18px 4px; color: var(--mention); font-size: 11px; font-weight: 600; }
+.newdiv::before, .newdiv::after { content: ""; flex: 1; height: 1px; background: color-mix(in srgb, var(--mention) 55%, transparent); }
+.file { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--border-strong); border-radius: 7px; padding: 5px 10px; margin-top: 2px; background: var(--bg-raised); font-size: 12px; }
+.file .sz { color: var(--fg-faint); }
+code { font: 12px var(--font-mono); background: var(--bg-raised); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+
+.composer { margin: 0 16px 14px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-raised); display: flex; align-items: center; gap: 10px; padding: 8px 10px; }
+.who { display: inline-flex; align-items: center; gap: 6px; font: 12px var(--font-mono); padding: 2px 8px 2px 6px; border-radius: 6px; background: var(--net-a-soft); color: var(--fg); white-space: nowrap; }
+.who svg { width: 15px; height: 9px; }
+.who em { font-style: normal; color: var(--net-a); }
+.composer .ph { flex: 1; color: var(--fg-faint); }
+
+/* roster popover */
+.pop { display: none; position: absolute; top: 46px; right: 52px; width: 288px; background: var(--bg-raised); border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--shadow); padding: 12px 14px 12px; z-index: 5; }
+.pop .h { display: flex; align-items: baseline; gap: 8px; }
+.pop .h b { font-size: 14px; color: var(--n-poe); }
+.pop .h span { color: var(--fg-faint); font-size: 12px; }
+.pop dl { margin: 10px 0 10px; display: grid; grid-template-columns: 78px 1fr; row-gap: 4px; font-size: 12px; }
+.pop dt { color: var(--fg-faint); }
+.pop dd { margin: 0; color: var(--fg); }
+.pop .fp { font: 11.5px var(--font-mono); letter-spacing: .02em; }
+.pop .note { font-size: 11.5px; color: var(--fg-faint); border-top: 1px solid var(--border); padding-top: 8px; }
+.pop .btns { display: flex; gap: 6px; margin-top: 10px; }
+.btn { border: 1px solid var(--border-strong); border-radius: 6px; padding: 3px 10px; font-size: 12px; color: var(--fg); }
+.btn.pri { background: var(--accent); border-color: var(--accent); color: var(--bg-chat); font-weight: 600; }
+
+/* ---------- thread ---------- */
+.thread { border-left: 1px solid var(--border); background: var(--bg); display: flex; flex-direction: column; min-width: 0; }
+.th-top { height: 50px; border-bottom: 1px solid var(--border); display: flex; align-items: center; padding: 0 10px 0 16px; gap: 8px; }
+.th-top .t { font-weight: 700; color: var(--fg-strong); }
+.th-top .w { color: var(--fg-dim); font-size: 12px; }
+.th-top .grow { flex: 1; }
+.follow { font-size: 11.5px; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 12px; padding: 1px 8px; }
+.th-body { flex: 1; overflow: hidden; padding: 12px 0; }
+.tl { padding: 4px 16px 5px; }
+.tl .h { display: flex; gap: 8px; align-items: baseline; }
+.tl .h b { font-weight: 600; }
+.tl .h span { font: 10.5px var(--font-mono); color: var(--fg-faint); }
+.tl .x { color: var(--fg); margin-top: 1px; }
+.tl.root { border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 8px; }
+.tl.root .x { color: var(--fg-strong); }
+.tl.mine { }
+.rx { display: inline-flex; gap: 4px; align-items: center; margin-top: 4px; font-size: 11.5px; border: 1px solid var(--border-strong); border-radius: 10px; padding: 0 7px; color: var(--fg-dim); }
+.th-meta { padding: 0 16px 6px; color: var(--fg-faint); font-size: 11.5px; }
+.th-comp { margin: 0 12px 14px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-raised); padding: 8px 10px; color: var(--fg-faint); display: flex; gap: 8px; align-items: center; }
+.th-comp .who { font-size: 11px; }
+:root.showpop .pop { display: block; }
+.anno { position: absolute; font: 600 10.5px var(--font-ui); color: var(--bg-chat); background: #f0d27a; border-radius: 10px; padding: 1px 7px; box-shadow: 0 2px 6px rgba(0,0,0,.3); z-index: 9; letter-spacing: .01em; }
+:root.light :root.showpop .pop { display: block; }
+.anno { background: #2a2f4a; color: #fff; }
+</style>
+<script>if (location.search.includes("light")) document.documentElement.classList.add("light");
+if (location.search.includes("roster")) document.documentElement.classList.add("showpop");</script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="ridge" viewBox="0 0 40 22"><path d="M0 22 L9 9 L14 14 L22 3 L30 13 L34 9 L40 22 Z" fill="currentColor"/></symbol>
+</svg>
+
+<div class="app">
+  <!-- ================= rail ================= -->
+  <nav class="rail">
+    <div class="jump"><span>Jump, search, /run…</span><kbd>⌘K</kbd></div>
+
+    <div class="catch"><svg><use href="#ridge"/></svg><span class="grow">Catch-up</span><span class="pill">3</span><kbd>⌘0</kbd></div>
+
+    <div class="label"><span>For you</span><span>⌥↓ next</span></div>
+    <div class="hot" style="--c: var(--net-a)">
+      <div class="t">muninn <small>· direct</small></div><div class="w">18:52</div>
+      <div class="s">got a minute for the rotation bug?</div>
+    </div>
+    <div class="hot" style="--c: var(--net-a)">
+      <div class="t">↳ stale join slot <small>· #general</small></div><div class="w">19:02</div>
+      <div class="s"><b>1 new reply</b> in a thread you follow</div>
+    </div>
+    <div class="hot" style="--c: var(--net-b)">
+      <div class="t">#watch <small>· night-watch</small></div><div class="w">19:05</div>
+      <div class="s">lenore: <b>thought</b>, are you on tonight?</div>
+    </div>
+
+    <div class="list">
+      <div class="band" style="color: var(--net-a)"><svg><use href="#ridge"/></svg><span class="n">corvidae</span><span class="as">as <b>huginn</b> <i>@</i></span></div>
+      <div class="row active" style="--c: var(--net-a)"><span class="num">1</span><span class="g">#</span><span class="nm">general</span></div>
+      <div class="row"><span class="num">2</span><span class="g">#</span><span class="nm">nest<span class="tag">~n7edv4</span></span><span class="mute" title="closed">closed</span></div>
+      <div class="grp">projects</div>
+      <div class="row unread"><span class="num">3</span><span class="g">#</span><span class="nm">roost</span><span class="dot"></span></div>
+      <div class="row quiet"><span class="num">4</span><span class="g">#</span><span class="nm">lore</span><span class="mute">quiet</span></div>
+      <div class="row dm unread"><span class="num">5</span><span class="g"></span><span class="nm" style="color: var(--n-muninn)">muninn</span><span class="pill">1</span></div>
+
+      <div class="band" style="color: var(--net-b)"><svg><use href="#ridge"/></svg><span class="n">night-watch</span><span class="as">as <b>thought</b></span></div>
+      <div class="row unread"><span class="num">6</span><span class="g">#</span><span class="nm">watch</span><span class="pill">1</span></div>
+      <div class="row"><span class="num">7</span><span class="g">#</span><span class="nm">lanterns</span></div>
+      <div class="row dm"><span class="num">8</span><span class="g"></span><span class="nm" style="color: var(--n-lenore)">lenore</span></div>
+    </div>
+
+    <div class="rail-foot"><span class="grow"><span class="okdot"></span>2 servers reachable</span><span>+ network</span><span>⚙</span></div>
+  </nav>
+
+  <!-- ================= center ================= -->
+  <main class="center">
+    <div class="top">
+      <div class="crumb"><span class="net">corvidae</span><span class="sep">/</span><span class="ch">#general</span></div>
+      <div class="topic">Nevermore · be kind to the flock</div>
+      <div class="roster">
+        <span><b class="op">@</b><span style="color:var(--n-huginn);padding:0">huginn</span></span>
+        <span><b class="op">@</b><span style="color:var(--n-muninn);padding:0">muninn</span></span>
+        <span style="color:var(--n-corvus)">corvus</span>
+        <span style="color:var(--n-lenore)">lenore</span>
+        <span class="open" style="color:var(--n-poe)">poe</span>
+      </div>
+      <div class="icon">⌕</div>
+      <div class="icon">⚙</div>
+    </div>
+
+    <div class="pop">
+      <div class="h"><b>poe</b><span>on corvidae · member</span></div>
+      <dl>
+        <dt>fingerprint</dt><dd class="fp">3f2a 9c1e 77d0 b4e8</dd>
+        <dt>last spoke</dt><dd>18:44 in a thread in #general</dd>
+        <dt>also in</dt><dd>#roost, #lore</dd>
+      </dl>
+      <div class="note">From this Mac's history. rainshadow has no presence: nobody, the server included, knows who is online.</div>
+      <div class="btns"><span class="btn pri">Message</span><span class="btn">Mention</span><span class="btn">Whois</span></div>
+    </div>
+
+    <div class="msgs">
+      <div class="day">Yesterday</div>
+      <div class="line"><span class="ts">22:10</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx">heading out, the KP store top-up looks right now</span></div>
+      <div class="line"><span class="ts">22:14</span><span class="nk" style="color:var(--n-poe)">poe</span><span class="tx">night all</span></div>
+      <div class="line notice"><span class="ts">22:31</span><span class="nk">--</span><span class="tx">muninn set the topic: Nevermore · be kind to the flock</span></div>
+      <div class="day">Today</div>
+      <div class="line notice"><span class="ts">17:58</span><span class="nk">--&gt;</span><span class="tx">poe joined #general</span></div>
+      <div class="line"><span class="ts">18:12</span><span class="nk" style="color:var(--n-corvus)">corvus</span><span class="tx">epoch 41 merged cleanly on all three clients</span></div>
+      <div class="line"><span class="ts">18:20</span><span class="nk" style="color:var(--n-huginn)">huginn</span><span class="tx">nice. I'll look at the external-commit path next</span></div>
+      <div class="newdiv">new since 18:40</div>
+      <div class="line focus"><span class="ts">18:43</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx">has anyone seen a stale join slot after an external commit?</span>
+        <span class="thr">↳ 3 replies <span class="new">1 new</span><span class="fol">· following</span></span></div>
+      <div class="line action"><span class="ts">18:45</span><span class="nk" style="color:var(--fg-faint)">*</span><span class="tx"><span style="color:var(--n-lenore);font-weight:600">lenore</span> caws approvingly</span></div>
+      <div class="line mention"><span class="ts">18:45</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx"><b>huginn</b>: can you look at the GroupInfo republish path?</span></div>
+      <div class="line"><span class="ts">18:46</span><span class="nk" style="color:var(--n-corvus)">corvus</span><span class="tx">mailboxes rotate every epoch, so the server can't link them</span></div>
+      <div class="line"><span class="ts">18:49</span><span class="nk" style="color:var(--n-lenore)">lenore</span><span class="tx">dropping the trace here so it's not only in my head<br><span class="file">📎 slot-trace.txt <span class="sz">· 14 KB</span></span></span></div>
+      <div class="line"><span class="ts">18:51</span><span class="nk" style="color:var(--n-corvus)">corvus</span><span class="tx">quoth the raven: lgtm</span></div>
+      <div class="line"><span class="ts">18:53</span><span class="nk" style="color:var(--n-poe)">poe</span><span class="tx">I'll write it up in <span style="color:var(--accent)">#roost</span> once we know where it breaks</span></div>
+    </div>
+
+    <div class="composer">
+      <span class="who"><svg style="color:var(--net-a)"><use href="#ridge"/></svg>huginn<em>@corvidae</em></span>
+      <span class="ph">message #general · / for commands</span>
+      <span style="color:var(--fg-faint)">📎</span>
+    </div>
+  </main>
+
+  <!-- ================= thread ================= -->
+  <aside class="thread">
+    <div class="th-top"><span class="t">Thread</span><span class="w">in #general</span><span class="grow"></span><span class="follow">✓ following</span><div class="icon" title="open as its own buffer">⤢</div><div class="icon">✕</div></div>
+    <div class="th-body">
+      <div class="tl root"><div class="h"><b style="color:var(--n-muninn)">muninn</b><span>18:43</span></div><div class="x">has anyone seen a stale join slot after an external commit?</div></div>
+      <div class="th-meta">3 replies · lenore, corvus, poe</div>
+      <div class="tl"><div class="h"><b style="color:var(--n-corvus)">corvus</b><span>18:44</span></div><div class="x">only when the committer went offline before republishing</div></div>
+      <div class="tl"><div class="h"><b style="color:var(--n-poe)">poe</b><span>18:44</span></div><div class="x">quoth the server: <code>409</code></div><span class="rx">🪶 2</span></div>
+      <div class="newdiv" style="margin: 8px 16px 4px">new</div>
+      <div class="tl"><div class="h"><b style="color:var(--n-muninn)">muninn</b><span>19:02</span></div><div class="x">reproduced with two clients: the slot is republished one epoch late. <span style="color:var(--mention);font-weight:600">huginn</span> want to pair on it?</div></div>
+    </div>
+    <div class="th-comp"><span class="who"><svg style="color:var(--net-a)"><use href="#ridge"/></svg>huginn</span>Reply to thread…</div>
+  </aside>
+</div>
+</body>
+</html>

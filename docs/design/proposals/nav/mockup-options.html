@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>rainshadow · nav proposal · three navigation models</title>
+<style>
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --bg: #0c1022; --card: #11162d; --wire: #1a2142; --wire2: #232b4d; --line: #2c3458;
+  --fg: #ece6d3; --strong: #fbf8ef; --dim: #9a97a8; --faint: #62647c;
+  --accent: #8f9cf3; --mention: #e0a96d; --good: #7fc8a0; --bad: #e57373;
+  --net-a: #79b4cc; --net-b: #a3c48c;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 13px/1.45 var(--font-ui); -webkit-font-smoothing: antialiased; overflow: hidden; }
+.page { padding: 30px 34px; }
+h1 { margin: 0; font-size: 21px; color: var(--strong); letter-spacing: -.01em; }
+.lede { color: var(--dim); margin: 4px 0 20px; font-size: 13px; }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px; }
+.opt { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px 16px 14px; display: flex; flex-direction: column; }
+.opt.rec { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent); }
+.opt h2 { margin: 0; font-size: 15px; color: var(--strong); display: flex; align-items: center; gap: 8px; }
+.opt h2 .tag { font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; padding: 1px 7px; border-radius: 8px; background: var(--accent); color: var(--bg); }
+.opt .what { color: var(--dim); font-size: 12px; margin: 3px 0 12px; min-height: 34px; }
+
+/* wireframe window */
+.win { height: 340px; border: 1px solid var(--line); border-radius: 9px; background: #0a0d1c; overflow: hidden; display: grid; position: relative; font-size: 10.5px; }
+.w-side { background: #080b17; border-right: 1px solid var(--line); padding: 8px 7px; display: flex; flex-direction: column; gap: 3px; }
+.w-main { padding: 9px 10px; display: flex; flex-direction: column; gap: 5px; }
+.bar { height: 7px; border-radius: 4px; background: var(--wire2); }
+.bar.s { width: 40%; } .bar.m { width: 64%; } .bar.l { width: 86%; }
+.lbl { font-size: 8.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); margin-top: 5px; }
+.it { display: flex; align-items: center; gap: 5px; color: var(--dim); height: 15px; white-space: nowrap; }
+.it b { color: var(--strong); font-weight: 600; }
+.it .n { font-family: var(--font-mono); color: var(--faint); width: 9px; font-size: 9px; }
+.it .p { margin-left: auto; min-width: 13px; height: 12px; border-radius: 6px; background: var(--mention); color: var(--bg); font-size: 8.5px; font-weight: 700; text-align: center; line-height: 12px; padding: 0 3px; }
+.it .p.d { background: #39416a; color: var(--fg); }
+.it .dt { margin-left: auto; width: 5px; height: 5px; border-radius: 3px; background: var(--dim); }
+.it.on { background: var(--wire2); border-radius: 4px; padding: 0 4px; margin: 0 -4px; }
+.nh { white-space: nowrap; display: flex; gap: 5px; align-items: center; font-weight: 700; color: var(--strong); font-size: 10.5px; margin-top: 6px; }
+.nh i { flex: none; width: 9px; height: 5px; display: inline-block; clip-path: polygon(0 100%, 30% 30%, 50% 60%, 70% 0, 100% 100%); }
+.nh small { margin-left: auto; font-size: 9px; color: var(--faint); font-weight: 400; }
+.hot { border-left: 2px solid var(--c); padding: 1px 0 1px 5px; color: var(--dim); }
+.hot b { color: var(--strong); }
+.msg { display: flex; gap: 6px; align-items: center; }
+.msg .t { width: 16px; height: 5px; background: var(--wire); border-radius: 3px; }
+.msg .k { width: 26px; height: 6px; border-radius: 3px; }
+.msg .x { flex: 1; height: 6px; border-radius: 3px; background: var(--wire2); }
+.msg.hl { background: rgba(224,169,109,.12); margin: 0 -10px; padding: 2px 10px; border-left: 2px solid var(--mention); }
+.comp { white-space: nowrap; overflow: hidden; margin-top: auto; height: 20px; border: 1px solid var(--line); border-radius: 5px; display: flex; align-items: center; padding: 0 6px; gap: 5px; color: var(--faint); }
+.comp em { font-style: normal; font-family: var(--font-mono); font-size: 9px; color: var(--fg); background: rgba(121,180,204,.15); border-radius: 3px; padding: 0 4px; }
+.w-right { border-left: 1px solid var(--line); padding: 9px 8px; display: flex; flex-direction: column; gap: 4px; color: var(--dim); }
+.tabs { display: flex; gap: 2px; padding: 5px 6px 0; background: #070914; border-bottom: 1px solid var(--line); grid-column: 1 / -1; }
+.tab { padding: 3px 9px 4px; border-radius: 6px 6px 0 0; color: var(--dim); font-weight: 600; display: flex; gap: 5px; align-items: center; }
+.tab.on { background: #0a0d1c; color: var(--strong); border: 1px solid var(--line); border-bottom-color: #0a0d1c; margin-bottom: -1px; }
+.tab .p { min-width: 12px; height: 12px; border-radius: 6px; background: var(--mention); color: var(--bg); font-size: 8.5px; text-align: center; line-height: 12px; padding: 0 3px; }
+
+.pc { margin-top: 12px; display: grid; grid-template-columns: 1fr; gap: 3px; font-size: 12px; }
+.pc div { display: flex; gap: 7px; }
+.pc .plus::before { content: "+"; color: var(--good); font-weight: 700; width: 9px; flex: none; }
+.pc .minus::before { content: "−"; color: var(--bad); font-weight: 700; width: 9px; flex: none; }
+.verdict { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line); font-size: 12px; color: var(--dim); }
+.verdict b { color: var(--strong); }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Three ways to arrange networks, buffers and attention</h1>
+  <div class="lede">Same data in each: two networks (separate identities), eight buffers, one DM, one followed thread, two mentions.</div>
+
+  <div class="grid">
+    <!-- ========== A ========== -->
+    <div class="opt">
+      <h2>A · Tree, refined</h2>
+      <div class="what">Today's model, polished: networks as headings, “Channels” and “Direct messages” sections, count badges.</div>
+      <div class="win" style="grid-template-columns: 34% 1fr 22%">
+        <div class="w-side">
+          <div class="nh">CORVIDAE</div>
+          <div class="lbl">Channels</div>
+          <div class="it on"># general</div>
+          <div class="it"># nest~n7e</div>
+          <div class="lbl">Projects</div>
+          <div class="it"><b># roost</b><span class="p d">4</span></div>
+          <div class="lbl">Direct messages</div>
+          <div class="it"><b>muninn</b><span class="p">2</span></div>
+          <div class="nh">NIGHT-WATCH</div>
+          <div class="lbl">Channels</div>
+          <div class="it"><b># watch</b><span class="p d">1</span></div>
+          <div class="lbl">Direct messages</div>
+          <div class="it">lenore</div>
+        </div>
+        <div class="w-main">
+          <div class="msg"><span class="t"></span><span class="k" style="background:#e6cf6a"></span><span class="x"></span></div>
+          <div class="msg"><span class="t"></span><span class="k" style="background:#d98be0"></span><span class="x" style="flex:.6"></span></div>
+          <div class="msg hl"><span class="t"></span><span class="k" style="background:#e6cf6a"></span><span class="x"></span></div>
+          <div class="msg"><span class="t"></span><span class="k" style="background:#f08f86"></span><span class="x" style="flex:.8"></span></div>
+          <div class="comp"><em>[huginn]</em>message #general</div>
+        </div>
+        <div class="w-right"><div>@huginn</div><div>@muninn</div><div>corvus</div><div>lenore</div><div>poe</div></div>
+      </div>
+      <div class="pc">
+        <div class="plus">Familiar, cheapest: Sidebar.svelte only</div>
+        <div class="plus">Everything visible in one column</div>
+        <div class="minus">The most Slack-shaped part of the app stays</div>
+        <div class="minus">4 headings of chrome for 2–3 buffers per network</div>
+        <div class="minus">Why something is bold is invisible; threads don't show</div>
+        <div class="minus">Nick per network only in the composer</div>
+      </div>
+      <div class="verdict"><b>Safe, but it is the drift the owner fears.</b></div>
+    </div>
+
+    <!-- ========== B ========== -->
+    <div class="opt rec">
+      <h2>B · Rail + For you + Catch-up <span class="tag">recommended</span></h2>
+      <div class="what">A stable, numbered buffer rail (the map) and a separate, narrow “for you” list (attention). Catch-up is home.</div>
+      <div class="win" style="grid-template-columns: 36% 1fr 26%">
+        <div class="w-side">
+          <div class="it"><b>⛰ Catch-up</b><span class="p">4</span></div>
+          <div class="lbl">For you</div>
+          <div class="hot" style="--c: var(--net-a)"><b>muninn</b> · direct</div>
+          <div class="hot" style="--c: var(--net-a)"><b>↳ join slot</b> · 1 new</div>
+          <div class="hot" style="--c: var(--net-b)"><b>#watch</b> · thought</div>
+          <div class="nh"><i style="background:var(--net-a)"></i>corvidae<small>as huginn</small></div>
+          <div class="it on"><span class="n">1</span># general</div>
+          <div class="it"><span class="n">2</span># nest~n7e</div>
+          <div class="it"><span class="n">3</span><b># roost</b><span class="dt"></span></div>
+          <div class="it"><span class="n">5</span><b>muninn</b><span class="p">2</span></div>
+          <div class="nh"><i style="background:var(--net-b)"></i>night-watch<small>as thought</small></div>
+          <div class="it"><span class="n">6</span><b># watch</b><span class="p">1</span></div>
+        </div>
+        <div class="w-main">
+          <div style="color:var(--dim)"><span style="color:var(--net-a)">corvidae</span> / <b style="color:var(--strong)">#general</b></div>
+          <div class="msg"><span class="t"></span><span class="k" style="background:#e6cf6a"></span><span class="x"></span></div>
+          <div class="msg"><span class="t"></span><span class="k" style="background:#d98be0"></span><span class="x" style="flex:.6"></span></div>
+          <div class="msg hl"><span class="t"></span><span class="k" style="background:#e6cf6a"></span><span class="x"></span></div>
+          <div class="comp"><em>huginn@corvidae</em></div>
+        </div>
+        <div class="w-right"><div style="color:var(--strong);font-weight:600">Thread</div><div class="bar m"></div><div class="bar l"></div><div class="bar s"></div><div style="color:var(--accent)">✓ following</div></div>
+      </div>
+      <div class="pc">
+        <div class="plus">Positions never move: ⌘1–9 shown, muscle memory</div>
+        <div class="plus">“For you” says why: DM, mention, thread</div>
+        <div class="plus">Threads and catch-up are first-class</div>
+        <div class="plus">Identity per network on band, title and composer</div>
+        <div class="minus">Two lists in one column to learn</div>
+        <div class="minus">Needs local read markers and follow state in core</div>
+      </div>
+      <div class="verdict"><b>Fits few people, IRC buffers and separate selves.</b> Maps 1:1 to weechat's hotlist.</div>
+    </div>
+
+    <!-- ========== C ========== -->
+    <div class="opt">
+      <h2>C · Network rooms</h2>
+      <div class="what">Each network is its own tab with its own buffer list, like separate windows. Nothing mixes across networks.</div>
+      <div class="win" style="grid-template-columns: 32% 1fr; grid-template-rows: auto 1fr">
+        <div class="tabs"><span class="tab on">corvidae <span class="p">3</span></span><span class="tab">night-watch <span class="p">1</span></span><span class="tab">+</span></div>
+        <div class="w-side">
+          <div style="color:var(--faint);font-size:9.5px">you are huginn @</div>
+          <div class="it on"># general</div>
+          <div class="it"># nest~n7e</div>
+          <div class="it"><b># roost</b><span class="dt"></span></div>
+          <div class="it"># lore</div>
+          <div class="it"><b>muninn</b><span class="p">2</span></div>
+        </div>
+        <div class="w-main">
+          <div class="msg"><span class="t"></span><span class="k" style="background:#e6cf6a"></span><span class="x"></span></div>
+          <div class="msg"><span class="t"></span><span class="k" style="background:#d98be0"></span><span class="x" style="flex:.6"></span></div>
+          <div class="msg hl"><span class="t"></span><span class="k" style="background:#e6cf6a"></span><span class="x"></span></div>
+          <div class="msg"><span class="t"></span><span class="k" style="background:#f08f86"></span><span class="x" style="flex:.8"></span></div>
+          <div class="comp"><em>[huginn]</em></div>
+        </div>
+      </div>
+      <div class="pc">
+        <div class="plus">Strongest separation of trust domains</div>
+        <div class="plus">Safe to screen-share one network</div>
+        <div class="minus">Cross-network attention is a number on a tab</div>
+        <div class="minus">Tabs per community is the workspace-switcher shape</div>
+        <div class="minus">Switching a whole context to answer one DM</div>
+        <div class="minus">No home for catch-up or status notices</div>
+      </div>
+      <div class="verdict"><b>Right instinct, too much wall.</b> Keep it as a filter inside B (catch-up and rail can scope to one network).</div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

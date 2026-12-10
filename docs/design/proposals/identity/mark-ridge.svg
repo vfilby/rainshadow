@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 40" width="96" height="40" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="miter" stroke-linecap="round">
+  <title>rainshadow ridge: the skyline of assets/rainshadow.svg as a single stroke, with the lee moon</title>
+  <!-- same vertices as the mark's skyline (x 40..990 -> 2..94, y 360..720 -> 6..36) -->
+  <path d="M2 36 L14.6 28.5 L22.4 31.8 L34 19.3 L39.8 22.7 L48.6 6 L57.3 17.7 L63.1 13.9 L74.8 26 L80.6 23.9 L94 33.5"/>
+  <circle cx="81" cy="9" r="4" fill="currentColor" stroke="none"/>
+</svg>

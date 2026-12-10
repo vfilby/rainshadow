@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>rainshadow · keys · split panes and the shared keymap</title>
+<script>
+  const h = location.hash;
+  if (h === "#light" || h === "") document.documentElement.classList.add("light");
+  if (h.includes("keys")) document.documentElement.classList.add("st-keys");
+</script>
+<style>
+:root {
+  --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --bg: #0e1328; --bg-chat: #0c1022; --bg-raised: #161c38; --bg-sunk: #090c1a; --bg-side: #0a0e1f;
+  --bg-hover: #1a2142; --bg-active: #232b4d;
+  --fg: #ece6d3; --fg-strong: #fbf8ef; --fg-dim: #9a97a8; --fg-faint: #6a6b82;
+  --accent: #8f9cf3; --accent-fg: #0c1022; --accent-soft: rgba(143,156,243,.16);
+  --mention: #e0a96d; --mention-soft: rgba(224,169,109,.12);
+  --danger: #e57373; --ok: #7fc8a0; --warn: #e5a84b;
+  --border: #232a45; --border-strong: #343d63;
+  --bar: #11172f;
+  --n-huginn: #f5a25d; --n-muninn: #e6cf6a; --n-corvus: #d98be0; --n-lenore: #f08f86; --n-poe: #b4a0f5;
+  --shadow: 0 18px 50px rgba(0,0,0,.55), 0 2px 8px rgba(0,0,0,.35);
+}
+html.light {
+  --bg: #f3efe3; --bg-chat: #faf8f1; --bg-raised: #ffffff; --bg-sunk: #ece6d3; --bg-side: #e9e2cd;
+  --bg-hover: #e1d9c0; --bg-active: #d6cdb1;
+  --fg: #14182b; --fg-strong: #07080c; --fg-dim: #5d6075; --fg-faint: #8b8c9c;
+  --accent: #3d4aa8; --accent-fg: #fff; --accent-soft: rgba(61,74,168,.12);
+  --mention: #a0591c; --mention-soft: rgba(196,120,40,.12);
+  --danger: #b3261e; --ok: #2e7d4f; --warn: #a86a00;
+  --border: #d9d2bd; --border-strong: #c4bba0;
+  --bar: #ebe5d3;
+  --n-huginn: #b8621c; --n-muninn: #8a7300; --n-corvus: #9a3ea6; --n-lenore: #c0473b; --n-poe: #6a4fc4;
+  --shadow: 0 18px 50px rgba(40,30,10,.18), 0 2px 8px rgba(40,30,10,.1);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { width: 1280px; height: 800px; overflow: hidden; background: var(--bg); color: var(--fg); font: 13px/1.45 var(--ui); -webkit-font-smoothing: antialiased; }
+.mono { font-family: var(--mono); }
+kbd { font: 10.5px/1 var(--mono); color: var(--fg-dim); border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; padding: 2px 4px 1px; background: var(--bg-raised); white-space: nowrap; }
+.app { display: grid; grid-template-columns: 224px 1fr 172px; height: 800px; }
+
+/* ---------- buffer list ---------- */
+.side { background: var(--bg-side); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding-top: 30px; }
+.jump { margin: 0 10px 12px; height: 30px; border: 1px solid var(--border-strong); border-radius: 7px; display: flex; align-items: center; gap: 8px; padding: 0 8px; color: var(--fg-faint); background: var(--bg-sunk); }
+.jump .q { flex: 1; }
+.jump .sc { font: 11px var(--mono); letter-spacing: 3px; color: var(--fg-faint); }
+.bufs { list-style: none; padding: 0 6px; }
+.buf { display: grid; grid-template-columns: 22px 14px 1fr auto; align-items: center; height: 25px; border-radius: 5px; padding-right: 8px; color: var(--fg-dim); position: relative; }
+.buf .n { font: 11px var(--mono); color: var(--fg-faint); text-align: right; padding-right: 6px; }
+.buf .g { color: var(--fg-faint); font-size: 12px; text-align: center; }
+.buf .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 3px; }
+.buf.net { grid-template-columns: 22px 1fr auto; margin-top: 8px; }
+.buf.net .nm { padding-left: 0; font-weight: 650; color: var(--fg); letter-spacing: .02em; }
+.buf.net .op { color: var(--accent); font: 11px var(--mono); }
+.buf.st .nm { padding-left: 0; color: var(--fg-faint); }
+.buf.st { grid-template-columns: 22px 1fr auto; }
+.buf.unread .nm { color: var(--fg-strong); font-weight: 600; }
+.buf.cur { background: var(--bg-active); color: var(--fg-strong); }
+.buf.cur::before { content: ""; position: absolute; left: -6px; top: 4px; bottom: 4px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+.buf.cur .n { color: var(--accent); }
+.cnt { font: 11px var(--mono); color: var(--fg-dim); }
+.cnt.men { color: var(--mention); font-weight: 700; }
+.sub { font-size: 10.5px; letter-spacing: .06em; text-transform: lowercase; color: var(--fg-faint); padding: 6px 0 2px 42px; }
+.sub::after { content: ""; display: inline-block; vertical-align: middle; width: 40px; height: 1px; background: var(--border); margin-left: 8px; }
+.side-foot { margin-top: auto; padding: 10px 14px 12px; border-top: 1px solid var(--border); font-size: 11px; color: var(--fg-faint); display: grid; grid-template-columns: auto 1fr; gap: 5px 8px; align-items: center; }
+
+/* ---------- center ---------- */
+.main { display: flex; flex-direction: column; background: var(--bg-chat); min-width: 0; position: relative; }
+.title { height: 46px; padding-top: 0; display: flex; align-items: center; gap: 10px; padding: 0 14px 0 16px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.title .bn { font: 12px var(--mono); color: var(--accent); }
+.title .bt { font-weight: 650; font-size: 14px; color: var(--fg-strong); }
+.title .topic { color: var(--fg-dim); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tbtn { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-dim); font-size: 12px; padding: 4px 6px; border-radius: 6px; }
+.msgs { flex: 1; padding: 12px 0 8px; overflow: hidden; }
+.day { display: flex; align-items: center; gap: 12px; color: var(--fg-faint); font-size: 11px; margin: 4px 16px 8px; }
+.day::before, .day::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.newmsg { display: flex; align-items: center; gap: 12px; color: var(--danger); font-size: 10.5px; margin: 6px 16px; letter-spacing: .04em; }
+.newmsg::before, .newmsg::after { content: ""; flex: 1; height: 1px; background: color-mix(in srgb, var(--danger) 55%, transparent); }
+.ln { display: grid; grid-template-columns: 48px 82px 1fr 64px; align-items: baseline; gap: 0 10px; padding: 2px 16px; position: relative; }
+.ln .t { font: 11px var(--mono); color: var(--fg-faint); }
+.ln .nk { text-align: right; font-weight: 600; white-space: nowrap; }
+.ln .tx { color: var(--fg); }
+.ln .id { font: 10.5px var(--mono); color: transparent; text-align: right; }
+.ln.notice .nk, .ln.notice .tx { color: var(--fg-faint); font-weight: 400; }
+.ln.notice .nk { font-family: var(--mono); font-size: 11px; }
+.ln.me .tx { font-style: italic; }
+.ln.mention { background: var(--mention-soft); }
+.ln.mention::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--mention); }
+.ln.sel { background: var(--accent-soft); outline: 1px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: -1px; }
+.ln.sel .id { color: var(--accent); }
+.ln.sel::after { content: "▸"; position: absolute; left: 4px; top: 2px; color: var(--accent); font-size: 11px; }
+.replies { grid-column: 3; font-size: 12px; color: var(--accent); padding: 1px 0 3px; }
+.replies .mono { color: var(--fg-faint); font-size: 10.5px; margin-left: 6px; }
+.react { grid-column: 3; display: flex; gap: 6px; padding: 3px 0 2px; }
+.chip { font-size: 11.5px; border: 1px solid var(--border-strong); border-radius: 10px; padding: 0 7px; color: var(--fg-dim); }
+.chip.mine { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.c-huginn { color: var(--n-huginn); } .c-muninn { color: var(--n-muninn); } .c-corvus { color: var(--n-corvus); } .c-lenore { color: var(--n-lenore); } .c-poe { color: var(--n-poe); }
+code { font: 11.5px var(--mono); background: var(--bg-raised); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+
+/* echo / undo toast */
+.echo { position: absolute; right: 16px; bottom: 118px; background: var(--bg-raised); border: 1px solid var(--border-strong); border-radius: 9px; box-shadow: var(--shadow); padding: 9px 12px; display: grid; grid-template-columns: auto auto; gap: 3px 14px; align-items: center; font-size: 12px; }
+.echo .ok { color: var(--ok); }
+.echo .typed { color: var(--fg-faint); font-size: 11.5px; }
+.echo .typed code { color: var(--fg); }
+.echo .undo { grid-row: 1 / span 2; grid-column: 2; display: flex; gap: 6px; align-items: center; color: var(--fg-dim); border-left: 1px solid var(--border); padding-left: 12px; }
+
+/* status line (shared with the TUI) */
+.status { height: 28px; display: flex; align-items: center; gap: 0; padding: 0 10px; font: 11.5px var(--mono); color: var(--fg-dim); background: var(--bar); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); white-space: nowrap; }
+.seg { padding: 0 9px; border-right: 1px solid var(--border); }
+.seg:last-child { border-right: 0; }
+.seg b { font-weight: 600; }
+.seg.ok { color: var(--ok); }
+.act { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.act .lbl { color: var(--fg-faint); }
+.hot { padding: 1px 7px; border-radius: 4px; background: var(--bg-hover); color: var(--fg); }
+.hot.men { background: var(--mention-soft); color: var(--mention); font-weight: 700; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mention) 50%, transparent); }
+.hot .num { opacity: .65; margin-right: 3px; }
+
+/* composer / mode line */
+.comp { padding: 10px 14px 14px; background: var(--bg-chat); }
+.box { border: 1px solid var(--border-strong); border-radius: 9px; background: var(--bg-raised); min-height: 40px; display: flex; align-items: center; padding: 0 10px; gap: 10px; }
+.prompt { font: 11.5px var(--mono); color: var(--fg-faint); }
+.modeline { display: flex; align-items: center; gap: 11px; white-space: nowrap; flex: 1; font-size: 12px; color: var(--fg-dim); }
+.mode { font: 10.5px var(--mono); font-weight: 700; letter-spacing: .08em; color: var(--accent-fg); background: var(--accent); border-radius: 4px; padding: 3px 6px 2px; }
+.mk { display: inline-flex; gap: 5px; align-items: center; }
+.mk kbd { color: var(--fg); min-width: 18px; text-align: center; }
+.mk.dim kbd { color: var(--fg-dim); }
+.selinfo { color: var(--fg); font-size: 12px; }
+.selinfo .mono { color: var(--accent); font-size: 11px; }
+
+/* nick list */
+.nicks { background: var(--bg-side); border-left: 1px solid var(--border); padding: 58px 14px 0; display: flex; flex-direction: column; }
+.nicks h4 { font-size: 10.5px; letter-spacing: .08em; color: var(--fg-faint); font-weight: 600; margin-bottom: 8px; text-transform: uppercase; }
+.nicks .nl { font-size: 13px; height: 23px; display: flex; gap: 2px; }
+.nicks .op { color: var(--accent); font-family: var(--mono); width: 12px; }
+.nicks .nl.me { font-weight: 700; }
+.nicks .foot { margin-top: auto; padding: 10px 0 14px; border-top: 1px solid var(--border); font-size: 11px; color: var(--fg-faint); line-height: 1.7; }
+
+.traffic { position: absolute; top: 10px; left: 12px; display: flex; gap: 8px; }
+.traffic i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; display: block; }
+.traffic i:nth-child(2) { background: #febc2e; } .traffic i:nth-child(3) { background: #28c840; }
+html.light .side { padding-top: 30px; }
+.app.split { grid-template-columns: 224px 1fr; }
+.panes { display: grid; grid-template-columns: 1fr 1fr; flex: 1; min-height: 0; }
+.pane { display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--border); position: relative; }
+.pane:last-child { border-right: 0; }
+.pane .title { height: 46px; }
+.pane.focus .title { box-shadow: inset 0 -2px 0 var(--accent); }
+.pane:not(.focus) .title .bn { color: var(--fg-faint); }
+.pane:not(.focus) .msgs { opacity: .82; }
+.pane .ln { grid-template-columns: 42px 64px 1fr; padding: 2px 14px; }
+.pane .ln .id { display: none; }
+.focuschip { font: 10.5px var(--mono); color: var(--fg-faint); }
+.pane.focus .focuschip { color: var(--accent); }
+.buf.vis::before { content: ""; position: absolute; left: -6px; top: 4px; bottom: 4px; width: 3px; border-radius: 0 3px 3px 0; background: var(--fg-faint); }
+.ghost { color: var(--fg-faint); }
+.typed { flex: 1; font: 13px var(--ui); color: var(--fg-strong); white-space: nowrap; }
+.caret { display: inline-block; width: 2px; height: 16px; background: var(--accent); vertical-align: -3px; margin: 0 1px; }
+.box.focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.compl { display: flex; align-items: center; gap: 6px; padding: 0 4px 7px; font-size: 12px; color: var(--fg-faint); }
+.compl .c { padding: 1px 8px; border-radius: 5px; background: var(--bg-hover); font-weight: 600; }
+.compl .c.on { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
+.compl .why { margin-left: auto; }
+.prompt b { font-weight: 400; color: var(--accent); }
+
+/* keys sheet */
+.scrim { display: none; position: fixed; inset: 0; background: rgba(5,7,16,.6); z-index: 5; }
+.sheet { display: none; position: fixed; z-index: 6; left: 50%; top: 46px; transform: translateX(-50%); width: 1080px; background: var(--bg-raised); border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--shadow); overflow: hidden; }
+html.st-keys .scrim, html.st-keys .sheet { display: block; }
+.sheet header { display: flex; align-items: baseline; gap: 12px; padding: 16px 20px 12px; border-bottom: 1px solid var(--border); }
+.sheet h2 { font-size: 16px; color: var(--fg-strong); font-weight: 650; }
+.sheet header p { color: var(--fg-dim); font-size: 12.5px; }
+.sheet header .x { margin-left: auto; }
+.kt { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.kt th { text-align: left; font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--fg-faint); font-weight: 600; padding: 9px 12px 6px; }
+.kt td:nth-child(2), .kt td:nth-child(3) { white-space: nowrap; }
+.kt th:nth-child(1) { width: 27%; } .kt th:nth-child(2) { width: 21%; } .kt th:nth-child(3) { width: 24%; }
+.kt td { padding: 4.5px 12px; border-top: 1px solid var(--border); vertical-align: middle; }
+.kt td:first-child, .kt th:first-child { padding-left: 20px; }
+.kt tr.grp td { color: var(--fg-faint); font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; padding-top: 10px; border-top: 0; }
+.kt code { font-size: 11.5px; }
+.kt .tag { font: 10px var(--mono); border-radius: 4px; padding: 1px 5px; margin-left: 6px; color: var(--ok); border: 1px solid color-mix(in srgb, var(--ok) 50%, transparent); }
+.kt .tag.ch { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
+.sheet footer { padding: 10px 20px; border-top: 1px solid var(--border); font-size: 12px; color: var(--fg-dim); background: var(--bg); }
+</style>
+</head>
+<body>
+<div class="traffic"><i></i><i></i><i></i></div>
+<div class="app split">
+  <aside class="side">
+    <div class="jump"><kbd>⌘K</kbd><span class="q">jump or run…</span><span class="sc">/#@</span></div>
+    <ol class="bufs">
+      <li class="buf st"><span class="n">0</span><span class="nm">status</span><span></span></li>
+      <li class="buf net"><span class="n">1</span><span class="nm">corvidae</span><span class="op">@</span></li>
+      <li class="buf cur"><span class="n">2</span><span class="g">#</span><span class="nm">general</span><span></span></li>
+      <li class="buf"><span class="n">3</span><span class="g">#</span><span class="nm">nest<span style="color:var(--fg-faint)">~n7edv4</span></span><span></span></li>
+      <li class="sub">projects</li>
+      <li class="buf unread"><span class="n">4</span><span class="g">#</span><span class="nm">roost</span><span class="cnt">1</span></li>
+      <li class="sub">direct</li>
+      <li class="buf vis"><span class="n">5</span><span class="g">◦</span><span class="nm">muninn</span><span></span></li>
+      <li class="buf"><span class="n">6</span><span class="g">◦</span><span class="nm">corvus</span><span></span></li>
+      <li class="buf net"><span class="n">7</span><span class="nm">night-watch</span><span></span></li>
+      <li class="buf unread"><span class="n">8</span><span class="g">#</span><span class="nm">watch</span><span class="cnt">1</span></li>
+      <li class="buf"><span class="n">9</span><span class="g">#</span><span class="nm">lantern</span><span></span></li>
+    </ol>
+    <div class="side-foot">
+      <kbd>⌘\</kbd><span>split · <kbd>⌘⇧\</kbd> unsplit</span>
+      <kbd>⌘⌥→</kbd><span>focus next pane</span>
+      <kbd>⌘/</kbd><span>all keys</span>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="panes">
+      <section class="pane focus">
+        <header class="title"><span class="bn">2</span><span class="bt">#general</span><span class="topic">Nevermore · be kind to the flock</span><span class="focuschip">typing here</span></header>
+        <div class="msgs">
+          <div class="day">Today</div>
+          <div class="ln"><span class="t">18:43</span><span class="nk c-muninn">muninn</span><span class="tx">has anyone seen a stale join slot after an external commit?</span><span class="id"></span>
+            <span></span><span></span><span class="replies">↳ 2 replies · corvus, poe</span></div>
+          <div class="ln me"><span class="t">18:45</span><span class="nk c-lenore">*</span><span class="tx"><b class="c-lenore">lenore</b> caws approvingly</span><span class="id"></span></div>
+          <div class="ln mention"><span class="t">18:45</span><span class="nk c-muninn">muninn</span><span class="tx">huginn: can you look at the GroupInfo republish path?</span><span class="id"></span></div>
+          <div class="ln"><span class="t">18:46</span><span class="nk c-corvus">corvus</span><span class="tx">mailboxes rotate every epoch, so the server can't link them</span><span class="id"></span>
+            <span></span><span></span><span class="react"><span class="chip mine">🪶 2</span><span class="chip">👀 1</span></span></div>
+          <div class="ln"><span class="t">18:48</span><span class="nk c-poe">poe</span><span class="tx">only within one poll cycle, see SPEC §13</span><span class="id"></span></div>
+          <div class="ln"><span class="t">18:50</span><span class="nk c-huginn">huginn</span><span class="tx">looking now. muninn: is this on night-watch too or just here?</span><span class="id"></span></div>
+          <div class="ln"><span class="t">18:53</span><span class="nk c-corvus">corvus</span><span class="tx">roost has the half-written notes on the cascade timer if you want them</span><span class="id"></span></div>
+          <div class="ln"><span class="t">18:55</span><span class="nk c-muninn">muninn</span><span class="tx">just here. night-watch republished fine after poe's kick yesterday</span><span class="id"></span></div>
+          <div class="ln"><span class="t">18:57</span><span class="nk c-lenore">lenore</span><span class="tx">ping me if the invite flow needs a guinea pig</span><span class="id"></span></div>
+          <div class="ln"><span class="t">18:58</span><span class="nk c-corvus">corvus</span><span class="tx">huginn: want me to file the repro under #roost?</span><span class="id"></span></div>
+        </div>
+      </section>
+      <section class="pane">
+        <header class="title"><span class="bn">5</span><span class="bt">muninn</span><span class="topic">direct · corvidae</span><span class="focuschip">⌘⌥→</span></header>
+        <div class="msgs">
+          <div class="day">Today</div>
+          <div class="ln"><span class="t">17:58</span><span class="nk c-muninn">muninn</span><span class="tx">are you around after dinner? want to pair on the rekey path</span><span class="id"></span></div>
+          <div class="ln"><span class="t">18:02</span><span class="nk c-huginn">huginn</span><span class="tx">yes, 19:30-ish</span><span class="id"></span></div>
+          <div class="ln"><span class="t">18:40</span><span class="nk c-muninn">muninn</span><span class="tx">here's the log from night-watch when the key went into grace:</span><span class="id"></span></div>
+          <div class="ln"><span class="t"></span><span class="nk"></span><span class="tx"><code>key 51c2… grace 300s · successor registered</code></span><span class="id"></span></div>
+          <div class="ln"><span class="t">18:41</span><span class="nk c-muninn">muninn</span><span class="tx">no rekey needed in the end, someone else's commit landed first</span><span class="id"></span></div>
+          <div class="ln"><span class="t">18:44</span><span class="nk c-huginn">huginn</span><span class="tx">good, that's the 0–10 s jitter doing its job</span><span class="id"></span></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="status">
+      <span class="seg">19:02</span>
+      <span class="seg"><b class="c-huginn">@huginn</b> on corvidae</span>
+      <span class="seg"><b style="color:var(--fg-strong)">2:#general</b> | 5:muninn</span>
+      <span class="seg ok">● synced</span>
+      <span class="act"><span class="lbl">act</span>
+        <span class="hot"><span class="num">4</span>roost 1</span>
+        <span class="hot"><span class="num">8</span>watch 1</span>
+        <kbd>⌥A</kbd>
+      </span>
+    </div>
+
+    <div class="comp">
+      <div class="compl"><kbd>⇥</kbd><span class="c on c-corvus">corvus</span><span class="c c-muninn">muninn</span><span class="c c-lenore">lenore</span><span class="c c-poe">poe</span><span class="why">at the start of a line: who spoke last first · <kbd>⇥</kbd> again for the next · <kbd>⇧⇥</kbd> back</span></div>
+      <div class="box focus"><span class="prompt">[huginn <b>→ 2:#general</b>]</span><span class="typed"><span class="caret"></span><span class="ghost">corvus: </span></span><kbd>⌘K</kbd></div>
+    </div>
+  </main>
+</div>
+
+<div class="scrim"></div>
+<div class="sheet">
+  <header><h2>Keys</h2><p>The same in rainshadow for Mac and in the terminal. Every key has a command, so nothing is key-only.</p><span class="x"><kbd>esc</kbd></span></header>
+  <table class="kt">
+    <tr><th>do</th><th>Mac</th><th>terminal</th><th>command</th></tr>
+    <tr class="grp"><td colspan="4">move around</td></tr>
+    <tr><td>jump to or run anything</td><td><kbd>⌘K</kbd></td><td><kbd>Ctrl-K</kbd> <kbd>Ctrl-G</kbd></td><td>type a buffer number, <code>#chan</code>, <code>@nick</code> or <code>/cmd</code></td></tr>
+    <tr><td>buffer by number</td><td><kbd>⌘1</kbd>…<kbd>⌘9</kbd>, <kbd>⌘0</kbd> status</td><td><kbd>Alt-1</kbd>…<kbd>Alt-9</kbd>, <kbd>Alt-0</kbd><span class="tag ch">changed</span></td><td><code>/buffer 12</code></td></tr>
+    <tr><td>previous / next buffer</td><td><kbd>⌘[</kbd> <kbd>⌘]</kbd></td><td><kbd>Alt-←</kbd> <kbd>Alt-→</kbd> · <kbd>Ctrl-P</kbd> <kbd>Ctrl-N</kbd></td><td></td></tr>
+    <tr><td>next buffer with activity (mentions first)</td><td><kbd>⌥A</kbd><span class="tag ch">changed</span></td><td><kbd>Alt-A</kbd><span class="tag">new</span></td><td><code>/next</code><span class="tag">new</span></td></tr>
+    <tr><td>back to where you were</td><td><kbd>⌥⇥</kbd><span class="tag">new</span></td><td><kbd>Alt-&lt;</kbd><span class="tag">new</span></td><td><code>/back</code><span class="tag">new</span></td></tr>
+    <tr class="grp"><td colspan="4">lines</td></tr>
+    <tr><td>select a line (then r t + e y u)</td><td><kbd>⌥↑</kbd> <kbd>⌥↓</kbd><span class="tag ch">changed</span></td><td><kbd>Alt-↑</kbd> <kbd>Alt-↓</kbd></td><td><code>/reply</code> <code>/thread</code> <code>/react</code> <code>/edit</code> <code>/unread</code></td></tr>
+    <tr><td>complete nick, #channel, msgid</td><td><kbd>⇥</kbd></td><td><kbd>Tab</kbd></td><td></td></tr>
+    <tr><td>input history</td><td><kbd>↑</kbd> <kbd>↓</kbd><span class="tag ch">changed</span></td><td><kbd>↑</kbd> <kbd>↓</kbd></td><td></td></tr>
+    <tr class="grp"><td colspan="4">panes and panels</td></tr>
+    <tr><td>split / unsplit</td><td><kbd>⌘\</kbd> <kbd>⌘⇧\</kbd><span class="tag">new</span></td><td><kbd>Alt-\</kbd><span class="tag">new</span></td><td><code>/split [n]</code> <code>/unsplit</code><span class="tag">new</span></td></tr>
+    <tr><td>focus the other pane (thread too)</td><td><kbd>⌘⌥←</kbd> <kbd>⌘⌥→</kbd></td><td><kbd>F4</kbd></td><td></td></tr>
+    <tr><td>members · msgids</td><td><kbd>⌘⇧L</kbd> · <kbd>⌘⇧M</kbd></td><td><kbd>F3</kbd> · <kbd>F2</kbd></td><td><code>/names</code> · <code>/ids</code></td></tr>
+    <tr><td>find in history</td><td><kbd>⌘F</kbd></td><td><kbd>Ctrl-R</kbd><span class="tag">new</span></td><td><code>/search</code></td></tr>
+    <tr><td>undo the last reversible change</td><td><kbd>⌘Z</kbd><span class="tag">new</span></td><td><kbd>Alt-Z</kbd><span class="tag">new</span></td><td><code>/undo</code><span class="tag">new</span></td></tr>
+    <tr><td>close the topmost thing</td><td><kbd>esc</kbd></td><td><kbd>Esc</kbd></td><td></td></tr>
+  </table>
+  <footer>Changed: ⌥↑/⌥↓ used to mean "next unread" on the Mac and "select a line" in the terminal; they now select in both, and ⌥A takes over unread. ↑ in an empty composer walks history in both; edit your last line with ⌥↑ <kbd>e</kbd>.</footer>
+</div>
+</body>
+</html>

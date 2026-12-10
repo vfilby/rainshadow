@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>rainshadow: first run (audit proposal)</title>
+<!--
+  Screens (render.cjs opens each by #hash): #welcome, #link, #waiting, #welcome-light.
+  Tokens: the app's palette with the audit's contrast fixes (--fg-faint/--fg-dim raised to ≥ 4.5:1,
+  --border-input ≥ 3:1). Everything here is buildable on today's bridge: link kind and inviter
+  fingerprint are parsed client-side (format.ts), pending joins come from C9.
+-->
+<style>
+  :root {
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+    --sky-top: #232b4d;
+    --bg: #0e1328;
+    --bg-raised: #161c38;
+    --bg-sunk: #090c1a;
+    --fg: #ece6d3;
+    --fg-strong: #fbf8ef;
+    --fg-dim: #b3b0c0;
+    --fg-faint: #8e8fa6;
+    --accent: #8f9cf3;
+    --accent-fg: #0c1022;
+    --accent-soft: rgba(143, 156, 243, 0.16);
+    --ok: #7fc8a0;
+    --ok-soft: rgba(127, 200, 160, 0.14);
+    --border: #232a45;
+    --border-input: #646f9c;
+    --glow: radial-gradient(ellipse at 28% 0%, #232b4d 0%, transparent 62%);
+    --card-shadow: 0 18px 50px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
+  }
+  .light {
+    --bg: #f3efe3;
+    --bg-raised: #ffffff;
+    --bg-sunk: #f7f4ea;
+    --fg: #14182b;
+    --fg-strong: #07080c;
+    --fg-dim: #4f5266;
+    --fg-faint: #5c5d72;
+    --accent: #3d4aa8;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(61, 74, 168, 0.1);
+    --ok: #2e7d4f;
+    --ok-soft: rgba(46, 125, 79, 0.1);
+    --border: #ddd5bf;
+    --border-input: #8a805f;
+    --glow: radial-gradient(ellipse at 28% 0%, #fffaf0 0%, transparent 62%);
+    --card-shadow: 0 18px 50px rgba(40, 30, 10, 0.14), 0 2px 8px rgba(40, 30, 10, 0.08);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 13px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
+  .screen { display: none; width: 1280px; height: 800px; position: relative; overflow: hidden; background: var(--glow), var(--bg); color: var(--fg); }
+  .screen:target, body:not(:has(:target)) .screen:first-of-type { display: grid; grid-template-columns: 400px 1fr; }
+
+  .lights { position: absolute; top: 14px; left: 16px; display: flex; gap: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; background: #3a3f55; }
+  .light .lights i { background: #d4ccb3; }
+
+  /* left: identity + journey */
+  .side { padding: 72px 44px 40px 56px; display: flex; flex-direction: column; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand b { font-size: 17px; font-weight: 650; letter-spacing: 0.02em; color: var(--fg-strong); }
+  .tag { margin: 18px 0 0; font-size: 22px; line-height: 1.3; font-weight: 300; color: var(--fg-strong); letter-spacing: -0.005em; }
+  .tag-sub { margin: 10px 0 0; color: var(--fg-dim); font-size: 13.5px; max-width: 300px; }
+  .journey { margin: 40px 0 0; padding: 0; list-style: none; position: relative; }
+  .journey::before { content: ""; position: absolute; left: 13px; top: 18px; bottom: 18px; width: 2px; background: var(--border); }
+  .journey li { position: relative; display: grid; grid-template-columns: 28px 1fr; gap: 14px; padding: 9px 0; }
+  .journey .dot { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 12px; background: var(--bg); border: 2px solid var(--border-input); color: var(--fg-dim); z-index: 1; }
+  .journey .now .dot { border-color: var(--accent); background: var(--accent); color: var(--accent-fg); }
+  .journey .done .dot { border-color: var(--ok); background: var(--ok); color: var(--accent-fg); }
+  .journey b { display: block; color: var(--fg-strong); font-weight: 600; }
+  .journey span { color: var(--fg-dim); font-size: 12.5px; }
+  .journey .later b { color: var(--fg-dim); }
+  .side .foot { margin-top: auto; color: var(--fg-faint); font-size: 12px; }
+
+  /* right: the one task */
+  .main { padding: 72px 72px 40px 24px; display: flex; flex-direction: column; justify-content: center; }
+  .card { width: 620px; padding: 30px 32px 26px; border-radius: 16px; background: var(--bg-raised); border: 1px solid var(--border); box-shadow: var(--card-shadow); }
+  .step { font-size: 11.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+  h1 { margin: 6px 0 6px; font-size: 24px; line-height: 1.2; font-weight: 650; color: var(--fg-strong); letter-spacing: -0.01em; }
+  .lead { margin: 0 0 22px; color: var(--fg-dim); font-size: 14px; }
+  label.f { display: block; font-size: 12.5px; font-weight: 600; color: var(--fg-dim); margin-bottom: 7px; }
+  .paste { width: 100%; min-height: 76px; padding: 14px 16px; border-radius: 12px; border: 1.5px dashed var(--border-input); background: var(--bg-sunk); color: var(--fg-faint); font: 13px/1.5 var(--mono); display: flex; align-items: center; gap: 14px; }
+  .paste kbd { font: 600 12px var(--mono); padding: 3px 7px; border-radius: 6px; border: 1px solid var(--border-input); color: var(--fg-dim); }
+  .paste.focus { border-style: solid; border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+  .paste.filled { color: var(--fg); min-height: 0; font-size: 12px; word-break: break-all; }
+  .hint { margin: 8px 0 0; font-size: 12.5px; color: var(--fg-dim); }
+  .kinds { margin: 22px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .kind { padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border); background: color-mix(in srgb, var(--bg-sunk) 60%, transparent); }
+  .kind b { display: block; color: var(--fg-strong); font-size: 13px; margin-bottom: 2px; }
+  .kind span { font-size: 12.5px; color: var(--fg-dim); }
+  .kind code { font: 11.5px var(--mono); color: var(--fg); }
+  .more { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+  .disc { display: flex; align-items: center; gap: 10px; color: var(--fg); font-weight: 500; font-size: 13px; }
+  .disc .car { width: 18px; height: 18px; display: grid; place-items: center; color: var(--fg-dim); font-size: 10px; border-radius: 5px; border: 1px solid var(--border-input); }
+  .disc span.d { color: var(--fg-dim); font-weight: 400; }
+
+  .recognised { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--ok-soft); color: var(--fg); font-size: 13px; }
+  .recognised .tick { width: 20px; height: 20px; border-radius: 50%; background: var(--ok); color: var(--accent-fg); display: grid; place-items: center; font-weight: 800; font-size: 12px; flex: none; }
+  .fpcard { margin-top: 18px; padding: 14px 16px; border-radius: 12px; background: var(--bg-sunk); border: 1px solid var(--border); display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; align-items: center; }
+  .fpcard .lbl { font-size: 12px; font-weight: 600; color: var(--fg-dim); }
+  .fp { font: 500 17px/1.35 var(--mono); letter-spacing: 0.04em; color: var(--fg-strong); word-spacing: 0.2em; }
+  .fp span { white-space: nowrap; }
+  .fpcard p { grid-column: 1 / -1; margin: 6px 0 0; font-size: 12.5px; color: var(--fg-dim); }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 18px; }
+  .input { height: 38px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--border-input); background: var(--bg-sunk); color: var(--fg); font-size: 14px; display: flex; align-items: center; }
+  .input.focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+  .caret { width: 1.5px; height: 17px; background: var(--accent); margin-left: 1px; }
+  .preview { height: 38px; padding: 0 12px; border-radius: 9px; background: color-mix(in srgb, var(--bg-sunk) 50%, transparent); border: 1px dashed var(--border); display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--fg); }
+  .preview .t { font: 11px var(--mono); color: var(--fg-faint); }
+  .preview .n { font-weight: 650; color: #e6cf6a; }
+  .light .preview .n { color: #806600; }
+  .small { font-size: 12px; color: var(--fg-dim); margin-top: 6px; }
+  .actions { margin-top: 24px; display: flex; align-items: center; gap: 12px; }
+  .btn { height: 38px; padding: 0 18px; border-radius: 10px; border: 1px solid var(--border-input); background: transparent; color: var(--fg); font-weight: 600; font-size: 13.5px; display: inline-flex; align-items: center; gap: 8px; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+  .btn.ghost { border-color: transparent; color: var(--fg-dim); }
+  .grow { flex: 1; }
+  .cmd { font-size: 12px; color: var(--fg-faint); }
+  .cmd code { font: 11.5px var(--mono); color: var(--fg-dim); }
+
+  /* waiting room */
+  .wait-card { width: 640px; }
+  .timeline { margin: 18px 0 0; padding: 0; list-style: none; }
+  .timeline li { display: grid; grid-template-columns: 30px 1fr auto; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border); align-items: start; }
+  .timeline li:first-child { border-top: 0; }
+  .timeline .ic { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 800; }
+  .timeline .ok .ic { background: var(--ok); color: var(--accent-fg); }
+  .timeline .cur .ic { border: 2px solid var(--accent); position: relative; }
+  .timeline .cur .ic::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .timeline .todo .ic { border: 2px dashed var(--border-input); }
+  .timeline b { display: block; color: var(--fg-strong); font-weight: 600; font-size: 13.5px; }
+  .timeline span { font-size: 12.5px; color: var(--fg-dim); }
+  .timeline .todo b { color: var(--fg-dim); }
+  .timeline time { font: 11.5px var(--mono); color: var(--fg-faint); padding-top: 4px; }
+  .meanwhile { margin-top: 18px; padding: 12px 14px; border-radius: 10px; background: var(--accent-soft); display: flex; gap: 12px; align-items: center; font-size: 13px; }
+  .meanwhile b { color: var(--fg-strong); }
+  .meanwhile .btn { height: 30px; font-size: 12.5px; margin-left: auto; flex: none; }
+  @media (prefers-reduced-motion: no-preference) {
+    .timeline .cur .ic::after { animation: breathe 2.4s ease-in-out infinite; }
+    @keyframes breathe { 50% { opacity: 0.35; } }
+  }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="mark" viewBox="100 100 824 824">
+      <defs>
+        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#232b4d"/><stop offset="1" stop-color="#0c1022"/></linearGradient>
+        <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+      </defs>
+      <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#sky)"/>
+      <g clip-path="url(#tile)">
+        <circle cx="715" cy="315" r="100" fill="#ece6d3"/>
+        <g stroke="#8d97c4" stroke-width="13" stroke-linecap="round"><path d="M 147 417 l -15 53"/><path d="M 196 428 l -15 53"/><path d="M 246 417 l -15 53"/><path d="M 295 428 l -15 53"/></g>
+        <path fill="#c9cfe6" d="M 52 405 C 52 363, 94 341, 136 350 C 149 308, 204 293, 240 316 C 266 279, 333 281, 353 322 C 394 314, 421 347, 409 382 C 428 392, 424 411, 405 413 L 52 413 Z"/>
+        <path fill="none" stroke="#a3acd6" stroke-width="40" d="M 40 720 L 170 630 L 250 670 L 370 520 L 430 560 L 520 360 L 610 500 L 670 455 L 790 600 L 850 575 L 990 690"/>
+        <path fill="#07080c" d="M 40 960 L 40 720 L 170 630 L 250 670 L 370 520 L 430 560 L 520 360 L 610 500 L 670 455 L 790 600 L 850 575 L 990 690 L 990 960 Z"/>
+        <path fill="#ece6d3" d="M 520 360 L 572 437 L 549 425 L 529 452 L 505 424 L 482 438 Z"/>
+      </g>
+    </symbol>
+  </defs>
+</svg>
+
+<!-- ============ 1. welcome: one paste field ============ -->
+<section class="screen" id="welcome">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <aside class="side">
+    <div class="brand"><svg width="40" height="40" role="img" aria-label="rainshadow"><use href="#mark"/></svg><b>rainshadow</b></div>
+    <p class="tag">Gather where the storm doesn't reach.</p>
+    <p class="tag-sub">Private chat for a few people who trust each other. No accounts: you get in with a link from someone already inside.</p>
+    <ol class="journey" aria-label="How joining works">
+      <li class="now"><span class="dot">1</span><div><b>Paste your link</b><span>Someone sent you a rainshadow:// link.</span></div></li>
+      <li class="later"><span class="dot">2</span><div><b>Check who sent it, pick a nick</b><span>Compare one short code with them.</span></div></li>
+      <li class="later"><span class="dot">3</span><div><b>They let you in</b><span>Their rainshadow admits you, usually within a minute while their app is open.</span></div></li>
+    </ol>
+    <p class="foot">Using the terminal client too? It shares this Mac's identity; run one at a time.</p>
+  </aside>
+  <main class="main">
+    <div class="card">
+      <div class="step">Get started</div>
+      <h1>Paste the link you were sent</h1>
+      <p class="lead">It works for invites and for creating a new network: rainshadow reads which one it is.</p>
+      <label class="f" for="l1">rainshadow link</label>
+      <div class="paste focus" id="l1"><span class="caret"></span><span>rainshadow://…</span><span class="grow"></span><kbd>⌘V</kbd></div>
+      <p class="hint">Wrapped or copied from a terminal is fine; extra spaces and box lines are ignored.</p>
+      <div class="kinds">
+        <div class="kind"><b>An invite</b><span>From someone on a network. Looks like <code>…/join?…</code></span></div>
+        <div class="kind"><b>A creation link</b><span>From a server's owner, to start your own. <code>…/create?…</code></span></div>
+      </div>
+      <div class="more">
+        <div class="disc"><span class="car">▸</span>No link yet? <span class="d">Who can give you one</span></div>
+        <div class="disc"><span class="car">▸</span>I run a rainshadow server <span class="d">Make a creation link for yourself</span></div>
+      </div>
+    </div>
+  </main>
+</section>
+
+<!-- ============ 2. link read: inviter fingerprint + nick ============ -->
+<section class="screen" id="link">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <aside class="side">
+    <div class="brand"><svg width="40" height="40" role="img" aria-label="rainshadow"><use href="#mark"/></svg><b>rainshadow</b></div>
+    <p class="tag">Gather where the storm doesn't reach.</p>
+    <p class="tag-sub">Private chat for a few people who trust each other. No accounts: you get in with a link from someone already inside.</p>
+    <ol class="journey" aria-label="How joining works">
+      <li class="done"><span class="dot">✓</span><div><b>Paste your link</b><span>An invite to a network on rain.example.org.</span></div></li>
+      <li class="now"><span class="dot">2</span><div><b>Check who sent it, pick a nick</b><span>Compare one short code with them.</span></div></li>
+      <li class="later"><span class="dot">3</span><div><b>They let you in</b><span>Their rainshadow admits you, usually within a minute while their app is open.</span></div></li>
+    </ol>
+    <p class="foot">Using the terminal client too? It shares this Mac's identity; run one at a time.</p>
+  </aside>
+  <main class="main">
+    <div class="card">
+      <div class="step">Step 2 of 3</div>
+      <h1>Check who invited you</h1>
+      <div class="paste filled">rainshadow://rain.example.org/join?v=3&amp;tls=1&amp;s=ncf6wYThraNp3Hvw6g3zECqKhSQwhfk-zBzUoVwStal&amp;fp=TmUAlDh1NMWtbQSxQ7rctC</div>
+      <div class="recognised" role="status"><span class="tick">✓</span><span><b>Invite link</b> to a network on <b>rain.example.org</b> · works once</span></div>
+      <div class="fpcard">
+        <span class="lbl">Your inviter's fingerprint</span>
+        <span class="lbl" style="text-align:right">read it out loud</span>
+        <div class="fp" style="grid-column:1/-1"><span>4e65 0094</span> <span>3875 34c5</span> <span>ad6d 04b1</span> <span>43ba dcb4</span></div>
+        <p>Ask them to read theirs from their invite sheet. If it matches, the link really came from them. If it doesn't, don't join: someone else made this link.</p>
+      </div>
+      <div class="row2">
+        <div>
+          <label class="f" for="nick">Your nick on this network</label>
+          <div class="input focus" id="nick">muninn<span class="caret"></span></div>
+          <div class="small">Only members see it. You can change it later with /nick.</div>
+        </div>
+        <div>
+          <label class="f">How you'll appear</label>
+          <div class="preview"><span class="t">21:04</span><span class="n">muninn</span><span>hello, flock</span></div>
+        </div>
+      </div>
+      <div class="actions">
+        <span class="cmd">or type <code>/network join &lt;link&gt; muninn</code></span>
+        <span class="grow"></span>
+        <button class="btn ghost">Back</button>
+        <button class="btn primary">Ask to join ↩</button>
+      </div>
+    </div>
+  </main>
+</section>
+
+<!-- ============ 3. waiting room ============ -->
+<section class="screen" id="waiting">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <aside class="side">
+    <div class="brand"><svg width="40" height="40" role="img" aria-label="rainshadow"><use href="#mark"/></svg><b>rainshadow</b></div>
+    <p class="tag">Gather where the storm doesn't reach.</p>
+    <p class="tag-sub">Private chat for a few people who trust each other. No accounts: you get in with a link from someone already inside.</p>
+    <ol class="journey" aria-label="How joining works">
+      <li class="done"><span class="dot">✓</span><div><b>Paste your link</b><span>An invite to a network on rain.example.org.</span></div></li>
+      <li class="done"><span class="dot">✓</span><div><b>Check who sent it, pick a nick</b><span>You're muninn.</span></div></li>
+      <li class="now"><span class="dot">3</span><div><b>They let you in</b><span>Waiting for your inviter's rainshadow.</span></div></li>
+    </ol>
+    <p class="foot">Using the terminal client too? It shares this Mac's identity; run one at a time.</p>
+  </aside>
+  <main class="main">
+    <div class="card wait-card" role="status" aria-live="polite">
+      <div class="step">Step 3 of 3 · waiting 2 min</div>
+      <h1>Your request is waiting for your inviter</h1>
+      <p class="lead" style="margin-bottom:6px">Your inviter's rainshadow lets you in the next time it's running. There's nothing else for you to do, and no server that could do it for them.</p>
+      <ol class="timeline">
+        <li class="ok"><span class="ic">✓</span><div><b>Request left on rain.example.org</b><span>Sealed: the server only sees an anonymous blob in a mailbox.</span></div><time>21:02</time></li>
+        <li class="cur"><span class="ic"></span><div><b>Inviter's rainshadow admits you</b><span>Happens on its own as soon as their app or terminal client is open. If it's been a while, nudge them on another channel.</span></div><time>now</time></li>
+        <li class="todo"><span class="ic"></span><div><b>You're in</b><span>The network and its open #channels appear; a notification tells you, even if this window is closed.</span></div><time></time></li>
+      </ol>
+      <div class="fpcard" style="margin-top:8px">
+        <span class="lbl">Inviter's fingerprint (from your link)</span><span></span>
+        <div class="fp" style="grid-column:1/-1;font-size:15px"><span>4e65 0094</span> <span>3875 34c5</span> <span>ad6d 04b1</span> <span>43ba dcb4</span></div>
+      </div>
+      <div class="meanwhile"><span><b>While you wait:</b> lock this Mac's copy of your messages with a passcode.</span><button class="btn">Set a passcode…</button></div>
+      <div class="actions">
+        <button class="btn ghost">Cancel request</button>
+        <span class="grow"></span>
+        <span class="cmd">You can quit; it resumes next launch.</span>
+        <button class="btn primary">Wait in the background</button>
+      </div>
+    </div>
+  </main>
+</section>
+
+<!-- ============ 4. welcome, light ============ -->
+<section class="screen light" id="welcome-light">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <aside class="side">
+    <div class="brand"><svg width="40" height="40" role="img" aria-label="rainshadow"><use href="#mark"/></svg><b>rainshadow</b></div>
+    <p class="tag">Gather where the storm doesn't reach.</p>
+    <p class="tag-sub">Private chat for a few people who trust each other. No accounts: you get in with a link from someone already inside.</p>
+    <ol class="journey" aria-label="How joining works">
+      <li class="now"><span class="dot">1</span><div><b>Paste your link</b><span>Someone sent you a rainshadow:// link.</span></div></li>
+      <li class="later"><span class="dot">2</span><div><b>Check who sent it, pick a nick</b><span>Compare one short code with them.</span></div></li>
+      <li class="later"><span class="dot">3</span><div><b>They let you in</b><span>Their rainshadow admits you, usually within a minute while their app is open.</span></div></li>
+    </ol>
+    <p class="foot">Using the terminal client too? It shares this Mac's identity; run one at a time.</p>
+  </aside>
+  <main class="main">
+    <div class="card">
+      <div class="step">Get started</div>
+      <h1>Paste the link you were sent</h1>
+      <p class="lead">It works for invites and for creating a new network: rainshadow reads which one it is.</p>
+      <label class="f" for="l2">rainshadow link</label>
+      <div class="paste focus" id="l2"><span class="caret"></span><span>rainshadow://…</span><span class="grow"></span><kbd>⌘V</kbd></div>
+      <p class="hint">Wrapped or copied from a terminal is fine; extra spaces and box lines are ignored.</p>
+      <div class="kinds">
+        <div class="kind"><b>An invite</b><span>From someone on a network. Looks like <code>…/join?…</code></span></div>
+        <div class="kind"><b>A creation link</b><span>From a server's owner, to start your own. <code>…/create?…</code></span></div>
+      </div>
+      <div class="more">
+        <div class="disc"><span class="car">▸</span>No link yet? <span class="d">Who can give you one</span></div>
+        <div class="disc"><span class="car">▸</span>I run a rainshadow server <span class="d">Make a creation link for yourself</span></div>
+      </div>
+    </div>
+  </main>
+</section>
+
+</body>
+</html>

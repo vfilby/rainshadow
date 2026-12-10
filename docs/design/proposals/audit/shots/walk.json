@@ -1,0 +1,816 @@
+{
+  "steps": [
+    "01-first-run",
+    "02-create-form",
+    "03-create-empty-submit",
+    "04-create-wrong-link",
+    "05-after-create",
+    "06-invite-dialog",
+    "07-join-form",
+    "08-join-filled",
+    "10-locked-datadir",
+    "11-unlock",
+    "12-unlock-wrong",
+    "20-main",
+    "21-net-more-focus",
+    "22-hover-actions",
+    "23-reaction-picker",
+    "24-reacted",
+    "25-thread",
+    "26-new-closed-channel",
+    "27-closed-created",
+    "28-invite-to-channel",
+    "29-attach-staged",
+    "30-attach-sent",
+    "31-settings",
+    "32-search",
+    "33-palette",
+    "34-composer-ac",
+    "35-offline-queued",
+    "36-offline-action"
+  ],
+  "errors": [
+    "join: TimeoutError: locator.waitFor: Timeout 30000ms exceeded.",
+    "reduced-motion: TimeoutError: locator.waitFor: Timeout 30000ms exceeded."
+  ],
+  "firstRunHeading": "r a i n s h a d o w",
+  "tab_first_run": [
+    {
+      "tag": "button",
+      "name": "Create a network Start a new flock with a creation",
+      "ring": true,
+      "visible": true,
+      "testid": "choose-create"
+    },
+    {
+      "tag": "button",
+      "name": "Join with an invite link Someone sent you a rainsh",
+      "ring": true,
+      "visible": true,
+      "testid": "choose-join"
+    },
+    {
+      "name": "(body)"
+    },
+    {
+      "tag": "button",
+      "name": "Create a network Start a new flock with a creation",
+      "ring": true,
+      "visible": true,
+      "testid": "choose-create"
+    }
+  ],
+  "createFormHeight": 548.046875,
+  "createFormScroll": {
+    "scroll": 936,
+    "client": 800
+  },
+  "createEmptyError": "paste the rainshadow:// creation link from the server's owner ",
+  "createErrorFocus": "create-network-submit",
+  "inviteLink": "rainshadow://rain.example.org/join?v=3&tls=1&s=ncf6wYThraNp3Hvw6g3zECqKhSQwhfk-zBzUoVwStal&fp=TmUAlDh1NMWtbQSxQ7rctC",
+  "inviteFocus": "composer",
+  "tab_invite_dialog": [
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    }
+  ],
+  "targets_main": {
+    "total": 34,
+    "small": [
+      {
+        "tag": "button",
+        "name": "▾ Projects",
+        "w": 207,
+        "h": 22,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": "group-corvidae-Projects",
+        "x": 6,
+        "y": 170
+      },
+      {
+        "tag": "button",
+        "name": "Nevermore · be kind to the flock",
+        "w": 206,
+        "h": 23,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": "topic",
+        "x": 303,
+        "y": 11
+      },
+      {
+        "tag": "button",
+        "name": "↳ 2 replies ▸",
+        "w": 85,
+        "h": 20,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": "thread-link",
+        "x": 382,
+        "y": 215
+      },
+      {
+        "tag": "button",
+        "name": "Attach a file",
+        "w": 22,
+        "h": 20,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": "attach",
+        "x": 311,
+        "y": 760
+      },
+      {
+        "tag": "textarea",
+        "name": "Message",
+        "w": 674,
+        "h": 20,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": "composer",
+        "x": 341,
+        "y": 760
+      }
+    ],
+    "unnamed": [],
+    "glyphOnly": []
+  },
+  "tab_main_from_composer": [
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    },
+    {
+      "tag": "textarea",
+      "name": "Message",
+      "ring": false,
+      "visible": true,
+      "testid": "composer"
+    }
+  ],
+  "reachedMessageAction": false,
+  "hiddenFocus": [],
+  "noRing": [
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message",
+    "Message"
+  ],
+  "hoverTargets": [
+    {
+      "name": "Reply in thread",
+      "w": 26,
+      "h": 26
+    },
+    {
+      "name": "React",
+      "w": 26,
+      "h": 26
+    },
+    {
+      "name": "Mark unread from here",
+      "w": 26,
+      "h": 26
+    },
+    {
+      "name": "Copy message id",
+      "w": 58,
+      "h": 26
+    }
+  ],
+  "reactionChipNames": [
+    "🪶1"
+  ],
+  "threadFocus": "thread-composer",
+  "targets_settings": {
+    "total": 59,
+    "small": [
+      {
+        "tag": "button",
+        "name": "▾ Projects",
+        "w": 207,
+        "h": 22,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": "group-corvidae-Projects",
+        "x": 6,
+        "y": 196
+      },
+      {
+        "tag": "button",
+        "name": "Nevermore · be kind to the flock",
+        "w": 206,
+        "h": 23,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": "topic",
+        "x": 303,
+        "y": 11
+      },
+      {
+        "tag": "button",
+        "name": "↳ 2 replies ▸",
+        "w": 85,
+        "h": 20,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": "thread-link",
+        "x": 382,
+        "y": 183
+      },
+      {
+        "tag": "button",
+        "name": "🪶1",
+        "w": 40,
+        "h": 20,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": "reaction",
+        "x": 382,
+        "y": 250
+      },
+      {
+        "tag": "button",
+        "name": "roost-map.png, open full size",
+        "w": 18,
+        "h": 18,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": "file-image",
+        "x": 382,
+        "y": 318
+      },
+      {
+        "tag": "button",
+        "name": "Save",
+        "w": 26,
+        "h": 17,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": "file-save",
+        "x": 508,
+        "y": 340
+      },
+      {
+        "tag": "button",
+        "name": "Save",
+        "w": 28,
+        "h": 18,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": "file-save",
+        "x": 623,
+        "y": 370
+      },
+      {
+        "tag": "button",
+        "name": "Attach a file",
+        "w": 22,
+        "h": 20,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": "attach",
+        "x": 311,
+        "y": 760
+      },
+      {
+        "tag": "textarea",
+        "name": "Message",
+        "w": 674,
+        "h": 20,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": "composer",
+        "x": 341,
+        "y": 760
+      },
+      {
+        "tag": "input",
+        "name": "Message font size",
+        "w": 129,
+        "h": 16,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": null,
+        "x": 403,
+        "y": 201
+      },
+      {
+        "tag": "input",
+        "name": "Nick column width in characters",
+        "w": 129,
+        "h": 16,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": false,
+        "titleOnly": false,
+        "testid": "nick-width",
+        "x": 403,
+        "y": 247
+      },
+      {
+        "tag": "input",
+        "name": "Always show message ids",
+        "w": 13,
+        "h": 13,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": "",
+        "titleOnly": false,
+        "testid": null,
+        "x": 405,
+        "y": 276
+      },
+      {
+        "tag": "input",
+        "name": "Also show thread replies in the channel",
+        "w": 13,
+        "h": 13,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": "",
+        "titleOnly": false,
+        "testid": "set-threads-inline",
+        "x": 405,
+        "y": 303
+      },
+      {
+        "tag": "input",
+        "name": "Notify me about mentions and queries",
+        "w": 13,
+        "h": 13,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": "",
+        "titleOnly": false,
+        "testid": null,
+        "x": 405,
+        "y": 381
+      },
+      {
+        "tag": "input",
+        "name": "Name only“alice in #general”: who and wh",
+        "w": 13,
+        "h": 13,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": "",
+        "titleOnly": false,
+        "testid": null,
+        "x": 406,
+        "y": 438
+      },
+      {
+        "tag": "input",
+        "name": "Name and textAlso shows the message. Con",
+        "w": 13,
+        "h": 13,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": "",
+        "titleOnly": false,
+        "testid": null,
+        "x": 406,
+        "y": 479
+      },
+      {
+        "tag": "input",
+        "name": "NothingJust “rainshadow · new message”: ",
+        "w": 13,
+        "h": 13,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": "",
+        "titleOnly": false,
+        "testid": null,
+        "x": 406,
+        "y": 535
+      },
+      {
+        "tag": "input",
+        "name": "Developer mode",
+        "w": 13,
+        "h": 13,
+        "small": true,
+        "unnamed": false,
+        "glyphOnly": "",
+        "titleOnly": false,
+        "testid": "set-dev-mode",
+        "x": 405,
+        "y": 1049
+      }
+    ],
+    "unnamed": [],
+    "glyphOnly": []
+  },
+  "paletteA11y": {
+    "role": null,
+    "ac": "sw-0",
+    "controls": "switcher-list",
+    "expanded": null
+  },
+  "composerA11y": {
+    "role": null,
+    "ac": null,
+    "controls": null,
+    "expanded": null
+  },
+  "offlineLive": "polite",
+  "reducedMotion": {
+    "backdrop": "svelte-1kwbck4-fade 0.12s",
+    "sheet": "svelte-1kwbck4-drop 0.16s"
+  },
+  "reflow": {
+    "centerWidth": 180,
+    "docScrollW": 640
+  }
+}

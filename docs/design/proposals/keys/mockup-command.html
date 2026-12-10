@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>rainshadow · keys · palette and command line</title>
+<script>
+  const h = location.hash;
+  if (h.includes("light")) document.documentElement.classList.add("light");
+  document.documentElement.classList.add(h.includes("compose") ? "st-compose" : "st-palette");
+</script>
+<style>
+:root {
+  --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --bg: #0e1328; --bg-chat: #0c1022; --bg-raised: #161c38; --bg-sunk: #090c1a; --bg-side: #0a0e1f;
+  --bg-hover: #1a2142; --bg-active: #232b4d;
+  --fg: #ece6d3; --fg-strong: #fbf8ef; --fg-dim: #9a97a8; --fg-faint: #6a6b82;
+  --accent: #8f9cf3; --accent-fg: #0c1022; --accent-soft: rgba(143,156,243,.16);
+  --mention: #e0a96d; --mention-soft: rgba(224,169,109,.12);
+  --danger: #e57373; --ok: #7fc8a0; --warn: #e5a84b;
+  --border: #232a45; --border-strong: #343d63;
+  --bar: #11172f;
+  --n-huginn: #f5a25d; --n-muninn: #e6cf6a; --n-corvus: #d98be0; --n-lenore: #f08f86; --n-poe: #b4a0f5;
+  --shadow: 0 18px 50px rgba(0,0,0,.55), 0 2px 8px rgba(0,0,0,.35);
+}
+html.light {
+  --bg: #f3efe3; --bg-chat: #faf8f1; --bg-raised: #ffffff; --bg-sunk: #ece6d3; --bg-side: #e9e2cd;
+  --bg-hover: #e1d9c0; --bg-active: #d6cdb1;
+  --fg: #14182b; --fg-strong: #07080c; --fg-dim: #5d6075; --fg-faint: #8b8c9c;
+  --accent: #3d4aa8; --accent-fg: #fff; --accent-soft: rgba(61,74,168,.12);
+  --mention: #a0591c; --mention-soft: rgba(196,120,40,.12);
+  --danger: #b3261e; --ok: #2e7d4f; --warn: #a86a00;
+  --border: #d9d2bd; --border-strong: #c4bba0;
+  --bar: #ebe5d3;
+  --n-huginn: #b8621c; --n-muninn: #8a7300; --n-corvus: #9a3ea6; --n-lenore: #c0473b; --n-poe: #6a4fc4;
+  --shadow: 0 18px 50px rgba(40,30,10,.18), 0 2px 8px rgba(40,30,10,.1);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { width: 1280px; height: 800px; overflow: hidden; background: var(--bg); color: var(--fg); font: 13px/1.45 var(--ui); -webkit-font-smoothing: antialiased; }
+.mono { font-family: var(--mono); }
+kbd { font: 10.5px/1 var(--mono); color: var(--fg-dim); border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; padding: 2px 4px 1px; background: var(--bg-raised); white-space: nowrap; }
+.app { display: grid; grid-template-columns: 224px 1fr 172px; height: 800px; }
+
+/* ---------- buffer list ---------- */
+.side { background: var(--bg-side); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding-top: 30px; }
+.jump { margin: 0 10px 12px; height: 30px; border: 1px solid var(--border-strong); border-radius: 7px; display: flex; align-items: center; gap: 8px; padding: 0 8px; color: var(--fg-faint); background: var(--bg-sunk); }
+.jump .q { flex: 1; }
+.jump .sc { font: 11px var(--mono); letter-spacing: 3px; color: var(--fg-faint); }
+.bufs { list-style: none; padding: 0 6px; }
+.buf { display: grid; grid-template-columns: 22px 14px 1fr auto; align-items: center; height: 25px; border-radius: 5px; padding-right: 8px; color: var(--fg-dim); position: relative; }
+.buf .n { font: 11px var(--mono); color: var(--fg-faint); text-align: right; padding-right: 6px; }
+.buf .g { color: var(--fg-faint); font-size: 12px; text-align: center; }
+.buf .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 3px; }
+.buf.net { grid-template-columns: 22px 1fr auto; margin-top: 8px; }
+.buf.net .nm { padding-left: 0; font-weight: 650; color: var(--fg); letter-spacing: .02em; }
+.buf.net .op { color: var(--accent); font: 11px var(--mono); }
+.buf.st .nm { padding-left: 0; color: var(--fg-faint); }
+.buf.st { grid-template-columns: 22px 1fr auto; }
+.buf.unread .nm { color: var(--fg-strong); font-weight: 600; }
+.buf.cur { background: var(--bg-active); color: var(--fg-strong); }
+.buf.cur::before { content: ""; position: absolute; left: -6px; top: 4px; bottom: 4px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+.buf.cur .n { color: var(--accent); }
+.cnt { font: 11px var(--mono); color: var(--fg-dim); }
+.cnt.men { color: var(--mention); font-weight: 700; }
+.sub { font-size: 10.5px; letter-spacing: .06em; text-transform: lowercase; color: var(--fg-faint); padding: 6px 0 2px 42px; }
+.sub::after { content: ""; display: inline-block; vertical-align: middle; width: 40px; height: 1px; background: var(--border); margin-left: 8px; }
+.side-foot { margin-top: auto; padding: 10px 14px 12px; border-top: 1px solid var(--border); font-size: 11px; color: var(--fg-faint); display: grid; grid-template-columns: auto 1fr; gap: 5px 8px; align-items: center; }
+
+/* ---------- center ---------- */
+.main { display: flex; flex-direction: column; background: var(--bg-chat); min-width: 0; position: relative; }
+.title { height: 46px; padding-top: 0; display: flex; align-items: center; gap: 10px; padding: 0 14px 0 16px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.title .bn { font: 12px var(--mono); color: var(--accent); }
+.title .bt { font-weight: 650; font-size: 14px; color: var(--fg-strong); }
+.title .topic { color: var(--fg-dim); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tbtn { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-dim); font-size: 12px; padding: 4px 6px; border-radius: 6px; }
+.msgs { flex: 1; padding: 12px 0 8px; overflow: hidden; }
+.day { display: flex; align-items: center; gap: 12px; color: var(--fg-faint); font-size: 11px; margin: 4px 16px 8px; }
+.day::before, .day::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.newmsg { display: flex; align-items: center; gap: 12px; color: var(--danger); font-size: 10.5px; margin: 6px 16px; letter-spacing: .04em; }
+.newmsg::before, .newmsg::after { content: ""; flex: 1; height: 1px; background: color-mix(in srgb, var(--danger) 55%, transparent); }
+.ln { display: grid; grid-template-columns: 48px 82px 1fr 64px; align-items: baseline; gap: 0 10px; padding: 2px 16px; position: relative; }
+.ln .t { font: 11px var(--mono); color: var(--fg-faint); }
+.ln .nk { text-align: right; font-weight: 600; white-space: nowrap; }
+.ln .tx { color: var(--fg); }
+.ln .id { font: 10.5px var(--mono); color: transparent; text-align: right; }
+.ln.notice .nk, .ln.notice .tx { color: var(--fg-faint); font-weight: 400; }
+.ln.notice .nk { font-family: var(--mono); font-size: 11px; }
+.ln.me .tx { font-style: italic; }
+.ln.mention { background: var(--mention-soft); }
+.ln.mention::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--mention); }
+.ln.sel { background: var(--accent-soft); outline: 1px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: -1px; }
+.ln.sel .id { color: var(--accent); }
+.ln.sel::after { content: "▸"; position: absolute; left: 4px; top: 2px; color: var(--accent); font-size: 11px; }
+.replies { grid-column: 3; font-size: 12px; color: var(--accent); padding: 1px 0 3px; }
+.replies .mono { color: var(--fg-faint); font-size: 10.5px; margin-left: 6px; }
+.react { grid-column: 3; display: flex; gap: 6px; padding: 3px 0 2px; }
+.chip { font-size: 11.5px; border: 1px solid var(--border-strong); border-radius: 10px; padding: 0 7px; color: var(--fg-dim); }
+.chip.mine { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.c-huginn { color: var(--n-huginn); } .c-muninn { color: var(--n-muninn); } .c-corvus { color: var(--n-corvus); } .c-lenore { color: var(--n-lenore); } .c-poe { color: var(--n-poe); }
+code { font: 11.5px var(--mono); background: var(--bg-raised); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+
+/* echo / undo toast */
+.echo { position: absolute; right: 16px; bottom: 118px; background: var(--bg-raised); border: 1px solid var(--border-strong); border-radius: 9px; box-shadow: var(--shadow); padding: 9px 12px; display: grid; grid-template-columns: auto auto; gap: 3px 14px; align-items: center; font-size: 12px; }
+.echo .ok { color: var(--ok); }
+.echo .typed { color: var(--fg-faint); font-size: 11.5px; }
+.echo .typed code { color: var(--fg); }
+.echo .undo { grid-row: 1 / span 2; grid-column: 2; display: flex; gap: 6px; align-items: center; color: var(--fg-dim); border-left: 1px solid var(--border); padding-left: 12px; }
+
+/* status line (shared with the TUI) */
+.status { height: 28px; display: flex; align-items: center; gap: 0; padding: 0 10px; font: 11.5px var(--mono); color: var(--fg-dim); background: var(--bar); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); white-space: nowrap; }
+.seg { padding: 0 9px; border-right: 1px solid var(--border); }
+.seg:last-child { border-right: 0; }
+.seg b { font-weight: 600; }
+.seg.ok { color: var(--ok); }
+.act { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.act .lbl { color: var(--fg-faint); }
+.hot { padding: 1px 7px; border-radius: 4px; background: var(--bg-hover); color: var(--fg); }
+.hot.men { background: var(--mention-soft); color: var(--mention); font-weight: 700; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mention) 50%, transparent); }
+.hot .num { opacity: .65; margin-right: 3px; }
+
+/* composer / mode line */
+.comp { padding: 10px 14px 14px; background: var(--bg-chat); }
+.box { border: 1px solid var(--border-strong); border-radius: 9px; background: var(--bg-raised); min-height: 40px; display: flex; align-items: center; padding: 0 10px; gap: 10px; }
+.prompt { font: 11.5px var(--mono); color: var(--fg-faint); }
+.modeline { display: flex; align-items: center; gap: 11px; white-space: nowrap; flex: 1; font-size: 12px; color: var(--fg-dim); }
+.mode { font: 10.5px var(--mono); font-weight: 700; letter-spacing: .08em; color: var(--accent-fg); background: var(--accent); border-radius: 4px; padding: 3px 6px 2px; }
+.mk { display: inline-flex; gap: 5px; align-items: center; }
+.mk kbd { color: var(--fg); min-width: 18px; text-align: center; }
+.mk.dim kbd { color: var(--fg-dim); }
+.selinfo { color: var(--fg); font-size: 12px; }
+.selinfo .mono { color: var(--accent); font-size: 11px; }
+
+/* nick list */
+.nicks { background: var(--bg-side); border-left: 1px solid var(--border); padding: 58px 14px 0; display: flex; flex-direction: column; }
+.nicks h4 { font-size: 10.5px; letter-spacing: .08em; color: var(--fg-faint); font-weight: 600; margin-bottom: 8px; text-transform: uppercase; }
+.nicks .nl { font-size: 13px; height: 23px; display: flex; gap: 2px; }
+.nicks .op { color: var(--accent); font-family: var(--mono); width: 12px; }
+.nicks .nl.me { font-weight: 700; }
+.nicks .foot { margin-top: auto; padding: 10px 0 14px; border-top: 1px solid var(--border); font-size: 11px; color: var(--fg-faint); line-height: 1.7; }
+
+.traffic { position: absolute; top: 10px; left: 12px; display: flex; gap: 8px; }
+.traffic i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; display: block; }
+.traffic i:nth-child(2) { background: #febc2e; } .traffic i:nth-child(3) { background: #28c840; }
+html.light .side { padding-top: 30px; }
+
+/* ---------- states ---------- */
+.pal, .scrim, .receipt, .typed-box { display: none; }
+html.st-palette .pal { display: grid; }
+html.st-palette .scrim { display: block; }
+html.st-compose .receipt, html.st-compose .typed-box { display: block; }
+html.st-compose .normal-box { display: none; }
+.scrim { position: fixed; inset: 0; background: rgba(5,7,16,.55); z-index: 5; }
+html.light .scrim { background: rgba(60,50,20,.18); }
+
+/* ---------- palette ---------- */
+.pal { position: fixed; z-index: 6; left: 50%; top: 64px; transform: translateX(-50%); width: 900px; height: 540px; background: var(--bg-raised); border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--shadow); grid-template-columns: 1fr 360px; grid-template-rows: 54px 1fr 38px; overflow: hidden; }
+.pq { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; padding: 0 18px; border-bottom: 1px solid var(--border); font-size: 17px; color: var(--fg-strong); }
+.pq .scope { font: 11px var(--mono); color: var(--accent-fg); background: var(--accent); border-radius: 4px; padding: 3px 6px 2px; letter-spacing: .05em; }
+.caret { display: inline-block; width: 2px; height: 19px; background: var(--accent); vertical-align: -3px; margin-left: 1px; }
+.pq .hint { margin-left: auto; font-size: 12px; color: var(--fg-faint); }
+.plist { padding: 8px; border-right: 1px solid var(--border); overflow: hidden; }
+.ph { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--fg-faint); padding: 8px 10px 4px; display: flex; }
+.ph span { margin-left: auto; text-transform: none; letter-spacing: 0; }
+.pi { display: grid; grid-template-columns: 16px auto 1fr auto; gap: 12px; align-items: center; height: 34px; padding: 0 10px; border-radius: 7px; color: var(--fg); }
+.pi .gl { color: var(--fg-faint); font: 12px var(--mono); text-align: center; }
+.pi .u { font: 12.5px var(--mono); font-weight: 600; white-space: nowrap; }
+.pi .u i { font-style: normal; font-weight: 400; color: var(--fg-dim); }
+.pi .w { color: var(--fg-dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pi.on { background: var(--accent-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
+.pi.on .gl { color: var(--accent); }
+.pi mark { background: none; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.tip { margin: 12px 10px 0; padding: 10px 12px; border: 1px dashed var(--border-strong); border-radius: 8px; color: var(--fg-dim); font-size: 12px; line-height: 1.65; }
+.tip code { font-size: 11px; }
+.prev { padding: 18px 18px; display: flex; flex-direction: column; gap: 13px; background: var(--bg); overflow: hidden; }
+.prev h3 { font: 600 16px var(--mono); color: var(--fg-strong); }
+.prev h3 + p { color: var(--fg-dim); margin-top: -8px; }
+.sig { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font: 12px var(--mono); }
+.arg { border-radius: 5px; padding: 2px 7px; border: 1px solid var(--border-strong); color: var(--fg); }
+.arg.req { border-color: var(--accent); color: var(--accent); }
+.arg.opt { border-style: dashed; color: var(--fg-dim); }
+.argnote { font-size: 11.5px; color: var(--fg-faint); width: 100%; margin-top: 2px; }
+.ex { display: grid; grid-template-columns: auto 1fr; gap: 7px 10px; font-size: 12px; align-items: baseline; }
+.ex code { white-space: nowrap; }
+.ex span { color: var(--fg-dim); }
+.facts { display: grid; grid-template-columns: 76px 1fr; gap: 8px 10px; font-size: 12px; border-top: 1px solid var(--border); padding-top: 13px; }
+.facts dt { color: var(--fg-faint); }
+.facts dd { color: var(--fg); }
+.facts dd small { color: var(--fg-dim); font-size: 11.5px; }
+.pfoot { grid-column: 1 / -1; border-top: 1px solid var(--border); display: flex; align-items: center; gap: 16px; padding: 0 14px; font-size: 11.5px; color: var(--fg-dim); background: var(--bg-raised); white-space: nowrap; }
+.pfoot .r { margin-left: auto; display: flex; gap: 14px; }
+.pfoot span { display: inline-flex; gap: 5px; align-items: center; }
+
+/* ---------- live command preview ("receipt") ---------- */
+.receipt { position: absolute; left: 14px; right: 14px; bottom: 120px; background: var(--bg-raised); border: 1px solid var(--border-strong); border-radius: 11px; box-shadow: 0 -30px 24px -4px var(--bg-chat), var(--shadow); overflow: hidden; z-index: 3; }
+.rh { display: flex; align-items: center; gap: 8px; padding: 11px 14px; border-bottom: 1px solid var(--border); }
+.rh .cmd { font: 600 13px var(--mono); color: var(--fg-strong); margin-right: 4px; }
+.pill { font: 12px var(--mono); border-radius: 6px; padding: 2px 8px; display: inline-flex; gap: 6px; align-items: center; background: var(--bg-hover); }
+.pill .k { color: var(--fg-faint); font-size: 10.5px; }
+.pill .ck { color: var(--ok); font-family: var(--ui); }
+.pill.cur { box-shadow: inset 0 0 0 1px var(--accent); }
+.ready { margin-left: auto; font-size: 12px; color: var(--ok); display: inline-flex; gap: 6px; align-items: center; }
+.rb { display: grid; grid-template-columns: 112px 1fr; }
+.rb dt, .rb dd { padding: 7px 14px; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+.rb dt { color: var(--fg-faint); font-size: 12px; }
+.rb dd b { font-weight: 600; }
+.rb .notice { font: 12px var(--mono); color: var(--fg-dim); background: var(--bg-chat); padding: 2px 8px; border-radius: 5px; display: inline-block; }
+.rb .act2 { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; font-size: 12px; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); border-radius: 6px; padding: 1px 7px; }
+.rb dd.no { color: var(--danger); }
+.rb dd.no span { color: var(--fg-dim); }
+.rf { display: flex; gap: 18px; padding: 8px 14px; font-size: 11.5px; color: var(--fg-dim); background: var(--bg); white-space: nowrap; }
+.rf span { display: inline-flex; gap: 5px; align-items: center; }
+.rf .r { margin-left: auto; color: var(--fg-faint); }
+.typed { flex: 1; font: 13px var(--mono); color: var(--fg-strong); white-space: nowrap; }
+.typed .c { color: var(--accent); font-weight: 600; }
+.typed .ch { color: var(--fg-strong); text-decoration: underline dotted var(--fg-faint); text-underline-offset: 3px; }
+.typed .rs { color: var(--fg); }
+.box.focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.ph-t { flex: 1; color: var(--fg-faint); }
+</style>
+</head>
+<body>
+<div class="traffic"><i></i><i></i><i></i></div>
+<div class="app">
+  <aside class="side">
+    <div class="jump"><kbd>⌘K</kbd><span class="q">jump or run…</span><span class="sc">/#@</span></div>
+    <ol class="bufs">
+      <li class="buf st"><span class="n">0</span><span class="nm">status</span><span></span></li>
+      <li class="buf net"><span class="n">1</span><span class="nm">corvidae</span><span class="op">@</span></li>
+      <li class="buf cur"><span class="n">2</span><span class="g">#</span><span class="nm">general</span><span></span></li>
+      <li class="buf"><span class="n">3</span><span class="g">#</span><span class="nm">nest<span style="color:var(--fg-faint)">~n7edv4</span></span><span></span></li>
+      <li class="sub">projects</li>
+      <li class="buf unread"><span class="n">4</span><span class="g">#</span><span class="nm">roost</span><span class="cnt">1</span></li>
+      <li class="sub">direct</li>
+      <li class="buf unread"><span class="n">5</span><span class="g">◦</span><span class="nm">muninn</span><span class="cnt men">@1</span></li>
+      <li class="buf"><span class="n">6</span><span class="g">◦</span><span class="nm">corvus</span><span></span></li>
+      <li class="buf net"><span class="n">7</span><span class="nm">night-watch</span><span></span></li>
+      <li class="buf unread"><span class="n">8</span><span class="g">#</span><span class="nm">watch</span><span class="cnt">1</span></li>
+      <li class="buf"><span class="n">9</span><span class="g">#</span><span class="nm">lantern</span><span></span></li>
+    </ol>
+    <div class="side-foot">
+      <kbd>⌘1–9</kbd><span>buffer by number</span>
+      <kbd>⌥A</kbd><span>next with activity</span>
+      <kbd>⌘/</kbd><span>all keys</span>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="title">
+      <span class="bn">2</span><span class="bt">#general</span>
+      <span class="topic">Nevermore · be kind to the flock</span>
+      <span class="tbtn">find <kbd>⌘F</kbd></span>
+      <span class="tbtn">split <kbd>⌘\</kbd></span>
+      <span class="tbtn">settings <kbd>⌘,</kbd></span>
+    </header>
+    <section class="msgs">
+      <div class="day">Today</div>
+      <div class="ln notice"><span class="t">18:31</span><span class="nk">--&gt;</span><span class="tx">huginn joined #general</span><span class="id"></span></div>
+      <div class="ln notice"><span class="t">18:31</span><span class="nk">--</span><span class="tx">topic: Nevermore · be kind to the flock (set by muninn)</span><span class="id"></span></div>
+      <div class="newmsg">new messages</div>
+      <div class="ln"><span class="t">18:43</span><span class="nk c-muninn">muninn</span><span class="tx">has anyone seen a stale join slot after an external commit?</span><span class="id">6b0fd9</span>
+        <span></span><span></span><span class="replies">↳ 2 replies · corvus, poe <span class="mono">t to open</span></span></div>
+      <div class="ln me"><span class="t">18:45</span><span class="nk c-lenore">*</span><span class="tx"><b class="c-lenore">lenore</b> caws approvingly</span><span class="id">c1e822</span></div>
+      <div class="ln mention"><span class="t">18:45</span><span class="nk c-muninn">muninn</span><span class="tx">huginn: can you look at the GroupInfo republish path?</span><span class="id">a41c07</span></div>
+      <div class="ln"><span class="t">18:46</span><span class="nk c-corvus">corvus</span><span class="tx">mailboxes rotate every epoch, so the server can't link them</span><span class="id">0f3b5a</span>
+        <span></span><span></span><span class="react"><span class="chip mine">🪶 2</span><span class="chip">👀 1</span></span></div>
+      <div class="ln"><span class="t">18:48</span><span class="nk c-poe">poe</span><span class="tx">only within one poll cycle, see SPEC §13 — <code>cargo test -p rainshadow-core rotation</code></span><span class="id">9d2e10</span></div>
+      <div class="ln"><span class="t">18:50</span><span class="nk c-huginn">huginn</span><span class="tx">looking now. muninn: is this on night-watch too or just here?</span><span class="id">77b0c3</span></div>
+      <div class="ln notice"><span class="t">18:52</span><span class="nk">--</span><span class="tx">#roost filed under projects by huginn</span><span class="id"></span></div>
+      <div class="ln"><span class="t">18:53</span><span class="nk c-corvus">corvus</span><span class="tx">roost has the half-written notes on the cascade timer if you want them</span><span class="id">2a77e1</span></div>
+      <div class="ln"><span class="t">18:55</span><span class="nk c-muninn">muninn</span><span class="tx">just here. night-watch republished fine after poe's kick yesterday</span><span class="id">e40d12</span></div>
+      <div class="ln"><span class="t">18:57</span><span class="nk c-lenore">lenore</span><span class="tx">I'll stay out of the way, ping me if the invite flow needs a guinea pig</span><span class="id">58cc09</span></div>
+    </section>
+    <div class="receipt">
+      <div class="rh"><span class="cmd">/kick</span>
+        <span class="pill"><span class="k">nick</span><span class="c-lenore">lenore</span><span class="ck">✓</span></span>
+        <span class="pill"><span class="k">#chan</span>#general<span class="ck">✓</span></span>
+        <span class="pill cur"><span class="k">reason</span>spamming the feed</span>
+        <span class="ready">● ready <kbd>↩</kbd></span></div>
+      <dl class="rb">
+        <dt>what happens</dt><dd>lenore is removed from <b>#general</b> and the channel moves to a new key. They keep what they already read and can't read anything after.</dd>
+        <dt>#general sees</dt><dd><span class="notice">&lt;-- lenore was removed by huginn (spamming the feed)</span></dd>
+        <dt>lenore</dt><dd>stays on corvidae, in their other channels and DMs. #general is open, so they can <code>/join</code> it again. <span class="act2"><kbd>⌥M</kbd> make it invite-only first</span></dd>
+        <dt>server sees</dt><dd>one more write to a mailbox, then that mailbox goes quiet and a new one starts. <span style="color:var(--fg-dim)">Not who, why or which channel.</span></dd>
+        <dt>undo</dt><dd class="no">can't be undone <span>· <code>/invite lenore</code> brings them back</span></dd>
+      </dl>
+      <div class="rf"><span><kbd>↩</kbd> kick lenore</span><span><kbd>⇥</kbd> next argument</span><span><kbd>⌥↑</kbd> pick a line</span><span><kbd>esc</kbd> clear</span>
+        <span class="r">parsed by rainshadow-commands, same as the terminal app</span></div>
+    </div>
+
+    <div class="status">
+      <span class="seg">19:02</span>
+      <span class="seg"><b class="c-huginn">@huginn</b> on corvidae</span>
+      <span class="seg"><b style="color:var(--fg-strong)">2:#general</b></span>
+      <span class="seg">5 users <kbd>⌘⇧L</kbd></span>
+      <span class="seg ok">● synced</span>
+      <span class="act"><span class="lbl">act</span>
+        <span class="hot men"><span class="num">5</span>muninn @1</span>
+        <span class="hot"><span class="num">4</span>roost 1</span>
+        <span class="hot"><span class="num">8</span>watch 1</span>
+        <kbd>⌥A</kbd>
+      </span>
+    </div>
+
+    <div class="comp">
+      <div class="normal-box"><div class="box"><span class="prompt">[huginn]</span><span class="ph-t">message 2:#general · / for commands</span><kbd>⌘K</kbd></div></div>
+      <div class="typed-box"><div class="box focus"><span class="prompt">[huginn]</span><span class="typed"><span class="c">/kick</span> <span class="c-lenore">lenore</span> <span class="ch">#general</span> <span class="rs">spamming the feed</span><span class="caret" style="height:16px"></span></span></div></div>
+    </div>
+  </main>
+
+  <aside class="nicks">
+    <h4>5 in #general</h4>
+    <div class="nl me"><span class="op">@</span><span class="c-huginn">huginn</span></div>
+    <div class="nl"><span class="op">@</span><span class="c-muninn">muninn</span></div>
+    <div class="nl"><span class="op"></span><span class="c-corvus">corvus</span></div>
+    <div class="nl"><span class="op"></span><span class="c-lenore">lenore</span></div>
+    <div class="nl"><span class="op"></span><span class="c-poe">poe</span></div>
+    <div class="foot"><kbd>⇥</kbd> completes nicks<br><kbd>@</kbd> in <kbd>⌘K</kbd> opens a DM<br><kbd>⌥↑</kbd> select a line</div>
+  </aside>
+</div>
+<div class="scrim"></div>
+<div class="pal">
+  <div class="pq"><span class="scope">/ commands</span><span>inv<span class="caret"></span></span><span class="hint">⌫ on empty widens to everything</span></div>
+  <div class="plist">
+    <div class="ph">commands <span>5 of 41</span></div>
+    <div class="pi on"><span class="gl">/</span><span class="u"><mark>inv</mark>ite <i>&lt;nick&gt; [#chan]</i></span><span class="w">add a network member to a channel</span><span></span></div>
+    <div class="pi"><span class="gl">/</span><span class="u">network <mark>inv</mark>ite</span><span class="w">make a single-use invite link</span><kbd>⌘I</kbd></div>
+    <div class="pi"><span class="gl">/</span><span class="u">network <mark>inv</mark>ites</span><span class="w">invite links you made</span><span></span></div>
+    <div class="pi"><span class="gl">/</span><span class="u">network revoke <i>&lt;id&gt;</i></span><span class="w">stop an unused <mark>inv</mark>ite link</span><span></span></div>
+    <div class="pi"><span class="gl">/</span><span class="u">mode <i>[<mark>inv</mark>ite|open]</i></span><span class="w">who can join this channel</span><kbd>⌥M</kbd></div>
+    <div class="ph">you ran recently</div>
+    <div class="pi"><span class="gl">↺</span><span class="u">invite poe <i>#nest~n7edv4</i></span><span class="w">yesterday 21:14</span><span></span></div>
+    <div class="tip">New here? Every button in rainshadow is one of these commands, and every command
+      works the same in the terminal app. <kbd>⌘/</kbd> lists the keys. Type a buffer's number
+      (<code>8</code> <kbd>↩</kbd>) to jump straight to it.</div>
+  </div>
+  <div class="prev">
+    <h3>/invite</h3>
+    <p>Add someone on corvidae to a channel you're in.</p>
+    <div class="sig"><span class="arg req">&lt;nick&gt;</span><span class="arg opt">[#chan]</span>
+      <span class="argnote">#chan defaults to this buffer, 2:#general</span></div>
+    <div class="ex">
+      <code>/invite lenore</code><span>lenore is in #general now</span>
+      <code>/invite poe #nest~n7</code><span>closed channels by any 6+ characters of the tag</span>
+    </div>
+    <dl class="facts">
+      <dt>who can</dt><dd>anyone in the channel</dd>
+      <dt>they see</dt><dd>the channel in their list, with messages from now on</dd>
+      <dt>server sees</dt><dd>a write to one mailbox and a sealed Welcome in an inbox. <small>Not names, not which channel.</small></dd>
+      <dt>undo</dt><dd>none; <code>/kick lenore</code> takes them out again</dd>
+      <dt>terminal</dt><dd>same command; <kbd>Ctrl-K</kbd> opens this list</dd>
+    </dl>
+  </div>
+  <div class="pfoot">
+    <span><kbd>↑↓</kbd> move</span>
+    <span><kbd>↩</kbd> to composer</span>
+    <span><kbd>⇥</kbd> and complete <i>&lt;nick&gt;</i></span>
+    <div class="r"><span><kbd>/</kbd> commands</span><span><kbd>#</kbd> channels</span><span><kbd>@</kbd> people</span><span><kbd>0–9</kbd> buffer</span><span><kbd>esc</kbd> close</span></div>
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,195 @@
+/* rainshadow design tokens: "lee side" (identity proposal).
+ *
+ * Drop-in for the top of apps/rainshadow-desktop/src/app.css: every variable the app already
+ * uses keeps its name (marked `= was <old>`), new ones are marked `new`. Theme switching is
+ * unchanged: dark is the default, light follows macOS unless `data-theme` pins it.
+ *
+ * The palette is the place in the mark, read left to right:
+ *   night    the lee sky after dark (surfaces, dark theme)        #141826 sky, #0d0f19 ridge ink
+ *   moon     moonlight and snow (text in dark, paper in light)    #ece6d3
+ *   paper    dry sandstone and dry grass in daylight (light)      #faf7f0, #ece5d4
+ *   alpenglow  the last light on the peaks: the one accent, it means "you" (focus, primary,
+ *            mentions, your unread, the new-messages line)
+ *   rain     the windward weather: the server and the outside world (offline, queued, server
+ *            notices). Calm, not alarming, because offline is a normal state here.
+ *   sage     sagebrush on the dry slope: sealed / verified / reachable
+ *   red rock canyon red: failed, destructive
+ * Contrast: `node contrast.cjs` checks every promised pair (WCAG 2.2: 4.5 text, 7 body).
+ */
+:root {
+  /* brand constants (from assets/rainshadow.svg; theme-independent) */
+  --sky-top: #232b4d;            /* = unchanged */
+  --sky-bottom: #0c1022;         /* = unchanged */
+  --moon: #ece6d3;               /* = unchanged */
+  --ink: #07080c;                /* = unchanged */
+  --rim-moon: #a3acd6;           /* new: the mark's moonlit skyline stroke */
+  --cloud: #c9cfe6;              /* new: the mark's cloud */
+  --sheen: #2a3150;              /* = unchanged (FirstRun gradient) */
+
+  /* type */
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font-display: ui-serif, "New York", "Iowan Old Style", "Palatino", Georgia, serif; /* new */
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --font-msg: var(--font-ui);
+  --text-xs: 11px;   /* new: mono meta (time, tags, ids, kbd) */
+  --text-sm: 12px;   /* new: secondary UI, section labels */
+  --text-md: 13px;   /* new: body, messages, sidebar rows (the html base) */
+  --text-lg: 15px;   /* new: dialog body, composer in big mode */
+  --text-title: 18px;/* new: buffer title (display face) */
+  --text-display: 26px; /* new: empty states, dialog headlines */
+  --text-hero: 40px; /* new: first run / unlock wordmark */
+  --leading: 1.5;    /* new: was 1.45 on body */
+  --tracking-label: 0.02em; /* new: lowercase section labels (no ALL CAPS) */
+
+  /* space: 4 px grid */
+  --space-1: 4px;  /* new */
+  --space-2: 8px;  /* new */
+  --space-3: 12px; /* new */
+  --space-4: 16px; /* new */
+  --space-5: 24px; /* new */
+  --space-6: 32px; /* new */
+  --space-7: 48px; /* new */
+  --row-h: 26px;   /* new: sidebar / nick list row */
+
+  /* shape */
+  --radius-xs: 3px;  /* new: kbd, inline code, tag chips */
+  --radius-sm: 5px;  /* new: badges, reaction chips, icon buttons */
+  --radius: 7px;     /* = unchanged: buttons, inputs, sidebar rows */
+  --radius-lg: 11px; /* = was 12px: popovers, palette, cards, composer */
+  --radius-xl: 16px; /* new: dialogs, first-run card */
+
+  /* layout */
+  --sidebar-w: 232px; /* = was 220px (room for tags) */
+  --panel-w: 240px;
+  --nick-col: 10ch;
+  --titlebar-h: 0px;
+
+  /* motion: calm. Nothing bounces; things settle like weather clearing. */
+  --ease-settle: cubic-bezier(0.2, 0.7, 0.2, 1); /* new: default */
+  --ease-drift: cubic-bezier(0.45, 0, 0.55, 1);  /* new: slow in/out (weather, clearing) */
+  --dur-quick: 110ms;  /* new: hover, press */
+  --dur-base: 180ms;   /* new: line arrival, popovers, panel toggles */
+  --dur-calm: 280ms;   /* new: banners, dialogs, thread panel */
+  --dur-clear: 700ms;  /* new: queued cloud clearing once a message is delivered */
+
+  /* ---- dark: lee night (default) ---- */
+  color-scheme: dark;
+  --bg: #10131e;          /* = was #0e1328: frame (topbar strip, panels) */
+  --bg-chat: #141826;     /* = was #0c1022: the sky; message pane */
+  --bg-raised: #1b2031;   /* = was #161c38: composer, cards, popovers */
+  --bg-sunk: #0b0d16;     /* = was #090c1a: inputs, code blocks */
+  --bg-sidebar: #0d0f19;  /* = was #0a0e1f: the near ridge (ink) */
+  --bg-hover: #1b2030;    /* = was #1a2142 */
+  --bg-active: #262c42;   /* = was #232b4d: selected buffer */
+  --fg: #ece6d3;          /* = moon */
+  --fg-strong: #faf6ea;
+  --fg-dim: #aaa597;      /* = was #9a97a8: warm stone, secondary text (7.2:1) */
+  --fg-muted: #939089;    /* new: timestamps, labels, meta; the floor for text (6.0:1) */
+  --fg-faint: #6f6e7a;    /* = was #6a6b82: decoration and disabled only, never information */
+  --accent: #f4a988;      /* = was #8f9cf3 (periwinkle): alpenglow */
+  --accent-strong: #ffc2a6; /* new: hover on accent text */
+  --accent-fg: #1c120d;   /* = was #0c1022 */
+  --accent-soft: rgba(244, 169, 136, 0.13); /* = was periwinkle 16% */
+  --mention: #f4a988;     /* = was #e0a96d: mentions are the accent ("for you") */
+  --mention-soft: rgba(244, 169, 136, 0.09);
+  --link: #a1cae8;        /* new: links and thread links (glacier) */
+  --rain: #a2b0d8;        /* new: weather (offline, queued, server notices) */
+  --rain-soft: rgba(162, 176, 216, 0.12); /* new */
+  --sage: #9ecba6;        /* new: sealed / verified / reachable */
+  --sage-soft: rgba(158, 203, 166, 0.12); /* new */
+  --danger: #f56b76;      /* = was #e57373: red rock */
+  --danger-soft: rgba(245, 107, 118, 0.13);
+  --warn: var(--rain);    /* = was #e5a84b: offline is weather, not an alarm */
+  --warn-soft: var(--rain-soft);
+  --ok: var(--sage);      /* = was #7fc8a0 */
+  --border: #232839;      /* = was #232a45 */
+  --border-strong: #343b53; /* = was #343d63 */
+  --rim: inset 0 1px 0 rgba(236, 230, 211, 0.07); /* new: the moonlit rim on raised surfaces */
+  --elev-1: var(--rim), 0 1px 2px rgba(3, 4, 10, 0.4);                                   /* new: composer, chips */
+  --elev-2: var(--rim), 0 10px 30px rgba(3, 4, 10, 0.55), 0 2px 6px rgba(3, 4, 10, 0.35); /* new: popovers, palette */
+  --shadow: var(--rim), 0 24px 64px rgba(3, 4, 10, 0.65), 0 2px 8px rgba(3, 4, 10, 0.4); /* = elev-3: dialogs */
+  --scrim: rgba(5, 6, 12, 0.6); /* new */
+  --focus: 0 0 0 2px var(--bg-chat), 0 0 0 4px var(--accent);
+
+  /* nick colours: 12 slots, same FNV-1a hash as the TUI (format.ts nickColorIndex). One OKLCH
+     ramp at equal lightness (L .80, C .085) so no nick shouts; hues are the places on the slope.
+     Slot -> hue keeps the TUI's ANSI family where it can (huginn is orange in both clients). */
+  --nick-0: #78cdda;  /* glacier    (was cyan) */
+  --nick-1: #98cd9f;  /* sage       (green) */
+  --nick-2: #d5bb7d;  /* ochre      (yellow) */
+  --nick-3: #d8acdf;  /* columbine  (magenta) */
+  --nick-4: #f0a99f;  /* red rock   (light red) */
+  --nick-5: #b8c687;  /* lichen     (light green) */
+  --nick-6: #89c6ee;  /* rain       (light yellow: the one slot that changes family) */
+  --nick-7: #a0bef5;  /* dusk       (light blue) */
+  --nick-8: #e9a7c3;  /* fireweed   (light magenta) */
+  --nick-9: #7ed0be;  /* juniper    (light cyan) */
+  --nick-10: #e8b187; /* sandstone  (orange) */
+  --nick-11: #bcb5f1; /* twilight   (purple) */
+}
+
+/* ---- light: lee day (dry sandstone, ink) ---- */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3eee2;
+  --bg-chat: #faf7f0;
+  --bg-raised: #fffdf8;
+  --bg-sunk: #efe9dc;
+  --bg-sidebar: #ece5d4;
+  --bg-hover: #e4dcc8;
+  --bg-active: #d9cfb6;
+  --fg: #1b1d29;
+  --fg-strong: #0b0c12;
+  --fg-dim: #5c5850;
+  --fg-muted: #67625a;
+  --fg-faint: #8a8478;
+  --accent: #a8481e;
+  --accent-strong: #8a3812;
+  --accent-fg: #fffaf3;
+  --accent-soft: rgba(168, 72, 30, 0.1);
+  --mention: #a8481e;
+  --mention-soft: rgba(200, 104, 56, 0.09);
+  --link: #23588a;
+  --rain: #4f5990;
+  --rain-soft: rgba(79, 89, 144, 0.1);
+  --sage: #376742;
+  --sage-soft: rgba(55, 103, 66, 0.1);
+  --danger: #b3222e;
+  --danger-soft: rgba(179, 34, 46, 0.08);
+  --warn: var(--rain);
+  --warn-soft: var(--rain-soft);
+  --ok: var(--sage);
+  --border: #e0d8c5;
+  --border-strong: #c9bfa6;
+  --rim: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  --elev-1: var(--rim), 0 1px 2px rgba(70, 52, 20, 0.08);
+  --elev-2: var(--rim), 0 10px 30px rgba(70, 52, 20, 0.14), 0 2px 6px rgba(70, 52, 20, 0.08);
+  --shadow: var(--rim), 0 24px 64px rgba(70, 52, 20, 0.2), 0 2px 8px rgba(70, 52, 20, 0.1);
+  --scrim: rgba(40, 32, 18, 0.28);
+
+  /* same ramp at L .50, C .105 (glacier and juniper at L .48 to clear 4.5:1 on the sidebar) */
+  --nick-0: #006c7b;
+  --nick-1: #33733f;
+  --nick-2: #7c5f00;
+  --nick-3: #7f4d87;
+  --nick-4: #964940;
+  --nick-5: #5e6b18;
+  --nick-6: #116b98;
+  --nick-7: #41629f;
+  --nick-8: #8f4869;
+  --nick-9: #006f5e;
+  --nick-10: #8f521b;
+  --nick-11: #63579b;
+}
+/* In app.css the light block also goes inside
+   @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { ... } }
+   exactly as today; it's written once here so contrast.cjs can read it. */
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-quick: 0ms;
+    --dur-base: 0ms;
+    --dur-calm: 0ms;
+    --dur-clear: 0ms;
+  }
+}

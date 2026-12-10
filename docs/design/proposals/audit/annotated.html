@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>rainshadow audit: annotated evidence</title>
+<style>
+  :root {
+    --bg: #f4f1e8;
+    --ink: #14182b;
+    --dim: #555a70;
+    --red: #c0392b;
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 13px/1.45 var(--font); }
+  .plate { display: none; width: 1280px; height: 800px; padding: 28px 32px; gap: 28px; }
+  .plate:target, body:not(:has(:target)) .plate:first-of-type { display: flex; }
+  .shot { position: relative; flex: none; width: 880px; align-self: flex-start; border-radius: 10px; overflow: hidden; box-shadow: 0 10px 40px rgba(20, 24, 43, 0.25), 0 0 0 1px rgba(20, 24, 43, 0.15); }
+  .shot img { display: block; width: 100%; }
+  .shot.narrow { width: 720px; }
+  .pin { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; background: var(--red); color: #fff; font-weight: 800; font-size: 13px; display: grid; place-items: center; box-shadow: 0 0 0 3px #fff, 0 4px 12px rgba(0,0,0,.4); }
+  .ring { position: absolute; border: 3px solid var(--red); border-radius: 8px; box-shadow: 0 0 0 2px rgba(255,255,255,.85); }
+  .notes { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .kicker { font: 700 11px/1 var(--font); letter-spacing: .12em; text-transform: uppercase; color: var(--red); }
+  h1 { margin: 8px 0 6px; font-size: 21px; line-height: 1.2; letter-spacing: -.01em; }
+  .sub { color: var(--dim); margin: 0 0 18px; }
+  ol { margin: 0; padding: 0; list-style: none; counter-reset: n; display: flex; flex-direction: column; gap: 14px; }
+  li { counter-increment: n; position: relative; padding-left: 36px; }
+  li::before { content: counter(n); position: absolute; left: 0; top: 0; width: 24px; height: 24px; border-radius: 50%; background: var(--red); color: #fff; font-weight: 800; font-size: 12px; display: grid; place-items: center; }
+  li b { display: block; margin-bottom: 2px; }
+  .crit { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; background: var(--red); color: #fff; vertical-align: 2px; margin-left: 4px; }
+  .crit.maj { background: #b8661a; }
+  .crit.min { background: #7a7f95; }
+  code { font: 12px var(--mono); background: rgba(20,24,43,.07); padding: 1px 4px; border-radius: 4px; }
+  .fix { margin-top: auto; padding: 12px 14px; border-radius: 10px; background: #fff; border: 1px solid rgba(20,24,43,.12); font-size: 12.5px; }
+  .fix b { color: #2e7d4f; }
+</style>
+</head>
+<body>
+
+<!-- A: invite sheet focus -->
+<section class="plate" id="focus">
+  <div class="shot">
+    <img src="shots/13-invite-focus-behind.png" alt="Invite sheet open; the composer behind it contains the text oops" />
+    <div class="ring" style="left:159px;top:513px;width:548px;height:32px"></div>
+    <div class="pin" style="left:159px;top:513px">1</div>
+    <div class="ring" style="left:273px;top:69px;width:334px;height:32px"></div>
+    <div class="pin" style="left:273px;top:69px">2</div>
+    <div class="pin" style="left:440px;top:146px">3</div>
+  </div>
+  <div class="notes">
+    <span class="kicker">Finding A1 · keyboard · WCAG 2.4.3, 2.1.2</span>
+    <h1>The invite sheet opens, but the keyboard stays in the room behind it</h1>
+    <p class="sub">⌘I from the composer, then typed “oops” and pressed Tab. Measured with Playwright (<code>tools/probe.cjs</code>).</p>
+    <ol>
+      <li><b>Typing lands in the composer under the modal <span class="crit">critical</span></b>“oops” went into #general's composer. One more ↩ and it would have been posted. <code>Dialog.svelte</code> focuses the first field on a microtask; the invite link is minted asynchronously, so nothing exists yet and focus never moves.</li>
+      <li><b>Tab can't get in <span class="crit">critical</span></b>The focus trap listens on the backdrop, so it never sees keys from the composer, and the composer swallows Tab for nick completion (A2). Esc does close the sheet.</li>
+      <li><b>Opening the sheet mints a link <span class="crit maj">major</span></b>Every ⌘I creates a new single-use invite as a side effect; the “Your invites” list fills with hex IDs nobody can tell apart.</li>
+    </ol>
+    <div class="fix"><b>Fix (S):</b> focus the sheet container (<code>tabindex=-1</code>) immediately, then the first field when it appears; mark the shell <code>inert</code> while a sheet is open; only mint on an explicit “Create link”.</div>
+  </div>
+</section>
+
+<!-- B: reflow at 200% -->
+<section class="plate" id="reflow">
+  <div class="shot narrow">
+    <img src="shots/40-zoom200.png" alt="At 200% zoom the message column is a few pixels wide and text runs one letter per line" />
+    <div class="ring" style="left:408px;top:40px;width:52px;height:335px"></div>
+    <div class="pin" style="left:408px;top:220px">1</div>
+    <div class="ring" style="left:262px;top:8px;width:190px;height:36px"></div>
+    <div class="pin" style="left:452px;top:10px">2</div>
+    <div class="pin" style="left:562px;top:58px">3</div>
+  </div>
+  <div class="notes">
+    <span class="kicker">Finding A3 · reflow · WCAG 1.4.10, 1.4.4</span>
+    <h1>At 200% zoom the conversation disappears</h1>
+    <p class="sub">640×400 CSS px, which is a 1280×800 window at 200% (⌘+ in the webview, or a large-text user on a laptop).</p>
+    <ol>
+      <li><b>Messages wrap one letter per line <span class="crit">critical</span></b>The sidebar (220px) and member list (240px) never give way; the centre column is 180px, and the 3.4em time + 10ch nick grid leaves nothing for the text.</li>
+      <li><b>Title, topic and tool icons overprint each other <span class="crit maj">major</span></b><code>TopBar.svelte</code> has no wrapping or overflow menu.</li>
+      <li><b>The member list wins over the conversation <span class="crit maj">major</span></b>The least important panel keeps its full width.</li>
+    </ol>
+    <div class="fix"><b>Fix (M):</b> container breakpoints in <code>App.svelte</code>: below ~900px auto-hide the member list (still ⌘⇧L), below ~700px collapse the sidebar to an overlay (⌘K still works), and stack nick above text in <code>MessageLine.svelte</code> under ~420px of column.</div>
+  </div>
+</section>
+
+<!-- C: join ends in status -->
+<section class="plate" id="join">
+  <div class="shot">
+    <img src="shots/09-join-waiting.png" alt="After joining from first run, the user lands in the status buffer with a small waiting card in the sidebar" />
+    <div class="ring" style="left:6px;top:58px;width:140px;height:68px"></div>
+    <div class="pin" style="left:6px;top:58px">1</div>
+    <div class="ring" style="left:328px;top:67px;width:376px;height:162px"></div>
+    <div class="pin" style="left:328px;top:67px">2</div>
+    <div class="pin" style="left:150px;top:96px">3</div>
+  </div>
+  <div class="notes">
+    <span class="kicker">Finding F1 · first run · Nielsen #1 visibility of status</span>
+    <h1>The most important wait in the app is a dashed card in the corner</h1>
+    <p class="sub">First run → Join → paste link → Join network. The form's own waiting state (with the explanation that the inviter must be online) never shows: first run ends as soon as a pending join exists.</p>
+    <ol>
+      <li><b>The waiting state is 200px of sidebar <span class="crit">critical</span></b>A new user has nothing else on screen. The “keep rainshadow open; the inviter's app has to be running” explanation from <code>JoinNetworkForm.svelte</code> is skipped.</li>
+      <li><b>The status buffer greets them instead <span class="crit maj">major</span></b>“MLS + X-Wing (post-quantum) · dead-drop server” and an empty command line: jargon at the moment of highest uncertainty.</li>
+      <li><b>Fingerprint wraps mid-group <span class="crit min">minor</span></b><code>599 2</code>: 4-hex groups split across lines, which defeats reading it aloud. Mock-only: the fingerprint differs from the one shown before submit (verify on the real backend).</li>
+    </ol>
+    <div class="fix"><b>Fix (S/M):</b> keep first run on screen until <code>network_joined</code> and show a full waiting room (mockup-first-run.html#waiting); use <code>white-space: nowrap</code> per group.</div>
+  </div>
+</section>
+
+<!-- D: main window -->
+<section class="plate" id="main">
+  <div class="shot">
+    <img src="shots/22-hover-actions.png" alt="Main window with the hover toolbar on a message" />
+    <div class="ring" style="left:603px;top:169px;width:106px;height:24px"></div>
+    <div class="pin" style="left:603px;top:169px">1</div>
+    <div class="ring" style="left:159px;top:79px;width:30px;height:130px"></div>
+    <div class="pin" style="left:159px;top:79px">2</div>
+    <div class="ring" style="left:10px;top:172px;width:13px;height:13px;border-radius:50%"></div>
+    <div class="pin" style="left:16px;top:200px">3</div>
+    <div class="ring" style="left:150px;top:176px;width:566px;height:20px"></div>
+    <div class="pin" style="left:722px;top:186px">4</div>
+    <div class="pin" style="left:440px;top:529px">5</div>
+  </div>
+  <div class="notes">
+    <span class="kicker">Findings A2, A4, C1, U3 · main window</span>
+    <h1>Mouse-first message actions, whisper-quiet text</h1>
+    <p class="sub">Dark theme, mock data, 1280×800.</p>
+    <ol>
+      <li><b>Reply / react / edit appear only on hover <span class="crit">critical</span></b><code>.actions{display:none}</code> until <code>:hover</code>/<code>:focus-within</code>; lines aren't focusable, so a keyboard or VoiceOver user can't reach them (only lines that already have a reaction or thread link). 26px targets; <code>◔</code> and <code>#e917b0</code> are cryptic.</li>
+      <li><b>Timestamps, labels, placeholders fail contrast <span class="crit maj">major</span></b><code>--fg-faint</code>: 3.0–3.7:1 dark, 2.4–3.3:1 light (needs 4.5). See contrast.md.</li>
+      <li><b>A green dot on DMs reads as “online” <span class="crit maj">major</span></b>rainshadow has no presence; the dot promises something the protocol deliberately can't know.</li>
+      <li><b>Mentions are colour-only <span class="crit min">minor</span></b>Amber tint and bar, no text for screen readers or colour-blind users.</li>
+      <li><b>Composer traps Tab <span class="crit">critical</span></b>Tab/⇧Tab always complete nicks, even in an empty composer; focus can't leave by keyboard (WCAG 2.1.2).</li>
+    </ol>
+  </div>
+</section>
+
+<!-- E: create form -->
+<section class="plate" id="create">
+  <div class="shot">
+    <img src="shots/02-create-form.png" alt="Create a network form; the submit button is below the fold" />
+    <div class="ring" style="left:289px;top:255px;width:302px;height:116px"></div>
+    <div class="pin" style="left:289px;top:255px">1</div>
+    <div class="ring" style="left:500px;top:536px;width:92px;height:16px"></div>
+    <div class="pin" style="left:490px;top:540px">2</div>
+    <div class="pin" style="left:440px;top:409px">3</div>
+  </div>
+  <div class="notes">
+    <span class="kicker">Finding F2 · first run · Nielsen #8, #5</span>
+    <h1>Create asks a newcomer to run a server command</h1>
+    <p class="sub">First run → Create a network, 1280×800.</p>
+    <ol>
+      <li><b>A server CLI line in everyone's face <span class="crit maj">major</span></b>Useful to the one person who owns the server; noise to everyone else. Belongs behind “I run the server”.</li>
+      <li><b>The button is below the fold <span class="crit maj">major</span></b>Form height 936px in an 800px window; the primary action needs scrolling.</li>
+      <li><b>Errors aren't tied to fields <span class="crit maj">major</span></b>Pasting an invite link here gives “that's an invite link: use it to join a network instead” under the form, with no button that does it, no <code>aria-invalid</code>, and focus stays on Submit. The app already knows the link kind: it should just switch.</li>
+    </ol>
+    <div class="fix"><b>Fix (S):</b> collapse the explainer into a disclosure; when the link is <code>/join</code>, offer “Join with this link” inline; <code>aria-describedby</code> + <code>aria-invalid</code> on the field and focus it.</div>
+  </div>
+</section>
+
+<!-- F: offline -->
+<section class="plate" id="offline">
+  <div class="shot">
+    <img src="shots/35-offline-queued.png" alt="Offline banner with countdown; a queued message dimmed with a tiny clock glyph" />
+    <div class="ring" style="left:170px;top:4px;width:62px;height:20px"></div>
+    <div class="pin" style="left:170px;top:4px">1</div>
+    <div class="ring" style="left:258px;top:234px;width:106px;height:20px"></div>
+    <div class="pin" style="left:258px;top:234px">2</div>
+    <div class="ring" style="left:8px;top:70px;width:66px;height:18px"></div>
+    <div class="pin" style="left:86px;top:79px">3</div>
+  </div>
+  <div class="notes">
+    <span class="kicker">Finding A5, U4 · offline · WCAG 4.1.3</span>
+    <h1>Offline is handled well, but talks too much and shows too little</h1>
+    <p class="sub"><code>?offline</code>, two sends, the second failed by the mock.</p>
+    <ol>
+      <li><b>The countdown is inside a live region <span class="crit maj">major</span></b><code>OfflineBanner</code> is <code>aria-live=polite</code>; “retrying in 8s… 7s… 6s” re-announces every second to VoiceOver.</li>
+      <li><b>“Queued” is a 55%-opacity line and a 10px ◷ <span class="crit min">minor</span></b>The state is visible only to people who know to look. Failed is clear (text + Retry/Discard).</li>
+      <li><b>Offline is shown three times <span class="crit min">minor</span></b>Banner, red dots after network names (colour-only), and “offline” in the sidebar footer.</li>
+    </ol>
+    <div class="fix"><b>Fix (S):</b> move the countdown out of the live region and announce only state changes; label queued lines “queued” in text; drop the footer duplicate.</div>
+  </div>
+</section>
+
+</body>
+</html>

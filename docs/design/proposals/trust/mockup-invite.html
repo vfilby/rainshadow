@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>rainshadow · trust · invite and join</title>
+<style>
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --radius: 7px;
+  color-scheme: dark;
+  --bg: #0e1328; --bg-chat: #0c1022; --bg-raised: #161c38; --bg-sunk: #090c1a;
+  --bg-sidebar: #0a0e1f; --bg-hover: #1a2142; --bg-active: #232b4d;
+  --fg: #ece6d3; --fg-strong: #fbf8ef; --fg-dim: #9a97a8; --fg-faint: #6a6b82;
+  --accent: #8f9cf3; --accent-soft: rgba(143,156,243,.14);
+  --warn: #e5a84b; --warn-soft: rgba(229,168,75,.12);
+  --ok: #7fc8a0; --ok-soft: rgba(127,200,160,.12); --danger: #e57373;
+  --border: #232a45; --border-strong: #343d63;
+  --shadow: 0 18px 50px rgba(0,0,0,.55), 0 2px 8px rgba(0,0,0,.35);
+  --n-huginn: #f5a25d; --n-muninn: #e6cf6a; --n-corvus: #d98be0; --n-lenore: #f08f86; --n-poe: #8fb6f5;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1280px; height: 800px; overflow: hidden; }
+body { font: 13px/1.45 var(--font-ui); color: var(--fg); background: #06081a; -webkit-font-smoothing: antialiased; }
+.mono { font-family: var(--font-mono); }
+.n-huginn { color: var(--n-huginn); } .n-poe { color: var(--n-poe); } .n-lenore { color: var(--n-lenore); }
+
+/* ---------- two Macs side by side ---------- */
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding: 18px 20px; height: 800px; }
+.mac { display: flex; flex-direction: column; min-height: 0; }
+.cap { font-size: 11.5px; color: var(--fg-faint); padding: 0 4px 8px; display: flex; gap: 8px; letter-spacing: .02em; }
+.cap b { color: var(--fg-dim); font-weight: 600; }
+.win { flex: 1; background: var(--bg-raised); border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: var(--shadow); padding: 20px 22px; display: flex; flex-direction: column; min-height: 0; }
+.win h2 { font-size: 17px; color: var(--fg-strong); }
+.win .lead { color: var(--fg-dim); font-size: 12.5px; margin-top: 3px; }
+
+/* the shared path: same five steps on both sides */
+.path { margin: 16px 0 4px; display: grid; gap: 0; }
+.st { display: grid; grid-template-columns: 22px 1fr auto; gap: 10px; position: relative; padding-bottom: 12px; }
+.st::before { content: ""; position: absolute; left: 10px; top: 20px; bottom: 0; width: 1.5px; background: var(--border-strong); }
+.st:last-child::before { display: none; }
+.st .k { width: 21px; height: 21px; border-radius: 50%; border: 1.5px solid var(--border-strong); display: grid; place-items: center; font: 600 10.5px var(--font-mono); color: var(--fg-faint); background: var(--bg-raised); position: relative; z-index: 1; }
+.st.done .k { border-color: var(--ok); color: var(--ok); }
+.st.done::before { background: color-mix(in srgb, var(--ok) 55%, var(--border-strong)); }
+.st.now .k { border-color: var(--accent); color: var(--bg-chat); background: var(--accent); }
+.st .t { font-weight: 600; color: var(--fg); font-size: 13px; }
+.st.todo .t { color: var(--fg-dim); font-weight: 500; }
+.st .d { font-size: 12px; color: var(--fg-dim); margin-top: 1px; line-height: 1.45; }
+.st .when { font: 11px var(--font-mono); color: var(--fg-faint); padding-top: 2px; }
+
+/* fingerprint compare */
+.fp { margin-top: 8px; padding: 14px 16px; border-radius: 12px; background: var(--bg-sunk); border: 1px solid var(--border); }
+.fp .lab { font-size: 11.5px; color: var(--fg-dim); }
+.fp .code { font: 600 21px/1.3 var(--font-mono); letter-spacing: .03em; color: var(--fg-strong); margin: 6px 0 4px; display: grid; grid-template-columns: repeat(4, auto); justify-content: start; gap: 0 16px; }
+.fp .say { font-size: 11.5px; color: var(--fg-faint); }
+.acts { display: flex; gap: 8px; margin-top: 12px; }
+.btn { font-size: 12.5px; border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 5px 13px; background: transparent; color: var(--fg); }
+.btn.pri { background: var(--accent); color: var(--bg-chat); border-color: var(--accent); font-weight: 600; }
+.btn.bad { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+.grow { flex: 1; }
+.note { font-size: 11.5px; color: var(--fg-faint); border-top: 1px solid var(--border); padding-top: 10px; margin-top: 12px; display: flex; gap: 6px; }
+.note code { font: 11px var(--font-mono); background: var(--bg-sunk); padding: 1px 5px; border-radius: 4px; color: var(--fg-dim); }
+.sees { margin-top: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.box { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 12px; color: var(--fg-dim); line-height: 1.45; }
+.box h5 { font-size: 12px; color: var(--fg); margin-bottom: 3px; }
+.warnline { margin-top: 8px; font-size: 12px; color: var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 7px 10px; }
+
+/* ---------- add to channel (#channel) ---------- */
+.chanview { display: none; }
+[data-view="channel"] .two { display: none; }
+[data-view="channel"] .chanview { display: block; }
+.ghost { position: absolute; inset: 0; display: grid; grid-template-columns: 220px 1fr 292px; background: var(--bg-chat); }
+.ghost .s { background: var(--bg-sidebar); border-right: 1px solid var(--border); }
+.ghost .p { background: var(--bg); border-left: 1px solid var(--border); }
+.ghost .c { padding: 80px 30px; } .ghost .c div { height: 9px; border-radius: 5px; background: #161c38; margin: 16px 0; }
+.scrim { position: absolute; inset: 0; background: rgba(2,3,10,.6); }
+.sheet { position: absolute; left: 50%; top: 130px; transform: translateX(-50%); width: 720px; background: var(--bg-raised); border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; }
+.sheet .hd { padding: 18px 22px 4px; display: flex; align-items: baseline; gap: 10px; }
+.sheet .hd h2 { font-size: 17px; color: var(--fg-strong); }
+.sheet .hd .tag { font: 500 14px var(--font-mono); color: var(--fg-dim); }
+.sheet .hd .x { margin-left: auto; color: var(--fg-faint); }
+.sheet .bd { padding: 10px 22px 18px; }
+.pick { display: grid; gap: 4px; margin-top: 6px; }
+.who { display: grid; grid-template-columns: 18px 1fr auto; gap: 10px; align-items: baseline; padding: 7px 10px; border-radius: 8px; border: 1px solid transparent; }
+.who.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.who .r { width: 13px; height: 13px; border-radius: 50%; border: 1.5px solid var(--border-strong); transform: translateY(2px); }
+.who.on .r { border: 4px solid var(--accent); }
+.who .nm { font-weight: 600; }
+.who .sub { font-size: 11.5px; color: var(--fg-faint); }
+.prev { margin-top: 14px; border-radius: 12px; background: var(--bg-sunk); border: 1px solid var(--border); padding: 14px 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px 22px; }
+.prev h4 { grid-column: 1 / 3; font-size: 12.5px; color: var(--fg-strong); }
+.prev .c h5 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--fg-dim); margin-bottom: 5px; }
+.prev ul { list-style: none; display: grid; gap: 4px; font-size: 12px; color: var(--fg-dim); }
+.prev li::before { content: "·"; color: var(--fg-faint); margin-right: 7px; }
+.prev li b { color: var(--fg); font-weight: 600; }
+.logprev { grid-column: 1 / 3; border-top: 1px solid var(--border); padding-top: 11px; display: grid; grid-template-columns: 70px 1fr; gap: 10px; align-items: center; font-size: 12px; color: var(--fg-dim); }
+.logprev .lb { font-size: 11px; color: var(--fg-faint); }
+.delta { font: 600 11px var(--font-mono); padding: 1px 7px; border-radius: 10px; color: var(--ok); border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent); margin-right: 8px; }
+.sheet .ft { border-top: 1px solid var(--border); padding: 12px 22px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-faint); }
+.sheet .ft > * { white-space: nowrap; }
+.sheet .ft code { font: 11.5px var(--font-mono); background: var(--bg-sunk); padding: 1px 6px; border-radius: 4px; color: var(--fg-dim); }
+.sheet .ft .sp { flex: 1; }
+</style>
+</head>
+<body>
+
+<!-- ================= network invite: both sides ================= -->
+<div class="two">
+  <section class="mac">
+    <div class="cap"><b>huginn's Mac</b> · op on corvidae · Invite (⌘I)</div>
+    <div class="win">
+      <h2>Bring someone into corvidae</h2>
+      <p class="lead">Five steps. poe follows the matching steps on the other side.</p>
+      <div class="path">
+        <div class="st done"><span class="k">✓</span><div><div class="t">Link made</div><div class="d">Single-use, good for 7 days. It holds no password for the server.</div></div><span class="when">18:31</span></div>
+        <div class="st done"><span class="k">✓</span><div><div class="t">You sent it privately</div><div class="d">Outside rainshadow, your choice how. Whoever holds the link can ask to join, so don't post it anywhere shared.</div></div><span class="when">you</span></div>
+        <div class="st done"><span class="k">✓</span><div><div class="t">A request arrived, calling itself "poe"</div><div class="d">Left in the drop on corvidae.example. Your rainshadow let it in on its own, because it was open.</div></div><span class="when">18:40</span></div>
+        <div class="st now"><span class="k">4</span><div><div class="t">Compare fingerprints with poe</div><div class="d">The only way to know the "poe" who joined is the person you sent the link to. Do it by voice or in person.</div></div><span class="when">now</span></div>
+        <div class="st todo"><span class="k">5</span><div><div class="t">Mark poe as compared</div><div class="d">Only on this Mac. Nobody else is told.</div></div><span class="when"></span></div>
+      </div>
+      <div class="fp">
+        <div class="lab">poe reads you theirs. It should be:</div>
+        <div class="code n-poe"><span>5ac6</span><span>f8a0</span><span>91d2</span><span>7be4</span><span>c03f</span><span>e815</span><span>2a6d</span><span>b479</span></div>
+        <div class="say">Then read poe yours: <span class="mono" style="color:var(--fg-dim)">0833 4b28 c8a3 02cf 4710 102e 03aa e610</span></div>
+        <div class="acts"><span class="btn pri">We compared, it matches</span><span class="btn">Later</span><span class="btn bad" style="margin-left:auto">It doesn't match…</span></div>
+      </div>
+      <div class="grow"></div>
+      <div class="note">Invites need your rainshadow running until they're used. <span style="margin-left:auto">or type <code>/network invite</code></span></div>
+    </div>
+  </section>
+
+  <section class="mac">
+    <div class="cap"><b>poe's Mac</b> · joined with the link</div>
+    <div class="win">
+      <h2>You're in corvidae</h2>
+      <p class="lead">as <b class="n-poe">poe</b>. Before you say anything, check it's really huginn's network.</p>
+      <div class="path">
+        <div class="st done"><span class="k">✓</span><div><div class="t">Link from huginn</div><div class="d">It names the server, corvidae.example, and huginn's fingerprint.</div></div><span class="when">18:39</span></div>
+        <div class="st done"><span class="k">✓</span><div><div class="t">Request left in the drop</div><div class="d">The server saw a sealed blob, not your nick.</div></div><span class="when">18:39</span></div>
+        <div class="st done"><span class="k">✓</span><div><div class="t">Let in by the link's fingerprint</div><div class="d">Whoever admitted you holds the key the link named. Anything else would have been ignored.</div></div><span class="when">18:40</span></div>
+        <div class="st now"><span class="k">4</span><div><div class="t">Compare with huginn</div><div class="d">The link could have been copied on its way to you. Hearing the same code from huginn rules that out.</div></div><span class="when">now</span></div>
+      </div>
+      <div class="fp">
+        <div class="lab">huginn should read you:</div>
+        <div class="code n-huginn"><span>0833</span><span>4b28</span><span>c8a3</span><span>02cf</span><span>4710</span><span>102e</span><span>03aa</span><span>e610</span></div>
+        <div class="acts"><span class="btn pri">It matches</span><span class="btn">Later</span><span class="btn bad" style="margin-left:auto">It doesn't…</span></div>
+      </div>
+      <div class="sees">
+        <div class="box"><h5>You can see now</h5>The 5 members, the listed channels (#general, #roost, #council) and what's said in channels you join, from now on.</div>
+        <div class="box"><h5>You can't see</h5>Anything said before you arrived, and closed channels, until a member adds you.</div>
+      </div>
+      <div class="grow"></div>
+      <div class="note"><span>corvidae's members just saw <span class="n-poe">poe</span> join. Your nick and key are for corvidae only; nothing links them to you elsewhere.</span></div>
+    </div>
+  </section>
+</div>
+
+<!-- ================= add to a closed channel ================= -->
+<div class="chanview">
+  <div class="ghost"><div class="s"></div><div class="c"><div style="width:62%"></div><div style="width:45%"></div><div style="width:70%"></div><div style="width:35%"></div><div style="width:58%"></div></div><div class="p"></div></div>
+  <div class="scrim"></div>
+  <div class="sheet">
+    <div class="hd"><h2>Add to #nest<span class="tag">~n7edv4</span></h2><span style="color:var(--fg-dim);font-size:12.5px">closed · 4 can read</span><span class="x">✕</span></div>
+    <div class="bd">
+      <div style="font-size:12px;color:var(--fg-dim)">People on corvidae who aren't in #nest</div>
+      <div class="pick">
+        <div class="who on"><span class="r"></span><div><span class="nm n-lenore">lenore</span></div><span class="sub">left #nest today 10:14 · fingerprint compared ✓</span></div>
+        <div class="who" style="opacity:.55"><span class="r" style="border-style:dashed"></span><div><span class="sub">Everyone else on corvidae is already in #nest.</span></div><span></span></div>
+      </div>
+      <div class="prev">
+        <h4>If you add lenore back</h4>
+        <div class="c">
+          <h5>lenore will see</h5>
+          <ul>
+            <li>who is in it now: <b>muninn, corvus, poe</b> and you</li>
+            <li>the topic as it is now</li>
+            <li>everything said <b>from now on</b></li>
+          </ul>
+        </div>
+        <div class="c">
+          <h5>lenore won't see</h5>
+          <ul>
+            <li>the <b>6 messages</b> and <b>1 file</b> since 10:14</li>
+            <li>anything lenore's own device doesn't already hold</li>
+          </ul>
+        </div>
+        <div class="logprev">
+          <span class="lb">Everyone in #nest sees</span>
+          <span><span class="delta">+ lenore</span><b style="color:var(--fg)">huginn added lenore.</b> 5 can read from here on.</span>
+        </div>
+        <div class="logprev" style="border-top:0;padding-top:0">
+          <span class="lb">The rest of corvidae</span>
+          <span>Nobody else is outside #nest. In general: others can't tell what someone was added to, only that an invitation went to them, and when.</span>
+        </div>
+      </div>
+    </div>
+    <div class="ft"><span style="white-space:normal">Removing someone later is for network ops.</span> <span class="sp"></span><code>/invite lenore</code><span class="btn">Cancel</span><span class="btn pri">Add lenore</span></div>
+  </div>
+</div>
+
+<script>
+  if (location.hash === "#channel") document.documentElement.dataset.view = "channel";
+</script>
+</body>
+</html>

@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>rainshadow: this week's quick wins (audit proposal)</title>
+<!--
+  The current layout, unchanged in structure, with the audit's quick wins applied:
+  contrast-fixed tokens, keyboard-focusable message lines with a labelled action bar,
+  mentions labelled in text, no fake presence dot on DMs, queued in words, text labels for
+  ambiguous top-bar icons, Tab that leaves an empty composer, quiet offline banner.
+  Screens: #dark, #light, #narrow (rendered at 640×400 CSS px = 200% zoom).
+-->
+<style>
+  :root {
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  .t-dark {
+    --bg: #0e1328; --bg-chat: #0c1022; --bg-raised: #161c38; --bg-sunk: #090c1a; --bg-sidebar: #0a0e1f;
+    --bg-hover: #1a2142; --bg-active: #232b4d;
+    --fg: #ece6d3; --fg-strong: #fbf8ef; --fg-dim: #b3b0c0; --fg-faint: #8e8fa6;
+    --accent: #8f9cf3; --accent-fg: #0c1022; --accent-soft: rgba(143, 156, 243, 0.16);
+    --mention: #e0a96d; --mention-soft: rgba(224, 169, 109, 0.12); --mention-fg: #07080c;
+    --warn: #e5a84b; --warn-soft: rgba(229, 168, 75, 0.14);
+    --border: #232a45; --border-input: #646f9c;
+    --n0: #6fd3e0; --n1: #7fcf8a; --n2: #e6cf6a; --n3: #d98be0; --n4: #f08f86; --n11: #b4a0f5;
+  }
+  .t-light {
+    --bg: #f3efe3; --bg-chat: #faf8f1; --bg-raised: #ffffff; --bg-sunk: #ece6d3; --bg-sidebar: #e9e2cd;
+    --bg-hover: #e1d9c0; --bg-active: #d6cdb1;
+    --fg: #14182b; --fg-strong: #07080c; --fg-dim: #4f5266; --fg-faint: #5c5d72;
+    --accent: #3d4aa8; --accent-fg: #ffffff; --accent-soft: rgba(61, 74, 168, 0.12);
+    --mention: #a0591c; --mention-soft: rgba(196, 120, 40, 0.12); --mention-fg: #ffffff;
+    --warn: #a86a00; --warn-soft: rgba(201, 135, 20, 0.14);
+    --border: #d9d2bd; --border-input: #8a805f;
+    --n0: #0d7380; --n1: #2f7d3a; --n2: #806600; --n3: #9b3ea6; --n4: #b8433a; --n11: #6146c4;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 13px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
+  .screen { display: none; width: 100vw; height: 100vh; background: var(--bg); color: var(--fg); flex-direction: column; overflow: hidden; }
+  .screen:target, body:not(:has(:target)) .screen:first-of-type { display: flex; }
+  .mono { font-family: var(--mono); }
+
+  .offline { display: flex; align-items: center; gap: 10px; padding: 7px 14px 7px 84px; background: var(--warn-soft); border-bottom: 1px solid var(--warn); color: var(--fg-strong); font-size: 12.5px; }
+  .offline .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+  .offline .grow { flex: 1; }
+  .offline .btn { height: 24px; font-size: 12px; }
+  .shell { flex: 1; display: flex; min-height: 0; }
+
+  /* sidebar */
+  .sidebar { width: 220px; flex: none; background: var(--bg-sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; }
+  .sb-top { padding: 10px; }
+  .switch { height: 28px; border-radius: 7px; border: 1px solid var(--border-input); background: var(--bg-sunk); color: var(--fg-faint); display: flex; align-items: center; justify-content: space-between; padding: 0 8px 0 10px; }
+  kbd { font: 11px var(--mono); padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border-input); color: var(--fg-dim); }
+  .list { flex: 1; padding: 4px 6px; }
+  .net { margin-top: 10px; display: flex; align-items: center; height: 26px; padding: 0 8px; font-size: 11.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--fg-dim); }
+  .net .op { color: var(--accent); margin-left: 4px; font-family: var(--mono); }
+  .net .off { margin-left: 6px; font-size: 10px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--warn); }
+  .sub { height: 22px; margin-top: 6px; padding: 0 12px; display: flex; align-items: center; font-size: 11px; font-weight: 600; color: var(--fg-faint); }
+  .row { height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 12px; border-radius: 6px; color: var(--fg-dim); }
+  .row .g { width: 14px; text-align: center; color: var(--fg-faint); font-size: 12px; }
+  .row .t { flex: 1; }
+  .row.active { background: var(--bg-active); color: var(--fg-strong); }
+  .row.unread { color: var(--fg-strong); font-weight: 650; }
+  .badge { min-width: 18px; height: 16px; padding: 0 5px; border-radius: 8px; font-size: 10.5px; font-weight: 700; line-height: 16px; text-align: center; background: var(--bg-active); color: var(--fg-strong); }
+  .badge.m { background: var(--mention); color: var(--mention-fg); }
+  .sb-bottom { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--border); color: var(--fg-dim); }
+  .sb-bottom .grow { flex: 1; }
+
+  /* centre */
+  .center { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg-chat); }
+  .topbar { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--border); }
+  .topbar h1 { margin: 0; font-size: 14px; color: var(--fg-strong); }
+  .topbar .topic { color: var(--fg-dim); flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tbtn { height: 28px; padding: 0 10px; border-radius: 7px; border: 1px solid transparent; background: transparent; color: var(--fg-dim); font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .tbtn.boxed { border-color: var(--border-input); }
+  .msgs { flex: 1; min-height: 0; padding: 8px 0; overflow: hidden; }
+  .day { display: flex; align-items: center; gap: 10px; margin: 10px 16px 6px; font-size: 11px; font-weight: 650; color: var(--fg-faint); }
+  .day::before, .day::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+  .day.new { color: var(--mention); }
+  .day.new::before, .day.new::after { border-color: color-mix(in srgb, var(--mention) 55%, transparent); }
+  .line { position: relative; display: grid; grid-template-columns: 3.4em 10ch 1fr; column-gap: 10px; align-items: baseline; padding: 2px 16px 2px 13px; border-left: 3px solid transparent; }
+  .ts { font: 11px var(--mono); color: var(--fg-faint); }
+  .nick { text-align: right; font-weight: 650; white-space: nowrap; }
+  .text { color: var(--fg); min-width: 0; }
+  .notice .nick { color: var(--fg-faint); font: 12px var(--mono); }
+  .notice .text { color: var(--fg-dim); font-size: 12px; }
+  .below { grid-column: 3; display: flex; gap: 6px; margin: 3px 0 2px; align-items: center; }
+  .chip { height: 24px; padding: 0 8px; border-radius: 12px; border: 1px solid var(--border-input); background: var(--bg-raised); font-size: 12px; display: inline-flex; align-items: center; gap: 5px; color: var(--fg); }
+  .chip.on { background: var(--accent-soft); border-color: var(--accent); }
+  .thread { height: 24px; padding: 0 8px; border-radius: 6px; color: var(--accent); font-weight: 600; font-size: 12px; display: inline-flex; align-items: center; }
+  .line.mention { background: var(--mention-soft); border-left-color: var(--mention); }
+  .youpill { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 8px; font-size: 10.5px; font-weight: 700; background: var(--mention); color: var(--mention-fg); vertical-align: 1px; }
+  .line.focus { background: var(--bg-hover); box-shadow: inset 0 0 0 2px var(--accent); border-radius: 6px; margin: 0 6px; padding-left: 7px; padding-right: 10px; }
+  .bar { position: absolute; top: -15px; right: 16px; display: flex; gap: 2px; padding: 3px; border-radius: 8px; border: 1px solid var(--border-input); background: var(--bg-raised); box-shadow: 0 6px 18px rgba(0,0,0,.28); z-index: 2; }
+  .bar span { height: 26px; padding: 0 9px; border-radius: 6px; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg); white-space: nowrap; }
+  .bar span kbd { font-size: 10px; padding: 0 4px; }
+  .bar span.first { background: var(--accent-soft); }
+  .queued { color: var(--fg-dim); }
+  .qtag { margin-left: 8px; font-size: 11px; font-weight: 600; color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 60%, transparent); border-radius: 8px; padding: 0 6px; }
+  .keys { margin: 12px 16px 0; padding: 7px 12px; border-radius: 8px; border: 1px dashed var(--border-input); color: var(--fg-dim); font-size: 12px; display: flex; gap: 16px; flex-wrap: wrap; }
+  .keys b { color: var(--fg); font-weight: 600; }
+  .composer { padding: 6px 14px 12px; }
+  .box { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 12px; border: 1px solid var(--border-input); background: var(--bg-raised); }
+  .prompt { font: 12px var(--mono); color: var(--accent); }
+  .ph { color: var(--fg-faint); flex: 1; }
+  .attach { height: 26px; min-width: 26px; padding: 0 6px; border-radius: 6px; display: grid; place-items: center; color: var(--fg-dim); border: 1px solid var(--border); font-size: 12px; }
+  .tabhint { font-size: 11px; color: var(--fg-faint); }
+
+  /* members */
+  .members { width: 200px; flex: none; border-left: 1px solid var(--border); padding: 14px 12px; background: var(--bg-sidebar); }
+  .members h2 { margin: 0 0 8px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--fg-dim); }
+  .members div { height: 26px; display: flex; align-items: center; gap: 4px; font-weight: 500; }
+  .members .at { width: 12px; color: var(--accent); font-family: var(--mono); }
+
+  /* callouts (the audit's numbering) */
+  .callout { position: absolute; z-index: 9; width: 20px; height: 20px; border-radius: 50%; background: #c0392b; color: #fff; font: 800 11px/20px var(--font); text-align: center; box-shadow: 0 0 0 2px #fff; }
+
+  /* narrow (200% zoom): no member list, sidebar behind a button, nick above text */
+  .narrow .sidebar, .narrow .members { display: none; }
+  .narrow .line { grid-template-columns: 1fr; padding: 3px 12px; }
+  .narrow .line .ts { display: none; }
+  .narrow .line .nick { text-align: left; }
+  .narrow .line .nick::after { content: attr(data-ts); margin-left: 8px; font: 400 11px var(--mono); color: var(--fg-faint); }
+  .narrow .below { grid-column: 1; }
+  .narrow .notice { grid-template-columns: 1fr; }
+  .narrow .notice .nick { display: none; }
+  .narrow .topbar .topic, .narrow .tbtn.hide-n { display: none; }
+  .narrow .topbar { gap: 6px; padding: 0 8px; }
+  .narrow .composer { padding: 6px 8px 8px; }
+  .narrow .keys, .narrow .tabhint, .narrow .prompt { display: none; }
+</style>
+</head>
+<body>
+
+<template id="tpl">
+  <div class="offline" role="status"><span class="dot" aria-hidden="true"></span><span><b>Offline:</b> can't reach rain.example.org · 1 message queued · retrying automatically</span><span class="grow"></span><button class="tbtn boxed btn">Retry now</button></div>
+  <div class="shell">
+    <nav class="sidebar" aria-label="Networks and channels">
+      <div class="sb-top"><div class="switch"><span>Jump to or run…</span><kbd>⌘K</kbd></div></div>
+      <div class="list">
+        <div class="net">corvidae<span class="op">@</span><span class="off">offline</span></div>
+        <div class="sub">Channels</div>
+        <div class="row active"><span class="g">#</span><span class="t">general</span></div>
+        <div class="row"><span class="g">🔒</span><span class="t">nest~n7edv4</span></div>
+        <div class="row unread"><span class="g">#</span><span class="t">roost</span><span class="badge" aria-label="1 unread">1</span></div>
+        <div class="sub">Direct messages</div>
+        <div class="row unread"><span class="g">@</span><span class="t">muninn</span><span class="badge m" aria-label="1 mention">1</span></div>
+        <div class="net">night-watch</div>
+        <div class="sub">Channels</div>
+        <div class="row unread"><span class="g">#</span><span class="t">watch</span><span class="badge">1</span></div>
+      </div>
+      <div class="sb-bottom"><span>＋ Network</span><span class="grow"></span><span>⚙</span></div>
+    </nav>
+    <section class="center">
+      <header class="topbar">
+        <button class="tbtn hide-wide" style="display:none" aria-label="Show channels">☰</button>
+        <h1>#general</h1>
+        <span class="topic">Nevermore · be kind to the flock</span>
+        <button class="tbtn hide-n">⌕ Search</button>
+        <button class="tbtn">Invite…</button>
+        <button class="tbtn hide-n">⚙</button>
+        <button class="tbtn boxed">👥 5</button>
+      </header>
+      <div class="msgs" role="log" aria-label="Messages in #general">
+        <div class="day">Today</div>
+        <div class="line notice"><span class="ts">19:41</span><span class="nick">--&gt;</span><span class="text">huginn joined #general</span></div>
+        <div class="line notice"><span class="ts">19:41</span><span class="nick">--</span><span class="text">topic: Nevermore · be kind to the flock (set by muninn)</span></div>
+        <div class="day new">new messages</div>
+        <div class="line"><span class="ts">18:43</span><span class="nick" data-ts="18:43" style="color:var(--n2)">muninn</span><span class="text">has anyone seen a stale join slot after an external commit?</span>
+          <div class="below"><span class="chip on">🪶 <b>2</b><span style="color:var(--fg-dim)">· you, lenore</span></span><span class="thread">2 replies ▸</span></div></div>
+        <div class="line focus" tabindex="0"><span class="ts">18:45</span><span class="nick" data-ts="18:45" style="color:var(--n4)">lenore</span><span class="text"><i>caws approvingly</i></span>
+          <div class="bar" role="toolbar" aria-label="Message actions"><span class="first">↩ Reply <kbd>R</kbd></span><span>☺ React <kbd>E</kbd></span><span>Mark unread</span><span>More…</span></div></div>
+        <div class="line mention"><span class="ts">18:45</span><span class="nick" data-ts="18:45" style="color:var(--n2)">muninn</span><span class="text"><span class="youpill">@ you</span>huginn: can you look at the GroupInfo republish path?</span></div>
+        <div class="line"><span class="ts">18:46</span><span class="nick" data-ts="18:46" style="color:var(--n3)">corvus</span><span class="text">mailboxes rotate every epoch, so the server can't link them</span></div>
+        <div class="line"><span class="ts">18:52</span><span class="nick" data-ts="18:52" style="color:var(--n11)">huginn</span><span class="text queued">on the train, looking now<span class="qtag">queued</span></span></div>
+        <div class="keys" aria-hidden="true"><span><b>↑ ↓</b> move between messages</span><span><b>R</b> reply in thread</span><span><b>E</b> react</span><span><b>⌥M</b> mark unread</span><span><b>Esc</b> back to the composer</span></div>
+      </div>
+      <div class="composer"><div class="box"><span class="prompt">[huginn]</span><span class="attach" aria-label="Attach a file">📎</span><span class="ph">message #general · offline: sends are queued</span><span class="tabhint">⇥ completes nicks after a letter</span></div></div>
+    </section>
+    <aside class="members" aria-label="Members">
+      <h2>5 members</h2>
+      <div><span class="at">@</span><span style="color:var(--n11);font-weight:700">huginn</span></div>
+      <div><span class="at">@</span><span style="color:var(--n2)">muninn</span></div>
+      <div><span class="at"></span><span style="color:var(--n3)">corvus</span></div>
+      <div><span class="at"></span><span style="color:var(--n4)">lenore</span></div>
+      <div><span class="at"></span><span style="color:var(--n0)">poe</span></div>
+    </aside>
+  </div>
+</template>
+
+<section class="screen t-dark" id="dark"></section>
+<section class="screen t-light" id="light"></section>
+<section class="screen t-dark narrow" id="narrow"></section>
+
+<script>
+  // Static mockup: the three screens share one template.
+  const tpl = document.getElementById("tpl");
+  for (const id of ["dark", "light", "narrow"]) {
+    const s = document.getElementById(id);
+    s.appendChild(tpl.content.cloneNode(true));
+  }
+  const n = document.getElementById("narrow");
+  n.querySelector(".hide-wide").style.display = "inline-flex";
+  n.querySelector(".offline").style.paddingLeft = "12px";
+  n.querySelector(".offline span:nth-child(2)").innerHTML = "<b>Offline</b> · 1 queued";
+  n.querySelector(".ph").textContent = "message #general";
+</script>
+</body>
+</html>

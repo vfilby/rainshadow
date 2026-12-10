@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>rainshadow · trust · channel view</title>
+<style>
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --radius: 7px;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1328; --bg-chat: #0c1022; --bg-raised: #161c38; --bg-sunk: #090c1a;
+  --bg-sidebar: #0a0e1f; --bg-hover: #1a2142; --bg-active: #232b4d;
+  --fg: #ece6d3; --fg-strong: #fbf8ef; --fg-dim: #9a97a8; --fg-faint: #6a6b82;
+  --accent: #8f9cf3; --accent-soft: rgba(143,156,243,.14);
+  --mention: #e0a96d; --warn: #e5a84b; --warn-soft: rgba(229,168,75,.12);
+  --ok: #7fc8a0; --danger: #e57373;
+  --border: #232a45; --border-strong: #343d63;
+  --seam: #2c355c; --seam-fg: #b9bdd8; --seam-bg: rgba(143,156,243,.05);
+  --shadow: 0 18px 50px rgba(0,0,0,.55), 0 2px 8px rgba(0,0,0,.35);
+  --n-huginn: #f5a25d; --n-muninn: #e6cf6a; --n-corvus: #d98be0; --n-lenore: #f08f86; --n-poe: #8fb6f5;
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3efe3; --bg-chat: #faf8f1; --bg-raised: #ffffff; --bg-sunk: #ece6d3;
+  --bg-sidebar: #e9e2cd; --bg-hover: #e1d9c0; --bg-active: #d6cdb1;
+  --fg: #14182b; --fg-strong: #07080c; --fg-dim: #5d6075; --fg-faint: #8b8c9c;
+  --accent: #3d4aa8; --accent-soft: rgba(61,74,168,.10);
+  --mention: #a0591c; --warn: #a86a00; --warn-soft: rgba(201,135,20,.12);
+  --ok: #2e7d4f; --danger: #b3261e;
+  --border: #d9d2bd; --border-strong: #c4bba0;
+  --seam: #cfc6ab; --seam-fg: #4a4e66; --seam-bg: rgba(61,74,168,.04);
+  --shadow: 0 18px 50px rgba(40,30,10,.18), 0 2px 8px rgba(40,30,10,.1);
+  --n-huginn: #b35a10; --n-muninn: #8a6d00; --n-corvus: #9b3ea6; --n-lenore: #b8433a; --n-poe: #2f5fb8;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1280px; height: 800px; overflow: hidden; }
+body { font: 13px/1.45 var(--font-ui); color: var(--fg); background: var(--bg-chat); -webkit-font-smoothing: antialiased; }
+.mono { font-family: var(--font-mono); }
+.app { display: grid; grid-template-columns: 220px 1fr 292px; height: 800px; }
+
+/* ---------- sidebar ---------- */
+.side { background: var(--bg-sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; }
+.jump { margin: 10px; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius); color: var(--fg-faint); display: flex; justify-content: space-between; font-size: 12.5px; }
+.jump kbd { font: 10.5px var(--font-mono); border: 1px solid var(--border-strong); border-radius: 4px; padding: 0 4px; }
+.net { padding: 10px 14px 4px; font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--fg-dim); display: flex; align-items: baseline; gap: 6px; }
+.net .op { color: var(--accent); font-weight: 600; }
+.sec { padding: 8px 18px 3px; font-size: 11px; color: var(--fg-faint); font-weight: 600; }
+.item { margin: 0 6px; padding: 4px 12px; border-radius: var(--radius); display: flex; align-items: baseline; gap: 6px; color: var(--fg-dim); font-size: 13px; }
+.item .g { width: 12px; text-align: center; color: var(--fg-faint); font-size: 12px; }
+.item .tag { font: 11px var(--font-mono); color: var(--fg-faint); }
+.item .kind { margin-left: auto; font-size: 10.5px; color: var(--fg-faint); }
+.item.active { background: var(--bg-active); color: var(--fg-strong); }
+.item.active .tag { color: var(--fg-dim); }
+.item.unread { color: var(--fg-strong); font-weight: 600; }
+.badge { flex: none; min-width: 16px; padding: 0 5px !important; text-align: center; margin-left: auto; font-size: 10.5px; background: var(--bg-active); color: var(--fg-dim); border-radius: 8px; padding: 0 6px; font-weight: 600; }
+.badge.m { background: var(--mention); color: #1a1205; }
+.ring { display: inline-block; width: 7px; height: 7px; border: 1.5px solid var(--fg-faint); border-radius: 50%; transform: translateY(-1px); }
+.side .grow { flex: 1; }
+.foot { border-top: 1px solid var(--border); padding: 10px 14px; font-size: 11.5px; color: var(--fg-dim); display: grid; gap: 5px; }
+.foot .row { display: flex; gap: 6px; align-items: baseline; }
+.foot .row span:last-child { margin-left: auto; color: var(--fg-faint); }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: inline-block; transform: translateY(-1px); }
+
+/* ---------- centre ---------- */
+.main { display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--border); }
+.top { height: 54px; border-bottom: 1px solid var(--border); display: flex; align-items: center; padding: 0 16px; gap: 12px; background: var(--bg-chat); }
+.top h1 { font-size: 15px; font-weight: 700; color: var(--fg-strong); }
+.top h1 .tag { font: 500 13px var(--font-mono); color: var(--fg-dim); }
+.kindpill { font-size: 11.5px; color: var(--fg-dim); border: 1px solid var(--border-strong); border-radius: 20px; padding: 2px 10px 2px 8px; display: flex; gap: 6px; align-items: center; }
+.kindpill b { color: var(--fg); font-weight: 600; }
+.topic { color: var(--fg-dim); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+.tbtn { font-size: 12px; color: var(--fg-dim); border: 1px solid var(--border-strong); padding: 3px 10px; border-radius: var(--radius); background: transparent; }
+
+.log { position: relative; flex: 1; overflow: hidden; padding: 10px 0 6px; display: flex; flex-direction: column; justify-content: flex-end; }
+.day { display: flex; align-items: center; gap: 10px; margin: 8px 16px; color: var(--fg-faint); font-size: 11px; font-weight: 600; }
+.day::before, .day::after { content: ""; height: 1px; background: var(--border); flex: 1; }
+.l { display: grid; grid-template-columns: 52px 76px 1fr auto; gap: 0 10px; padding: 2.5px 16px; align-items: baseline; position: relative; }
+.l .ts { font: 11px var(--font-mono); color: var(--fg-faint); }
+.l .nick { text-align: right; font-weight: 600; white-space: nowrap; }
+.l .tx { color: var(--fg); min-width: 0; }
+.l .st { font-size: 11px; color: var(--fg-faint); white-space: nowrap; }
+.l.queued .tx, .l.queued .nick { opacity: .62; }
+.l.queued .st { color: var(--warn); opacity: 1; }
+.l.hover { background: var(--bg-hover); }
+.n-huginn { color: var(--n-huginn); } .n-muninn { color: var(--n-muninn); } .n-corvus { color: var(--n-corvus); }
+.n-lenore { color: var(--n-lenore); } .n-poe { color: var(--n-poe); }
+code { font: 12px var(--font-mono); background: var(--bg-sunk); padding: 0 4px; border-radius: 4px; }
+
+/* origin line: the channel's birth certificate */
+.origin { margin: 6px 16px 10px 164px; padding: 10px 12px; border: 1px dashed var(--seam); border-radius: 10px; color: var(--fg-dim); font-size: 12px; line-height: 1.5; max-width: 560px; }
+.origin b { color: var(--fg); font-weight: 600; }
+
+/* horizon seam: membership changes as a boundary in the log */
+.seam { margin: 10px 16px 8px; display: grid; grid-template-columns: 52px 1fr; gap: 10px; align-items: center; }
+.seam .ts { font: 11px var(--font-mono); color: var(--fg-faint); }
+.seam .bar { border-top: 1px solid var(--seam); position: relative; padding-top: 7px; }
+.seam .bar::before { content: ""; position: absolute; left: 0; right: 0; top: -4px; height: 4px; background: linear-gradient(to top, var(--seam-bg), transparent); }
+.seam .what { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; color: var(--seam-fg); flex-wrap: wrap; }
+.seam .what b { color: var(--fg-strong); font-weight: 600; }
+.seam .delta { font: 600 11px var(--font-mono); padding: 1px 7px; border-radius: 10px; border: 1px solid var(--seam); color: var(--fg-dim); }
+.seam .delta.add { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.seam .delta.rem { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+.seam .why { font-size: 11.5px; color: var(--fg-faint); margin-top: 2px; }
+
+/* file card */
+.file { margin: 3px 0 2px; display: flex; gap: 12px; align-items: center; border: 1px solid var(--border-strong); background: var(--bg-raised); border-radius: 10px; padding: 9px 12px; width: 440px; }
+.file .ic { width: 30px; height: 36px; border-radius: 4px; background: var(--bg-sunk); border: 1px solid var(--border-strong); font: 600 9px var(--font-mono); color: var(--fg-dim); display: grid; place-items: end center; padding-bottom: 4px; }
+.file .nm { font-weight: 600; color: var(--fg-strong); }
+.file .meta { font-size: 11.5px; color: var(--fg-dim); }
+.file .ttl { font-size: 11.5px; color: var(--fg-faint); }
+.file .ttl i { font-style: normal; color: var(--fg-dim); }
+.file .sv { margin-left: auto; font-size: 12px; border: 1px solid var(--border-strong); padding: 3px 10px; border-radius: var(--radius); color: var(--fg); }
+
+/* state popover */
+.pop { position: absolute; right: 18px; bottom: 50px; width: 300px; background: var(--bg-raised); border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--shadow); padding: 12px 14px 12px; z-index: 5; font-size: 12px; }
+.pop::after { content: ""; position: absolute; right: 40px; bottom: -6px; width: 10px; height: 10px; background: var(--bg-raised); border-right: 1px solid var(--border-strong); border-bottom: 1px solid var(--border-strong); transform: rotate(45deg); }
+.pop h4 { font-size: 12px; color: var(--fg-strong); margin-bottom: 8px; }
+.steps { display: grid; gap: 7px; }
+.step { display: grid; grid-template-columns: 16px 1fr auto; gap: 8px; align-items: baseline; color: var(--fg-dim); }
+.step .k { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--ok); background: var(--ok); transform: translateY(1px); }
+.step.no .k { background: transparent; border-color: var(--fg-faint); border-style: dashed; }
+.step b { color: var(--fg); font-weight: 600; }
+.step .t { font: 10.5px var(--font-mono); color: var(--fg-faint); }
+.pop .note { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--border); color: var(--fg-faint); font-size: 11.5px; }
+
+/* composer */
+.comp { padding: 6px 16px 14px; }
+.aud { display: flex; align-items: baseline; gap: 6px; font-size: 11.5px; color: var(--fg-dim); padding: 0 4px 6px; }
+.aud .lab { color: var(--fg-faint); }
+.aud .who b { font-weight: 600; }
+.aud .rest { margin-left: auto; color: var(--fg-faint); }
+.box { border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-raised); padding: 9px 12px; display: flex; gap: 10px; align-items: center; color: var(--fg-faint); }
+.box .pr { font: 12px var(--font-mono); color: var(--accent); }
+.box .clip { opacity: .7; }
+
+/* ---------- right panel ---------- */
+.panel { background: var(--bg); display: flex; flex-direction: column; overflow: hidden; }
+.ph { padding: 16px 16px 4px; }
+.ph h3 { font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--fg-dim); font-weight: 700; }
+.ph p { font-size: 12px; color: var(--fg-dim); margin-top: 4px; }
+.mem { padding: 4px 10px; }
+.m { display: grid; grid-template-columns: 12px 1fr auto; gap: 6px; align-items: baseline; padding: 4px 6px; border-radius: 6px; }
+.m .at { color: var(--accent); font-size: 12px; }
+.m .nm { font-weight: 600; }
+.m .sub { grid-column: 2 / 4; font-size: 11px; color: var(--fg-faint); margin-top: -1px; }
+.m .chk { font-size: 10.5px; color: var(--ok); white-space: nowrap; }
+.m .chk.not { color: var(--fg-faint); }
+.hr { height: 1px; background: var(--border); margin: 10px 16px; }
+.out { padding: 0 16px; display: grid; gap: 11px; }
+.o h5 { font-size: 12px; color: var(--fg); font-weight: 600; display: flex; gap: 6px; align-items: baseline; }
+.o h5 span { font-weight: 400; color: var(--fg-faint); font-size: 11.5px; }
+.o p { font-size: 11.5px; color: var(--fg-dim); line-height: 1.45; margin-top: 2px; }
+.o p em { font-style: normal; color: var(--fg); }
+.lnk { color: var(--accent); font-size: 12px; padding: 12px 16px 0; }
+.panel .grow { flex: 1; }
+.pfoot { margin: 12px; padding: 10px 12px; border-radius: 10px; background: var(--bg-sunk); font-size: 11.5px; color: var(--fg-dim); }
+.pfoot b { color: var(--fg); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ===== sidebar ===== -->
+  <nav class="side">
+    <div class="jump"><span>Jump to or run…</span><kbd>⌘K</kbd></div>
+    <div class="net">corvidae <span class="op">@</span></div>
+    <div class="sec">Channels</div>
+    <div class="item"><span class="g">#</span>general</div>
+    <div class="item"><span class="g">#</span>council<span class="kind">invite</span></div>
+    <div class="item active"><span class="g">#</span>nest<span class="tag">~n7edv4</span></div>
+    <div class="sec">Projects</div>
+    <div class="item unread"><span class="g">#</span>roost<span class="badge">1</span></div>
+    <div class="sec">Direct messages</div>
+    <div class="item unread"><span class="g"><span class="ring"></span></span>muninn<span class="badge m">1</span></div>
+    <div class="net" style="margin-top:8px">night-watch</div>
+    <div class="sec">Channels</div>
+    <div class="item unread"><span class="g">#</span>watch<span class="badge">1</span></div>
+    <div class="grow"></div>
+    <div class="foot">
+      <div class="row"><span class="dot"></span><span>corvidae.example</span><span>2s ago</span></div>
+      <div class="row"><span style="width:6px"></span><span>this Mac: encrypted at rest</span><span>⚙</span></div>
+    </div>
+  </nav>
+
+  <!-- ===== centre ===== -->
+  <main class="main">
+    <header class="top">
+      <h1>#nest<span class="tag">~n7edv4</span></h1>
+      <span class="kindpill"><b>closed</b> · 4 can read</span>
+      <span class="topic">eggs, rotas, the usual · set by muninn</span>
+      <button class="tbtn">⌕</button>
+      <button class="tbtn">Details</button>
+    </header>
+
+    <section class="log">
+      <div class="origin">
+        <b>huginn made #nest~n7edv4 on 2 Dec</b> as a <b>closed</b> channel. It isn't listed: the rest of
+        corvidae can't see its name, topic or who is in it. The tag <span class="mono">~n7edv4</span> comes from the
+        channel itself and is the same on every member's screen.
+      </div>
+
+      <div class="day">Yesterday</div>
+      <div class="l"><span class="ts">21:12</span><span class="nick n-muninn">muninn</span><span class="tx">rota for the long night is up, check your slots</span></div>
+      <div class="l"><span class="ts">21:14</span><span class="nick n-lenore">lenore</span><span class="tx">I'll take the first watch, again</span></div>
+      <div class="l"><span class="ts">21:15</span><span class="nick n-corvus">corvus</span><span class="tx">second for me. who's asking poe?</span></div>
+      <div class="l"><span class="ts">21:17</span><span class="nick n-muninn">muninn</span><span class="tx">adding poe now</span></div>
+
+      <div class="seam">
+        <span class="ts">21:20</span>
+        <div class="bar">
+          <div class="what"><span class="delta add">+ poe</span><span><b>muninn added poe.</b> 5 can read from here on.</span></div>
+          <div class="why">poe sees what's said after this line. The 38 messages above stay with the people who were here for them.</div>
+        </div>
+      </div>
+
+      <div class="l"><span class="ts">21:21</span><span class="nick n-poe">poe</span><span class="tx">quoth the raven: thanks for having me</span></div>
+
+      <div class="day">Today</div>
+
+      <div class="seam">
+        <span class="ts">10:14</span>
+        <div class="bar">
+          <div class="what"><span class="delta rem">− lenore</span><span><b>lenore left #nest</b> ("off to #lore"). 4 can read from here on.</span></div>
+          <div class="why">Nothing after this line reaches lenore. What lenore saw before stays on lenore's device; rainshadow can't take it back.</div>
+        </div>
+      </div>
+
+      <div class="l"><span class="ts">18:31</span><span class="nick n-corvus">corvus</span>
+        <span class="tx">the rota, as a file so it survives the scroll
+          <div class="file">
+            <div class="ic">PDF</div>
+            <div>
+              <div class="nm">watch-rota.pdf</div>
+              <div class="meta">212 KB</div>
+              <div class="ttl">On the server until <i>23 Dec</i>, then only in copies people opened. <i>Kept on this Mac.</i></div>
+            </div>
+            <span class="sv">Save</span>
+          </div>
+        </span><span class="st"></span></div>
+      <div class="l"><span class="ts">18:40</span><span class="nick n-muninn">muninn</span><span class="tx">poe, you're on the third watch with corvus</span><span class="st"></span></div>
+      <div class="l hover"><span class="ts">18:52</span><span class="nick n-huginn">huginn</span><span class="tx">I can swap with poe if the train is late</span><span class="st">in the drop</span></div>
+      <div class="l queued"><span class="ts">18:53</span><span class="nick n-huginn">huginn</span><span class="tx">will confirm when I land</span><span class="st">◷ queued on this Mac</span></div>
+
+      <div class="pop">
+        <h4>Your message at 18:52</h4>
+        <div class="steps">
+          <div class="step"><span class="k"></span><span><b>Sealed</b> for huginn, muninn, corvus, poe</span><span class="t">18:52:03</span></div>
+          <div class="step"><span class="k"></span><span><b>In the drop</b> on corvidae.example, held 14 days</span><span class="t">18:52:04</span></div>
+          <div class="step no"><span class="k"></span><span><b>Read?</b> rainshadow can't know. The server is never told who fetched it.</span><span class="t"></span></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="comp">
+      <div class="aud">
+        <span class="lab">Sealed for</span>
+        <span class="who"><b class="n-muninn">muninn</b>, <b class="n-corvus">corvus</b>, <b class="n-poe">poe</b> and you</span>
+        <span class="rest">nobody else on corvidae knows #nest exists</span>
+      </div>
+      <div class="box"><span class="pr">[huginn]</span><span class="clip">⎘</span><span>message #nest~n7edv4 · / for commands</span></div>
+    </div>
+  </main>
+
+  <!-- ===== right panel ===== -->
+  <aside class="panel">
+    <div class="ph">
+      <h3>Who can read #nest</h3>
+      <p>4 people, you included. Only they can add someone.</p>
+    </div>
+    <div class="mem">
+      <div class="m"><span class="at">@</span><span class="nm n-huginn">huginn</span><span class="chk not">you</span><span class="sub">made this channel · 2 Dec</span></div>
+      <div class="m"><span class="at">@</span><span class="nm n-muninn">muninn</span><span class="chk">✓ compared</span><span class="sub">fingerprint matched in person · 3 Dec</span></div>
+      <div class="m"><span class="at"></span><span class="nm n-corvus">corvus</span><span class="chk not">not compared</span><span class="sub">in #nest since 2 Dec</span></div>
+      <div class="m"><span class="at"></span><span class="nm n-poe">poe</span><span class="chk not">not compared</span><span class="sub">added by muninn yesterday · sees from 21:20</span></div>
+    </div>
+
+    <div class="hr"></div>
+    <div class="out">
+      <div class="o">
+        <h5>Rest of corvidae <span>lenore</span></h5>
+        <p>Can't see the name, topic, members or anything said. May notice <em>that</em> someone got an invitation, and when, but not to what.</p>
+      </div>
+      <div class="o">
+        <h5>Earlier members <span>lenore, until 10:14 today</span></h5>
+        <p>Keeps what was seen while in #nest. Can't read anything after.</p>
+      </div>
+      <div class="o">
+        <h5>The server <span>corvidae.example</span></h5>
+        <p>Sees sealed blobs, their rough size and timing. Never names or text. Can tell which devices fetch the same mailboxes, so it could guess <em>that</em> four devices share a group.</p>
+      </div>
+    </div>
+    <div class="lnk">What the server sees, in full →</div>
+    <div class="grow"></div>
+    <div class="pfoot"><b>No history for newcomers.</b> Anyone you add sees messages from the moment they join. Messages and files leave the server after 14 days.</div>
+  </aside>
+</div>
+<script>
+  if (location.hash === "#light") document.documentElement.dataset.theme = "light";
+</script>
+</body>
+</html>

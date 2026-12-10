@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>rainshadow: invite flow (audit proposal)</title>
+<!--
+  Inviter side of the invite/join pair. Screens: #who, #send, #pending.
+  Buildable on today's bridge: create_invite (minted on "Create link", not on open), invites()
+  (id, created_ms, used), revoke_invite. The "for" label is a GUI-only note keyed by invite id
+  (settings file, never sent anywhere); the link itself is never shown again after this sheet.
+  Backdrop: a real screenshot of the current app (shots/20-main.png), dimmed.
+-->
+<style>
+  :root {
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+    --bg-raised: #161c38; --bg-sunk: #090c1a; --bg-hover: #1a2142;
+    --fg: #ece6d3; --fg-strong: #fbf8ef; --fg-dim: #b3b0c0; --fg-faint: #8e8fa6;
+    --accent: #8f9cf3; --accent-fg: #0c1022; --accent-soft: rgba(143, 156, 243, 0.16);
+    --ok: #7fc8a0; --ok-soft: rgba(127, 200, 160, 0.14);
+    --warn: #e5a84b;
+    --border: #2a3152; --border-input: #646f9c;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 13px/1.5 var(--font); -webkit-font-smoothing: antialiased; color: var(--fg); }
+  .screen { display: none; width: 1280px; height: 800px; position: relative; overflow: hidden; }
+  .screen:target, body:not(:has(:target)) .screen:first-of-type { display: block; }
+  .backdrop { position: absolute; inset: 0; background: url("shots/20-main.png") center / 1280px 800px no-repeat; filter: blur(2px) saturate(0.8); }
+  .scrim { position: absolute; inset: 0; background: rgba(5, 7, 16, 0.62); }
+  .sheet { position: absolute; left: 50%; top: 56px; transform: translateX(-50%); width: 600px; border-radius: 14px; background: var(--bg-raised); border: 1px solid var(--border); box-shadow: 0 24px 70px rgba(0,0,0,.6), 0 2px 8px rgba(0,0,0,.35); }
+  .sheet:focus-visible { outline: none; }
+  header { display: flex; align-items: center; gap: 12px; padding: 18px 22px 4px 26px; }
+  header h2 { margin: 0; font-size: 16px; font-weight: 650; color: var(--fg-strong); flex: 1; }
+  .x { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--fg-dim); }
+  .steps { display: flex; gap: 6px; padding: 0 26px; margin-top: 6px; }
+  .steps span { flex: 1; height: 4px; border-radius: 2px; background: var(--border); }
+  .steps span.on { background: var(--accent); }
+  .steps span.done { background: var(--ok); }
+  .stepnames { display: flex; padding: 6px 26px 0; font-size: 11.5px; color: var(--fg-faint); }
+  .stepnames span { flex: 1; }
+  .stepnames .cur { color: var(--fg-strong); font-weight: 600; }
+  .body { padding: 18px 26px 8px; }
+  .lead { margin: 0 0 16px; color: var(--fg-dim); font-size: 13.5px; }
+  label.f { display: block; font-size: 12.5px; font-weight: 600; color: var(--fg-dim); margin-bottom: 7px; }
+  .input { height: 38px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--border-input); background: var(--bg-sunk); color: var(--fg); font-size: 14px; display: flex; align-items: center; }
+  .input.focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+  .caret { width: 1.5px; height: 17px; background: var(--accent); margin-left: 1px; }
+  .small { font-size: 12px; color: var(--fg-dim); margin-top: 6px; }
+  .facts { margin: 18px 0 4px; padding: 0; list-style: none; display: grid; gap: 10px; }
+  .facts li { display: grid; grid-template-columns: 26px 1fr; gap: 10px; align-items: start; font-size: 13px; color: var(--fg); }
+  .facts .i { width: 26px; height: 26px; border-radius: 8px; background: var(--bg-sunk); border: 1px solid var(--border); display: grid; place-items: center; font-size: 13px; }
+  .facts span.d { color: var(--fg-dim); display: block; font-size: 12.5px; }
+  footer { display: flex; align-items: center; gap: 10px; padding: 14px 26px 18px; margin-top: 10px; border-top: 1px solid var(--border); }
+  .cmd { font-size: 12px; color: var(--fg-faint); }
+  .cmd code { font: 11.5px var(--mono); color: var(--fg-dim); }
+  .grow { flex: 1; }
+  .btn { height: 34px; padding: 0 16px; border-radius: 9px; border: 1px solid var(--border-input); background: transparent; color: var(--fg); font-weight: 600; font-size: 13px; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+  .btn.ghost { border-color: transparent; color: var(--fg-dim); }
+  .btn.big { height: 46px; font-size: 14.5px; width: 100%; justify-content: center; border-radius: 11px; }
+  .btn.ok { background: var(--ok); border-color: var(--ok); color: var(--accent-fg); }
+
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 16px; }
+  .panel { padding: 14px 16px; border-radius: 12px; background: var(--bg-sunk); border: 1px solid var(--border); }
+  .panel .n { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+  .panel b.h { display: block; margin: 4px 0 6px; color: var(--fg-strong); font-size: 13.5px; }
+  .panel p { margin: 0; font-size: 12.5px; color: var(--fg-dim); }
+  .linkbox { margin-top: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); font: 11px/1.45 var(--mono); color: var(--fg-dim); word-break: break-all; height: 58px; overflow: hidden; }
+  .fp { font: 500 16px/1.4 var(--mono); letter-spacing: .04em; color: var(--fg-strong); word-spacing: .2em; margin: 2px 0 8px; }
+  .fp span { white-space: nowrap; }
+  .copied { margin-top: 10px; display: flex; gap: 8px; align-items: flex-start; font-size: 12px; color: var(--fg-dim); }
+  .copied .tick { color: var(--ok); font-weight: 800; }
+  .keep { margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); font-size: 12.5px; color: var(--fg); display: flex; gap: 10px; align-items: center; }
+
+  table { width: 100%; border-collapse: collapse; margin-top: 4px; }
+  th { text-align: left; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--fg-faint); padding: 0 0 8px; }
+  td { padding: 10px 0; border-top: 1px solid var(--border); vertical-align: middle; font-size: 13px; }
+  td.who b { color: var(--fg-strong); }
+  td.who span { display: block; font-size: 12px; color: var(--fg-dim); }
+  .st { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 2px 9px; border-radius: 10px; }
+  .st.wait { color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 55%, transparent); }
+  .st.used { color: var(--ok); border: 1px solid color-mix(in srgb, var(--ok) 55%, transparent); }
+  .st.gone { color: var(--fg-dim); border: 1px solid var(--border-input); }
+  td.act { text-align: right; }
+  td.act .btn { height: 28px; font-size: 12px; padding: 0 11px; }
+  .toast { position: absolute; left: 50%; bottom: 72px; transform: translateX(-50%); padding: 9px 16px; border-radius: 20px; background: var(--fg-strong); color: #0c1022; font-weight: 600; font-size: 13px; box-shadow: 0 10px 30px rgba(0,0,0,.4); }
+</style>
+</head>
+<body>
+
+<!-- ============ 1. who is it for ============ -->
+<section class="screen" id="who">
+  <div class="backdrop"></div><div class="scrim"></div>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="t1" tabindex="-1">
+    <header><h2 id="t1">Invite someone to corvidae</h2><span class="x" aria-label="Close">✕</span></header>
+    <div class="steps" aria-hidden="true"><span class="on"></span><span></span><span></span></div>
+    <div class="stepnames"><span class="cur">1 · Who</span><span>2 · Send and confirm</span><span>3 · They're admitted</span></div>
+    <div class="body">
+      <p class="lead">Each invite is a one-time link for one person. You'll send it to them yourself, over something you already trust.</p>
+      <label class="f" for="for">Who is it for?</label>
+      <div class="input focus" id="for">lenore<span class="caret"></span></div>
+      <div class="small">A note for you, so you can tell your invites apart. It stays on this Mac; nobody else sees it, not even lenore.</div>
+      <ul class="facts">
+        <li><span class="i">1×</span><div>Works once<span class="d">After lenore is in, the link is dead. You can revoke it before then.</span></div></li>
+        <li><span class="i">🔑</span><div>Whoever holds it can ask to join<span class="d">Send it privately: a direct message elsewhere, or in person. Not in a public channel.</span></div></li>
+        <li><span class="i">◐</span><div>Your rainshadow lets them in<span class="d">Keep the app (or the terminal client) open until they're admitted. There's no server that does it for you.</span></div></li>
+      </ul>
+    </div>
+    <footer>
+      <span class="cmd">or type <code>/network invite</code></span><span class="grow"></span>
+      <button class="btn ghost">Cancel</button>
+      <button class="btn primary">Create invite link ↩</button>
+    </footer>
+  </div>
+</section>
+
+<!-- ============ 2. send + confirm ============ -->
+<section class="screen" id="send">
+  <div class="backdrop"></div><div class="scrim"></div>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="t2" tabindex="-1" style="width:680px">
+    <header><h2 id="t2">Invite lenore to corvidae</h2><span class="x" aria-label="Close">✕</span></header>
+    <div class="steps" aria-hidden="true"><span class="done"></span><span class="on"></span><span></span></div>
+    <div class="stepnames"><span>1 · Who</span><span class="cur">2 · Send and confirm</span><span>3 · They're admitted</span></div>
+    <div class="body">
+      <button class="btn big ok">✓ Copied. Paste it to lenore</button>
+      <div class="two">
+        <div class="panel">
+          <span class="n">A · send the link</span>
+          <b class="h">Over a channel you trust</b>
+          <p>Signal, a text, a note in person. It only lets someone <i>ask</i>; you still admit them.</p>
+          <div class="linkbox" aria-label="Invite link">rainshadow://rain.example.org/join?v=3&amp;tls=1&amp;s=vDkaxN0-WrPtbBYjxg4Wt40hhHWeeZ-upsjZ2yp-KAN&amp;fp=rqHM8Io3-p5Q-f3e9KuI-_</div>
+          <div class="copied"><span class="tick">✓</span><span>Hidden from clipboard history; cleared in 2 minutes.</span></div>
+        </div>
+        <div class="panel">
+          <span class="n">B · confirm it's you</span>
+          <b class="h">Read them your fingerprint</b>
+          <div class="fp"><span>df8d 6f88</span> <span>e106 0526</span><br /><span>415e fa29</span> <span>fba3 fbb1</span></div>
+          <p>When lenore pastes the link, rainshadow shows them these same 8 groups. Same code: the link came from you. Do it by voice or in person, not in the same message as the link.</p>
+        </div>
+      </div>
+      <div class="keep"><span>◐</span><span>Keep rainshadow open. When lenore asks to join, you'll be told, and they're admitted automatically.</span></div>
+    </div>
+    <footer>
+      <button class="btn ghost">Revoke this link</button><span class="grow"></span>
+      <button class="btn">See all invites</button>
+      <button class="btn primary">Done</button>
+    </footer>
+  </div>
+</section>
+
+<!-- ============ 3. invites list ============ -->
+<section class="screen" id="pending">
+  <div class="backdrop"></div><div class="scrim"></div>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="t3" tabindex="-1" style="width:640px">
+    <header><h2 id="t3">Invites for corvidae</h2><span class="x" aria-label="Close">✕</span></header>
+    <div class="body">
+      <p class="lead">Links you've made. Unused ones still work: anyone holding one can ask to join until it's used or revoked.</p>
+      <table>
+        <thead><tr><th>For</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="who"><b>lenore</b><span>made today, 21:00</span></td><td><span class="st wait">○ not used yet</span></td><td class="act"><button class="btn">Revoke</button></td></tr>
+          <tr><td class="who"><b>poe</b><span>made Monday, 20:14</span></td><td><span class="st used">✓ used: someone was admitted</span></td><td class="act"></td></tr>
+          <tr><td class="who"><b>(no note)</b><span>made 2 Dec, 09:31</span></td><td><span class="st wait">○ not used yet</span></td><td class="act"><button class="btn">Revoke</button></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <footer>
+      <span class="cmd">or type <code>/network invites</code></span><span class="grow"></span>
+      <button class="btn">Invite someone else…</button>
+      <button class="btn primary">Done</button>
+    </footer>
+  </div>
+  <div class="toast" role="status">When an invite is used: “lenore is in corvidae” (notification + a line in the network buffer)</div>
+</section>
+
+</body>
+</html>

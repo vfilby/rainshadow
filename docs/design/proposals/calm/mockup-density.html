@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>rainshadow · calm · densities</title>
+<script>
+  const q = new URLSearchParams(location.search);
+  document.documentElement.dataset.theme = q.get("theme") || "dark";
+</script>
+<style>
+/* calm: reading-first tokens. Dark = lee side at night; light = moon paper. */
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font-read: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font-serif: ui-serif, "New York", "Iowan Old Style", "Charter", Georgia, serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  --measure: 66ch;          /* reading column, text only */
+  --gutter: 64px;           /* time gutter left of the column */
+  --text: 14.5px;
+  --lead: 1.55;
+  --run-gap: 16px;          /* between runs of one speaker */
+  --line-gap: 3px;          /* between lines inside a run */
+
+  color-scheme: dark;
+  --bg: #0b0f20;
+  --bg-chat: #0c1022;
+  --bg-sidebar: #0a0d1c;
+  --bg-raised: #141a33;
+  --bg-hover: rgba(201, 207, 230, 0.035);
+  --bg-active: rgba(201, 207, 230, 0.075);
+  --fg: #e4dfcf;            /* moon, a touch softer than #ece6d3 for long reading */
+  --fg-strong: #f6f2e6;
+  --fg-dim: #a4a1b1;
+  --fg-faint: #6c6e86;
+  --fg-ghost: #464a66;
+  --hair: rgba(201, 207, 230, 0.075);
+  --hair-strong: rgba(201, 207, 230, 0.13);
+  --accent: #9aa6ef;        /* rain periwinkle */
+  --accent-soft: rgba(154, 166, 239, 0.10);
+  --accent-wash: linear-gradient(90deg, rgba(154,166,239,0.08), rgba(154,166,239,0.015) 30%, rgba(154,166,239,0) 60%);
+  --mention: #e1ae74;       /* lamplight, not alarm */
+  --mention-soft: rgba(225, 174, 116, 0.13);
+  --warn: #d9a25a;
+  --code-bg: rgba(201, 207, 230, 0.05);
+
+  --n-huginn: #e2a774;
+  --n-muninn: #d6c27f;
+  --n-corvus: #cb9ad3;
+  --n-lenore: #e09990;
+  --n-poe:    #aca0ea;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4efe2;
+  --bg-chat: #f8f5ec;
+  --bg-sidebar: #eee8d7;
+  --bg-raised: #fffdf7;
+  --bg-hover: rgba(20, 24, 43, 0.03);
+  --bg-active: rgba(20, 24, 43, 0.065);
+  --fg: #23263a;
+  --fg-strong: #0d0f1a;
+  --fg-dim: #5f6175;
+  --fg-faint: #8d8c98;
+  --fg-ghost: #b9b5a6;
+  --hair: rgba(20, 24, 43, 0.08);
+  --hair-strong: rgba(20, 24, 43, 0.14);
+  --accent: #4352ad;
+  --accent-soft: rgba(67, 82, 173, 0.08);
+  --accent-wash: linear-gradient(90deg, rgba(67,82,173,0.06), rgba(67,82,173,0.012) 30%, rgba(67,82,173,0) 60%);
+  --mention: #a2601f;
+  --mention-soft: rgba(196, 128, 50, 0.13);
+  --warn: #9a6200;
+  --code-bg: rgba(20, 24, 43, 0.045);
+
+  --n-huginn: #a5571a;
+  --n-muninn: #7d6400;
+  --n-corvus: #8b3e96;
+  --n-lenore: #a5433a;
+  --n-poe:    #5a46b2;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font: 13px/1.4 var(--font-ui);
+  color: var(--fg);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+.app { display: flex; height: 100vh; width: 100vw; }
+
+/* ── sidebar: a quiet index, not a dashboard ─────────────────────────── */
+.side {
+  width: 228px; flex: none; background: var(--bg-sidebar);
+  display: flex; flex-direction: column;
+  border-right: 1px solid var(--hair);
+}
+.traffic { height: 38px; display: flex; gap: 8px; align-items: center; padding: 0 16px; }
+.traffic i { width: 12px; height: 12px; border-radius: 50%; background: var(--fg-ghost); opacity: .55; }
+.jump {
+  margin: 2px 14px 14px; display: flex; align-items: center; justify-content: space-between;
+  color: var(--fg-faint); font-size: 12.5px; padding: 5px 2px 6px;
+  border-bottom: 1px solid var(--hair);
+}
+.jump kbd { font: 11px var(--font-ui); color: var(--fg-ghost); }
+.nets { flex: 1; overflow: hidden; padding: 0 8px; }
+.net { margin-bottom: 18px; }
+.net h4 {
+  margin: 0 0 4px; padding: 0 8px; font: 600 10.5px/1.6 var(--font-ui);
+  letter-spacing: .12em; text-transform: uppercase; color: var(--fg-faint);
+  display: flex; justify-content: space-between;
+}
+.net h4 .op { letter-spacing: 0; font-weight: 500; color: var(--fg-ghost); text-transform: none; }
+.sub { padding: 8px 8px 2px; font-size: 11px; color: var(--fg-ghost); font-style: italic; font-family: var(--font-serif); }
+.buf {
+  display: flex; align-items: center; gap: 7px; padding: 4px 8px; border-radius: 6px;
+  color: var(--fg-dim); font-size: 13.5px; position: relative;
+}
+.buf .sig { width: 12px; text-align: center; color: var(--fg-ghost); font-size: 12px; flex: none; }
+.buf .tag { color: var(--fg-ghost); font-size: 12px; }
+.buf.active { background: var(--bg-active); color: var(--fg-strong); }
+.buf.active .sig { color: var(--fg-faint); }
+.buf.unread { color: var(--fg-strong); font-weight: 560; }
+.buf .dot { margin-left: auto; width: 5px; height: 5px; border-radius: 50%; background: var(--fg-faint); }
+.buf .ment { margin-left: auto; font: 600 11.5px var(--font-ui); color: var(--mention); }
+.buf .ment::before { content: "@"; opacity: .6; margin-right: 1px; font-weight: 500; }
+.side-foot {
+  padding: 12px 16px 14px; display: flex; align-items: center; gap: 9px;
+  color: var(--fg-faint); font-size: 11.5px; border-top: 1px solid var(--hair);
+}
+.side-foot svg { flex: none; }
+.side-foot .grow { flex: 1; }
+.side-foot .gear { color: var(--fg-ghost); font-size: 13px; }
+
+/* ── main pane ──────────────────────────────────────────────────────── */
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg-chat); position: relative; }
+.head {
+  height: 60px; flex: none; display: flex; align-items: center; gap: 16px;
+  padding: 10px 24px 0 28px;
+}
+.head .title { min-width: 0; flex: 1; }
+.head h1 {
+  margin: 0; font: 500 19px/1.2 var(--font-serif); color: var(--fg-strong); letter-spacing: .005em;
+}
+.head h1 .hash { color: var(--fg-faint); font-weight: 400; margin-right: 1px; }
+.head .topic { margin-top: 2px; font-size: 12.5px; color: var(--fg-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.head .tools { display: flex; gap: 16px; align-items: center; color: var(--fg-faint); font-size: 12.5px; }
+.head .tools .ico { font-size: 14px; color: var(--fg-ghost); }
+.head .tools .members { color: var(--fg-dim); }
+
+.scroll { flex: 1; overflow: hidden; position: relative; display: flex; flex-direction: column; justify-content: flex-end;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 56px); mask-image: linear-gradient(to bottom, transparent 0, #000 56px); }
+.col { max-width: calc(var(--measure) + var(--gutter) + 120px); margin: 0 auto; padding: 8px 40px 24px 0; }
+
+/* day heading: a calm editorial marker */
+.day {
+  display: flex; align-items: baseline; gap: 12px; margin: 22px 0 10px var(--gutter);
+  font: italic 13px var(--font-serif); color: var(--fg-faint);
+}
+.day::after { content: ""; flex: 1; height: 1px; background: var(--hair); transform: translateY(-4px); }
+
+/* weather line: joins, parts, topic changes folded into one quiet sentence */
+.weather {
+  margin: 6px 0 14px var(--gutter); font-size: 12px; color: var(--fg-faint); display: flex; gap: 8px; align-items: baseline;
+}
+.weather .g { color: var(--fg-ghost); }
+.weather b { font-weight: 500; color: var(--fg-dim); }
+.weather .more { color: var(--fg-ghost); }
+
+/* runs: one speaker, consecutive lines, one name */
+.run { position: relative; margin-top: var(--run-gap); }
+.run .who {
+  display: flex; align-items: baseline; gap: 10px; margin-left: var(--gutter); margin-bottom: 2px;
+}
+.run .who .nick { font-weight: 600; font-size: 13.5px; }
+.run .who time { font: 11.5px var(--font-ui); color: var(--fg-ghost); font-variant-numeric: tabular-nums; }
+.l { position: relative; display: flex; padding: 1px 0; }
+.l + .l { margin-top: var(--line-gap); }
+.l .t {
+  width: var(--gutter); flex: none; text-align: right; padding-right: 16px;
+  font: 11px/calc(var(--text) * var(--lead)) var(--font-ui); color: transparent; font-variant-numeric: tabular-nums;
+}
+.l.hover .t { color: var(--fg-faint); }
+.l .x { max-width: var(--measure); font: var(--text)/var(--lead) var(--font-read); color: var(--fg); }
+.l.hover { background: var(--bg-hover); border-radius: 6px; }
+.l .x code { font: .88em var(--font-mono); background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+.l .x pre {
+  margin: 6px 0 2px; padding: 10px 14px; background: var(--code-bg); border-radius: 8px;
+  font: 12.5px/1.55 var(--font-mono); color: var(--fg); white-space: pre;
+}
+.l .x em.me { font-style: italic; color: var(--fg-dim); }
+.l .x .edited { color: var(--fg-ghost); font-size: 11.5px; }
+.l .x blockquote { margin: 2px 0; padding-left: 12px; border-left: 2px solid var(--hair-strong); color: var(--fg-dim); }
+
+/* /me: a stage direction, centred on the column's left edge, no nick column */
+.act { margin: 12px 0 0 var(--gutter); font: italic var(--text)/var(--lead) var(--font-serif); color: var(--fg-dim); }
+.act b { font-style: normal; font-family: var(--font-ui); font-weight: 600; font-size: 13.5px; }
+
+/* mention: lamplight on the name, a hairline in the margin; no row flood */
+.l.mention::before {
+  content: ""; position: absolute; left: calc(var(--gutter) - 10px); top: 4px; bottom: 4px; width: 2px;
+  border-radius: 2px; background: var(--mention);
+}
+.hl { background: var(--mention-soft); color: var(--mention); border-radius: 4px; padding: 0 3px; font-weight: 560; }
+
+/* unread: the horizon. Periwinkle, not red; unread runs carry a faint first-light wash */
+.horizon {
+  display: flex; align-items: center; gap: 12px; margin: 26px 0 6px var(--gutter);
+  font-size: 11.5px; color: var(--accent); letter-spacing: .02em;
+}
+.horizon::before { content: ""; width: 18px; height: 1px; background: var(--accent); opacity: .7; margin-left: -30px; }
+.horizon::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, var(--accent), transparent); opacity: .45; }
+.horizon .soft { color: var(--fg-faint); }
+.fresh { position: relative; padding-bottom: 4px; }
+.fresh::before {
+  content: ""; position: absolute; left: calc(var(--gutter) - 18px); right: 0; top: -4px; bottom: 0;
+  background: var(--accent-wash); border-left: 2px solid var(--accent-soft); pointer-events: none;
+}
+.fresh > * { position: relative; }
+
+/* thread hint under a root: who replied and when, as a sentence */
+.thread-hint {
+  margin: 6px 0 0 var(--gutter); display: inline-flex; align-items: baseline; gap: 8px;
+  font-size: 12.5px; color: var(--fg-dim);
+}
+.thread-hint .n { color: var(--accent); font-weight: 560; }
+.thread-hint .who-r { color: var(--fg-faint); }
+.thread-hint .new { color: var(--accent); font-size: 11.5px; }
+.thread-hint .bar { width: 14px; height: 1px; background: var(--hair-strong); transform: translateY(-4px); }
+
+/* reactions: inline words, no pills */
+.reacts { margin: 5px 0 0 var(--gutter); display: flex; gap: 14px; font-size: 12.5px; color: var(--fg-faint); }
+.reacts span.mine { color: var(--accent); }
+.reacts .e { font-size: 13px; margin-right: 4px; filter: saturate(.75); }
+
+/* hover actions: plain words at the end of the column */
+.acts {
+  position: absolute; right: 0; top: -22px; z-index: 3; display: flex; gap: 2px; padding: 3px;
+  background: var(--bg-raised); border: 1px solid var(--hair); border-radius: 8px;
+  font-size: 12px; color: var(--fg-dim);
+  box-shadow: 0 6px 20px rgba(0,0,0,.18);
+}
+.acts span { padding: 2px 8px; border-radius: 5px; }
+.acts span + span { border-left: 1px solid var(--hair); border-radius: 0; }
+.acts .id { font: 11px var(--font-mono); color: var(--fg-ghost); padding-top: 3px; }
+
+/* file: a letter-sized card, quiet */
+.file {
+  margin-top: 8px; display: flex; width: max-content; align-items: center; gap: 12px; padding: 9px 14px 9px 10px;
+  border: 1px solid var(--hair-strong); border-radius: 9px; background: var(--bg-raised);
+}
+.file .glyph {
+  width: 30px; height: 36px; border-radius: 4px; border: 1px solid var(--hair-strong); position: relative;
+  display: grid; place-items: end center; font: 600 8px var(--font-ui); color: var(--fg-faint); padding-bottom: 4px;
+}
+.file .glyph::before { content: ""; position: absolute; top: -1px; right: -1px; width: 9px; height: 9px; background: var(--bg-chat); border-left: 1px solid var(--hair-strong); border-bottom: 1px solid var(--hair-strong); border-radius: 0 0 0 3px; }
+.file .name { font-size: 13px; color: var(--fg); }
+.file .meta { font-size: 11.5px; color: var(--fg-faint); }
+.file .save { margin-left: 18px; font-size: 12px; color: var(--accent); }
+
+/* queued: written, not yet sent. Ink still drying. */
+.l.queued .x { color: var(--fg-dim); }
+.l.queued .q { margin-left: 8px; font-size: 11.5px; color: var(--fg-faint); font-style: italic; font-family: var(--font-serif); }
+
+/* composer: a line to write on, not a box */
+.compose { flex: none; padding: 0 0 18px; }
+.compose .inner {
+  max-width: calc(var(--measure) + var(--gutter) + 120px); margin: 0 auto; padding: 0 40px 0 var(--gutter);
+}
+.compose .field {
+  display: flex; align-items: flex-end; gap: 12px; padding: 12px 2px 8px;
+  border-top: 1px solid var(--hair-strong);
+}
+.compose .prompt { font: 12px/22px var(--font-mono); color: var(--fg-ghost); }
+.compose .ph { flex: 1; font: var(--text)/22px var(--font-read); color: var(--fg-faint); }
+.compose .clip { color: var(--fg-ghost); font-size: 14px; line-height: 22px; }
+.compose .hint { display: flex; justify-content: space-between; padding: 0 2px; font-size: 11px; color: var(--fg-ghost); }
+.compose .hint .warnq { color: var(--warn); }
+
+/* tiny mountain status glyph */
+.mt path.range { fill: var(--fg-faint); }
+.mt path.rain { stroke: var(--accent); stroke-width: 1.4; stroke-linecap: round; }
+.mt circle { fill: var(--fg-dim); }
+
+body { background: var(--bg); }
+.page { height: 100vh; display: flex; flex-direction: column; padding: 30px 36px 26px; gap: 22px; }
+.intro { display: flex; justify-content: space-between; align-items: baseline; }
+.intro h2 { margin: 0; font: 500 22px var(--font-serif); color: var(--fg-strong); }
+.intro p { margin: 4px 0 0; color: var(--fg-faint); font-size: 12.5px; max-width: 120ch; }
+.intro .k { color: var(--fg-dim); font-size: 12px; }
+.intro .k kbd { font: 11px var(--font-ui); border: 1px solid var(--hair-strong); border-radius: 4px; padding: 1px 5px; color: var(--fg-dim); }
+.panes { flex: 1; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 18px; min-height: 0; }
+.pane { background: var(--bg-chat); border: 1px solid var(--hair); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; }
+.pane > header { padding: 14px 20px 12px; border-bottom: 1px solid var(--hair); display: flex; justify-content: space-between; align-items: baseline; }
+.pane > header b { font: 500 15px var(--font-serif); color: var(--fg-strong); }
+.pane > header span { font-size: 11.5px; color: var(--fg-faint); }
+.pane .body { flex: 1; padding: 6px 18px 16px 0; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
+.pane footer { padding: 10px 20px 14px; font-size: 11.5px; color: var(--fg-faint); border-top: 1px solid var(--hair); line-height: 1.5; }
+
+/* Letter: the default described in the proposal (runs, names above). */
+.letter { --gutter: 22px; --text: 14px; }
+.letter .day { margin-top: 0; }
+.letter .horizon::before { display: none; }
+
+/* Cozy: name leads the first line of a run, hanging indent, time in a thin gutter */
+.cozy { --gutter: 52px; --text: 13.5px; --lead: 1.5; }
+.cozy .cl { display: flex; position: relative; padding: 1px 0; }
+.cozy .cl .t { width: var(--gutter); flex: none; text-align: right; padding-right: 12px; font: 10.5px/calc(var(--text) * var(--lead)) var(--font-ui); color: var(--fg-ghost); font-variant-numeric: tabular-nums; }
+.cozy .cl .x { font: var(--text)/var(--lead) var(--font-read); }
+.cozy .cl.run1 .x { padding-left: 4.4em; text-indent: -4.4em; }
+.cozy .cl.run1 .x .nick { display: inline-block; width: 4.4em; text-indent: 0; margin-right: 0; }
+.cozy .cl:not(.run1) .x, .cozy .cl.mention .x { padding-left: 4.4em; }
+.cozy .cl .x .nick { font-weight: 600; margin-right: 7px; }
+.cozy .cl.cont .x { padding-left: 0; }
+.cozy .run1 { margin-top: 9px; }
+.cozy .day { margin: 0 0 6px var(--gutter); }
+.cozy .weather { margin: 2px 0 6px var(--gutter); }
+.cozy .thread-hint, .cozy .reacts { margin-left: calc(var(--gutter) + 4.4em * 13.5 / 12); margin-top: 2px; font-size: 12px; }
+.cozy .horizon { margin: 14px 0 4px var(--gutter); }
+.cozy .cl.mention::before { content: ""; position: absolute; left: calc(var(--gutter) - 8px); top: 3px; bottom: 3px; width: 2px; background: var(--mention); border-radius: 2px; }
+.cozy .act { margin: 6px 0 0 var(--gutter); font-size: 13.5px; }
+
+/* Log: IRC lines for the people who came from weechat. Same quiet colours. */
+.log { --text: 12.5px; }
+.log .ll { display: grid; grid-template-columns: 38px 54px 1fr; column-gap: 9px; font: var(--text)/1.55 var(--font-mono); position: relative; padding-left: 14px; }
+.log .ll .t { color: var(--fg-ghost); }
+.log .ll .n { text-align: right; overflow: hidden; text-overflow: ellipsis; }
+.log .ll .x { color: var(--fg); font-family: var(--font-ui); font-size: 13px; }
+.log .ll.ev .n, .log .ll.ev .x { color: var(--fg-faint); }
+.log .ll.ev .x { font-size: 12px; }
+.log .ll.me .x { font-style: italic; color: var(--fg-dim); }
+.log .ll.mention::before { content: ""; position: absolute; left: 6px; top: 3px; bottom: 3px; width: 2px; background: var(--mention); border-radius: 2px; }
+.log .sub { color: var(--fg-faint); font: 12px var(--font-ui); padding-left: calc(14px + 38px + 54px + 18px); }
+.log .sub .n { color: var(--accent); }
+.log .horizon { margin: 10px 0 4px 14px; }
+.log .horizon::before { display: none; }
+.log .fresh::before { left: 4px; }
+.log .day { margin: 0 0 6px 14px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="intro">
+    <div>
+      <h2>Three densities, one conversation</h2>
+      <p>Same lines, same colours, same quiet chrome. Only spacing and where the name sits change. Letter is the default for new installs; Log is there for anyone who misses weechat. The TUI is always Log.</p>
+    </div>
+    <div class="k">View ▸ Density &nbsp;<kbd>⌘⇧D</kbd></div>
+  </div>
+
+  <div class="panes">
+    <!-- Letter -->
+    <section class="pane letter">
+      <header><b>Letter</b><span>runs · names above · 14 / 1.55</span></header>
+      <div class="body">
+        <div class="day">Wednesday, 9 December</div>
+        <div class="weather"><span class="g">◦</span><span><b>poe</b> joined · topic set</span></div>
+        <section class="run" style="margin-top:6px">
+          <div class="who"><span class="nick" style="color:var(--n-muninn)">muninn</span><time>18:02</time></div>
+          <div class="l"><span class="t"></span><div class="x">the relay went down around six; it’s back now.</div></div>
+          <div class="l"><span class="t"></span><div class="x">stuck outbox? it should drain on its own.</div></div>
+        </section>
+        <div class="act"><b style="color:var(--n-lenore)">lenore</b> caws approvingly</div>
+        <div class="horizon"><span>3 new</span></div>
+        <div class="fresh">
+          <section class="run" style="margin-top:8px">
+            <div class="who"><span class="nick" style="color:var(--n-muninn)">muninn</span><time>18:43</time></div>
+            <div class="l"><span class="t"></span><div class="x">anyone seen a stale join slot after an external commit?</div></div>
+            <div class="thread-hint"><span class="bar"></span><span class="n">3 replies</span><span class="who-r">corvus, poe</span></div>
+          </section>
+          <section class="run">
+            <div class="who"><span class="nick" style="color:var(--n-corvus)">corvus</span><time>18:46</time></div>
+            <div class="l"><span class="t"></span><div class="x">mailboxes rotate every epoch. the cursor is the suspect.</div></div>
+            <div class="l mention"><span class="t"></span><div class="x"><span class="hl">huginn</span> can you check?</div></div>
+            <div class="reacts"><span><span class="e">🪶</span>muninn, poe</span></div>
+          </section>
+        </div>
+      </div>
+      <footer>For channels of a few people who write whole thoughts. Most whitespace, fewest repeated names.</footer>
+    </section>
+
+    <!-- Cozy -->
+    <section class="pane cozy">
+      <header><b>Cozy</b><span>name leads the run · 13.5 / 1.5</span></header>
+      <div class="body">
+        <div class="day">Wednesday, 9 December</div>
+        <div class="weather"><span class="g">◦</span><span><b>poe</b> joined · topic set</span></div>
+        <div class="cl run1"><span class="t">18:02</span><div class="x"><span class="nick" style="color:var(--n-muninn)">muninn</span>the relay went down around six; it’s back now.</div></div>
+        <div class="cl"><span class="t"></span><div class="x">stuck outbox? it should drain on its own.</div></div>
+        <div class="act"><b style="color:var(--n-lenore)">lenore</b> caws approvingly</div>
+        <div class="horizon"><span>3 new</span></div>
+        <div class="fresh">
+          <div class="cl run1"><span class="t">18:43</span><div class="x"><span class="nick" style="color:var(--n-muninn)">muninn</span>anyone seen a stale join slot after an external commit?</div></div>
+          <div class="thread-hint"><span class="bar"></span><span class="n">3 replies</span><span class="who-r">corvus, poe</span></div>
+          <div class="cl run1"><span class="t">18:46</span><div class="x"><span class="nick" style="color:var(--n-corvus)">corvus</span>mailboxes rotate every epoch. the cursor is the suspect.</div></div>
+          <div class="cl mention"><span class="t"></span><div class="x"><span class="hl">huginn</span> can you check?</div></div>
+          <div class="reacts"><span><span class="e">🪶</span>muninn, poe</span></div>
+        </div>
+      </div>
+      <footer>The middle ground: about a third more lines per screen than Letter, still grouped into runs.</footer>
+    </section>
+
+    <!-- Log -->
+    <section class="pane log">
+      <header><b>Log</b><span>one line each · IRC columns</span></header>
+      <div class="body">
+        <div class="day">Wednesday, 9 December</div>
+        <div class="ll ev"><span class="t">17:58</span><span class="n">◦</span><span class="x">poe joined · topic set by muninn</span></div>
+        <div class="ll"><span class="t">18:02</span><span class="n" style="color:var(--n-muninn)">muninn</span><span class="x">the relay went down around six; it’s back now.</span></div>
+        <div class="ll"><span class="t">18:02</span><span class="n" style="color:var(--n-muninn)">muninn</span><span class="x">stuck outbox? it should drain on its own.</span></div>
+        <div class="ll me"><span class="t">18:05</span><span class="n">*</span><span class="x"><b style="color:var(--n-lenore);font-style:normal">lenore</b> caws approvingly</span></div>
+        <div class="horizon"><span>3 new</span></div>
+        <div class="fresh">
+          <div class="ll"><span class="t">18:43</span><span class="n" style="color:var(--n-muninn)">muninn</span><span class="x">anyone seen a stale join slot after an external commit?</span></div>
+          <div class="sub"><span class="n">↳ 3 replies</span> · corvus, poe</div>
+          <div class="ll"><span class="t">18:46</span><span class="n" style="color:var(--n-corvus)">corvus</span><span class="x">mailboxes rotate every epoch. the cursor is the suspect. <span style="color:var(--fg-faint)">🪶 2</span></span></div>
+          <div class="ll mention"><span class="t">18:46</span><span class="n" style="color:var(--n-corvus)">corvus</span><span class="x"><span class="hl">huginn</span> can you check?</span></div>
+        </div>
+      </div>
+      <footer>Today’s layout, calmed: ghost timestamps, no row tints, the same horizon and weather line.</footer>
+    </section>
+  </div>
+</div>
+</body>
+</html>

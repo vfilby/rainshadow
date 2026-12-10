@@ -1,0 +1,585 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>rainshadow · lee side · main view</title>
+<script>
+  // ?theme=light|dark  ?state=normal|offline|empty
+  const q = new URLSearchParams(location.search);
+  document.documentElement.dataset.theme = q.get("theme") || "dark";
+  document.documentElement.dataset.state = q.get("state") || "normal";
+</script>
+<style>
+/* tokens:start */
+/* rainshadow design tokens: "lee side" (identity proposal).
+ *
+ * Drop-in for the top of apps/rainshadow-desktop/src/app.css: every variable the app already
+ * uses keeps its name (marked `= was <old>`), new ones are marked `new`. Theme switching is
+ * unchanged: dark is the default, light follows macOS unless `data-theme` pins it.
+ *
+ * The palette is the place in the mark, read left to right:
+ *   night    the lee sky after dark (surfaces, dark theme)        #141826 sky, #0d0f19 ridge ink
+ *   moon     moonlight and snow (text in dark, paper in light)    #ece6d3
+ *   paper    dry sandstone and dry grass in daylight (light)      #faf7f0, #ece5d4
+ *   alpenglow  the last light on the peaks: the one accent, it means "you" (focus, primary,
+ *            mentions, your unread, the new-messages line)
+ *   rain     the windward weather: the server and the outside world (offline, queued, server
+ *            notices). Calm, not alarming, because offline is a normal state here.
+ *   sage     sagebrush on the dry slope: sealed / verified / reachable
+ *   red rock canyon red: failed, destructive
+ * Contrast: `node contrast.cjs` checks every promised pair (WCAG 2.2: 4.5 text, 7 body).
+ */
+:root {
+  /* brand constants (from assets/rainshadow.svg; theme-independent) */
+  --sky-top: #232b4d;            /* = unchanged */
+  --sky-bottom: #0c1022;         /* = unchanged */
+  --moon: #ece6d3;               /* = unchanged */
+  --ink: #07080c;                /* = unchanged */
+  --rim-moon: #a3acd6;           /* new: the mark's moonlit skyline stroke */
+  --cloud: #c9cfe6;              /* new: the mark's cloud */
+  --sheen: #2a3150;              /* = unchanged (FirstRun gradient) */
+
+  /* type */
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font-display: ui-serif, "New York", "Iowan Old Style", "Palatino", Georgia, serif; /* new */
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --font-msg: var(--font-ui);
+  --text-xs: 11px;   /* new: mono meta (time, tags, ids, kbd) */
+  --text-sm: 12px;   /* new: secondary UI, section labels */
+  --text-md: 13px;   /* new: body, messages, sidebar rows (the html base) */
+  --text-lg: 15px;   /* new: dialog body, composer in big mode */
+  --text-title: 18px;/* new: buffer title (display face) */
+  --text-display: 26px; /* new: empty states, dialog headlines */
+  --text-hero: 40px; /* new: first run / unlock wordmark */
+  --leading: 1.5;    /* new: was 1.45 on body */
+  --tracking-label: 0.02em; /* new: lowercase section labels (no ALL CAPS) */
+
+  /* space: 4 px grid */
+  --space-1: 4px;  /* new */
+  --space-2: 8px;  /* new */
+  --space-3: 12px; /* new */
+  --space-4: 16px; /* new */
+  --space-5: 24px; /* new */
+  --space-6: 32px; /* new */
+  --space-7: 48px; /* new */
+  --row-h: 26px;   /* new: sidebar / nick list row */
+
+  /* shape */
+  --radius-xs: 3px;  /* new: kbd, inline code, tag chips */
+  --radius-sm: 5px;  /* new: badges, reaction chips, icon buttons */
+  --radius: 7px;     /* = unchanged: buttons, inputs, sidebar rows */
+  --radius-lg: 11px; /* = was 12px: popovers, palette, cards, composer */
+  --radius-xl: 16px; /* new: dialogs, first-run card */
+
+  /* layout */
+  --sidebar-w: 232px; /* = was 220px (room for tags) */
+  --panel-w: 240px;
+  --nick-col: 10ch;
+  --titlebar-h: 0px;
+
+  /* motion: calm. Nothing bounces; things settle like weather clearing. */
+  --ease-settle: cubic-bezier(0.2, 0.7, 0.2, 1); /* new: default */
+  --ease-drift: cubic-bezier(0.45, 0, 0.55, 1);  /* new: slow in/out (weather, clearing) */
+  --dur-quick: 110ms;  /* new: hover, press */
+  --dur-base: 180ms;   /* new: line arrival, popovers, panel toggles */
+  --dur-calm: 280ms;   /* new: banners, dialogs, thread panel */
+  --dur-clear: 700ms;  /* new: queued cloud clearing once a message is delivered */
+
+  /* ---- dark: lee night (default) ---- */
+  color-scheme: dark;
+  --bg: #10131e;          /* = was #0e1328: frame (topbar strip, panels) */
+  --bg-chat: #141826;     /* = was #0c1022: the sky; message pane */
+  --bg-raised: #1b2031;   /* = was #161c38: composer, cards, popovers */
+  --bg-sunk: #0b0d16;     /* = was #090c1a: inputs, code blocks */
+  --bg-sidebar: #0d0f19;  /* = was #0a0e1f: the near ridge (ink) */
+  --bg-hover: #1b2030;    /* = was #1a2142 */
+  --bg-active: #262c42;   /* = was #232b4d: selected buffer */
+  --fg: #ece6d3;          /* = moon */
+  --fg-strong: #faf6ea;
+  --fg-dim: #aaa597;      /* = was #9a97a8: warm stone, secondary text (7.2:1) */
+  --fg-muted: #939089;    /* new: timestamps, labels, meta; the floor for text (6.0:1) */
+  --fg-faint: #6f6e7a;    /* = was #6a6b82: decoration and disabled only, never information */
+  --accent: #f4a988;      /* = was #8f9cf3 (periwinkle): alpenglow */
+  --accent-strong: #ffc2a6; /* new: hover on accent text */
+  --accent-fg: #1c120d;   /* = was #0c1022 */
+  --accent-soft: rgba(244, 169, 136, 0.13); /* = was periwinkle 16% */
+  --mention: #f4a988;     /* = was #e0a96d: mentions are the accent ("for you") */
+  --mention-soft: rgba(244, 169, 136, 0.09);
+  --link: #a1cae8;        /* new: links and thread links (glacier) */
+  --rain: #a2b0d8;        /* new: weather (offline, queued, server notices) */
+  --rain-soft: rgba(162, 176, 216, 0.12); /* new */
+  --sage: #9ecba6;        /* new: sealed / verified / reachable */
+  --sage-soft: rgba(158, 203, 166, 0.12); /* new */
+  --danger: #f56b76;      /* = was #e57373: red rock */
+  --danger-soft: rgba(245, 107, 118, 0.13);
+  --warn: var(--rain);    /* = was #e5a84b: offline is weather, not an alarm */
+  --warn-soft: var(--rain-soft);
+  --ok: var(--sage);      /* = was #7fc8a0 */
+  --border: #232839;      /* = was #232a45 */
+  --border-strong: #343b53; /* = was #343d63 */
+  --rim: inset 0 1px 0 rgba(236, 230, 211, 0.07); /* new: the moonlit rim on raised surfaces */
+  --elev-1: var(--rim), 0 1px 2px rgba(3, 4, 10, 0.4);                                   /* new: composer, chips */
+  --elev-2: var(--rim), 0 10px 30px rgba(3, 4, 10, 0.55), 0 2px 6px rgba(3, 4, 10, 0.35); /* new: popovers, palette */
+  --shadow: var(--rim), 0 24px 64px rgba(3, 4, 10, 0.65), 0 2px 8px rgba(3, 4, 10, 0.4); /* = elev-3: dialogs */
+  --scrim: rgba(5, 6, 12, 0.6); /* new */
+  --focus: 0 0 0 2px var(--bg-chat), 0 0 0 4px var(--accent);
+
+  /* nick colours: 12 slots, same FNV-1a hash as the TUI (format.ts nickColorIndex). One OKLCH
+     ramp at equal lightness (L .80, C .085) so no nick shouts; hues are the places on the slope.
+     Slot -> hue keeps the TUI's ANSI family where it can (huginn is orange in both clients). */
+  --nick-0: #78cdda;  /* glacier    (was cyan) */
+  --nick-1: #98cd9f;  /* sage       (green) */
+  --nick-2: #d5bb7d;  /* ochre      (yellow) */
+  --nick-3: #d8acdf;  /* columbine  (magenta) */
+  --nick-4: #f0a99f;  /* red rock   (light red) */
+  --nick-5: #b8c687;  /* lichen     (light green) */
+  --nick-6: #89c6ee;  /* rain       (light yellow: the one slot that changes family) */
+  --nick-7: #a0bef5;  /* dusk       (light blue) */
+  --nick-8: #e9a7c3;  /* fireweed   (light magenta) */
+  --nick-9: #7ed0be;  /* juniper    (light cyan) */
+  --nick-10: #e8b187; /* sandstone  (orange) */
+  --nick-11: #bcb5f1; /* twilight   (purple) */
+}
+
+/* ---- light: lee day (dry sandstone, ink) ---- */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3eee2;
+  --bg-chat: #faf7f0;
+  --bg-raised: #fffdf8;
+  --bg-sunk: #efe9dc;
+  --bg-sidebar: #ece5d4;
+  --bg-hover: #e4dcc8;
+  --bg-active: #d9cfb6;
+  --fg: #1b1d29;
+  --fg-strong: #0b0c12;
+  --fg-dim: #5c5850;
+  --fg-muted: #67625a;
+  --fg-faint: #8a8478;
+  --accent: #a8481e;
+  --accent-strong: #8a3812;
+  --accent-fg: #fffaf3;
+  --accent-soft: rgba(168, 72, 30, 0.1);
+  --mention: #a8481e;
+  --mention-soft: rgba(200, 104, 56, 0.09);
+  --link: #23588a;
+  --rain: #4f5990;
+  --rain-soft: rgba(79, 89, 144, 0.1);
+  --sage: #376742;
+  --sage-soft: rgba(55, 103, 66, 0.1);
+  --danger: #b3222e;
+  --danger-soft: rgba(179, 34, 46, 0.08);
+  --warn: var(--rain);
+  --warn-soft: var(--rain-soft);
+  --ok: var(--sage);
+  --border: #e0d8c5;
+  --border-strong: #c9bfa6;
+  --rim: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  --elev-1: var(--rim), 0 1px 2px rgba(70, 52, 20, 0.08);
+  --elev-2: var(--rim), 0 10px 30px rgba(70, 52, 20, 0.14), 0 2px 6px rgba(70, 52, 20, 0.08);
+  --shadow: var(--rim), 0 24px 64px rgba(70, 52, 20, 0.2), 0 2px 8px rgba(70, 52, 20, 0.1);
+  --scrim: rgba(40, 32, 18, 0.28);
+
+  /* same ramp at L .50, C .105 (glacier and juniper at L .48 to clear 4.5:1 on the sidebar) */
+  --nick-0: #006c7b;
+  --nick-1: #33733f;
+  --nick-2: #7c5f00;
+  --nick-3: #7f4d87;
+  --nick-4: #964940;
+  --nick-5: #5e6b18;
+  --nick-6: #116b98;
+  --nick-7: #41629f;
+  --nick-8: #8f4869;
+  --nick-9: #006f5e;
+  --nick-10: #8f521b;
+  --nick-11: #63579b;
+}
+/* In app.css the light block also goes inside
+   @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { ... } }
+   exactly as today; it's written once here so contrast.cjs can read it. */
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-quick: 0ms;
+    --dur-base: 0ms;
+    --dur-calm: 0ms;
+    --dur-clear: 0ms;
+  }
+}
+
+/* tokens:end */
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg); color: var(--fg);
+  font: var(--text-md)/var(--leading) var(--font-ui);
+  -webkit-font-smoothing: antialiased; overflow: hidden;
+}
+svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+svg.i.sm { width: 14px; height: 14px; }
+.mono { font-family: var(--font-mono); }
+kbd { font: 500 10.5px var(--font-mono); padding: 1px 5px; border-radius: var(--radius-xs); border: 1px solid var(--border-strong); color: var(--fg-muted); background: var(--bg-sunk); }
+
+.app { display: grid; grid-template-columns: var(--sidebar-w) 1fr 212px; grid-template-rows: minmax(0, 1fr); height: 100vh; }
+[data-state="offline"] .app { height: calc(100vh - 40px); }
+
+/* ---------- weather banner (offline) ---------- */
+.weather { display: none; height: 40px; align-items: center; gap: 10px; padding: 0 12px 0 84px; background: linear-gradient(180deg, color-mix(in srgb, var(--rain) 16%, var(--bg)), color-mix(in srgb, var(--rain) 10%, var(--bg))); border-bottom: 1px solid color-mix(in srgb, var(--rain) 30%, var(--border)); color: var(--fg); font-size: var(--text-sm); position: relative; }
+[data-state="offline"] .weather { display: flex; }
+.weather .i { color: var(--rain); }
+.weather b { font-weight: 600; }
+.weather .sep { color: var(--fg-faint); }
+.weather .meta { color: var(--fg-dim); }
+.weather .url { font: var(--text-xs) var(--font-mono); color: var(--fg-muted); }
+.weather .spacer { flex: 1; }
+.weather .lights { position: absolute; left: 14px; top: 14px; }
+
+/* ---------- sidebar: the near ridge ---------- */
+.sidebar { background: var(--bg-sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+.chrome { height: 52px; display: flex; align-items: center; padding: 0 14px; gap: 8px; flex: none; }
+.lights { display: flex; gap: 8px; }
+.lights span { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; box-shadow: inset 0 0 0 .5px rgba(0,0,0,.25); }
+.lights span:nth-child(2) { background: #febc2e; } .lights span:nth-child(3) { background: #28c840; }
+[data-state="offline"] .sidebar .chrome { height: 12px; }
+[data-state="offline"] .sidebar .chrome .lights { display: none; }
+[data-state="offline"] .topbar, [data-state="offline"] .nicks .head { height: 52px; }
+[data-state="offline"] .app { grid-template-columns: var(--sidebar-w) 1fr 212px; }
+.jump { margin: 0 10px 10px; height: 28px; border-radius: var(--radius); background: var(--bg-sunk); border: 1px solid var(--border); display: flex; align-items: center; gap: 7px; padding: 0 6px 0 9px; color: var(--fg-muted); }
+.jump .grow { flex: 1; }
+.nav { flex: 1; overflow: hidden; padding: 0 8px; }
+.net { margin: 6px 0 14px; }
+.net-h { display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 8px; color: var(--fg-strong); }
+.net-h .i { color: var(--rim-moon); }
+[data-theme="light"] .net-h .i { color: var(--fg-dim); }
+.net-h .name { font: 600 14.5px/1 var(--font-display); letter-spacing: .005em; }
+.net-h .op { font: 600 var(--text-xs) var(--font-mono); color: var(--accent); margin-left: -3px; }
+.net-h .grow { flex: 1; }
+.net-h .wx { color: var(--rain); display: none; }
+[data-state="offline"] .net.cut .net-h .wx { display: inline-flex; }
+.label { font-size: var(--text-xs); font-weight: 600; letter-spacing: var(--tracking-label); color: var(--fg-muted); padding: 8px 8px 3px 10px; display: flex; align-items: center; gap: 4px; }
+.label .i { width: 12px; height: 12px; }
+.row { display: flex; align-items: center; gap: 7px; height: var(--row-h); padding: 0 6px 0 10px; border-radius: var(--radius); color: var(--fg-dim); white-space: nowrap; }
+.row .pre { width: 14px; display: inline-flex; justify-content: center; color: var(--fg-muted); font: 500 12px var(--font-mono); }
+.row .pre .i { width: 13px; height: 13px; }
+.row .t { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.row .tag { font: var(--text-xs) var(--font-mono); color: var(--fg-muted); }
+.row.unread { color: var(--fg-strong); font-weight: 600; }
+.row.active { background: var(--bg-active); color: var(--fg-strong); box-shadow: var(--rim); }
+.row.active .pre { color: var(--fg-dim); }
+.row.add { color: var(--fg-muted); }
+.badge { min-width: 18px; height: 16px; padding: 0 5px; border-radius: var(--radius-sm); font: 600 10.5px/16px var(--font-ui); text-align: center; background: color-mix(in srgb, var(--fg) 12%, transparent); color: var(--fg); }
+.badge.me { background: var(--accent); color: var(--accent-fg); }
+.mono-av { width: 16px; height: 16px; border-radius: 4px; display: inline-grid; place-items: center; font: 700 10px/1 var(--font-ui); border: 1px solid currentColor; opacity: .9; }
+
+/* the horizon: the mark as live status at the foot of the sidebar */
+.horizon { position: relative; height: 84px; flex: none; overflow: hidden; }
+.horizon svg.land { position: absolute; inset: 0; width: 100%; height: 100%; }
+.horizon .sky { fill: var(--bg-sidebar); }
+.horizon .ridge { fill: var(--horizon-ridge); stroke: var(--horizon-rim); stroke-width: 1.25; stroke-linejoin: miter; }
+.horizon .moon { fill: var(--moon); }
+[data-theme="light"] .horizon .moon { fill: #f3d9a9; }
+.horizon .glow { fill: var(--moon); opacity: .08; }
+.horizon .cloud { fill: var(--cloud); opacity: 0; }
+.horizon .rainl { stroke: var(--rain); stroke-width: 1.5; stroke-linecap: round; opacity: 0; }
+[data-state="offline"] .horizon .cloud { opacity: .9; }
+[data-state="offline"] .horizon .rainl { opacity: .9; }
+[data-state="offline"] .horizon .moon { opacity: .35; }
+[data-theme="light"] .horizon .cloud { fill: #b7bed8; }
+.horizon .foot { position: absolute; left: 0; right: 0; bottom: 2px; height: 32px; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 12px; font-size: var(--text-sm); color: var(--fg-dim); }
+.horizon .foot .st { flex: 1; display: flex; align-items: center; gap: 6px; }
+.horizon .foot .st .i { width: 13px; height: 13px; color: var(--sage); }
+[data-state="offline"] .horizon .foot .st .i { color: var(--rain); }
+.horizon .ok-t { display: inline; } .horizon .off-t { display: none; }
+[data-state="offline"] .horizon .ok-t { display: none; } [data-state="offline"] .horizon .off-t { display: inline; }
+.ib { width: 26px; height: 26px; border-radius: var(--radius-sm); display: inline-grid; place-items: center; color: var(--fg-muted); }
+.ib.hover { background: var(--bg-hover); color: var(--fg); }
+
+/* ---------- main ---------- */
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-chat); }
+.topbar { height: 52px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 12px 0 20px; border-bottom: 1px solid var(--border); }
+.title { display: flex; align-items: baseline; gap: 2px; font: 600 var(--text-title)/1 var(--font-display); color: var(--fg-strong); white-space: nowrap; }
+.title .h { font: 500 15px/1 var(--font-mono); color: var(--fg-muted); margin-right: 1px; }
+.topic { flex: 1; min-width: 0; color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-top: 2px; }
+.topic .sep { color: var(--fg-faint); margin: 0 6px; }
+.tools { display: flex; gap: 2px; align-items: center; }
+.members-t { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--fg-dim); font-size: var(--text-sm); border: 1px solid var(--border-strong); margin-left: 4px; }
+
+.pane { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; padding: 0 0 8px; }
+.origin { padding: 18px 20px 8px 20px; color: var(--fg-dim); }
+.origin svg { display: block; width: 340px; height: 34px; }
+.origin svg path { fill: none; stroke: var(--border-strong); stroke-width: 1.25; stroke-linejoin: miter; }
+.origin svg circle { fill: var(--border-strong); }
+.origin .o-t { font: italic 400 16px/1.3 var(--font-display); color: var(--fg); margin-top: 10px; }
+.origin .o-s { font-size: var(--text-sm); color: var(--fg-muted); margin-top: 2px; }
+
+.day { display: flex; align-items: center; gap: 10px; margin: 14px 20px 6px; color: var(--fg-muted); font-size: var(--text-xs); font-weight: 600; letter-spacing: var(--tracking-label); }
+.day::before, .day::after { content: ""; height: 1px; background: var(--border); flex: 1; }
+.day::before { flex: 0 0 64px; }
+.newline { display: flex; align-items: center; gap: 8px; margin: 8px 20px 4px; color: var(--accent); font-size: var(--text-xs); font-weight: 600; letter-spacing: var(--tracking-label); }
+.newline::after { content: ""; height: 1px; flex: 1; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 70%, transparent), transparent 80%); }
+
+.line { position: relative; display: grid; grid-template-columns: 44px 76px 1fr; column-gap: 12px; padding: 2px 20px 2px 20px; align-items: baseline; }
+.line .ts { font: var(--text-xs) var(--font-mono); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.line .nk { text-align: right; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.line .tx { color: var(--fg); min-width: 0; }
+.line.notice .nk { color: var(--fg-faint); font: var(--text-xs) var(--font-mono); }
+.line.notice .tx { color: var(--fg-muted); font-size: var(--text-sm); }
+.line.action .tx { font-style: italic; color: var(--fg-dim); }
+.line.mention { background: var(--mention-soft); }
+.line.mention::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--accent); }
+.line.hover { background: var(--bg-hover); }
+.line .at { color: var(--accent); font-weight: 600; }
+.cont { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; align-items: center; }
+.thread-l { display: inline-flex; align-items: center; gap: 5px; color: var(--link); font-size: var(--text-sm); font-weight: 500; }
+.thread-l .i { width: 13px; height: 13px; }
+.thread-l .last { color: var(--fg-muted); font-weight: 400; }
+.chip { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--bg-raised); font-size: var(--text-sm); color: var(--fg-dim); box-shadow: var(--rim); }
+.chip.mine { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: var(--accent-soft); color: var(--fg); }
+code { font: 11.5px var(--font-mono); padding: 1px 5px; border-radius: var(--radius-xs); background: var(--bg-sunk); border: 1px solid var(--border); }
+.queued .tx, .queued .nk { opacity: .62; }
+.qnote { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; color: var(--rain); font-size: var(--text-xs); }
+.qnote .i { width: 13px; height: 13px; }
+.failed .tx { color: var(--fg-dim); }
+.fnote { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-size: var(--text-sm); color: var(--danger); }
+.fnote .i { width: 14px; height: 14px; }
+.fnote a { color: var(--fg); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 2px; }
+
+.actions { position: absolute; right: 16px; top: -14px; display: flex; align-items: center; gap: 1px; padding: 2px; border-radius: var(--radius); background: var(--bg-raised); border: 1px solid var(--border-strong); box-shadow: var(--elev-2); }
+.actions .ib { width: 26px; height: 24px; color: var(--fg-dim); }
+.actions .id { font: var(--text-xs) var(--font-mono); color: var(--fg-muted); padding: 0 6px 0 4px; }
+
+.filecard { display: flex; flex-direction: column; margin-top: 4px; border-radius: var(--radius-lg); overflow: hidden; border: 1px solid var(--border-strong); background: var(--bg-raised); box-shadow: var(--elev-1); width: 300px; }
+.filecard svg.photo { display: block; width: 300px; height: 150px; }
+.filecard .meta { display: flex; align-items: center; gap: 7px; padding: 7px 10px; font-size: var(--text-sm); color: var(--fg-dim); }
+.filecard .meta b { color: var(--fg); font-weight: 500; }
+.filecard .meta .mono { color: var(--fg-muted); font-size: var(--text-xs); }
+.filecard .meta .grow { flex: 1; }
+
+.composer { margin: 0 16px 16px; border-radius: var(--radius-lg); background: var(--bg-raised); border: 1px solid var(--border-strong); box-shadow: var(--elev-1); display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 8px 0 12px; }
+.composer.focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--border-strong)); box-shadow: var(--elev-1), 0 0 0 3px var(--accent-soft); }
+.composer .who { font: 600 var(--text-sm) var(--font-mono); }
+.composer .who::after { content: " ›"; color: var(--fg-faint); font-weight: 400; }
+.composer .ph { flex: 1; color: var(--fg-muted); }
+.composer .caret { display: inline-block; width: 1.5px; height: 16px; background: var(--accent); vertical-align: -3px; margin-right: 1px; }
+.composer .hint { display: flex; gap: 6px; align-items: center; color: var(--fg-faint); font-size: var(--text-xs); }
+
+/* empty state */
+.empty { display: none; flex: 1; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0 60px 40px; }
+[data-state="empty"] .empty { display: flex; }
+[data-state="empty"] .pane { display: none; }
+.empty svg { width: 360px; height: 120px; }
+.empty .e-ridge { fill: none; stroke: var(--border-strong); stroke-width: 1.5; stroke-linejoin: miter; }
+.empty .e-ridge2 { fill: none; stroke: var(--border); stroke-width: 1.25; }
+.empty .e-moon { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+.empty h2 { margin: 18px 0 6px; font: 400 var(--text-display)/1.2 var(--font-display); color: var(--fg-strong); }
+.empty p { margin: 0; max-width: 440px; color: var(--fg-dim); font-size: 13.5px; }
+.empty .acts { margin-top: 18px; display: flex; gap: 8px; }
+.btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border-radius: var(--radius); border: 1px solid var(--border-strong); background: var(--bg-raised); color: var(--fg); font-weight: 500; box-shadow: var(--elev-1); font-size: var(--text-md); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.btn .i { width: 14px; height: 14px; }
+
+/* ---------- nick list ---------- */
+.nicks { background: var(--bg); border-left: 1px solid var(--border); display: flex; flex-direction: column; }
+.nicks .head { height: 52px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid var(--border); color: var(--fg-dim); font-size: var(--text-sm); gap: 6px; }
+.nicks .head b { color: var(--fg-strong); font: 600 14px var(--font-display); }
+.nicks .grp { padding: 12px 16px 4px; font-size: var(--text-xs); font-weight: 600; letter-spacing: var(--tracking-label); color: var(--fg-muted); }
+.nick { display: flex; align-items: center; gap: 8px; height: var(--row-h); padding: 0 16px; }
+.nick .op { width: 10px; font: 600 var(--text-xs) var(--font-mono); color: var(--fg-muted); }
+.nick .nm { font-weight: 500; }
+.nick .you { color: var(--fg-muted); font-size: var(--text-xs); }
+.nick .fp { margin-left: auto; font: 10.5px var(--font-mono); color: var(--fg-faint); }
+.nicks .note { margin-top: auto; padding: 14px 16px; font-size: var(--text-xs); color: var(--fg-muted); line-height: 1.45; border-top: 1px solid var(--border); }
+.nicks .note .i { width: 12px; height: 12px; color: var(--sage); vertical-align: -2px; margin-right: 3px; }
+
+:root { --horizon-ridge: #090b13; --horizon-rim: rgba(163, 172, 214, 0.45); }
+:root[data-theme="light"] { --horizon-ridge: #e2d9c4; --horizon-rim: #c4b99d; }
+</style>
+</head>
+<body>
+<!-- icons:start -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <!-- rainshadow icon set. 16 px grid, 1.5 px stroke, round caps, miter joins at peaks,
+       currentColor. Drawn with the mark's hand: straight ridgelines, one curve where weather is. -->
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.25"/><path d="M10.2 10.2 13.5 13.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></symbol>
+  <symbol id="i-person-plus" viewBox="0 0 16 16"><circle cx="6.5" cy="5.5" r="2.5"/><path d="M2 13.5c.3-2.4 2.1-4 4.5-4s4.2 1.6 4.5 4M12.5 4.5v4M10.5 6.5h4"/></symbol>
+  <symbol id="i-tune" viewBox="0 0 16 16"><path d="M2.5 5h6.5M12.5 5h1M2.5 11h1M7 11h6.5"/><circle cx="10.75" cy="5" r="1.75"/><circle cx="5.25" cy="11" r="1.75"/></symbol>
+  <symbol id="i-envelope" viewBox="0 0 16 16"><rect x="2.25" y="3.75" width="11.5" height="8.5" rx="1.5"/><path d="M2.75 4.75 8 8.75l5.25-4"/></symbol>
+  <symbol id="i-flock" viewBox="0 0 16 16"><circle cx="6" cy="5.5" r="2.25"/><path d="M2 13.25c.3-2.2 1.8-3.6 4-3.6s3.7 1.4 4 3.6"/><path d="M10.25 3.6a2.1 2.1 0 1 1 .6 4.1M11.5 9.8c1.4.4 2.3 1.6 2.5 3.45"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.5" y="7.25" width="9" height="6.25" rx="1.5"/><path d="M5.5 7.25V5.5a2.5 2.5 0 0 1 5 0v1.75"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 16 16"><path d="M10.6 5.2 6 9.8a1.3 1.3 0 0 0 1.85 1.85l4.75-4.75a2.75 2.75 0 0 0-3.9-3.9L3.9 7.8a4.15 4.15 0 0 0 5.9 5.9l3.45-3.45"/></symbol>
+  <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></symbol>
+  <symbol id="i-reply" viewBox="0 0 16 16"><path d="M6.5 4 3 7.5 6.5 11"/><path d="M3 7.5h6.25A3.75 3.75 0 0 1 13 11.25v1.25"/></symbol>
+  <symbol id="i-thread" viewBox="0 0 16 16"><path d="M4 2.75v5.5A3.25 3.25 0 0 0 7.25 11.5h5.5"/><path d="M10.25 9l2.5 2.5-2.5 2.5"/></symbol>
+  <symbol id="i-react" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M5.9 9.6c.5.8 1.2 1.2 2.1 1.2s1.6-.4 2.1-1.2"/><path d="M6.2 6.4v.4M9.8 6.4v.4" stroke-width="1.75"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 16 16"><path d="M10.25 3.25l2.5 2.5L6 12.5l-3 .5.5-3z"/></symbol>
+  <symbol id="i-unread" viewBox="0 0 16 16"><path d="M4.5 2.5h7v11L8 11l-3.5 2.5z"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01" stroke-width="2.25"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 16 16"><path d="M5 6.5 8 9.5l3-3"/></symbol>
+  <!-- weather: the server side of things -->
+  <symbol id="i-cloud" viewBox="0 0 16 16"><path d="M4.75 12.25h6.75a2.5 2.5 0 0 0 .2-5A3.75 3.75 0 0 0 4.6 6.6a2.85 2.85 0 0 0 .15 5.65z"/></symbol>
+  <symbol id="i-rain" viewBox="0 0 16 16"><path d="M4.75 9.75h6.75a2.4 2.4 0 0 0 .2-4.8A3.6 3.6 0 0 0 4.6 4.3a2.75 2.75 0 0 0 .15 5.45z"/><path d="M5.5 12l-.6 1.75M8.25 12l-.6 1.75M11 12l-.6 1.75"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 16 16"><path d="M12.75 10.1A5.25 5.25 0 0 1 6 3.25a5.25 5.25 0 1 0 6.75 6.85z"/></symbol>
+  <symbol id="i-failed" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.5M8 10.9v.1"/></symbol>
+  <!-- the mark, reduced to a stroke: networks, the horizon, empty states -->
+  <symbol id="i-ridge" viewBox="0 0 16 16"><path d="M1.5 12.5 5 8.5l1.75 1.75L10 4l4.5 8.5" stroke-linejoin="miter"/></symbol>
+</svg>
+
+<!-- icons:end -->
+
+<div class="weather" role="status">
+  <div class="lights"><span></span><span></span><span></span></div>
+  <svg class="i"><use href="#i-rain"/></svg>
+  <span><b>corvidae is out of reach</b> <span class="url">relay.corvid.house:7878</span></span>
+  <span class="sep">·</span><span class="meta">trying again in 8 s</span>
+  <span class="sep">·</span><span class="meta">2 messages waiting to go out</span>
+  <span class="spacer"></span>
+  <span class="btn" style="height:26px">Try now</span>
+</div>
+
+<div class="app">
+  <!-- ================= sidebar ================= -->
+  <aside class="sidebar">
+    <div class="chrome"><div class="lights"><span></span><span></span><span></span></div></div>
+    <div class="jump"><svg class="i sm"><use href="#i-search"/></svg><span class="grow">Jump to…</span><kbd>⌘K</kbd></div>
+    <div class="nav">
+      <div class="net cut">
+        <div class="net-h"><svg class="i"><use href="#i-ridge"/></svg><span class="name">corvidae</span><span class="op" title="you are an op">@</span><span class="grow"></span><span class="wx"><svg class="i sm"><use href="#i-rain"/></svg></span></div>
+        <div class="label">channels</div>
+        <div class="row" id="r-general"><span class="pre">#</span><span class="t">general</span></div>
+        <div class="row"><span class="pre"><svg class="i"><use href="#i-lock"/></svg></span><span class="t">nest<span class="tag">~n7edv4</span></span></div>
+        <div class="label"><svg class="i"><use href="#i-chevron"/></svg>projects</div>
+        <div class="row unread" id="r-roost"><span class="pre">#</span><span class="t">roost</span><span class="badge">1</span></div>
+        <div class="row"><span class="pre">#</span><span class="t">quoth</span></div>
+        <div class="label">direct</div>
+        <div class="row unread"><span class="pre"><span class="mono-av" style="color:var(--nick-6)">m</span></span><span class="t">muninn</span><span class="badge me">1</span></div>
+        <div class="row"><span class="pre"><span class="mono-av" style="color:var(--nick-11)">p</span></span><span class="t">poe</span></div>
+      </div>
+      <div class="net">
+        <div class="net-h"><svg class="i"><use href="#i-ridge"/></svg><span class="name">night-watch</span><span class="grow"></span></div>
+        <div class="label">channels</div>
+        <div class="row unread"><span class="pre">#</span><span class="t">watch</span><span class="badge">3</span></div>
+        <div class="row add"><span class="pre"><svg class="i"><use href="#i-plus"/></svg></span><span class="t">message someone…</span></div>
+      </div>
+    </div>
+    <div class="horizon">
+      <svg class="land" viewBox="0 0 232 84" preserveAspectRatio="none">
+        <rect class="sky" width="232" height="84"/>
+        <circle class="glow" cx="178" cy="13" r="10"/>
+        <circle class="moon" cx="178" cy="13" r="5"/>
+        <path class="cloud" d="M12 14c0-4 4-6 8-5 2-4 8-5 11-2 3-3 9-2 10 2 4-1 6 2 5 5z"/>
+        <path class="rainl" d="M17 19l-1.5 4M23 19l-1.5 4M29 19l-1.5 4M35 19l-1.5 4M20 26l-1 3M26 26l-1 3M32 26l-1 3"/>
+        <path class="ridge" d="M-2 44 L22 34 L36 38 L58 26 L68 30 L88 8 L106 26 L116 22 L140 34 L152 31 L174 38 L198 33 L234 42 L234 86 L-2 86 Z"/>
+      </svg>
+      <div class="foot">
+        <span class="st"><svg class="i"><use href="#i-moon"/></svg><span class="ok-t">clear · 2 networks</span><span class="off-t">rain over corvidae</span></span>
+        <span class="ib"><svg class="i"><use href="#i-plus"/></svg></span>
+        <span class="ib"><svg class="i"><use href="#i-tune"/></svg></span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ================= main ================= -->
+  <section class="main">
+    <header class="topbar">
+      <div class="title" id="title"><span class="h">#</span><span id="tname">general</span></div>
+      <div class="topic" id="topic">Nevermore · be kind to the flock</div>
+      <div class="tools">
+        <span class="ib" title="Search this Mac (⌘F)"><svg class="i"><use href="#i-search"/></svg></span>
+        <span class="ib" title="Invite to #general"><svg class="i"><use href="#i-person-plus"/></svg></span>
+        <span class="ib" title="Channel settings"><svg class="i"><use href="#i-tune"/></svg></span>
+        <span class="ib" title="Invite to corvidae (⌘I)"><svg class="i"><use href="#i-envelope"/></svg></span>
+        <span class="members-t"><svg class="i sm"><use href="#i-flock"/></svg><span id="mcount">5</span></span>
+      </div>
+    </header>
+
+    <div class="pane">
+      <div class="origin">
+        <svg viewBox="0 0 340 34"><path d="M0 32 L34 22 L52 26 L84 13 L96 17 L122 2 L144 15 L158 11 L190 23 L204 21 L236 30 L262 27 L292 32 L340 32"/><circle cx="186" cy="7" r="3"/></svg>
+        <div class="o-t">The beginning of #general</div>
+        <div class="o-s">Open channel on corvidae · started by muninn on 3 December · 5 members</div>
+      </div>
+      <div class="day">Tuesday 8 December</div>
+      <div class="line notice"><span class="ts">19:41</span><span class="nk">→</span><span class="tx">huginn joined #general</span></div>
+      <div class="line notice"><span class="ts">19:42</span><span class="nk">—</span><span class="tx">muninn set the topic: Nevermore · be kind to the flock</span></div>
+      <div class="day">Today</div>
+      <div class="line"><span class="ts">18:40</span><span class="nk" style="color:var(--nick-3)">corvus</span><div class="tx">has anyone seen a stale join slot after an external commit?
+        <div class="cont"><span class="thread-l"><svg class="i"><use href="#i-thread"/></svg>2 replies <span class="last">· last 18:44</span></span></div></div></div>
+      <div class="line action"><span class="ts">18:42</span><span class="nk" style="color:var(--fg-faint)">*</span><span class="tx"><b style="color:var(--nick-4);font-style:normal">lenore</b> caws approvingly</span></div>
+      <div class="newline">new since you left</div>
+      <div class="line mention"><span class="ts">18:45</span><span class="nk" style="color:var(--nick-6)">muninn</span><span class="tx"><span class="at">huginn</span>: can you look at the GroupInfo republish path?</span></div>
+      <div class="line hover"><span class="ts">18:46</span><span class="nk" style="color:var(--nick-3)">corvus</span><div class="tx">mailboxes rotate every epoch, so the server can't link them
+        <div class="cont"><span class="chip mine">🪶 2</span><span class="chip">👀 1</span></div></div>
+        <div class="actions"><span class="ib"><svg class="i"><use href="#i-reply"/></svg></span><span class="ib"><svg class="i"><use href="#i-react"/></svg></span><span class="ib"><svg class="i"><use href="#i-unread"/></svg></span><span class="ib"><svg class="i"><use href="#i-more"/></svg></span><span class="id">a00292</span></div></div>
+      <div class="line"><span class="ts">18:48</span><span class="nk" style="color:var(--nick-11)">poe</span><div class="tx">the view from the lee tonight
+        <div class="filecard">
+          <svg class="photo" viewBox="0 0 300 150" preserveAspectRatio="xMidYMid slice">
+            <defs><linearGradient id="dusk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b3157"/><stop offset=".55" stop-color="#8b5f7a"/><stop offset=".85" stop-color="#e8a27f"/><stop offset="1" stop-color="#f3c79b"/></linearGradient></defs>
+            <rect width="300" height="150" fill="url(#dusk)"/>
+            <circle cx="222" cy="44" r="9" fill="#ece6d3" opacity=".95"/>
+            <path d="M0 112 L40 92 L70 100 L110 70 L130 80 L165 46 L200 82 L222 74 L260 96 L300 88 L300 150 L0 150Z" fill="#3a2f46"/>
+            <path d="M165 46 L175 61 L170 59 L165 64 L160 59 L156 61Z" fill="#f6dcc6"/>
+            <path d="M0 128 L60 112 L120 124 L180 108 L240 122 L300 112 L300 150 L0 150Z" fill="#1a1626"/>
+          </svg>
+          <div class="meta"><svg class="i sm"><use href="#i-file"/></svg><b>lee-at-dusk.jpg</b><span class="mono">1.2 MB</span><span class="grow"></span><span class="ib" style="width:22px;height:22px"><svg class="i sm"><use href="#i-more"/></svg></span></div>
+        </div></div></div>
+      <div class="line queued"><span class="ts">18:50</span><span class="nk" style="color:var(--nick-10)">huginn</span><span class="tx"><code>cargo test -p rainshadow-core</code> passes here, pushing the fix tonight<span class="qnote" id="q1" style="display:none"><svg class="i"><use href="#i-cloud"/></svg>waiting</span></span></div>
+      <div class="line" id="last"><span class="ts">18:51</span><span class="nk" style="color:var(--nick-11)">poe</span><span class="tx">quoth the raven: <b>lgtm</b></span></div>
+      <div class="line failed" id="fail" style="display:none"><span class="ts">18:52</span><span class="nk" style="color:var(--nick-10)">huginn</span><div class="tx">and here's the trace from the 409
+        <div class="fnote"><svg class="i"><use href="#i-failed"/></svg>Not sent: the server refused it for good (payload too large). <a>Send again</a> <a>Discard</a></div></div></div>
+    </div>
+
+    <div class="empty">
+      <svg viewBox="0 0 360 120">
+        <path class="e-ridge2" d="M0 104 L60 90 L100 98 L150 76 L190 88 L240 70 L290 86 L360 78"/>
+        <path class="e-ridge" d="M20 112 L70 84 L96 96 L140 58 L160 70 L196 22 L232 70 L252 60 L296 92 L320 86 L350 104"/>
+        <circle class="e-moon" cx="284" cy="30" r="9"/>
+      </svg>
+      <h2>Quiet up here.</h2>
+      <p>Nothing has been said in #roost yet. Whatever you write is sealed for its 3 members on this Mac, before it leaves for the server.</p>
+      <div class="acts"><span class="btn"><svg class="i"><use href="#i-person-plus"/></svg>Invite someone</span><span class="btn"><svg class="i"><use href="#i-tune"/></svg>Set a topic</span></div>
+    </div>
+
+    <div class="composer focus"><span class="who" style="color:var(--nick-10)">huginn</span><span class="ph"><span class="caret"></span><span id="ph">message #general</span></span><span class="hint"><kbd>/</kbd> commands</span><span class="ib"><svg class="i"><use href="#i-clip"/></svg></span></div>
+  </section>
+
+  <!-- ================= nicks ================= -->
+  <aside class="nicks">
+    <div class="head"><b>members</b><span id="mc2">5</span></div>
+    <div class="grp">ops</div>
+    <div class="nick"><span class="op">@</span><span class="nm" style="color:var(--nick-10)">huginn</span><span class="you">you</span></div>
+    <div class="nick"><span class="op">@</span><span class="nm" style="color:var(--nick-6)">muninn</span><span class="fp">7f2a·c91e</span></div>
+    <div class="grp">members</div>
+    <div class="nick"><span class="op"></span><span class="nm" style="color:var(--nick-3)">corvus</span><span class="fp">0be4·51d0</span></div>
+    <div class="nick"><span class="op"></span><span class="nm" style="color:var(--nick-4)">lenore</span><span class="fp">c33f·9a07</span></div>
+    <div class="nick"><span class="op"></span><span class="nm" style="color:var(--nick-11)">poe</span><span class="fp">5e18·e2b4</span></div>
+    <div class="note"><svg class="i"><use href="#i-lock"/></svg>Only these five can read #general. The server sees sealed blobs in rotating mailboxes, not names.</div>
+  </aside>
+</div>
+
+<script>
+  const st = document.documentElement.dataset.state;
+  const $ = (id) => document.getElementById(id);
+  if (st === "normal" || st === "offline") $("r-general").classList.add("active");
+  if (st === "offline") {
+    $("q1").style.display = "inline-flex";
+    $("fail").style.display = "grid";
+    $("last").remove();
+    $("ph").textContent = "message #general · sends wait for the weather";
+  } else {
+    document.querySelector(".line.queued").classList.remove("queued");
+  }
+  if (st === "empty") {
+    const r = $("r-roost"); r.classList.add("active"); r.classList.remove("unread"); r.querySelector(".badge").remove();
+    $("tname").textContent = "roost";
+    $("topic").innerHTML = '<span style="color:var(--fg-muted);font-style:italic">no topic yet</span>';
+    $("mcount").textContent = "3"; $("mc2").textContent = "3";
+    document.querySelectorAll(".nick")[3].remove(); document.querySelectorAll(".nick")[3].remove();
+    document.querySelector(".nicks .note").innerHTML = document.querySelector(".nicks .note").innerHTML.replace("these five", "these three").replace("#general", "#roost");
+    $("ph").textContent = "message #roost";
+  }
+</script>
+</body>
+</html>

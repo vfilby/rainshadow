@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>rainshadow · trust · channel details and what the server sees</title>
+<style>
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --radius: 7px;
+  color-scheme: light;
+  --bg: #f3efe3; --bg-chat: #faf8f1; --bg-raised: #ffffff; --bg-sunk: #f1ecdd;
+  --bg-sidebar: #e9e2cd; --bg-active: #d6cdb1;
+  --fg: #14182b; --fg-strong: #07080c; --fg-dim: #5d6075; --fg-faint: #8b8c9c;
+  --accent: #3d4aa8; --accent-soft: rgba(61,74,168,.09);
+  --warn: #a86a00; --warn-soft: rgba(201,135,20,.12);
+  --ok: #2e7d4f; --ok-soft: rgba(46,125,79,.1); --danger: #b3261e;
+  --border: #e2dbc7; --border-strong: #c9c0a5;
+  --shadow: 0 24px 70px rgba(40,30,10,.22), 0 2px 8px rgba(40,30,10,.1);
+  --n-huginn: #b35a10; --n-muninn: #8a6d00; --n-corvus: #9b3ea6; --n-lenore: #b8433a; --n-poe: #2f5fb8;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1280px; height: 800px; overflow: hidden; }
+body { font: 13px/1.45 var(--font-ui); color: var(--fg); background: var(--bg-chat); -webkit-font-smoothing: antialiased; }
+.mono { font-family: var(--font-mono); }
+
+/* faint app behind the sheet */
+.ghost { position: absolute; inset: 0; display: grid; grid-template-columns: 220px 1fr 292px; }
+.ghost .s { background: var(--bg-sidebar); }
+.ghost .c { background: var(--bg-chat); padding: 70px 30px; }
+.ghost .c div { height: 9px; border-radius: 5px; background: #e6e0cf; margin: 15px 0; }
+.ghost .p { background: var(--bg); border-left: 1px solid var(--border); }
+.scrim { position: absolute; inset: 0; background: rgba(30,26,15,.32); }
+
+.sheet { position: absolute; left: 50%; top: 34px; transform: translateX(-50%); width: 980px; height: 732px; background: var(--bg-raised); border-radius: 14px; box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden; }
+.sh { padding: 20px 26px 0; }
+.sh .row { display: flex; align-items: baseline; gap: 12px; }
+.sh h2 { font-size: 19px; color: var(--fg-strong); font-weight: 700; }
+.sh h2 .tag { font: 500 15px var(--font-mono); color: var(--fg-dim); }
+.sh .sub { color: var(--fg-dim); font-size: 12.5px; }
+.sh .x { margin-left: auto; color: var(--fg-faint); font-size: 16px; }
+.tabs { display: flex; gap: 22px; margin-top: 14px; border-bottom: 1px solid var(--border); }
+.tabs span { padding: 8px 0 10px; font-size: 13px; color: var(--fg-dim); }
+.tabs span.on { color: var(--fg-strong); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.body { flex: 1; padding: 20px 26px; display: grid; grid-template-columns: 1fr 270px; gap: 30px; min-height: 0; }
+.foot { border-top: 1px solid var(--border); padding: 12px 26px; display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--fg-faint); }
+.foot code { font: 11.5px var(--font-mono); background: var(--bg-sunk); padding: 1px 6px; border-radius: 4px; color: var(--fg-dim); }
+.btn { margin-left: auto; font-size: 12.5px; border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 5px 14px; background: var(--bg-raised); color: var(--fg); }
+.btn.pri { margin-left: 0; background: var(--accent); color: #fff; border-color: var(--accent); }
+h3 { font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--fg-dim); font-weight: 700; margin-bottom: 10px; }
+
+.sheet.chan { height: auto; top: 80px; }
+/* matrix */
+table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; }
+th { text-align: left; font-weight: 600; font-size: 11.5px; color: var(--fg-dim); padding: 0 10px 8px; border-bottom: 1px solid var(--border); }
+th:first-child { padding-left: 0; }
+td { padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; color: var(--fg-dim); line-height: 1.4; }
+td:first-child { padding-left: 0; width: 140px; }
+th:nth-child(2) { width: 130px; }
+td .who { font-weight: 600; color: var(--fg-strong); font-size: 13px; }
+td .who + div { font-size: 11.5px; color: var(--fg-faint); margin-top: 1px; }
+.v { display: flex; gap: 6px; align-items: baseline; }
+.mk { flex: none; width: 9px; height: 9px; border-radius: 50%; transform: translateY(1px); }
+.mk.y { background: var(--ok); }
+.mk.n { border: 1.5px solid var(--border-strong); }
+.mk.p { background: linear-gradient(90deg, var(--warn) 50%, transparent 50%); border: 1.5px solid var(--warn); }
+.v.y { color: var(--fg); }
+.legend { display: flex; gap: 16px; font-size: 11.5px; color: var(--fg-faint); margin-top: 10px; }
+.legend span { display: flex; gap: 6px; align-items: baseline; }
+.compare { margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: var(--bg-sunk); font-size: 12px; color: var(--fg-dim); line-height: 1.5; }
+.compare b { color: var(--fg); }
+
+/* right column */
+.fact { margin-bottom: 18px; }
+.fact h4 { font-size: 13px; color: var(--fg-strong); font-weight: 600; margin-bottom: 3px; }
+.fact p { font-size: 12px; color: var(--fg-dim); line-height: 1.5; }
+.fact p + p { margin-top: 4px; }
+.tagbox { display: flex; align-items: center; gap: 10px; margin: 6px 0 2px; }
+.tagbox .t { font: 600 15px var(--font-mono); letter-spacing: .04em; padding: 4px 10px; border: 1px dashed var(--border-strong); border-radius: 8px; color: var(--fg-strong); }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 12px; }
+.kv dt { color: var(--fg-faint); }
+.kv dd { color: var(--fg); }
+.add { border: 1px solid var(--border-strong); border-radius: 10px; padding: 12px 14px; }
+.add .btn { margin: 8px 0 0; display: inline-block; }
+
+/* server view */
+.srv { display: none; }
+[data-view="server"] .chan { display: none; }
+[data-view="server"] .srv { display: flex; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; }
+.list { display: grid; gap: 9px; }
+.it { display: grid; grid-template-columns: 14px 1fr; gap: 8px; font-size: 12px; color: var(--fg-dim); line-height: 1.45; }
+.it b { color: var(--fg); font-weight: 600; }
+.it .mk { margin-top: 3px; transform: none; }
+.blob { margin-top: 16px; border-radius: 10px; background: #14182b; color: #c9cfe6; padding: 12px 14px; font: 11.5px/1.6 var(--font-mono); }
+.blob .h { color: #8d97c4; font-family: var(--font-ui); font-size: 11.5px; margin-bottom: 6px; }
+.blob .k { color: #8d97c4; }
+.blob .g { color: #5b6390; word-break: break-all; }
+.trust { margin-top: 18px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--warn); background: var(--warn-soft); font-size: 12px; color: var(--fg); line-height: 1.5; }
+.never { columns: 2; column-gap: 18px; }
+.never .it { break-inside: avoid; margin-bottom: 7px; }
+</style>
+</head>
+<body>
+<div class="ghost"><div class="s"></div><div class="c"><div style="width:60%"></div><div style="width:40%"></div><div style="width:72%"></div><div style="width:55%"></div><div style="width:30%"></div><div style="width:66%"></div></div><div class="p"></div></div>
+<div class="scrim"></div>
+
+<!-- ================= channel details ================= -->
+<div class="sheet chan">
+  <div class="sh">
+    <div class="row">
+      <h2>#nest<span class="tag">~n7edv4</span></h2>
+      <span class="sub">closed channel on corvidae · 4 members · since 2 Dec</span>
+      <span class="x">✕</span>
+    </div>
+    <div class="tabs"><span class="on">Who sees what</span><span>Members (4)</span><span>Files (3)</span><span>Settings</span></div>
+  </div>
+  <div class="body">
+    <div>
+      <table>
+        <tr><th>Who</th><th>Name, topic, that it exists</th><th>Who is in it</th><th>Messages and files</th></tr>
+        <tr>
+          <td><div class="who">Members</div><div>huginn, muninn, corvus, poe</div></td>
+          <td><div class="v y"><span class="mk y"></span><span>Yes</span></div></td>
+          <td><div class="v y"><span class="mk y"></span><span>Yes</span></div></td>
+          <td><div class="v y"><span class="mk y"></span><span>From when each joined (poe: since yesterday 21:20)</span></div></td>
+        </tr>
+        <tr>
+          <td><div class="who">Rest of corvidae</div><div>lenore</div></td>
+          <td><div class="v"><span class="mk n"></span><span>No</span></div></td>
+          <td><div class="v"><span class="mk p"></span><span>Only that someone got <i>an</i> invitation, when, and the group's rough size</span></div></td>
+          <td><div class="v"><span class="mk n"></span><span>No</span></div></td>
+        </tr>
+        <tr>
+          <td><div class="who">Earlier members</div><div>lenore, left today 10:14</div></td>
+          <td><div class="v"><span class="mk p"></span><span>Remembers them as they were</span></div></td>
+          <td><div class="v"><span class="mk p"></span><span>As it was at 10:14</span></div></td>
+          <td><div class="v"><span class="mk p"></span><span>Keeps what arrived before 10:14. Nothing after.</span></div></td>
+        </tr>
+        <tr>
+          <td><div class="who">The server</div><div>corvidae.example</div></td>
+          <td><div class="v"><span class="mk n"></span><span>No</span></div></td>
+          <td><div class="v"><span class="mk p"></span><span>No names. Could link the devices that fetch the same mailboxes</span></div></td>
+          <td><div class="v"><span class="mk p"></span><span>Sealed blobs: size, timing, who fetched. Never content.</span></div></td>
+        </tr>
+      </table>
+      <div class="legend"><span><span class="mk y"></span>sees it</span><span><span class="mk p"></span>partly, as described</span><span><span class="mk n"></span>can't</span><span style="margin-left:auto">see SPEC §13 · <u>What the server sees →</u></span></div>
+      <div class="compare">
+        <b>If #nest were listed instead:</b> everyone on corvidae would see its name, topic and who joins, and could join it, like <b>#general</b>. The kind is fixed when a channel is made: closed stays closed.
+      </div>
+    </div>
+
+    <div>
+      <div class="fact">
+        <h4>Its tag</h4>
+        <div class="tagbox"><span class="t">~n7edv4</span><span style="font-size:12px;color:var(--fg-dim)">same for every member</span></div>
+        <p>Closed channels can share a name; the tag tells them apart. If someone mentions a <b>#nest</b> with a different tag, it's a different channel with different people.</p>
+      </div>
+      <div class="fact">
+        <h4>How long things last</h4>
+        <dl class="kv">
+          <dt>Server</dt><dd>14 days, then gone</dd>
+          <dt>This Mac</dt><dd>until you leave · encrypted at rest</dd>
+          <dt>Others' devices</dt><dd>up to them</dd>
+        </dl>
+      </div>
+      <div class="add">
+        <div class="fact" style="margin:0">
+          <h4>Add someone</h4>
+          <p>Any member can. They'll see the name, members and topic, and messages from the moment they're added, not before. Everyone here sees a line in the log.</p>
+          <span class="btn pri">Add to #nest…</span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="foot">or type <code>/invite &lt;nick&gt;</code> <code>/names</code> <code>/privacy</code><span class="btn">Leave #nest…</span></div>
+</div>
+
+<!-- ================= what the server sees ================= -->
+<div class="sheet srv">
+  <div class="sh">
+    <div class="row">
+      <h2>What corvidae.example sees</h2>
+      <span class="sub">the server corvidae uses · run by whoever gave the creation link</span>
+      <span class="x">✕</span>
+    </div>
+    <div class="tabs"><span>corvidae</span><span class="on">Server</span><span>This Mac</span></div>
+  </div>
+  <div class="body" style="grid-template-columns: 1fr 340px;">
+    <div>
+      <h3>It never sees</h3>
+      <div class="list never">
+        <div class="it"><span class="mk n"></span><span><b>Nicks</b> or who anyone is</span></div>
+        <div class="it"><span class="mk n"></span><span><b>Network and channel names</b>, topics</span></div>
+        <div class="it"><span class="mk n"></span><span><b>Member lists</b> or who is an op</span></div>
+        <div class="it"><span class="mk n"></span><span><b>Message text</b>, edits, reactions</span></div>
+        <div class="it"><span class="mk n"></span><span><b>File names</b>, types, captions or content</span></div>
+        <div class="it"><span class="mk n"></span><span><b>Invitations</b>: who invited whom, to what</span></div>
+      </div>
+
+      <h3 style="margin-top:20px">It can see</h3>
+      <div class="list">
+        <div class="it"><span class="mk p"></span><span><b>When you write and fetch, and roughly how much.</b> Every message is a sealed blob padded to a size bucket.</span></div>
+        <div class="it"><span class="mk p"></span><span><b>Which mailboxes your device checks, from which IP.</b> Your app asks for all of them every 2 s. That links your channels to each other, and shows which devices check the same mailbox: who shares a group with whom, without names. <span style="color:var(--fg-faint)">A fix is planned (relays, jitter).</span></span></div>
+        <div class="it"><span class="mk p"></span><span><b>Files: about how big, who uploaded, who downloaded and when.</b> Pictures are fetched as they scroll into view, so those downloads are near-automatic.</span></div>
+        <div class="it"><span class="mk p"></span><span><b>That corvidae exists</b>, and which network a write is for while handling it. It stores the last day corvidae was written to, nothing finer.</span></div>
+      </div>
+    </div>
+
+    <div>
+      <h3>Your last message, as the server has it</h3>
+      <div class="blob">
+        <div class="h">18:52 in #nest · "I can swap with poe if the train is late"</div>
+        <span class="k">mailbox</span>  3f9a…c41e<br>
+        <span class="k">size</span>     4 KiB bucket<br>
+        <span class="k">at</span>       18:52:04<br>
+        <span class="k">kind</span>     not a commit<br>
+        <span class="g">x9Qe0tLwV2m8Hk1sPz4rYb7NcJu5aD3fGiO6qTvXlE0wRy2KmB8nZp1cHs4dUj7eFa9gLo3tIb6vNx5yQr0zMk2hWuC8jPs1</span>
+      </div>
+      <div class="list" style="margin-top:16px">
+        <div class="it"><span class="mk y"></span><span><b>Keeps</b> messages and files 14 days, then deletes them.</span></div>
+        <div class="it"><span class="mk y"></span><span><b>Promises not to log</b> IPs or which mailbox was asked for.</span></div>
+      </div>
+      <div class="trust">That last line is the operator's word, not math. Everything above "it can see" is what a server that <i>does</i> log could learn.</div>
+    </div>
+  </div>
+  <div class="foot">Based on SPEC §13 for this version of rainshadow · or type <code>/privacy server</code><span class="btn">Done</span></div>
+</div>
+
+<script>
+  if (location.hash === "#server") document.documentElement.dataset.view = "server";
+</script>
+</body>
+</html>

@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>rainshadow · nav proposal · catch-up</title>
+<style>
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  color-scheme: dark;
+  --bg: #0e1328; --bg-chat: #0c1022; --bg-raised: #161c38; --bg-sunk: #090c1a; --bg-rail: #0a0e1f;
+  --bg-hover: #161c38; --bg-active: #1e2547;
+  --fg: #ece6d3; --fg-strong: #fbf8ef; --fg-dim: #9a97a8; --fg-faint: #62647c;
+  --accent: #8f9cf3; --accent-soft: rgba(143,156,243,.14);
+  --mention: #e0a96d; --mention-soft: rgba(224,169,109,.11); --mention-fg: #1a1206;
+  --ok: #7fc8a0;
+  --border: #1f2642; --border-strong: #343d63;
+  --net-a: #79b4cc; --net-a-soft: rgba(121,180,204,.13);
+  --net-b: #a3c48c; --net-b-soft: rgba(163,196,140,.13);
+  --n-huginn: #f5a25d; --n-muninn: #e6cf6a; --n-corvus: #d98be0; --n-lenore: #f08f86; --n-poe: #b4a0f5;
+}
+:root.light {
+  color-scheme: light;
+  --bg: #f3efe3; --bg-chat: #faf8f1; --bg-raised: #ffffff; --bg-sunk: #ece6d3; --bg-rail: #ebe5d2;
+  --bg-hover: #e3dcc6; --bg-active: #d9d0b4;
+  --fg: #14182b; --fg-strong: #07080c; --fg-dim: #5d6075; --fg-faint: #8b8c9c;
+  --accent: #3d4aa8; --accent-soft: rgba(61,74,168,.1);
+  --mention: #a0591c; --mention-soft: rgba(196,120,40,.11); --mention-fg: #fff;
+  --ok: #2e7d4f;
+  --border: #ddd5bf; --border-strong: #c4bba0;
+  --net-a: #2f7f9c; --net-a-soft: rgba(47,127,156,.1);
+  --net-b: #4f7d36; --net-b-soft: rgba(79,125,54,.1);
+  --n-huginn: #b35a10; --n-muninn: #8a6d00; --n-corvus: #9b3ea6; --n-lenore: #b8433a; --n-poe: #6146c4;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 13px/1.45 var(--font-ui); -webkit-font-smoothing: antialiased; overflow: hidden; }
+.app { display: grid; grid-template-columns: 240px 1fr; height: 800px; }
+
+/* ---------- rail (same as the layout mockup) ---------- */
+.rail { background: var(--bg-rail); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-width: 0; }
+.jump { margin: 12px 12px 8px; height: 30px; border: 1px solid var(--border-strong); border-radius: 8px; display: flex; align-items: center; padding: 0 8px 0 10px; color: var(--fg-faint); gap: 6px; }
+.jump span { flex: 1; }
+kbd { font: 10.5px var(--font-mono); color: var(--fg-dim); border: 1px solid var(--border-strong); border-radius: 4px; padding: 0 4px; line-height: 16px; }
+.catch { margin: 0 8px; display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: 7px; color: var(--fg); font-weight: 600; }
+.catch.on { background: var(--bg-active); color: var(--fg-strong); }
+.catch svg { width: 18px; height: 12px; color: var(--fg-dim); }
+.catch .grow { flex: 1; }
+.pill { font: 600 11px/17px var(--font-ui); min-width: 18px; text-align: center; padding: 0 6px; border-radius: 9px; background: var(--mention); color: var(--mention-fg); }
+.list { flex: 1; overflow: hidden; padding-bottom: 8px; }
+.band { margin: 14px 8px 3px; padding: 0 8px; display: flex; align-items: center; gap: 7px; height: 22px; }
+.band svg { width: 20px; height: 11px; flex: none; }
+.band .n { font-weight: 700; font-size: 12.5px; color: var(--fg-strong); letter-spacing: .01em; }
+.band .as { margin-left: auto; font-size: 11.5px; color: var(--fg-faint); }
+.band .as b { font-weight: 600; color: var(--fg-dim); }
+.band .as i { font-style: normal; color: var(--accent); font-weight: 700; }
+.row { margin: 0 8px; height: 26px; display: flex; align-items: center; padding: 0 8px 0 6px; border-radius: 6px; color: var(--fg-dim); position: relative; }
+.row .num { width: 18px; font: 10.5px var(--font-mono); color: var(--fg-faint); }
+.row .g { width: 14px; color: var(--fg-faint); font-size: 12.5px; }
+.row .nm { flex: 1; white-space: nowrap; overflow: hidden; }
+.row .tag { font: 11px var(--font-mono); color: var(--fg-faint); margin-left: 1px; }
+.row.unread .nm { color: var(--fg-strong); font-weight: 600; }
+.row .dot { width: 6px; height: 6px; border-radius: 3px; background: var(--fg-dim); }
+.row.quiet .nm { color: var(--fg-faint); }
+.row .mute { font-size: 10.5px; color: var(--fg-faint); }
+.grp { margin: 6px 16px 1px 38px; font-size: 11px; color: var(--fg-faint); display: flex; align-items: center; gap: 6px; }
+.grp::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.rail-foot { border-top: 1px solid var(--border); padding: 9px 16px; display: flex; align-items: center; gap: 10px; color: var(--fg-dim); font-size: 12px; }
+.rail-foot .grow { flex: 1; }
+.okdot { width: 7px; height: 7px; border-radius: 4px; background: var(--ok); display: inline-block; margin-right: 5px; }
+
+/* ---------- catch-up ---------- */
+.main { background: var(--bg-chat); display: flex; flex-direction: column; min-width: 0; }
+.head { padding: 16px 26px 13px; display: flex; align-items: flex-end; gap: 12px; border-bottom: 1px solid var(--border); }
+.head h1 { margin: 0; font-size: 20px; font-weight: 700; color: var(--fg-strong); letter-spacing: -.01em; }
+.head .sub { color: var(--fg-dim); font-size: 12.5px; margin-top: 3px; }
+.head .sub b { color: var(--fg); font-weight: 600; }
+.head .sub em { font-style: normal; color: var(--fg-faint); }
+.head .grow { flex: 1; }
+.seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 7px; overflow: hidden; font-size: 12px; }
+.seg span { padding: 3px 11px; color: var(--fg-dim); }
+.seg span.on { background: var(--bg-active); color: var(--fg-strong); font-weight: 600; }
+.btn { border: 1px solid var(--border-strong); border-radius: 7px; padding: 3px 11px; font-size: 12px; color: var(--fg); white-space: nowrap; }
+.cols { flex: 1; display: grid; grid-template-columns: 1.2fr 1fr; min-height: 0; }
+.col { padding: 14px 20px 10px 26px; overflow: hidden; }
+.col + .col { border-left: 1px solid var(--border); padding-left: 20px; padding-right: 22px; }
+.nb { display: flex; align-items: center; gap: 8px; padding: 0 0 9px; margin-bottom: 2px; border-bottom: 2px solid var(--c); }
+.nb svg { width: 24px; height: 13px; color: var(--c); }
+.nb .n { font-weight: 700; font-size: 14px; color: var(--fg-strong); }
+.nb .as { color: var(--fg-faint); font-size: 12px; }
+.nb .as b { color: var(--fg-dim); font-weight: 600; }
+.nb .as i { font-style: normal; color: var(--accent); font-weight: 700; }
+.nb .grow { flex: 1; }
+.done { font-size: 11.5px; color: var(--fg-dim); border: 1px solid var(--border-strong); border-radius: 12px; padding: 1px 9px; white-space: nowrap; }
+.sec { font: 600 10.5px var(--font-ui); letter-spacing: .07em; text-transform: uppercase; color: var(--fg-faint); margin: 13px 0 6px; display: flex; gap: 8px; }
+.sec span { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.card { border: 1px solid var(--border); border-radius: 10px; background: var(--bg); margin-bottom: 8px; overflow: hidden; }
+.card.sel { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
+.ch { display: flex; align-items: center; gap: 7px; padding: 7px 12px 4px; font-size: 12px; color: var(--fg-faint); white-space: nowrap; }
+.ch .k { font-weight: 700; color: var(--fg-strong); font-size: 12.5px; }
+.ch .why { color: var(--mention); font-weight: 600; }
+.ch .grow { flex: 1; }
+.ch .go { color: var(--fg-faint); font-size: 11.5px; }
+.ln { display: grid; grid-template-columns: 38px 58px 1fr; column-gap: 8px; padding: 1px 12px; align-items: baseline; }
+.ln .ts { font: 10.5px var(--font-mono); color: var(--fg-faint); }
+.ln .nk { text-align: right; font-weight: 600; }
+.ln.ctx .tx, .ln.ctx .nk { opacity: .5; }
+.ln.hit { background: var(--mention-soft); }
+.ln.hit .tx b { color: var(--mention); font-weight: 600; }
+.card .pad { height: 7px; }
+.reply { margin: 6px 12px 10px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 5px 9px; display: flex; align-items: center; gap: 8px; color: var(--fg-faint); background: var(--bg-raised); font-size: 12.5px; }
+.who { display: inline-flex; align-items: center; gap: 5px; font: 11px var(--font-mono); padding: 1px 7px 1px 5px; border-radius: 5px; background: var(--net-a-soft); color: var(--fg); white-space: nowrap; }
+.who svg { width: 13px; height: 8px; }
+.who em { font-style: normal; color: var(--net-a); }
+.reply .grow { flex: 1; }
+.also { display: grid; grid-template-columns: 118px 1fr auto; column-gap: 10px; padding: 5px 4px; border-bottom: 1px solid var(--border); align-items: baseline; font-size: 12.5px; }
+.also:last-child { border-bottom: 0; }
+.also .b { font-weight: 600; color: var(--fg-strong); white-space: nowrap; overflow: hidden; }
+.also .b .g { color: var(--fg-faint); font-weight: 400; margin-right: 3px; }
+.also .b .tag { font: 10.5px var(--font-mono); color: var(--fg-faint); font-weight: 400; }
+.also .s { color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.also .c { font: 10.5px var(--font-mono); color: var(--fg-faint); }
+.also.q .b, .also.q .s { color: var(--fg-faint); font-weight: 400; }
+.sys { font-size: 12px; color: var(--fg-dim); padding: 7px 10px; border-radius: 8px; background: var(--bg-sunk); margin-bottom: 6px; display: flex; gap: 8px; }
+.sys .i { color: var(--fg-faint); }
+.sys u { text-decoration-color: var(--fg-faint); color: var(--accent); text-decoration: none; }
+.foot { border-top: 1px solid var(--border); padding: 7px 26px; display: flex; gap: 18px; color: var(--fg-faint); font-size: 11.5px; align-items: center; }
+.foot kbd { margin-right: 4px; }
+.foot .grow { flex: 1; }
+</style>
+<script>if (location.search.includes("light")) document.documentElement.classList.add("light");</script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="ridge" viewBox="0 0 40 22"><path d="M0 22 L9 9 L14 14 L22 3 L30 13 L34 9 L40 22 Z" fill="currentColor"/></symbol>
+</svg>
+<div class="app">
+  <nav class="rail">
+    <div class="jump"><span>Jump, search, /run…</span><kbd>⌘K</kbd></div>
+    <div class="catch on"><svg><use href="#ridge"/></svg><span class="grow">Catch-up</span><span class="pill">4</span><kbd>⌘0</kbd></div>
+    <div class="list">
+      <div class="band" style="color: var(--net-a)"><svg><use href="#ridge"/></svg><span class="n">corvidae</span><span class="as">as <b>huginn</b> <i>@</i></span></div>
+      <div class="row unread"><span class="num">1</span><span class="g">#</span><span class="nm">general</span><span class="pill">2</span></div>
+      <div class="row unread"><span class="num">2</span><span class="g">#</span><span class="nm">nest<span class="tag">~n7edv4</span></span><span class="dot"></span></div>
+      <div class="grp">projects</div>
+      <div class="row unread"><span class="num">3</span><span class="g">#</span><span class="nm">roost</span><span class="dot"></span></div>
+      <div class="row quiet"><span class="num">4</span><span class="g">#</span><span class="nm">lore</span><span class="mute">quiet</span></div>
+      <div class="row unread"><span class="num">5</span><span class="g"></span><span class="nm" style="color: var(--n-muninn)">muninn</span><span class="pill">2</span></div>
+      <div class="band" style="color: var(--net-b)"><svg><use href="#ridge"/></svg><span class="n">night-watch</span><span class="as">as <b>thought</b></span></div>
+      <div class="row unread"><span class="num">6</span><span class="g">#</span><span class="nm">watch</span><span class="pill">1</span></div>
+      <div class="row unread"><span class="num">7</span><span class="g">#</span><span class="nm">lanterns</span><span class="dot"></span></div>
+      <div class="row"><span class="num">8</span><span class="g"></span><span class="nm" style="color: var(--n-lenore)">lenore</span></div>
+    </div>
+    <div class="rail-foot"><span class="grow"><span class="okdot"></span>2 servers reachable</span><span>+ network</span><span>⚙</span></div>
+  </nav>
+
+  <main class="main">
+    <div class="head">
+      <div>
+        <h1>Catch-up</h1>
+        <div class="sub">Since you were last here, <b>today 18:40</b> · 26 new lines in 7 buffers <em>· from this Mac's history only</em></div>
+      </div>
+      <span class="grow"></span>
+      <span class="seg"><span class="on">Everything</span><span>For you only</span></span>
+      <span class="btn">Mark all read</span>
+    </div>
+
+    <div class="cols">
+      <!-- ===== corvidae ===== -->
+      <section class="col" style="--c: var(--net-a)">
+        <div class="nb"><svg><use href="#ridge"/></svg><span class="n">corvidae</span><span class="as">as <b>huginn</b> <i>@</i></span><span class="grow"></span><span class="done">✓ Done here</span></div>
+
+        <div class="sec">For you <span>3</span></div>
+
+        <div class="card sel">
+          <div class="ch"><span class="k" style="color:var(--n-muninn)">muninn</span><span class="why">direct message</span><span class="grow"></span><span class="go">open ↵</span></div>
+          <div class="ln"><span class="ts">18:52</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx">got a minute for the rotation bug?</span></div>
+          <div class="ln"><span class="ts">18:53</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx">no rush, after dinner is fine</span></div>
+          <div class="reply"><span class="who"><svg style="color:var(--net-a)"><use href="#ridge"/></svg>huginn<em>@corvidae</em></span><span class="grow">Reply to muninn…</span><kbd>r</kbd></div>
+        </div>
+
+        <div class="card">
+          <div class="ch"><span class="k">#general</span><span class="why">mentioned you</span><span class="grow"></span><span class="go">open</span></div>
+          <div class="ln ctx"><span class="ts">18:43</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx">has anyone seen a stale join slot after an external commit?</span></div>
+          <div class="ln hit"><span class="ts">18:45</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx"><b>huginn</b>: can you look at the GroupInfo republish path?</span></div>
+          <div class="pad"></div>
+        </div>
+
+        <div class="card">
+          <div class="ch"><span class="k">↳ stale join slot</span><span>in #general</span><span class="why">· thread you follow</span><span class="grow"></span><span class="go">open</span></div>
+          <div class="ln ctx"><span class="ts">18:44</span><span class="nk" style="color:var(--n-poe)">poe</span><span class="tx">quoth the server: 409</span></div>
+          <div class="ln"><span class="ts">19:02</span><span class="nk" style="color:var(--n-muninn)">muninn</span><span class="tx">reproduced with two clients: the slot is republished one epoch late</span></div>
+          <div class="pad"></div>
+        </div>
+
+        <div class="sec">Also here</div>
+        <div class="also"><span class="b"><span class="g">#</span>roost</span><span class="s"><span style="color:var(--n-poe)">poe</span>: pushed the rotation fix to the slot branch</span><span class="c">4 new</span></div>
+        <div class="also"><span class="b"><span class="g">#</span>nest<span class="tag">~n7edv4</span></span><span class="s"><span style="color:var(--n-lenore)">lenore</span>: 📎 ridge-at-dusk.jpg</span><span class="c">1 new</span></div>
+        <div class="also q"><span class="b"><span class="g">#</span>lore</span><span class="s">quiet buffer · corvus, lenore, poe</span><span class="c">12 new</span></div>
+        <div class="also q"><span class="b">network</span><span class="s">corvus set the topic in #roost</span><span class="c">18:58</span></div>
+      </section>
+
+      <!-- ===== night-watch ===== -->
+      <section class="col" style="--c: var(--net-b)">
+        <div class="nb"><svg><use href="#ridge"/></svg><span class="n">night-watch</span><span class="as">as <b>thought</b></span><span class="grow"></span><span class="done">✓ Done here</span></div>
+
+        <div class="sec">For you <span>1</span></div>
+        <div class="card">
+          <div class="ch"><span class="k">#watch</span><span class="why">mentioned you</span><span class="grow"></span><span class="go">open</span></div>
+          <div class="ln ctx"><span class="ts">19:01</span><span class="nk" style="color:var(--n-poe)">poe</span><span class="tx">this week's rota is in the topic</span></div>
+          <div class="ln hit"><span class="ts">19:05</span><span class="nk" style="color:var(--n-lenore)">lenore</span><span class="tx"><b>thought</b>, are you on tonight?</span></div>
+          <div class="pad"></div>
+        </div>
+
+        <div class="sec">Also here</div>
+        <div class="also"><span class="b"><span class="g">#</span>lanterns</span><span class="s"><span style="color:var(--n-poe)">poe</span>: swapped the east lamp</span><span class="c">2 new</span></div>
+
+        <div class="sec">Notices</div>
+        <div class="sys"><span class="i">◌</span><span>Server unreachable 18:02–18:09. Your 2 queued lines in #watch went out at 18:09.</span></div>
+        <div class="sys"><span class="i">◌</span><span><b>lenore</b> here and <b>lenore</b> on corvidae are not known to be the same person: nicks are per network. <u>Compare fingerprints</u></span></div>
+      </section>
+    </div>
+
+    <div class="foot"><span><kbd>j</kbd><kbd>k</kbd>move</span><span><kbd>r</kbd>reply here</span><span><kbd>↵</kbd>open buffer</span><span><kbd>e</kbd>done with network</span><span class="grow"></span><span>Reading here marks lines read on this Mac only. Nobody is told.</span></div>
+  </main>
+</div>
+</body>
+</html>
