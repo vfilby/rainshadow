@@ -2,7 +2,9 @@
 //!
 //! The server stores opaque sealed blobs under random-looking 32-byte IDs in three
 //! namespaces: append-only mailboxes, overwritable slots and claim-once key-package stores.
-//! It has no accounts, sessions or per-client state, and by default it doesn't log IDs.
+//! Networks are admitted by the owner's single-use tickets; writes need the network's key
+//! and land in that network's scope (SPEC §6.3). It has no accounts, sessions or per-client
+//! state, and by default it doesn't log IDs.
 //!
 //! [`router`] builds the axum app so integration tests can run the server in-process.
 
@@ -64,11 +66,12 @@ impl Clock for Arc<ManualClock> {
 pub const DEFAULT_TTL_SECS: u64 = 14 * 24 * 60 * 60;
 /// How often the background sweeper runs.
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+/// Networks not written to for this many days are forgotten, with their keys (SPEC §6.1).
+pub const DEFAULT_NETWORK_IDLE_DAYS: u64 = 365;
 
 pub struct ServerConfig {
-    /// Required on every POST/PUT as `Authorization: Bearer <token>` (SPEC §6.3 POC stub).
-    pub write_token: String,
     pub ttl_secs: u64,
+    pub network_idle_days: u64,
     /// Allow mailbox IDs in debug-level logs. Off by default (SPEC §6.5).
     pub debug_log_ids: bool,
 }
@@ -110,7 +113,9 @@ impl AppState {
 
     /// Runs one expiry pass now.
     pub fn sweep(&self) -> rusqlite::Result<db::SweepStats> {
-        self.inner.db.sweep(self.now(), self.ttl_secs())
+        self.inner
+            .db
+            .sweep(self.now(), self.ttl_secs(), self.inner.cfg.network_idle_days)
     }
 }
 
@@ -131,13 +136,13 @@ pub fn spawn_sweeper(state: AppState, every: Duration) -> tokio::task::JoinHandl
     })
 }
 
-/// Meta key the generated write token is persisted under.
-pub const META_WRITE_TOKEN: &str = "write_token";
-
-/// Generates a fresh random write token (32 bytes, base64url).
-pub fn generate_token() -> String {
+/// Mints a single-use network creation ticket (32 random bytes, base64url) and stores its
+/// hash. The ticket itself is returned once and kept nowhere (SPEC §6.3).
+pub fn mint_ticket(db: &Db, now: u64) -> rusqlite::Result<String> {
     use rand::RngCore;
     let mut b = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut b);
-    rainshadow_proto::b64::encode(&b)
+    let t = rainshadow_proto::b64::encode(&b);
+    db.ticket_add(&rainshadow_proto::kdf::key_hash(t.as_bytes()), now)?;
+    Ok(t)
 }

@@ -1,4 +1,8 @@
 //! End-to-end tests of the HTTP API against the in-process router (SPEC §6).
+//!
+//! Most tests write into one test network (`NET`, key `KEY` = `TOKEN`) created directly in
+//! the database; the helpers take inner IDs and read back by the outer (scoped) ID, like a
+//! client does. Admission, keys, rotation and invites have their own tests at the end.
 
 use std::sync::Arc;
 
@@ -12,12 +16,16 @@ use rainshadow_proto::api::{
     MAX_KP_PER_DEPOSIT, MAX_PAYLOAD, ServerInfo, SlotBody,
 };
 use rainshadow_proto::b64;
-use rainshadow_proto::ids::MailboxId;
-use rainshadow_server::{AppState, Db, ManualClock, ServerConfig, router};
+use rainshadow_proto::ids::{MailboxId, ServerNetId};
+use rainshadow_proto::kdf;
+use rainshadow_server::{AppState, Db, ManualClock, ServerConfig, mint_ticket, router};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-const TOKEN: &str = "test-token";
+/// b64 of `KEY`.
+const TOKEN: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc";
+const KEY: [u8; 32] = [7; 32];
+const NET: ServerNetId = ServerNetId([9; 16]);
 const TTL: u64 = 1000;
 const T0: u64 = 1_700_000_000;
 
@@ -36,12 +44,19 @@ fn server_with_db(db: Db) -> Srv {
     let state = AppState::new(
         db,
         ServerConfig {
-            write_token: TOKEN.into(),
             ttl_secs: TTL,
+            network_idle_days: 365,
             debug_log_ids: false,
         },
         clock.clone(),
     );
+    // The test network, unless the database already has it (restart test).
+    let db = state.db();
+    if db.key_state(NET.as_bytes(), &kdf::key_hash(&KEY), T0).unwrap() == rainshadow_server::db::KeyState::Invalid {
+        let t = kdf::key_hash(b"test-ticket");
+        db.ticket_add(&t, T0).unwrap();
+        assert!(db.network_create(&t, &kdf::key_hash(&KEY), NET.as_bytes(), T0).unwrap());
+    }
     Srv {
         app: router(state.clone()),
         state,
@@ -86,6 +101,11 @@ fn mid(n: u8) -> MailboxId {
     MailboxId([n; 32])
 }
 
+/// Where the server stores the test network's object `inner`.
+fn outer(inner: &MailboxId) -> MailboxId {
+    kdf::scoped_id(&NET, inner)
+}
+
 fn append_body(payload: &[u8], commit: bool) -> String {
     json!({ "payload": b64::encode(payload), "commit": commit }).to_string()
 }
@@ -94,7 +114,7 @@ async fn append(app: &Router, id: &MailboxId, payload: &[u8], commit: bool) -> R
     call(
         app,
         Method::POST,
-        &api::mailbox_path(id),
+        &api::net_mailbox_path(&NET, id),
         Some(TOKEN),
         Some(append_body(payload, commit)),
     )
@@ -102,7 +122,7 @@ async fn append(app: &Router, id: &MailboxId, payload: &[u8], commit: bool) -> R
 }
 
 async fn fetch(app: &Router, id: &MailboxId, after: u64, limit: Option<u32>) -> FetchResponse {
-    let mut uri = format!("{}?after={after}", api::mailbox_path(id));
+    let mut uri = format!("{}?after={after}", api::mailbox_path(&outer(id)));
     if let Some(l) = limit {
         uri.push_str(&format!("&limit={l}"));
     }
@@ -113,25 +133,25 @@ async fn fetch(app: &Router, id: &MailboxId, after: u64, limit: Option<u32>) -> 
 
 async fn slot_put(app: &Router, id: &MailboxId, payload: &[u8]) -> Resp {
     let body = json!({ "payload": b64::encode(payload) }).to_string();
-    call(app, Method::PUT, &api::slot_path(id), Some(TOKEN), Some(body)).await
+    call(app, Method::PUT, &api::net_slot_path(&NET, id), Some(TOKEN), Some(body)).await
 }
 
 async fn slot_get(app: &Router, id: &MailboxId) -> Resp {
-    call(app, Method::GET, &api::slot_path(id), None, None).await
+    call(app, Method::GET, &api::slot_path(&outer(id)), None, None).await
 }
 
 async fn kp_deposit(app: &Router, id: &MailboxId, payloads: &[&[u8]]) -> Resp {
     let ps: Vec<String> = payloads.iter().map(|p| b64::encode(p)).collect();
     let body = json!({ "payloads": ps }).to_string();
-    call(app, Method::POST, &api::kp_path(id), Some(TOKEN), Some(body)).await
+    call(app, Method::POST, &api::net_kp_path(&NET, id), Some(TOKEN), Some(body)).await
 }
 
 async fn kp_claim(app: &Router, id: &MailboxId) -> Resp {
-    call(app, Method::POST, &api::kp_claim_path(id), Some(TOKEN), None).await
+    call(app, Method::POST, &api::net_kp_claim_path(&NET, id), Some(TOKEN), None).await
 }
 
 async fn kp_count(app: &Router, id: &MailboxId) -> u64 {
-    let r = call(app, Method::GET, &api::kp_count_path(id), None, None).await;
+    let r = call(app, Method::GET, &api::kp_count_path(&outer(id)), None, None).await;
     assert_eq!(r.status, StatusCode::OK);
     r.json::<KpCountResponse>().count
 }
@@ -143,7 +163,7 @@ async fn info() {
     assert_eq!(r.status, StatusCode::OK);
     let i: ServerInfo = r.json();
     assert_eq!(i.software, "rainshadow");
-    assert_eq!(i.protocol, "v1");
+    assert_eq!(i.protocol, "v2");
     assert_eq!(i.ttl_secs, TTL);
     assert_eq!(i.max_payload, MAX_PAYLOAD as u64);
 }
@@ -263,7 +283,7 @@ async fn entries_per_mailbox_are_capped() {
     let s = server();
     let id = mid(42);
     for _ in 0..MAX_ENTRIES_PER_MAILBOX {
-        s.state.db().append(id.as_bytes(), b"x", false, T0, TTL).unwrap();
+        s.state.db().append(outer(&id).as_bytes(), b"x", false, T0, TTL).unwrap();
     }
     let r = append(&s.app, &id, b"overflow", false).await;
     assert_eq!(r.status, StatusCode::INSUFFICIENT_STORAGE);
@@ -338,18 +358,20 @@ async fn concurrent_commits_get_a_total_order() {
 }
 
 #[tokio::test]
-async fn writes_require_the_token() {
+async fn writes_require_the_network_key() {
     let s = server();
     let id = mid(6);
-    let mb = api::mailbox_path(&id);
-    let slot = api::slot_path(&id);
-    let kp = api::kp_path(&id);
-    let claim = api::kp_claim_path(&id);
+    let mb = api::net_mailbox_path(&NET, &id);
+    let slot = api::net_slot_path(&NET, &id);
+    let kp = api::net_kp_path(&NET, &id);
+    let claim = api::net_kp_claim_path(&NET, &id);
     let ab = || Some(append_body(b"x", false));
     let sb = || Some(json!({ "payload": "eA" }).to_string());
     let kb = || Some(json!({ "payloads": ["eA"] }).to_string());
 
-    for token in [None, Some("wrong"), Some(""), Some("test-tokenX"), Some("test-toke")] {
+    let other = b64::encode(&[8u8; 32]);
+    let short = b64::encode(&[7u8; 31]);
+    for token in [None, Some("wrong"), Some(""), Some(other.as_str()), Some(short.as_str()), Some("BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcX")] {
         for (m, uri, body) in [
             (Method::POST, &mb, ab()),
             (Method::PUT, &slot, sb()),
@@ -379,7 +401,11 @@ async fn writes_require_the_token() {
     assert_eq!(slot_get(&s.app, &id).await.status, StatusCode::NOT_FOUND);
     assert_eq!(kp_count(&s.app, &id).await, 0);
 
-    // Reads never need a token; writes with it succeed.
+    // The old unscoped write paths are gone.
+    let r = call(&s.app, Method::POST, &api::mailbox_path(&id), Some(TOKEN), ab()).await;
+    assert_eq!(r.status, StatusCode::METHOD_NOT_ALLOWED);
+
+    // Reads never need a key; writes with it succeed.
     assert_eq!(append(&s.app, &id, b"x", false).await.status, StatusCode::OK);
 }
 
@@ -389,25 +415,35 @@ async fn bad_requests() {
     let id = mid(7);
 
     for bad in ["short", "!!!!", &b64::encode(&[0u8; 31]), &b64::encode(&[0u8; 33])] {
-        let r = call(&s.app, Method::GET, &format!("/v1/mailbox/{bad}"), None, None).await;
+        let r = call(&s.app, Method::GET, &format!("/v2/mailbox/{bad}"), None, None).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
         assert_eq!(r.error(), "bad_id");
         let r = call(
             &s.app,
             Method::POST,
-            &format!("/v1/mailbox/{bad}"),
+            &format!("/v2/n/{}/mailbox/{bad}", NET.to_b64()),
             Some(TOKEN),
             Some(append_body(b"x", false)),
         )
         .await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
-        let r = call(&s.app, Method::GET, &format!("/v1/slot/{bad}"), None, None).await;
+        let r = call(&s.app, Method::GET, &format!("/v2/slot/{bad}"), None, None).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
-        let r = call(&s.app, Method::GET, &format!("/v1/kp/{bad}/count"), None, None).await;
+        let r = call(&s.app, Method::GET, &format!("/v2/kp/{bad}/count"), None, None).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
     }
+    let r = call(
+        &s.app,
+        Method::POST,
+        &format!("/v2/n/short/mailbox/{}", id.to_b64()),
+        Some(TOKEN),
+        Some(append_body(b"x", false)),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(r.error(), "bad_network");
 
-    let mb = api::mailbox_path(&id);
+    let mb = api::net_mailbox_path(&NET, &id);
     for body in ["not json", "{}", r#"{"payload":"***"}"#, r#"{"payload":5}"#] {
         let r = call(&s.app, Method::POST, &mb, Some(TOKEN), Some(body.into())).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{body}");
@@ -417,7 +453,7 @@ async fn bad_requests() {
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.error(), "empty_payload");
 
-    let r = call(&s.app, Method::GET, &format!("{mb}?after=-1"), None, None).await;
+    let r = call(&s.app, Method::GET, &format!("{}?after=-1", api::mailbox_path(&outer(&id))), None, None).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.error(), "bad_query");
 
@@ -431,7 +467,7 @@ async fn bad_requests() {
     let max: Vec<&[u8]> = vec![b"k"; MAX_KP_PER_DEPOSIT];
     assert_eq!(kp_deposit(&s.app, &id, &max).await.status, StatusCode::OK);
 
-    let r = call(&s.app, Method::GET, "/v1/nope", None, None).await;
+    let r = call(&s.app, Method::GET, "/v2/nope", None, None).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     assert_eq!(r.error(), "not_found");
 }
@@ -456,7 +492,7 @@ async fn payload_size_limits() {
 
     // A body far over the limit is refused before parsing.
     let huge = "a".repeat(3 * MAX_PAYLOAD);
-    let r = call(&s.app, Method::POST, &api::mailbox_path(&id), Some(TOKEN), Some(huge)).await;
+    let r = call(&s.app, Method::POST, &api::net_mailbox_path(&NET, &id), Some(TOKEN), Some(huge)).await;
     assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
 
     let f = fetch(&s.app, &id, 0, None).await;
@@ -639,14 +675,12 @@ async fn state_persists_across_restart() {
         append(&s.app, &id, b"b", false).await;
         slot_put(&s.app, &id, b"slot").await;
         kp_deposit(&s.app, &id, &[b"kp"]).await;
-        s.state.db().meta_set(rainshadow_server::META_WRITE_TOKEN, "persisted").unwrap();
+        s.state.db().meta_set("note", "persisted").unwrap();
     }
     {
         let db = Db::open(&p).unwrap();
-        assert_eq!(
-            db.meta_get(rainshadow_server::META_WRITE_TOKEN).unwrap().as_deref(),
-            Some("persisted")
-        );
+        assert_eq!(db.meta_get("note").unwrap().as_deref(), Some("persisted"));
+        // The network and its key survived too: writes still work.
         let s = server_with_db(db);
         assert_eq!(fetch(&s.app, &id, 0, None).await.entries.len(), 2);
         let c = append(&s.app, &id, b"c", true).await.json::<AppendResponse>();
@@ -667,12 +701,25 @@ async fn storage_holds_only_what_clients_sent() {
     append(&s.app, &mid(50), b"sealed-1", false).await;
     slot_put(&s.app, &mid(51), b"sealed-2").await;
     kp_deposit(&s.app, &mid(52), &[b"sealed-3"]).await;
-    let mut blobs = s.state.db().all_blobs().unwrap();
-    blobs.sort();
+    // Besides the payloads: only opaque 16- and 32-byte IDs and hashes.
+    let blobs = s.state.db().all_blobs().unwrap();
+    let mut payloads: Vec<Vec<u8>> = blobs
+        .iter()
+        .filter(|b| b.len() != 16 && b.len() != 32)
+        .cloned()
+        .collect();
+    payloads.sort();
     assert_eq!(
-        blobs,
+        payloads,
         vec![b"sealed-1".to_vec(), b"sealed-2".to_vec(), b"sealed-3".to_vec()]
     );
+    // Objects are stored under their outer IDs; the inner IDs and the network's key are not
+    // stored anywhere.
+    for inner in [mid(50), mid(51), mid(52)] {
+        assert!(blobs.contains(&outer(&inner).0.to_vec()));
+        assert!(!blobs.contains(&inner.0.to_vec()));
+    }
+    assert!(!blobs.contains(&KEY.to_vec()));
 }
 
 #[tokio::test]
@@ -688,7 +735,7 @@ async fn real_tcp_listener() {
     let body = append_body(b"over-tcp", false);
     let req = format!(
         "POST {} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        api::mailbox_path(&mid(60)),
+        api::net_mailbox_path(&NET, &mid(60)),
         body.len()
     );
     let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -704,4 +751,188 @@ fn rand_suffix() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos() as u64
+}
+
+// ---------------------------------------------------------------------------------------
+// v2: admission, keys, rotation, invites (SPEC §6.3, §7.4)
+// ---------------------------------------------------------------------------------------
+
+fn key_b64(k: &[u8; 32]) -> String {
+    b64::encode(k)
+}
+
+async fn create_network(s: &Srv, ticket: &str, key: &[u8; 32]) -> Resp {
+    let body = json!({ "ticket": ticket, "key_hash": b64::encode(&kdf::key_hash(key)) }).to_string();
+    call(&s.app, Method::POST, &api::networks_path(), None, Some(body)).await
+}
+
+async fn net_append(s: &Srv, net: &ServerNetId, key: &[u8; 32], id: &MailboxId) -> StatusCode {
+    call(
+        &s.app,
+        Method::POST,
+        &api::net_mailbox_path(net, id),
+        Some(&key_b64(key)),
+        Some(append_body(b"x", false)),
+    )
+    .await
+    .status
+}
+
+async fn rotate(s: &Srv, net: &ServerNetId, key: &[u8; 32], next: &[u8; 32]) -> StatusCode {
+    let body = json!({ "next_hash": b64::encode(&kdf::key_hash(next)) }).to_string();
+    call(&s.app, Method::POST, &api::key_path(net), Some(&key_b64(key)), Some(body))
+        .await
+        .status
+}
+
+async fn key_status(s: &Srv, net: &ServerNetId, key: &[u8; 32]) -> Resp {
+    call(&s.app, Method::GET, &api::key_path(net), Some(&key_b64(key)), None).await
+}
+
+#[tokio::test]
+async fn tickets_admit_networks_once() {
+    let s = server();
+    let t = mint_ticket(s.state.db(), T0).unwrap();
+    assert_eq!(s.state.db().ticket_count(T0).unwrap(), 1);
+    let k = [1u8; 32];
+    let r = create_network(&s, &t, &k).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let net = r.json::<api::CreateNetworkResponse>().network;
+    assert_ne!(net, NET);
+    assert_eq!(s.state.db().ticket_count(T0).unwrap(), 0);
+    assert_eq!(net_append(&s, &net, &k, &mid(1)).await, StatusCode::OK);
+
+    // Single use; unknown and malformed tickets are refused alike.
+    for bad in [t.as_str(), "unknown", "has space", ""] {
+        let r = create_network(&s, bad, &[2u8; 32]).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{bad}");
+        assert_eq!(r.error(), "bad_ticket");
+    }
+    // Unused tickets expire.
+    let t2 = mint_ticket(s.state.db(), T0).unwrap();
+    s.clock.advance(rainshadow_server::db::TICKET_TTL_SECS);
+    assert_eq!(create_network(&s, &t2, &[3u8; 32]).await.status, StatusCode::FORBIDDEN);
+    // The ticket itself is stored nowhere.
+    let blobs = s.state.db().all_blobs().unwrap();
+    assert!(!blobs.iter().any(|b| b.windows(t.len()).any(|w| w == t.as_bytes())));
+}
+
+#[tokio::test]
+async fn keys_are_scoped_to_their_network() {
+    let s = server();
+    let t = mint_ticket(s.state.db(), T0).unwrap();
+    let k2 = [2u8; 32];
+    let net2 = create_network(&s, &t, &k2).await.json::<api::CreateNetworkResponse>().network;
+    let id = mid(70);
+    // Each key writes only in its own network.
+    assert_eq!(net_append(&s, &NET, &k2, &id).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(net_append(&s, &net2, &KEY, &id).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(net_append(&s, &net2, &k2, &id).await, StatusCode::OK);
+    // The same inner ID in two networks is two different objects.
+    assert_eq!(net_append(&s, &NET, &KEY, &id).await, StatusCode::OK);
+    assert_eq!(fetch(&s.app, &id, 0, None).await.entries.len(), 1);
+    let r = call(&s.app, Method::GET, &api::mailbox_path(&kdf::scoped_id(&net2, &id)), None, None).await;
+    assert_eq!(r.json::<FetchResponse>().entries.len(), 1);
+    // Nothing is stored under the inner ID.
+    let r = call(&s.app, Method::GET, &api::mailbox_path(&id), None, None).await;
+    assert!(r.json::<FetchResponse>().entries.is_empty());
+    // A key for an unknown network is refused.
+    assert_eq!(net_append(&s, &ServerNetId([1; 16]), &KEY, &id).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn rotation_grace_and_rekey_window() {
+    let s = server();
+    let (k1, k2, k3) = (KEY, [2u8; 32], [3u8; 32]);
+    let st = key_status(&s, &NET, &k1).await.json::<api::KeyStatus>();
+    assert_eq!((st.valid, st.expires_in), (true, None));
+    // Only keys of the network may rotate.
+    assert_eq!(rotate(&s, &NET, &[9u8; 32], &k3).await, StatusCode::UNAUTHORIZED);
+
+    assert_eq!(rotate(&s, &NET, &k1, &k2).await, StatusCode::NO_CONTENT);
+    assert_eq!(rotate(&s, &NET, &k1, &k2).await, StatusCode::NO_CONTENT, "idempotent");
+    let st = key_status(&s, &NET, &k1).await.json::<api::KeyStatus>();
+    assert_eq!((st.valid, st.expires_in), (true, Some(api::KEY_GRACE_SECS)));
+    // Both write during the grace.
+    assert_eq!(net_append(&s, &NET, &k1, &mid(1)).await, StatusCode::OK);
+    assert_eq!(net_append(&s, &NET, &k2, &mid(1)).await, StatusCode::OK);
+    s.clock.advance(api::KEY_GRACE_SECS);
+    // After it the old key can't write, but may still register a successor (rekey window).
+    assert_eq!(net_append(&s, &NET, &k1, &mid(1)).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(net_append(&s, &NET, &k2, &mid(1)).await, StatusCode::OK);
+    let st = key_status(&s, &NET, &k1).await.json::<api::KeyStatus>();
+    assert_eq!((st.valid, st.expires_in), (false, Some(0)));
+    assert_eq!(rotate(&s, &NET, &k1, &k3).await, StatusCode::NO_CONTENT);
+    assert_eq!(net_append(&s, &NET, &k3, &mid(1)).await, StatusCode::OK);
+    // A second successor didn't cut the first one off.
+    assert_eq!(net_append(&s, &NET, &k2, &mid(1)).await, StatusCode::OK);
+    // Past the rekey window the old key is gone for good.
+    s.clock.advance(api::REKEY_WINDOW_SECS);
+    assert_eq!(rotate(&s, &NET, &k1, &[4u8; 32]).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(key_status(&s, &NET, &k1).await.status, StatusCode::UNAUTHORIZED);
+    s.state.sweep().unwrap();
+    assert_eq!(rotate(&s, &NET, &k1, &[4u8; 32]).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(net_append(&s, &NET, &k2, &mid(1)).await, StatusCode::OK);
+}
+
+async fn reg(s: &Srv, inv: &MailboxId, ik: &[u8; 32], key: &str) -> Resp {
+    let body = json!({ "key_hash": b64::encode(&kdf::key_hash(ik)), "ttl_secs": 3600 }).to_string();
+    call(&s.app, Method::PUT, &api::net_invite_path(&NET, inv), Some(key), Some(body)).await
+}
+
+async fn post(s: &Srv, key: [u8; 32], commit: bool, id: MailboxId) -> Resp {
+    let k = key_b64(&key);
+    call(&s.app, Method::POST, &api::invite_path(&id), Some(&k), Some(append_body(b"join", commit))).await
+}
+
+#[tokio::test]
+async fn invite_keys_append_to_their_mailbox_only() {
+    let s = server();
+    let inv = mid(80);
+    let ik = [5u8; 32];
+
+    // Registering needs the network key.
+    assert_eq!(reg(&s, &inv, &ik, &key_b64(&ik)).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reg(&s, &inv, &ik, TOKEN).await.status, StatusCode::NO_CONTENT);
+
+    assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::OK);
+    assert_eq!(post(&s, ik, true, inv).await.status, StatusCode::BAD_REQUEST, "no commits");
+    assert_eq!(post(&s, ik, false, mid(81)).await.status, StatusCode::UNAUTHORIZED, "other mailbox");
+    assert_eq!(post(&s, KEY, false, inv).await.status, StatusCode::UNAUTHORIZED, "network key");
+    // Stored under the raw ID; readable without a key.
+    let r = call(&s.app, Method::GET, &api::mailbox_path(&inv), None, None).await;
+    assert_eq!(r.json::<FetchResponse>().entries.len(), 1);
+    // The invite key can't write in the network's scope.
+    assert_eq!(net_append(&s, &NET, &ik, &mid(82)).await, StatusCode::UNAUTHORIZED);
+
+    // Revoked: the key stops working, the entry stays.
+    let r = call(&s.app, Method::DELETE, &api::invite_path(&inv), Some(&key_b64(&ik)), None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::UNAUTHORIZED);
+    let r = call(&s.app, Method::GET, &api::mailbox_path(&inv), None, None).await;
+    assert_eq!(r.json::<FetchResponse>().entries.len(), 1);
+
+    // Expiry.
+    assert_eq!(reg(&s, &inv, &ik, TOKEN).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::OK);
+    s.clock.advance(3600);
+    assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn idle_networks_are_forgotten() {
+    let s = server();
+    assert_eq!(net_append(&s, &NET, &KEY, &mid(1)).await, StatusCode::OK);
+    s.clock.advance(300 * 86_400);
+    s.state.sweep().unwrap();
+    // A write a day keeps it alive...
+    assert_eq!(net_append(&s, &NET, &KEY, &mid(1)).await, StatusCode::OK);
+    s.clock.advance(300 * 86_400);
+    s.state.sweep().unwrap();
+    assert_eq!(net_append(&s, &NET, &KEY, &mid(1)).await, StatusCode::OK);
+    // ...a year without one doesn't.
+    s.clock.advance(366 * 86_400);
+    s.state.sweep().unwrap();
+    assert_eq!(net_append(&s, &NET, &KEY, &mid(1)).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(key_status(&s, &NET, &KEY).await.status, StatusCode::UNAUTHORIZED);
 }

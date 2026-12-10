@@ -1,6 +1,8 @@
-//! SQLite storage for the three opaque namespaces (SPEC §6.1): append logs (mailboxes),
-//! single-value slots and key-package stores. Everything is keyed by raw 32-byte IDs; the
-//! server has no other notion of identity.
+//! SQLite storage (SPEC §6.1): the three opaque namespaces (append logs, single-value slots,
+//! key-package stores), keyed by 32-byte stored IDs (outer IDs for network objects, raw IDs
+//! for invite mailboxes), plus what admission and auth need: ticket hashes, network IDs with
+//! the day they were last written to, network key hashes and invite key hashes. Nothing
+//! links a stored object to a network.
 //!
 //! Times are whole seconds from the injected [`crate::Clock`]. An object is alive while
 //! `now < written + ttl`, i.e. `written > now - ttl`. Reads filter on that, so expiry is
@@ -8,7 +10,10 @@
 
 use std::sync::Mutex;
 
-use rainshadow_proto::api::{MAX_COMMITS_PER_MAILBOX, MAX_ENTRIES_PER_MAILBOX, MAX_FETCH_BYTES};
+use rainshadow_proto::api::{
+    KEY_GRACE_SECS, MAX_COMMITS_PER_MAILBOX, MAX_ENTRIES_PER_MAILBOX, MAX_FETCH_BYTES,
+    REKEY_WINDOW_SECS,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 const SCHEMA: &str = "
@@ -49,7 +54,45 @@ CREATE TABLE IF NOT EXISTS kps (
 );
 CREATE INDEX IF NOT EXISTS kps_store ON kps (store, n);
 CREATE INDEX IF NOT EXISTS kps_created ON kps (created);
+-- v2 API (SPEC §6.1, §6.3). The v1 server-wide write token is gone.
+DELETE FROM meta WHERE k = 'write_token';
+CREATE TABLE IF NOT EXISTS tickets (
+    hash    BLOB PRIMARY KEY,
+    created INTEGER NOT NULL
+) WITHOUT ROWID;
+-- last_day: UTC day number of the last write, no finer.
+CREATE TABLE IF NOT EXISTS networks (
+    id       BLOB PRIMARY KEY,
+    last_day INTEGER NOT NULL
+) WITHOUT ROWID;
+-- expires: NULL while the key has no successor; else when it stops writing. It may register
+-- successors until expires + REKEY_WINDOW_SECS.
+CREATE TABLE IF NOT EXISTS net_keys (
+    network BLOB NOT NULL,
+    hash    BLOB NOT NULL,
+    expires INTEGER,
+    PRIMARY KEY (network, hash)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS invites (
+    mailbox BLOB PRIMARY KEY,
+    hash    BLOB NOT NULL,
+    expires INTEGER NOT NULL
+) WITHOUT ROWID;
 ";
+
+/// Unused tickets are dropped after this long.
+pub const TICKET_TTL_SECS: u64 = 30 * 24 * 3600;
+
+/// What a presented network key may do (SPEC §6.3, §7.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyState {
+    /// May write. `expires` is set once it has a successor (grace).
+    Valid { expires: Option<u64> },
+    /// Past its grace but inside the rekey window: may only register a successor.
+    Rekey,
+    /// Unknown, or for another network, or past the rekey window.
+    Invalid,
+}
 
 /// Result of [`Db::append`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +121,14 @@ pub struct SweepStats {
     pub slots: usize,
     pub kps: usize,
     pub mailboxes: usize,
+    pub tickets: usize,
+    pub networks: usize,
+    pub keys: usize,
+    pub invites: usize,
+}
+
+fn day(now: u64) -> i64 {
+    (now / 86_400) as i64
 }
 
 pub struct Db {
@@ -316,11 +367,15 @@ impl Db {
     }
 
     /// Deletes everything past its TTL. Mailbox seq counters go only after a second ttl
-    /// with no appends, so a mailbox reused within that window continues its seq.
-    pub fn sweep(&self, now: u64, ttl: u64) -> rusqlite::Result<SweepStats> {
+    /// with no appends, so a mailbox reused within that window continues its seq. Also
+    /// drops expired tickets and invite keys, network keys past their rekey window, and
+    /// networks (with their keys) not written to for `idle_days`.
+    pub fn sweep(&self, now: u64, ttl: u64, idle_days: u64) -> rusqlite::Result<SweepStats> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let c = cutoff(now, ttl);
+        let idle = day(now) - idle_days.min(1_000_000) as i64;
+        let networks = tx.execute("DELETE FROM networks WHERE last_day < ?1", [idle])?;
         let stats = SweepStats {
             entries: tx.execute("DELETE FROM entries WHERE created <= ?1", [c])?,
             slots: tx.execute("DELETE FROM slots WHERE updated <= ?1", [c])?,
@@ -329,9 +384,174 @@ impl Db {
                 "DELETE FROM mailboxes WHERE last_append <= ?1",
                 [cutoff(now, ttl.saturating_mul(2))],
             )?,
+            tickets: tx.execute(
+                "DELETE FROM tickets WHERE created <= ?1",
+                [cutoff(now, TICKET_TTL_SECS)],
+            )?,
+            networks,
+            keys: tx.execute(
+                "DELETE FROM net_keys WHERE (expires IS NOT NULL AND expires <= ?1)
+                    OR network NOT IN (SELECT id FROM networks)",
+                [cutoff(now, REKEY_WINDOW_SECS)],
+            )?,
+            invites: tx.execute("DELETE FROM invites WHERE expires <= ?1", [clamp_i64(now)])?,
         };
         tx.commit()?;
         Ok(stats)
+    }
+
+    // ---------------------------------------------------------------------------------
+    // admission and auth (SPEC §6.3)
+    // ---------------------------------------------------------------------------------
+
+    /// Stores a ticket's hash (the ticket itself is printed once and never stored).
+    pub fn ticket_add(&self, hash: &[u8; 32], now: u64) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "INSERT OR IGNORE INTO tickets (hash, created) VALUES (?1, ?2)",
+            params![&hash[..], clamp_i64(now)],
+        )?;
+        Ok(())
+    }
+
+    /// Unused, unexpired tickets.
+    pub fn ticket_count(&self, now: u64) -> rusqlite::Result<u64> {
+        self.conn()
+            .query_row(
+                "SELECT COUNT(*) FROM tickets WHERE created > ?1",
+                [cutoff(now, TICKET_TTL_SECS)],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|c| c as u64)
+    }
+
+    /// Redeems a ticket: deletes it and creates a network with `key_hash` as its first key.
+    /// `None` if the ticket is unknown, used or expired.
+    pub fn network_create(
+        &self,
+        ticket_hash: &[u8; 32],
+        key_hash: &[u8; 32],
+        network: &[u8; 16],
+        now: u64,
+    ) -> rusqlite::Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let used = tx.execute(
+            "DELETE FROM tickets WHERE hash = ?1 AND created > ?2",
+            params![&ticket_hash[..], cutoff(now, TICKET_TTL_SECS)],
+        )?;
+        if used == 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO networks (id, last_day) VALUES (?1, ?2)",
+            params![&network[..], day(now)],
+        )?;
+        tx.execute(
+            "INSERT INTO net_keys (network, hash, expires) VALUES (?1, ?2, NULL)",
+            params![&network[..], &key_hash[..]],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn key_state(&self, network: &[u8; 16], hash: &[u8; 32], now: u64) -> rusqlite::Result<KeyState> {
+        Self::key_state_in(&self.conn(), network, hash, now)
+    }
+
+    fn key_state_in(
+        conn: &Connection,
+        network: &[u8; 16],
+        hash: &[u8; 32],
+        now: u64,
+    ) -> rusqlite::Result<KeyState> {
+        let row: Option<Option<i64>> = conn
+            .query_row(
+                "SELECT k.expires FROM net_keys k JOIN networks n ON n.id = k.network
+                 WHERE k.network = ?1 AND k.hash = ?2",
+                params![&network[..], &hash[..]],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let now = clamp_i64(now);
+        Ok(match row {
+            None => KeyState::Invalid,
+            Some(None) => KeyState::Valid { expires: None },
+            Some(Some(e)) if e > now => KeyState::Valid {
+                expires: Some(e as u64),
+            },
+            Some(Some(e)) if e + REKEY_WINDOW_SECS as i64 > now => KeyState::Rekey,
+            Some(Some(_)) => KeyState::Invalid,
+        })
+    }
+
+    /// Records a write to the network (day granularity).
+    pub fn network_touch(&self, network: &[u8; 16], now: u64) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "UPDATE networks SET last_day = ?2 WHERE id = ?1 AND last_day < ?2",
+            params![&network[..], day(now)],
+        )?;
+        Ok(())
+    }
+
+    /// Adds `next` as a successor of `key` (SPEC §7.4). The first successor starts `key`'s
+    /// grace. Returns false if `key` may not register successors (unknown or past its rekey
+    /// window).
+    pub fn key_rotate(
+        &self,
+        network: &[u8; 16],
+        key: &[u8; 32],
+        next: &[u8; 32],
+        now: u64,
+    ) -> rusqlite::Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let state = Self::key_state_in(&tx, network, key, now)?;
+        if state == KeyState::Invalid {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO net_keys (network, hash, expires) VALUES (?1, ?2, NULL)",
+            params![&network[..], &next[..]],
+        )?;
+        if key != next {
+            tx.execute(
+                "UPDATE net_keys SET expires = ?3 WHERE network = ?1 AND hash = ?2 AND expires IS NULL",
+                params![&network[..], &key[..], clamp_i64(now.saturating_add(KEY_GRACE_SECS))],
+            )?;
+        }
+        tx.execute(
+            "UPDATE networks SET last_day = ?2 WHERE id = ?1 AND last_day < ?2",
+            params![&network[..], day(now)],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Lets the invite key with hash `hash` append to `mailbox` until `expires`.
+    pub fn invite_register(&self, mailbox: &[u8; 32], hash: &[u8; 32], expires: u64) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "INSERT INTO invites (mailbox, hash, expires) VALUES (?1, ?2, ?3)
+             ON CONFLICT (mailbox) DO UPDATE SET hash = excluded.hash, expires = excluded.expires",
+            params![&mailbox[..], &hash[..], clamp_i64(expires)],
+        )?;
+        Ok(())
+    }
+
+    pub fn invite_ok(&self, mailbox: &[u8; 32], hash: &[u8; 32], now: u64) -> rusqlite::Result<bool> {
+        self.conn()
+            .query_row(
+                "SELECT 1 FROM invites WHERE mailbox = ?1 AND hash = ?2 AND expires > ?3",
+                params![&mailbox[..], &hash[..], clamp_i64(now)],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|r| r.is_some())
+    }
+
+    pub fn invite_revoke(&self, mailbox: &[u8; 32]) -> rusqlite::Result<()> {
+        self.conn()
+            .execute("DELETE FROM invites WHERE mailbox = ?1", [&mailbox[..]])?;
+        Ok(())
     }
 
     /// Every stored blob, for tests that check nothing readable leaked into storage.
@@ -342,6 +562,15 @@ impl Db {
             "SELECT payload FROM entries",
             "SELECT payload FROM slots",
             "SELECT payload FROM kps",
+            "SELECT id FROM mailboxes",
+            "SELECT id FROM slots",
+            "SELECT store FROM kps",
+            "SELECT hash FROM tickets",
+            "SELECT id FROM networks",
+            "SELECT network FROM net_keys",
+            "SELECT hash FROM net_keys",
+            "SELECT mailbox FROM invites",
+            "SELECT hash FROM invites",
         ] {
             let mut stmt = conn.prepare(sql)?;
             for b in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))? {

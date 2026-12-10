@@ -12,7 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{MailboxId, SealKey};
+use crate::ids::{MailboxId, SealKey, ServerNetId};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Payload {
@@ -46,6 +46,9 @@ pub enum Payload {
     JoinAccept {
         /// TLS-serialized `MLSMessage(Welcome)` for the network group.
         welcome: Vec<u8>,
+        /// The network's server ID, so the joiner can read its scope before the snapshot
+        /// (with the write key) arrives. Not secret: useless without the key.
+        network: ServerNetId,
     },
 
     /// One TLS-serialized `MLSMessage(KeyPackage)`, deposited in a member's KP store.

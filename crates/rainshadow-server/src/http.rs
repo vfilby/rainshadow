@@ -2,6 +2,10 @@
 //!
 //! Request bodies are read by hand (not with axum's `Json`) so every error, including
 //! oversize bodies and bad JSON, comes back as an `ErrorBody`.
+//!
+//! Writes in a network's scope (`/v2/n/{net}/…`) carry the network ID and an inner object
+//! ID; the handler checks the key, computes the stored ID `kdf::scoped_id(net, inner)` and
+//! keeps neither input (SPEC §6.3).
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -9,18 +13,22 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use rainshadow_proto::api::{
-    AUTH_SCHEME, AppendRequest, AppendResponse, CommitConflict, DEFAULT_FETCH_LIMIT, Entry,
-    ErrorBody, FetchQuery, FetchResponse, KpCountResponse, KpDepositRequest, MAX_FETCH_LIMIT,
-    MAX_KP_PER_DEPOSIT, MAX_PAYLOAD, ServerInfo, SlotBody,
+    AUTH_SCHEME, AppendRequest, AppendResponse, CommitConflict, CreateNetworkRequest,
+    CreateNetworkResponse, DEFAULT_FETCH_LIMIT, Entry, ErrorBody, FetchQuery, FetchResponse,
+    KeyStatus, KpCountResponse, KpDepositRequest, MAX_FETCH_LIMIT, MAX_INVITE_TTL_SECS,
+    MAX_KP_PER_DEPOSIT, MAX_PAYLOAD, RegisterInviteRequest, RotateKeyRequest, ServerInfo,
+    SlotBody,
 };
 use rainshadow_proto::b64::B64;
-use rainshadow_proto::ids::MailboxId;
+use rainshadow_proto::ids::{MailboxId, ServerNetId};
+use rainshadow_proto::invite::ticket_ok;
+use rainshadow_proto::kdf;
 use serde::de::DeserializeOwned;
 
 use crate::AppState;
-use crate::db::{AppendOutcome, Db};
+use crate::db::{AppendOutcome, Db, KeyState};
 
 /// Largest accepted request body: one max-size payload as base64 (4/3) plus JSON framing.
 /// Also caps a whole KP deposit, which is far below this in practice (~8 KiB sealed each).
@@ -28,12 +36,18 @@ pub const MAX_BODY: usize = MAX_PAYLOAD / 3 * 4 + 4 + 4096;
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/v1/info", get(info))
-        .route("/v1/mailbox/{id}", post(append).get(fetch))
-        .route("/v1/slot/{id}", get(slot_get).put(slot_put))
-        .route("/v1/kp/{id}", post(kp_deposit))
-        .route("/v1/kp/{id}/claim", post(kp_claim))
-        .route("/v1/kp/{id}/count", get(kp_count))
+        .route("/v2/info", get(info))
+        .route("/v2/networks", post(create_network))
+        .route("/v2/n/{net}/key", get(key_status).post(key_rotate))
+        .route("/v2/n/{net}/mailbox/{id}", post(net_append))
+        .route("/v2/n/{net}/slot/{id}", put(net_slot_put))
+        .route("/v2/n/{net}/kp/{id}", post(net_kp_deposit))
+        .route("/v2/n/{net}/kp/{id}/claim", post(net_kp_claim))
+        .route("/v2/n/{net}/invite/{id}", put(net_invite_register))
+        .route("/v2/invite/{id}", post(invite_append).delete(invite_revoke))
+        .route("/v2/mailbox/{id}", get(fetch))
+        .route("/v2/slot/{id}", get(slot_get))
+        .route("/v2/kp/{id}/count", get(kp_count))
         .fallback(|| async { ApiError::NotFound })
         .with_state(state)
 }
@@ -42,6 +56,7 @@ pub fn router(state: AppState) -> Router {
 enum ApiError {
     BadRequest(&'static str),
     Unauthorized,
+    BadTicket,
     NotFound,
     TooLarge,
     Conflict(u64),
@@ -54,6 +69,7 @@ impl IntoResponse for ApiError {
         let (status, msg) = match self {
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            ApiError::BadTicket => (StatusCode::FORBIDDEN, "bad_ticket"),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             ApiError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
             ApiError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
@@ -85,25 +101,45 @@ fn parse_id(s: &str) -> ApiResult<MailboxId> {
     MailboxId::from_b64(s).map_err(|_| ApiError::BadRequest("bad_id"))
 }
 
-/// Constant-time comparison so the token can't be guessed byte by byte from timing.
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+fn parse_net(s: &str) -> ApiResult<ServerNetId> {
+    ServerNetId::from_b64(s).map_err(|_| ApiError::BadRequest("bad_network"))
 }
 
-fn require_write(state: &AppState, headers: &HeaderMap) -> ApiResult<()> {
+fn hash32(b: &B64) -> ApiResult<[u8; 32]> {
+    b.0.as_slice()
+        .try_into()
+        .map_err(|_| ApiError::BadRequest("bad_hash"))
+}
+
+/// The bearer key's hash. Keys are compared by hash lookup, never byte by byte.
+fn bearer_hash(headers: &HeaderMap) -> ApiResult<[u8; 32]> {
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix(AUTH_SCHEME))
         .and_then(|v| v.strip_prefix(' '))
         .ok_or(ApiError::Unauthorized)?;
-    if ct_eq(token.as_bytes(), state.inner.cfg.write_token.as_bytes()) {
-        Ok(())
-    } else {
-        Err(ApiError::Unauthorized)
+    let key = rainshadow_proto::b64::decode(token.trim()).map_err(|_| ApiError::Unauthorized)?;
+    if key.len() != 32 {
+        return Err(ApiError::Unauthorized);
+    }
+    Ok(kdf::key_hash(&key))
+}
+
+/// A write in `net`'s scope: the presented key must be one of the network's writing keys.
+async fn require_net_key(state: &AppState, headers: &HeaderMap, net: ServerNetId) -> ApiResult<()> {
+    let h = bearer_hash(headers)?;
+    let st = with_db(state, move |db, now, _| {
+        let st = db.key_state(net.as_bytes(), &h, now)?;
+        if matches!(st, KeyState::Valid { .. }) {
+            db.network_touch(net.as_bytes(), now)?;
+        }
+        Ok(st)
+    })
+    .await?;
+    match st {
+        KeyState::Valid { .. } => Ok(()),
+        _ => Err(ApiError::Unauthorized),
     }
 }
 
@@ -143,7 +179,7 @@ where
         })
 }
 
-/// Mailbox IDs only appear in logs with `--debug-log-ids` (SPEC §6.5).
+/// Object and network IDs only appear in logs with `--debug-log-ids` (SPEC §6.5).
 fn log_id(state: &AppState, op: &str, id: &MailboxId) {
     if state.inner.cfg.debug_log_ids {
         tracing::debug!(op, id = %id.to_b64());
@@ -159,18 +195,84 @@ async fn info(State(state): State<AppState>) -> axum::Json<ServerInfo> {
     })
 }
 
-async fn append(
+// ---------------------------------------------------------------------------------------
+// admission and keys
+// ---------------------------------------------------------------------------------------
+
+async fn create_network(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    body: Body,
+) -> ApiResult<axum::Json<CreateNetworkResponse>> {
+    let req: CreateNetworkRequest = read_json(body).await?;
+    if !ticket_ok(&req.ticket) {
+        return Err(ApiError::BadTicket);
+    }
+    let key = hash32(&req.key_hash)?;
+    let ticket = kdf::key_hash(req.ticket.as_bytes());
+    let network = ServerNetId::random();
+    let ok = with_db(&state, move |db, now, _| {
+        db.network_create(&ticket, &key, network.as_bytes(), now)
+    })
+    .await?;
+    if !ok {
+        return Err(ApiError::BadTicket);
+    }
+    Ok(axum::Json(CreateNetworkResponse { network }))
+}
+
+async fn key_status(
+    State(state): State<AppState>,
+    Path(net): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<axum::Json<KeyStatus>> {
+    let net = parse_net(&net)?;
+    let h = bearer_hash(&headers)?;
+    let (st, now) = with_db(&state, move |db, now, _| {
+        Ok((db.key_state(net.as_bytes(), &h, now)?, now))
+    })
+    .await?;
+    match st {
+        KeyState::Valid { expires } => Ok(axum::Json(KeyStatus {
+            valid: true,
+            expires_in: expires.map(|e| e.saturating_sub(now)),
+        })),
+        KeyState::Rekey => Ok(axum::Json(KeyStatus {
+            valid: false,
+            expires_in: Some(0),
+        })),
+        KeyState::Invalid => Err(ApiError::Unauthorized),
+    }
+}
+
+async fn key_rotate(
+    State(state): State<AppState>,
+    Path(net): Path<String>,
     headers: HeaderMap,
     body: Body,
-) -> ApiResult<axum::Json<AppendResponse>> {
-    require_write(&state, &headers)?;
-    let id = parse_id(&id)?;
-    let req: AppendRequest = read_json(body).await?;
+) -> ApiResult<StatusCode> {
+    let net = parse_net(&net)?;
+    let h = bearer_hash(&headers)?;
+    let req: RotateKeyRequest = read_json(body).await?;
+    let next = hash32(&req.next_hash)?;
+    let ok = with_db(&state, move |db, now, _| {
+        db.key_rotate(net.as_bytes(), &h, &next, now)
+    })
+    .await?;
+    if ok {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::Unauthorized)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// writes in a network's scope
+// ---------------------------------------------------------------------------------------
+
+async fn do_append(state: &AppState, id: MailboxId, req: AppendRequest) -> ApiResult<axum::Json<AppendResponse>> {
     check_payload(&req.payload)?;
-    log_id(&state, "append", &id);
-    let outcome = with_db(&state, move |db, now, ttl| {
+    log_id(state, "append", &id);
+    let outcome = with_db(state, move |db, now, ttl| {
         db.append(id.as_bytes(), &req.payload.0, req.commit, now, ttl)
     })
     .await?;
@@ -186,6 +288,141 @@ async fn append(
         AppendOutcome::Full => Err(ApiError::Full),
     }
 }
+
+async fn net_append(
+    State(state): State<AppState>,
+    Path((net, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<axum::Json<AppendResponse>> {
+    let net = parse_net(&net)?;
+    let id = parse_id(&id)?;
+    require_net_key(&state, &headers, net).await?;
+    let req: AppendRequest = read_json(body).await?;
+    do_append(&state, kdf::scoped_id(&net, &id), req).await
+}
+
+async fn net_slot_put(
+    State(state): State<AppState>,
+    Path((net, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<StatusCode> {
+    let net = parse_net(&net)?;
+    let id = parse_id(&id)?;
+    require_net_key(&state, &headers, net).await?;
+    let req: SlotBody = read_json(body).await?;
+    check_payload(&req.payload)?;
+    let id = kdf::scoped_id(&net, &id);
+    log_id(&state, "slot_put", &id);
+    with_db(&state, move |db, now, _| {
+        db.slot_put(id.as_bytes(), &req.payload.0, now)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn net_kp_deposit(
+    State(state): State<AppState>,
+    Path((net, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<axum::Json<KpCountResponse>> {
+    let net = parse_net(&net)?;
+    let id = parse_id(&id)?;
+    require_net_key(&state, &headers, net).await?;
+    let req: KpDepositRequest = read_json(body).await?;
+    if req.payloads.is_empty() || req.payloads.len() > MAX_KP_PER_DEPOSIT {
+        return Err(ApiError::BadRequest("bad_kp_count"));
+    }
+    for p in &req.payloads {
+        check_payload(p)?;
+    }
+    let id = kdf::scoped_id(&net, &id);
+    log_id(&state, "kp_deposit", &id);
+    let payloads: Vec<Vec<u8>> = req.payloads.into_iter().map(|p| p.0).collect();
+    let count = with_db(&state, move |db, now, ttl| {
+        db.kp_deposit(id.as_bytes(), &payloads, now, ttl)
+    })
+    .await?;
+    Ok(axum::Json(KpCountResponse { count }))
+}
+
+async fn net_kp_claim(
+    State(state): State<AppState>,
+    Path((net, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> ApiResult<axum::Json<SlotBody>> {
+    let net = parse_net(&net)?;
+    let id = parse_id(&id)?;
+    require_net_key(&state, &headers, net).await?;
+    let id = kdf::scoped_id(&net, &id);
+    log_id(&state, "kp_claim", &id);
+    with_db(&state, move |db, now, ttl| db.kp_claim(id.as_bytes(), now, ttl))
+        .await?
+        .map(|p| axum::Json(SlotBody { payload: B64(p) }))
+        .ok_or(ApiError::NotFound)
+}
+
+// ---------------------------------------------------------------------------------------
+// invite mailboxes
+// ---------------------------------------------------------------------------------------
+
+async fn net_invite_register(
+    State(state): State<AppState>,
+    Path((net, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<StatusCode> {
+    let net = parse_net(&net)?;
+    let id = parse_id(&id)?;
+    require_net_key(&state, &headers, net).await?;
+    let req: RegisterInviteRequest = read_json(body).await?;
+    let h = hash32(&req.key_hash)?;
+    let ttl = req.ttl_secs.clamp(1, MAX_INVITE_TTL_SECS);
+    log_id(&state, "invite_register", &id);
+    with_db(&state, move |db, now, _| {
+        db.invite_register(id.as_bytes(), &h, now.saturating_add(ttl))
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn require_invite_key(state: &AppState, headers: &HeaderMap, id: MailboxId) -> ApiResult<()> {
+    let h = bearer_hash(headers)?;
+    let ok = with_db(state, move |db, now, _| db.invite_ok(id.as_bytes(), &h, now)).await?;
+    if ok { Ok(()) } else { Err(ApiError::Unauthorized) }
+}
+
+async fn invite_append(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<axum::Json<AppendResponse>> {
+    let id = parse_id(&id)?;
+    require_invite_key(&state, &headers, id).await?;
+    let req: AppendRequest = read_json(body).await?;
+    if req.commit {
+        return Err(ApiError::BadRequest("no_commits_here"));
+    }
+    do_append(&state, id, req).await
+}
+
+async fn invite_revoke(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<StatusCode> {
+    let id = parse_id(&id)?;
+    require_invite_key(&state, &headers, id).await?;
+    with_db(&state, move |db, _, _| db.invite_revoke(id.as_bytes())).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------------------
+// reads (by stored ID; unauthenticated)
+// ---------------------------------------------------------------------------------------
 
 async fn fetch(
     State(state): State<AppState>,
@@ -216,24 +453,6 @@ async fn fetch(
     }))
 }
 
-async fn slot_put(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Body,
-) -> ApiResult<StatusCode> {
-    require_write(&state, &headers)?;
-    let id = parse_id(&id)?;
-    let req: SlotBody = read_json(body).await?;
-    check_payload(&req.payload)?;
-    log_id(&state, "slot_put", &id);
-    with_db(&state, move |db, now, _| {
-        db.slot_put(id.as_bytes(), &req.payload.0, now)
-    })
-    .await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
 async fn slot_get(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -241,44 +460,6 @@ async fn slot_get(
     let id = parse_id(&id)?;
     log_id(&state, "slot_get", &id);
     with_db(&state, move |db, now, ttl| db.slot_get(id.as_bytes(), now, ttl))
-        .await?
-        .map(|p| axum::Json(SlotBody { payload: B64(p) }))
-        .ok_or(ApiError::NotFound)
-}
-
-async fn kp_deposit(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Body,
-) -> ApiResult<axum::Json<KpCountResponse>> {
-    require_write(&state, &headers)?;
-    let id = parse_id(&id)?;
-    let req: KpDepositRequest = read_json(body).await?;
-    if req.payloads.is_empty() || req.payloads.len() > MAX_KP_PER_DEPOSIT {
-        return Err(ApiError::BadRequest("bad_kp_count"));
-    }
-    for p in &req.payloads {
-        check_payload(p)?;
-    }
-    log_id(&state, "kp_deposit", &id);
-    let payloads: Vec<Vec<u8>> = req.payloads.into_iter().map(|p| p.0).collect();
-    let count = with_db(&state, move |db, now, ttl| {
-        db.kp_deposit(id.as_bytes(), &payloads, now, ttl)
-    })
-    .await?;
-    Ok(axum::Json(KpCountResponse { count }))
-}
-
-async fn kp_claim(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> ApiResult<axum::Json<SlotBody>> {
-    require_write(&state, &headers)?;
-    let id = parse_id(&id)?;
-    log_id(&state, "kp_claim", &id);
-    with_db(&state, move |db, now, ttl| db.kp_claim(id.as_bytes(), now, ttl))
         .await?
         .map(|p| axum::Json(SlotBody { payload: B64(p) }))
         .ok_or(ApiError::NotFound)
@@ -292,17 +473,4 @@ async fn kp_count(
     log_id(&state, "kp_count", &id);
     let count = with_db(&state, move |db, now, ttl| db.kp_count(id.as_bytes(), now, ttl)).await?;
     Ok(axum::Json(KpCountResponse { count }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ct_eq;
-
-    #[test]
-    fn ct_eq_works() {
-        assert!(ct_eq(b"abc", b"abc"));
-        assert!(!ct_eq(b"abc", b"abd"));
-        assert!(!ct_eq(b"abc", b"ab"));
-        assert!(ct_eq(b"", b""));
-    }
 }

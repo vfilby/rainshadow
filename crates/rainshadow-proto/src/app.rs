@@ -7,7 +7,7 @@
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{MemberId, MsgId, Secret32};
+use crate::ids::{MemberId, MsgId, Secret32, ServerNetId};
 use crate::{ProtoError, Result, kdf};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,8 +89,6 @@ pub struct ChannelAnnouncement {
     /// Includes the leading `#`.
     pub name: String,
     pub topic: String,
-    /// Root of the channel's join slot (see [`crate::kdf::join_keys`]).
-    pub join_secret: Secret32,
     /// Must equal the sender of the announcement (receivers drop it otherwise).
     pub created_by: MemberId,
     /// The channel's MLS group ID. Binds the name to one group: joiners reject GroupInfo
@@ -101,8 +99,15 @@ pub struct ChannelAnnouncement {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkSnapshot {
     pub network_name: String,
-    /// Root for per-member KP stores and Welcome inboxes. POC: never rotated.
+    /// The network's ID on its server (SPEC §7.1).
+    pub server_network: ServerNetId,
+    /// Current generation (SPEC §7.4) of the two secrets below.
+    pub generation: u32,
+    /// Root for per-member KP stores, Welcome inboxes and open-channel join slots.
+    /// Rotates on every removal.
     pub network_secret: Secret32,
+    /// Authorizes writes in the network's scope on the server. Rotates with the secret.
+    pub write_key: Secret32,
     pub nicks: Vec<(MemberId, String)>,
     pub ops: Vec<MemberId>,
     pub channels: Vec<ChannelAnnouncement>,
@@ -167,13 +172,15 @@ mod tests {
     fn roundtrip() {
         let m = AppMessage::new(AppBody::StateSnapshot(NetworkSnapshot {
             network_name: "fnet".into(),
+            server_network: ServerNetId::random(),
+            generation: 2,
             network_secret: Secret32::random(),
+            write_key: Secret32::random(),
             nicks: vec![(MemberId::random(), "vince".into())],
             ops: vec![],
             channels: vec![ChannelAnnouncement {
                 name: "#general".into(),
                 topic: "hi".into(),
-                join_secret: Secret32::random(),
                 created_by: MemberId::random(),
                 group_id: vec![7; 16],
             }],

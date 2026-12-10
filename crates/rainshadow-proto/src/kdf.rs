@@ -9,11 +9,16 @@
 //!
 //! Each derivation is HKDF-Expand(PRK, info, 32) with the info strings below (ASCII, no NUL),
 //! optionally followed by the 16 raw bytes of a [`MemberId`].
+//!
+//! v3 adds (SPEC §4): server scopes ([`scoped_id`]), the per-generation network secret and
+//! write key ([`rotation`]), join secrets derived from the network secret
+//! ([`channel_join_secret`]), invite keys ([`invite_key`]) and the key hash the server stores
+//! ([`key_hash`]).
 
 use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
 
-use crate::ids::{Fingerprint, MailboxId, MemberId, MsgId, SealKey, Secret32};
+use crate::ids::{Fingerprint, MailboxId, MemberId, MsgId, SealKey, Secret32, ServerNetId};
 
 /// MLS exporter label used to obtain the epoch secret `E`.
 pub const EXPORTER_LABEL: &str = "rainshadow/v1/epoch";
@@ -30,6 +35,15 @@ pub const INFO_MAILBOX_KP: &[u8] = b"rainshadow/v1/mailbox/kp";
 pub const INFO_SEAL_KP: &[u8] = b"rainshadow/v1/seal/kp";
 pub const INFO_MAILBOX_WELCOME: &[u8] = b"rainshadow/v1/mailbox/welcome";
 pub const INFO_SEAL_WELCOME: &[u8] = b"rainshadow/v1/seal/welcome";
+
+/// MLS exporter label for a generation's rotation root `R` (SPEC §7.4).
+pub const ROTATE_EXPORTER_LABEL: &str = "rainshadow/v3/rotate";
+pub const INFO_NETWORK_SECRET: &[u8] = b"rainshadow/v3/network-secret";
+pub const INFO_WRITE_KEY: &[u8] = b"rainshadow/v3/write-key";
+pub const INFO_JOIN_SECRET: &[u8] = b"rainshadow/v3/join-secret";
+pub const INFO_INVITE_KEY: &[u8] = b"rainshadow/v3/invite-key";
+pub const SCOPE_DOMAIN: &[u8] = b"rainshadow/v3/scoped";
+pub const KEY_HASH_DOMAIN: &[u8] = b"rainshadow/v3/key-hash";
 
 pub const MSGID_DOMAIN: &[u8] = b"rainshadow/v1/msgid";
 pub const FINGERPRINT_DOMAIN: &[u8] = b"rainshadow/v1/fp";
@@ -92,6 +106,45 @@ pub fn welcome_keys(network_secret: &Secret32, member: &MemberId) -> MailboxKeys
     )
 }
 
+/// Outer (server-side) ID of an object a network writes: SHA-256(SCOPE_DOMAIN || network ||
+/// inner). The server computes it from the request and stores only the result, so its data
+/// doesn't say which objects belong to which network (SPEC §6.1).
+pub fn scoped_id(network: &ServerNetId, inner: &MailboxId) -> MailboxId {
+    let mut h = Sha256::new();
+    h.update(SCOPE_DOMAIN);
+    h.update(network.as_bytes());
+    h.update(inner.as_bytes());
+    MailboxId(h.finalize().into())
+}
+
+/// A generation's network secret and write key from its rotation root `R` = MLS
+/// `export_secret(ROTATE_EXPORTER_LABEL, b"", 32)` in the epoch that starts it (SPEC §7.4).
+pub fn rotation(root: &[u8; 32]) -> (Secret32, Secret32) {
+    let prk = Hkdf::<Sha256>::from_prk(root).expect("32-byte PRK is valid");
+    (
+        Secret32(expand(&prk, INFO_NETWORK_SECRET, &[])),
+        Secret32(expand(&prk, INFO_WRITE_KEY, &[])),
+    )
+}
+
+/// An open channel's join secret: follows the network secret, so it rotates with it.
+pub fn channel_join_secret(network_secret: &Secret32, group_id: &[u8]) -> Secret32 {
+    Secret32(expand(&static_prk(network_secret), INFO_JOIN_SECRET, group_id))
+}
+
+/// The key that may append to an invite mailbox, from the link's invite secret.
+pub fn invite_key(invite_secret: &Secret32) -> Secret32 {
+    Secret32(expand(&static_prk(invite_secret), INFO_INVITE_KEY, &[]))
+}
+
+/// What the server stores for a write key, invite key or ticket.
+pub fn key_hash(key: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(KEY_HASH_DOMAIN);
+    h.update(key);
+    h.finalize().into()
+}
+
 /// Message ID = SHA-256(MSGID_DOMAIN || 0x00 || u16be(len(group_id)) || group_id
 ///                      || sender MemberId (16) || encoded AppMessage bytes).
 /// `group_id` is the MLS group ID bytes; `app_bytes` exactly as carried in the MLS
@@ -142,6 +195,22 @@ mod tests {
             }
         }
         assert_ne!(kp_keys(&s, &m), kp_keys(&s, &MemberId([2u8; 16])));
+    }
+
+    #[test]
+    fn v3_derivations() {
+        let n = ServerNetId([1; 16]);
+        let i = MailboxId([2; 32]);
+        assert_ne!(scoped_id(&n, &i), i);
+        assert_ne!(scoped_id(&n, &i), scoped_id(&ServerNetId([3; 16]), &i));
+        assert_ne!(scoped_id(&n, &i), scoped_id(&n, &MailboxId([4; 32])));
+        let (ns, wk) = rotation(&[5; 32]);
+        assert_ne!(ns, wk);
+        assert_ne!(rotation(&[6; 32]).0, ns);
+        assert_ne!(channel_join_secret(&ns, b"g1"), channel_join_secret(&ns, b"g2"));
+        assert_ne!(channel_join_secret(&ns, b"g1"), channel_join_secret(&wk, b"g1"));
+        assert_ne!(invite_key(&ns).0, invite_keys(&ns).mailbox.0);
+        assert_ne!(key_hash(&ns.0), key_hash(&wk.0));
     }
 
     #[test]

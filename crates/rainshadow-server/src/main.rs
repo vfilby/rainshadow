@@ -3,10 +3,11 @@
 use std::net::SocketAddr;
 
 use anyhow::Context;
-use clap::Parser;
+use clap::{Parser, Subcommand};
+use rainshadow_proto::invite::CreateLink;
 use rainshadow_server::{
-    AppState, DEFAULT_TTL_SECS, Db, META_WRITE_TOKEN, SWEEP_INTERVAL, ServerConfig, SystemClock,
-    generate_token, router, spawn_sweeper,
+    AppState, Clock, DEFAULT_NETWORK_IDLE_DAYS, DEFAULT_TTL_SECS, Db, SWEEP_INTERVAL,
+    ServerConfig, SystemClock, mint_ticket, router, spawn_sweeper,
 };
 
 #[derive(Parser, Debug)]
@@ -16,21 +17,30 @@ struct Args {
     #[arg(long, default_value = "127.0.0.1:7878")]
     listen: SocketAddr,
     /// SQLite database path (":memory:" for a throwaway server).
-    #[arg(long, default_value = "rainshadow.db")]
+    #[arg(long, default_value = "rainshadow.db", global = true)]
     db: String,
     /// Retention for entries, slots and key packages, in seconds (default 14 days).
     #[arg(long, default_value_t = DEFAULT_TTL_SECS)]
     ttl_secs: u64,
-    /// Write token clients must present. If omitted, a token is generated on first start,
-    /// stored in the database and printed once.
-    #[arg(long, env = "RAINSHADOW_WRITE_TOKEN")]
-    write_token: Option<String>,
-    /// Print the stored write token and keep running.
-    #[arg(long)]
-    show_token: bool,
+    /// Forget a network (and its keys) after this many days without a write.
+    #[arg(long, default_value_t = DEFAULT_NETWORK_IDLE_DAYS)]
+    network_idle_days: u64,
     /// Allow mailbox IDs in debug-level logs. Never enable this in production.
     #[arg(long)]
     debug_log_ids: bool,
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Cmd {
+    /// Mint a single-use network creation ticket, print its creation link and exit. Safe to
+    /// run while the server is up (same --db). Give the link to whoever may create a network.
+    Ticket {
+        /// The server's public base URL, as clients reach it.
+        #[arg(long, default_value = "http://127.0.0.1:7878")]
+        url: String,
+    },
 }
 
 #[tokio::main]
@@ -43,34 +53,26 @@ async fn main() -> anyhow::Result<()> {
         .init();
     let args = Args::parse();
     anyhow::ensure!(args.ttl_secs > 0, "--ttl-secs must be > 0");
+    anyhow::ensure!(args.network_idle_days > 0, "--network-idle-days must be > 0");
 
     let db = Db::open(&args.db).with_context(|| format!("opening database {}", args.db))?;
-    let write_token = match args.write_token {
-        Some(t) => {
-            anyhow::ensure!(!t.is_empty(), "--write-token must not be empty");
-            t
-        }
-        None => match db.meta_get(META_WRITE_TOKEN)? {
-            Some(t) => {
-                if args.show_token {
-                    println!("write token: {t}");
-                }
-                t
-            }
-            None => {
-                let t = generate_token();
-                db.meta_set(META_WRITE_TOKEN, &t)?;
-                println!("generated write token (shown once; --show-token to print again): {t}");
-                t
-            }
-        },
-    };
+    if let Some(Cmd::Ticket { url }) = args.cmd {
+        anyhow::ensure!(args.db != ":memory:", "a ticket needs the server's --db");
+        let ticket = mint_ticket(&db, SystemClock.now())?;
+        let link = CreateLink::new(&url, &ticket).context("bad --url")?;
+        println!("{}", link.to_url());
+        eprintln!(
+            "single use, valid 30 days; {} unused ticket(s) on this server",
+            db.ticket_count(SystemClock.now())?
+        );
+        return Ok(());
+    }
 
     let state = AppState::new(
         db,
         ServerConfig {
-            write_token,
             ttl_secs: args.ttl_secs,
+            network_idle_days: args.network_idle_days,
             debug_log_ids: args.debug_log_ids,
         },
         SystemClock,
@@ -83,7 +85,8 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(
         listen = %args.listen,
         ttl_secs = args.ttl_secs,
-        "rainshadow-server listening"
+        "rainshadow-server listening (new networks need a ticket: rainshadow-server --db {} ticket --url <public url>)",
+        args.db
     );
     axum::serve(listener, router(state))
         .with_graceful_shutdown(async {

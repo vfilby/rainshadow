@@ -85,6 +85,13 @@ fixed_bytes!(
 );
 
 fixed_bytes!(
+    /// 16-byte network ID assigned by the server when a network is created (SPEC §7.1).
+    /// Scopes the network's objects on the server (`kdf::scoped_id`); it is not the MLS
+    /// group ID, which the server never sees.
+    ServerNetId, 16, redact = false
+);
+
+fixed_bytes!(
     /// 16-byte random pseudonymous member ID, unique per (person, network).
     /// Used as the MLS BasicCredential identity. Never sent to the server in the clear.
     MemberId, 16, redact = false

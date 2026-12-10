@@ -1,30 +1,45 @@
 //! HTTP API between clients and `rainshadow-server` (SPEC.md §6). JSON bodies; all byte
-//! fields are base64url (no padding) via [`B64`]; mailbox IDs in paths are base64url.
+//! fields are base64url (no padding) via [`B64`]; IDs in paths are base64url.
 //!
-//! | Method | Path                          | Auth  | Body → Response                                  |
-//! |--------|-------------------------------|-------|--------------------------------------------------|
-//! | GET    | `/v1/info`                    | –     | → [`ServerInfo`]                                 |
-//! | POST   | `/v1/mailbox/{id}`            | write | [`AppendRequest`] → 200 [`AppendResponse`] / 409 [`CommitConflict`] / 507 mailbox_full |
-//! | GET    | `/v1/mailbox/{id}?after=&limit=` | –  | → 200 [`FetchResponse`] (unknown mailbox = empty) |
-//! | PUT    | `/v1/slot/{id}`               | write | [`SlotBody`] → 204                               |
-//! | GET    | `/v1/slot/{id}`               | –     | → 200 [`SlotBody`] / 404                         |
-//! | POST   | `/v1/kp/{id}`                 | write | [`KpDepositRequest`] → 200 [`KpCountResponse`]   |
-//! | POST   | `/v1/kp/{id}/claim`           | write | → 200 [`SlotBody`] (entry removed) / 404         |
-//! | GET    | `/v1/kp/{id}/count`           | –     | → 200 [`KpCountResponse`]                        |
+//! `{net}` = [`ServerNetId`]; `{id}` = a 32-byte [`MailboxId`]: the **inner** ID under
+//! `/n/{net}/…` (the server stores `kdf::scoped_id(net, inner)`), the stored (outer) ID on
+//! reads, the raw invite mailbox ID under `/invite/…`.
 //!
-//! Errors other than 409 use [`ErrorBody`] with status 400 (bad id/body), 401 (missing/bad
-//! write token), 413 (payload > [`MAX_PAYLOAD`]), 507 (mailbox holds
-//! [`MAX_ENTRIES_PER_MAILBOX`] live entries).
+//! | Method | Path                          | Auth        | Body → Response                                  |
+//! |--------|-------------------------------|-------------|--------------------------------------------------|
+//! | GET    | `/v2/info`                    | –           | → [`ServerInfo`]                                 |
+//! | POST   | `/v2/networks`                | ticket      | [`CreateNetworkRequest`] → [`CreateNetworkResponse`] / 403 bad_ticket |
+//! | GET    | `/v2/n/{net}/key`             | network key | → [`KeyStatus`]                                  |
+//! | POST   | `/v2/n/{net}/key`             | network key | [`RotateKeyRequest`] → 204                       |
+//! | POST   | `/v2/n/{net}/mailbox/{id}`    | network key | [`AppendRequest`] → 200 [`AppendResponse`] / 409 [`CommitConflict`] / 507 mailbox_full |
+//! | PUT    | `/v2/n/{net}/slot/{id}`       | network key | [`SlotBody`] → 204                               |
+//! | POST   | `/v2/n/{net}/kp/{id}`         | network key | [`KpDepositRequest`] → 200 [`KpCountResponse`]   |
+//! | POST   | `/v2/n/{net}/kp/{id}/claim`   | network key | → 200 [`SlotBody`] (entry removed) / 404         |
+//! | PUT    | `/v2/n/{net}/invite/{id}`     | network key | [`RegisterInviteRequest`] → 204                  |
+//! | POST   | `/v2/invite/{id}`             | invite key  | [`AppendRequest`] (no commits) → 200 [`AppendResponse`] |
+//! | DELETE | `/v2/invite/{id}`             | invite key  | → 204                                            |
+//! | GET    | `/v2/mailbox/{id}?after=&limit=` | –        | → 200 [`FetchResponse`] (unknown mailbox = empty) |
+//! | GET    | `/v2/slot/{id}`               | –           | → 200 [`SlotBody`] / 404                         |
+//! | GET    | `/v2/kp/{id}/count`           | –           | → 200 [`KpCountResponse`]                        |
+//!
+//! Errors other than 409 use [`ErrorBody`] with status 400 (bad id/body), 401 (missing, bad,
+//! expired or foreign key), 403 (bad ticket), 413 (payload > [`MAX_PAYLOAD`]), 507 (mailbox
+//! holds [`MAX_ENTRIES_PER_MAILBOX`] live entries).
 
 use serde::{Deserialize, Serialize};
 
 use crate::b64::B64;
-use crate::ids::MailboxId;
+use crate::ids::{MailboxId, ServerNetId};
 
-pub const API_PREFIX: &str = "/v1";
-/// `Authorization: Bearer <write token>` is required on every POST/PUT.
-/// POC stand-in for Privacy Pass anonymous tokens (SPEC §6.3).
+pub const API_PREFIX: &str = "/v2";
+/// `Authorization: Bearer <key b64>`: a network's write key or an invite key (SPEC §6.3).
 pub const AUTH_SCHEME: &str = "Bearer";
+/// A rotated-out key keeps writing this long (writes already in flight; SPEC §7.4).
+pub const KEY_GRACE_SECS: u64 = 300;
+/// After its grace, a key may still register a successor this long (the rekey window).
+pub const REKEY_WINDOW_SECS: u64 = 7 * 24 * 3600;
+/// Longest an invite key may be registered for.
+pub const MAX_INVITE_TTL_SECS: u64 = 30 * 24 * 3600;
 pub const DEFAULT_FETCH_LIMIT: u32 = 100;
 pub const MAX_FETCH_LIMIT: u32 = 500;
 /// Max decoded payload per entry/slot/key package (equals [`crate::seal::MAX_SEALED_LEN`]).
@@ -49,6 +64,42 @@ pub struct ServerInfo {
     /// Retention for entries, slots and key packages, in seconds.
     pub ttl_secs: u64,
     pub max_payload: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateNetworkRequest {
+    /// From the owner's creation link (SPEC §7.1).
+    pub ticket: String,
+    /// `kdf::key_hash` of the founder's generation-0 write key.
+    pub key_hash: B64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateNetworkResponse {
+    pub network: ServerNetId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RotateKeyRequest {
+    /// `kdf::key_hash` of the successor key.
+    pub next_hash: B64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyStatus {
+    /// May write now.
+    pub valid: bool,
+    /// Seconds until it stops writing, if it has a successor (0 = already can't).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterInviteRequest {
+    /// `kdf::key_hash` of the invite key.
+    pub key_hash: B64,
+    /// Capped at [`MAX_INVITE_TTL_SECS`].
+    pub ttl_secs: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,20 +181,40 @@ pub struct ErrorBody {
 pub fn info_path() -> String {
     format!("{API_PREFIX}/info")
 }
+pub fn networks_path() -> String {
+    format!("{API_PREFIX}/networks")
+}
+pub fn key_path(net: &ServerNetId) -> String {
+    format!("{API_PREFIX}/n/{}/key", net.to_b64())
+}
+/// Read path of a stored (outer or raw) mailbox ID.
 pub fn mailbox_path(id: &MailboxId) -> String {
     format!("{API_PREFIX}/mailbox/{}", id.to_b64())
 }
 pub fn slot_path(id: &MailboxId) -> String {
     format!("{API_PREFIX}/slot/{}", id.to_b64())
 }
-pub fn kp_path(id: &MailboxId) -> String {
-    format!("{API_PREFIX}/kp/{}", id.to_b64())
-}
-pub fn kp_claim_path(id: &MailboxId) -> String {
-    format!("{API_PREFIX}/kp/{}/claim", id.to_b64())
-}
 pub fn kp_count_path(id: &MailboxId) -> String {
     format!("{API_PREFIX}/kp/{}/count", id.to_b64())
+}
+/// Write paths in a network's scope take the inner ID.
+pub fn net_mailbox_path(net: &ServerNetId, inner: &MailboxId) -> String {
+    format!("{API_PREFIX}/n/{}/mailbox/{}", net.to_b64(), inner.to_b64())
+}
+pub fn net_slot_path(net: &ServerNetId, inner: &MailboxId) -> String {
+    format!("{API_PREFIX}/n/{}/slot/{}", net.to_b64(), inner.to_b64())
+}
+pub fn net_kp_path(net: &ServerNetId, inner: &MailboxId) -> String {
+    format!("{API_PREFIX}/n/{}/kp/{}", net.to_b64(), inner.to_b64())
+}
+pub fn net_kp_claim_path(net: &ServerNetId, inner: &MailboxId) -> String {
+    format!("{API_PREFIX}/n/{}/kp/{}/claim", net.to_b64(), inner.to_b64())
+}
+pub fn net_invite_path(net: &ServerNetId, mailbox: &MailboxId) -> String {
+    format!("{API_PREFIX}/n/{}/invite/{}", net.to_b64(), mailbox.to_b64())
+}
+pub fn invite_path(mailbox: &MailboxId) -> String {
+    format!("{API_PREFIX}/invite/{}", mailbox.to_b64())
 }
 
 #[cfg(test)]
@@ -162,6 +233,8 @@ mod tests {
         let d: AppendRequest = serde_json::from_str(r#"{"payload":""}"#).unwrap();
         assert!(!d.commit);
         let id = MailboxId([0u8; 32]);
-        assert_eq!(mailbox_path(&id).len(), "/v1/mailbox/".len() + 43);
+        assert_eq!(mailbox_path(&id).len(), "/v2/mailbox/".len() + 43);
+        let n = ServerNetId([0u8; 16]);
+        assert_eq!(net_mailbox_path(&n, &id).len(), "/v2/n//mailbox/".len() + 22 + 43);
     }
 }
