@@ -19,7 +19,7 @@ struct LockView: View {
                 Text("Locked").font(.callout).foregroundStyle(Theme.moon.opacity(0.7))
 
                 VStack(spacing: 12) {
-                    SecureField("Passcode", text: $passcode)
+                    SecureField("Passcode", text: $passcode, prompt: Text("Passcode").foregroundStyle(Theme.moon.opacity(0.45)))
                         .textContentType(.password)
                         .focused($focused)
                         .submitLabel(.go)
@@ -152,11 +152,11 @@ struct SetupView: View {
             Text("Choose a passcode").font(.headline).foregroundStyle(Theme.moon)
             Text("It encrypts your keys and messages on this iPhone. There is no way to recover it: if you forget it, everything here is gone.")
                 .font(.footnote).foregroundStyle(Theme.moon.opacity(0.72))
-            SecureField("Passcode (\(minLen)+ characters)", text: $passcode)
+            SecureField("New passcode", text: $passcode, prompt: Text("Passcode (\(minLen)+ characters)").foregroundStyle(Theme.moon.opacity(0.45)))
                 .textContentType(.newPassword)
                 .modifier(Field())
                 .accessibilityIdentifier("new-passcode")
-            SecureField("Same again", text: $confirm)
+            SecureField("Same again", text: $confirm, prompt: Text("Same again").foregroundStyle(Theme.moon.opacity(0.45)))
                 .textContentType(.newPassword)
                 .modifier(Field())
                 .accessibilityIdentifier("confirm-passcode")

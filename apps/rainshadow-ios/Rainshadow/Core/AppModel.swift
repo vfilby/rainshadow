@@ -106,14 +106,21 @@ final class AppModel {
         busy = true
         authError = nil
         defer { busy = false }
+        let gen = lockGen
         do {
             try await f()
+            // Locked while this was running: whatever it returned is stale.
+            if gen != lockGen {
+                await refreshInfo()
+                return
+            }
             if phase == .running {
                 live = true
                 Platform.harden(Platform.dataDir())
                 await reloadAll()
             }
         } catch let e as CoreError {
+            if gen != lockGen { return }
             authError = e.kind == "wrong_passcode" ? "That passcode isn't right." : e.message
         } catch {
             authError = error.localizedDescription
@@ -123,6 +130,7 @@ final class AppModel {
     /// Stop the core (dropping the data key) and forget everything decrypted.
     func lock() async {
         live = false
+        lockGen &+= 1
         wipeMemory()
         do {
             info = try await core.call("lock")
@@ -135,6 +143,8 @@ final class AppModel {
 
     /// Core events and reloads are applied only between an unlock and the next lock.
     private var live = false
+    /// Bumped by every lock: results of calls that started before it are dropped.
+    private(set) var lockGen = 0
 
     private func wipeMemory() {
         networks = []
@@ -146,11 +156,13 @@ final class AppModel {
         toast = nil
         visibleBuffer = nil
         ImageCache.clear()
+        Platform.cleanExports()
     }
 
     func eraseAll(passcode: String) async throws {
         let i: AppInfo = try await core.call("erase_all", ["passcode": .s(passcode)])
         live = false
+        lockGen &+= 1
         wipeMemory()
         info = i
     }
@@ -179,13 +191,16 @@ final class AppModel {
         async let b: [BufferDTO] = core.call("buffers")
         async let c: [ConnectivityDTO] = core.call("connectivity")
         async let p: [PendingJoinDTO] = core.call("pending_joins")
-        networks = (try? await n) ?? []
-        buffers = Dictionary(((try? await b) ?? []).map { ($0.id.id, $0) }, uniquingKeysWith: { _, x in x })
+        let gen = lockGen
+        let (nets, bufs, conn, joins) = (try? await n, try? await b, try? await c, try? await p)
+        guard live, gen == lockGen else { return }
+        networks = nets ?? []
+        buffers = Dictionary((bufs ?? []).map { ($0.id.id, $0) }, uniquingKeysWith: { _, x in x })
         offline = [:]
-        for s in (try? await c) ?? [] where !s.online {
+        for s in conn ?? [] where !s.online {
             offline[s.url] = (s.queued, Date(timeIntervalSince1970: Double(s.sinceMs) / 1000))
         }
-        pendingJoins = (try? await p) ?? []
+        pendingJoins = joins ?? []
         // Loaded buffers: reload their newest page.
         for key in Array(lines.keys) {
             if let b = buffers[key]?.id { await loadNewest(b) } else { lines[key] = nil }
@@ -197,7 +212,9 @@ final class AppModel {
     }
 
     func loadNewest(_ b: BufferRef) async {
-        guard let page: HistoryPage = try? await core.call("history_before", ["buffer": b.json, "limit": .i(100)]) else { return }
+        let gen = lockGen
+        guard let page: HistoryPage = try? await core.call("history_before", ["buffer": b.json, "limit": .i(100)]),
+              live, gen == lockGen else { return }
         lines[b.id] = page.lines
         older[b.id] = page.before
     }
@@ -208,7 +225,9 @@ final class AppModel {
 
     func loadOlder(_ b: BufferRef) async {
         guard let cursor = older[b.id] ?? nil else { return }
-        guard let page: HistoryPage = try? await core.call("history_before", ["buffer": b.json, "before": .i(cursor), "limit": .i(100)]) else { return }
+        let gen = lockGen
+        guard let page: HistoryPage = try? await core.call("history_before", ["buffer": b.json, "before": .i(cursor), "limit": .i(100)]),
+              live, gen == lockGen else { return }
         let have = Set((lines[b.id] ?? []).map(\.key))
         lines[b.id] = page.lines.filter { !have.contains($0.key) } + (lines[b.id] ?? [])
         older[b.id] = page.before

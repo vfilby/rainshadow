@@ -33,6 +33,10 @@ struct App {
     _dir: tempfile::TempDir,
 }
 
+// The handle is only read, and the FFI is thread-safe (Swift calls it from any thread).
+unsafe impl Send for App {}
+unsafe impl Sync for App {}
+
 impl App {
     fn new() -> App {
         let dir = tempfile::tempdir().unwrap();
@@ -213,20 +217,49 @@ fn concurrent_calls_all_answer() {
     let app = App::new();
     app.call("setup", json!({"passcode": PASSCODE}));
     let app = Arc::new(app);
-    // `App` holds a raw handle; it's only read, and the FFI is thread-safe.
-    struct Send_(Arc<App>);
-    unsafe impl Send for Send_ {}
     let threads: Vec<_> = (0..16)
         .map(|i| {
-            let a = Send_(app.clone());
+            let a = app.clone();
             std::thread::spawn(move || {
-                let a = a;
                 let m = if i % 2 == 0 { "buffers" } else { "networks" };
-                a.0.call(m, json!({}));
+                a.call(m, json!({}));
             })
         })
         .collect();
     for t in threads {
         t.join().unwrap();
     }
+}
+
+#[test]
+fn a_lock_during_unlock_wins() {
+    let app = Arc::new(App::new());
+    app.call("setup", json!({"passcode": PASSCODE}));
+    app.call("lock", json!({}));
+    // Argon2id takes a while; lock while it runs, as when the app is backgrounded right
+    // after the passcode was submitted.
+    let a = app.clone();
+    let unlocking = std::thread::spawn(move || a.raw("unlock", json!({"passcode": PASSCODE}), &[]));
+    std::thread::sleep(Duration::from_millis(20));
+    app.call("lock", json!({}));
+    let (ok, body) = unlocking.join().unwrap();
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert!(!ok, "unlock should have been refused, got {v}");
+    assert_eq!(v["kind"], "locked");
+    assert_eq!(app.call("app_info", json!({}))["phase"], "locked");
+    assert_eq!(app.err("networks", json!({}))["kind"], "locked");
+}
+
+#[test]
+fn wrong_passcodes_back_off() {
+    let app = App::new();
+    app.call("setup", json!({"passcode": PASSCODE}));
+    app.call("lock", json!({}));
+    for _ in 0..3 {
+        assert_eq!(app.err("unlock", json!({"passcode": "wrong passcode"}))["kind"], "wrong_passcode");
+    }
+    // Even the right one waits now.
+    assert_eq!(app.err("unlock", json!({"passcode": PASSCODE}))["kind"], "wait");
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(app.call("unlock", json!({"passcode": PASSCODE}))["phase"], "running");
 }

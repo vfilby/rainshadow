@@ -62,11 +62,12 @@ Everything the desktop does (SPEC §9.1, GUI.md §2), plus what a phone needs:
 |---|---|
 | Encrypted at rest, always | First run asks for a passcode (8+ characters) before anything is written. Core's `atrest::create_encrypted` makes the vault first, so no identity key ever touches flash in plaintext. Argon2id (64 MiB, 3 passes). |
 | Face ID | Optional. A random wrapping key in the Keychain behind `BiometryCurrentSet`, `WhenPasscodeSetThisDeviceOnly`, not synced. Re-enrolling a face invalidates it; the passcode always works. |
-| Locks when you leave | Going to the background shuts the core down (the data key is dropped; `lock` waits until the engine is really gone) and every decrypted line and image is dropped from memory. Coming back needs Face ID or the passcode. |
+| Locks when you leave | Going to the background shuts the core down and every decrypted line, image and export is dropped. Calls still in flight get a second, then are aborted (a half-sent message is in the persistent outbox), and `lock` waits until the engine and its data key are gone. An unlock still running when the app leaves (Argon2id takes a moment) is refused afterwards, so the core can't start behind your back. Coming back needs Face ID or the passcode. |
 | App switcher | Content is covered by the mark whenever the app isn't active, so no message lands in a system snapshot. |
 | iOS file protection | Data dir is `NSFileProtectionComplete` (entitlement default plus explicitly on the dir and its files), excluded from iCloud/device backups (restored MLS state would fork groups), not exposed in the Files app. |
 | Keyboards | Third-party keyboards are refused app-wide (they can log what you type). |
-| Pasteboard | Invite links are copied local-only (no Universal Clipboard) and expire after 2 minutes; other copies are local-only. Pasting uses `PasteButton`, so the app never reads the clipboard on its own. |
+| Pasteboard | Invite links are copied local-only (no Universal Clipboard) and expire after 2 minutes; their text isn't selectable and the share sheet has no Copy, so there's no other way onto the pasteboard. Other copies are local-only. Pasting uses `PasteButton`, so the app never reads the clipboard on its own. |
+| Guessing | After three wrong passcodes each try waits longer (1 s doubling to 60 s), on top of Argon2id. |
 | Links | Message links are styled but never tappable or fetched; a label that differs from its URL shows the URL. A pasted `rainshadow://` link can't be sent into a conversation by accident. |
 | Photos | Re-encoded before sending, which drops EXIF/GPS. |
 | Files | Received files open nowhere: the share sheet hands them to what you choose, from a protected temp copy that's deleted afterwards. Image previews stay in memory. |
@@ -75,7 +76,7 @@ Everything the desktop does (SPEC §9.1, GUI.md §2), plus what a phone needs:
 | Remote strings | Control and bidi characters are stripped in Rust before display (as on the desktop). |
 | Plain-HTTP servers | Network details warn when the server doesn't use TLS (content is still end-to-end encrypted; the connection itself is visible). |
 
-Erasing (Settings) needs the passcode, removes the Keychain item and the data dir.
+Erasing (Settings) needs the passcode, removes the Keychain item and the data dir, and refuses while anything still holds the engine (so nothing writes files back).
 
 ## Limits of the POC
 

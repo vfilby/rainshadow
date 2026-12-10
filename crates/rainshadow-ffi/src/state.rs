@@ -5,9 +5,11 @@
 //! only runs between an unlock and the next [`State::lock`] (the app locks whenever it
 //! leaves the foreground). Locking shuts the client down, which drops the data key.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use rainshadow_core::atrest::{self, AtRest, DataKey, KdfParams};
 use rainshadow_core::{Client, ClientConfig};
@@ -32,6 +34,16 @@ pub struct State {
     events: EventSink,
     /// Argon2id cost for new passcodes (tests lower it).
     pub kdf: KdfParams,
+    /// Bumped by every `lock`. An unlock that started before a lock can't start the core
+    /// after it (the app went to the background while Argon2id was running).
+    lock_gen: AtomicU64,
+    /// Calls in flight, so `lock` can stop them: each holds a `Client` and with it the
+    /// engine and the data key.
+    inflight: Mutex<HashMap<u64, tokio::task::AbortHandle>>,
+    next_call: AtomicU64,
+    /// Wrong passcodes in a row, and when the last one was: after three, each try waits
+    /// longer (on top of Argon2id's cost).
+    failures: Mutex<(u32, Option<Instant>)>,
 }
 
 /// What the app shows first, and what Settings → Security can offer.
@@ -59,6 +71,52 @@ impl State {
             startup_error: Mutex::new(None),
             events,
             kdf: KdfParams::DEFAULT,
+            lock_gen: AtomicU64::new(0),
+            inflight: Mutex::new(HashMap::new()),
+            next_call: AtomicU64::new(0),
+            failures: Mutex::new((0, None)),
+        }
+    }
+
+    /// Register a call in flight; `lock` aborts what's still running.
+    pub fn track(&self, h: tokio::task::AbortHandle) -> u64 {
+        let id = self.next_call.fetch_add(1, Ordering::SeqCst);
+        self.inflight.lock().expect("inflight lock").insert(id, h);
+        id
+    }
+
+    pub fn untrack(&self, id: u64) {
+        self.inflight.lock().expect("inflight lock").remove(&id);
+    }
+
+    fn generation(&self) -> u64 {
+        self.lock_gen.load(Ordering::SeqCst)
+    }
+
+    /// Refuse a passcode try while backing off after repeated wrong ones.
+    fn check_backoff(&self) -> R<()> {
+        let (n, last) = *self.failures.lock().expect("failures lock");
+        if n < 3 {
+            return Ok(());
+        }
+        let wait = Duration::from_secs((1u64 << (n - 3).min(6)).min(60));
+        let since = last.map(|t| t.elapsed()).unwrap_or(wait);
+        if since < wait {
+            let left = (wait - since).as_secs() + 1;
+            return Err(ErrorDto {
+                kind: "wait".into(),
+                message: format!("Too many wrong passcodes. Try again in {left} s."),
+            });
+        }
+        Ok(())
+    }
+
+    fn record_passcode<T>(&self, r: &R<T>) {
+        let mut f = self.failures.lock().expect("failures lock");
+        match r {
+            Ok(_) => *f = (0, None),
+            Err(e) if e.kind == "wrong_passcode" => *f = (f.0.saturating_add(1), Some(Instant::now())),
+            Err(_) => {}
         }
     }
 
@@ -130,14 +188,16 @@ impl State {
             return Err(ErrorDto::invalid("rainshadow is already set up; unlock it"));
         }
         atrest::check_new_passcode(&passcode)?;
+        let generation = self.generation();
         if self.is_fresh() {
             let (dir, kdf) = (self.data_dir.clone(), self.kdf);
             let key = blocking(move || Ok(atrest::create_encrypted(&dir, &passcode, kdf)?)).await?;
-            self.start(Some(key)).await
+            self.start(Some(key), generation).await
         } else {
-            self.start(None).await?;
+            self.start(None, generation).await?;
             let c = self.client().await?;
             if let Err(e) = c.enable_encryption(&passcode).await {
+                drop(c);
                 self.lock().await;
                 return Err(e.into());
             }
@@ -149,9 +209,12 @@ impl State {
         if self.client.read().await.is_some() {
             return Ok(());
         }
+        self.check_backoff()?;
+        let generation = self.generation();
         let dir = self.data_dir.clone();
-        let key = blocking(move || Ok(atrest::unlock(&dir, &passcode)?)).await?;
-        self.start(Some(key)).await
+        let key = blocking(move || Ok(atrest::unlock(&dir, &passcode)?)).await;
+        self.record_passcode(&key);
+        self.start(Some(key?), generation).await
     }
 
     /// Shows the system Face ID prompt (blocking thread), then starts.
@@ -162,6 +225,7 @@ impl State {
         let AtRest::Encrypted { keychain: Some(account) } = self.inspect()? else {
             return Err(ErrorDto::invalid("Face ID unlock isn't set up; use the passcode"));
         };
+        let generation = self.generation();
         let dir = self.data_dir.clone();
         let key = blocking(move || {
             let gone = || ErrorDto {
@@ -174,11 +238,16 @@ impl State {
             atrest::unlock_with_keychain_key(&dir, &kek)?.ok_or_else(gone)
         })
         .await?;
-        self.start(Some(key)).await
+        self.start(Some(key), generation).await
     }
 
-    async fn start(&self, key: Option<DataKey>) -> R<()> {
+    /// Open the core with `key`, unless a `lock` happened since `generation` was read (the
+    /// key is dropped unused then).
+    async fn start(&self, key: Option<DataKey>, generation: u64) -> R<()> {
         let mut slot = self.client.write().await;
+        if self.generation() != generation {
+            return Err(ErrorDto { kind: "locked".into(), message: "rainshadow was locked meanwhile".into() });
+        }
         if slot.is_some() {
             return Ok(());
         }
@@ -222,27 +291,42 @@ impl State {
     }
 
     /// Shut the client down and forget the data key. The next call needs an unlock.
-    pub async fn lock(&self) {
+    /// Returns once the engine (and with it the data key) is gone: `true`, or `false` if
+    /// something still holds it after the wait.
+    pub async fn lock(&self) -> bool {
+        self.lock_gen.fetch_add(1, Ordering::SeqCst);
         let c = self.client.write().await.take();
-        let Some(c) = c else { return };
-        let _ = c.shutdown().await;
-        drop(c);
-        // The poller may still hold the engine for a moment (it upgrades a weak reference
-        // per pass). Return only once the engine, and with it the data key, is gone: then
-        // the data-dir lock is free again.
-        let dir = self.data_dir.clone();
-        for _ in 0..100 {
-            let d = dir.clone();
+        if let Some(c) = c {
+            let _ = c.shutdown().await;
+        }
+        // The poller lets go within a pass. Calls in flight hold their own `Client`: give
+        // them a moment (a send that's half done is in the persistent outbox and goes out
+        // after the next unlock), then abort them.
+        if self.engine_gone(20).await {
+            return true;
+        }
+        let pending: Vec<_> = self.inflight.lock().expect("inflight lock").drain().collect();
+        for (_, h) in pending {
+            h.abort();
+        }
+        self.engine_gone(400).await
+    }
+
+    /// Poll the data-dir lock every 50 ms, up to `tries` times.
+    async fn engine_gone(&self, tries: u32) -> bool {
+        for _ in 0..tries {
+            let d = self.data_dir.clone();
             let free = tokio::task::spawn_blocking(move || {
                 !matches!(atrest::inspect(&d), Err(rainshadow_core::ClientError::Locked(_)))
             })
             .await
-            .unwrap_or(true);
+            .unwrap_or(false);
             if free {
-                return;
+                return true;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        false
     }
 
     pub async fn retry(&self) {
@@ -286,14 +370,20 @@ impl State {
             Err(_) => self.inspect()?,
         };
         if let AtRest::Encrypted { keychain } = at_rest {
+            self.check_backoff()?;
             // Reads only the vault, so it works while the client runs.
             let dir = self.data_dir.clone();
-            blocking(move || Ok(atrest::unlock(&dir, &passcode)?)).await?;
+            let r = blocking(move || Ok(atrest::unlock(&dir, &passcode)?)).await;
+            self.record_passcode(&r);
+            r?;
             if let Some(a) = keychain {
                 keychain::delete(&a);
             }
         }
-        self.lock().await;
+        if !self.lock().await {
+            // A live engine could write files back into the erased dir.
+            return Err(ErrorDto { kind: "busy".into(), message: "rainshadow is still busy; try again in a moment".into() });
+        }
         match std::fs::remove_dir_all(&self.data_dir) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

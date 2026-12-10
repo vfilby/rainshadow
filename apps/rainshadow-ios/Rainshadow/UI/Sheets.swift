@@ -246,6 +246,7 @@ struct InviteView: View {
     @State private var error: String?
     @State private var invites: [InviteDTO] = []
     @State private var copied = false
+    @State private var sharing = false
 
     var body: some View {
         Form {
@@ -264,8 +265,10 @@ struct InviteView: View {
                     } label: {
                         Label(copied ? "Copied (clears in 2 minutes)" : "Copy invite link", systemImage: copied ? "checkmark" : "doc.on.doc")
                     }
-                    ShareLink(item: link) { Label("Share…", systemImage: "square.and.arrow.up") }
-                    Text(link).font(.caption2.monospaced()).foregroundStyle(Theme.muted).textSelection(.enabled)
+                    Button { sharing = true } label: { Label("Share…", systemImage: "square.and.arrow.up") }
+                    // Not selectable: copying goes through the button above (this device
+                    // only, cleared after two minutes), never the system Copy menu.
+                    Text(link).font(.caption2.monospaced()).foregroundStyle(Theme.muted)
                         .accessibilityIdentifier("invite-link")
                 } footer: {
                     Text("Single-use, valid 7 days. Best: let them scan the code in person. Keep rainshadow open (in front) until they're in: your app admits them.")
@@ -310,6 +313,9 @@ struct InviteView: View {
         .navigationTitle("Invite someone")
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadInvites() }
+        .sheet(isPresented: $sharing) {
+            if let link { SecretShareSheet(text: link) }
+        }
     }
 
     private func make() async {
@@ -737,4 +743,16 @@ struct ForYouView: View {
             items = c?.forYou ?? []
         }
     }
+}
+
+/// The share sheet for a secret (an invite link): sending it in a message or by AirDrop is
+/// fine, but its own "Copy" would bypass the local-only, expiring copy.
+struct SecretShareSheet: UIViewControllerRepresentable {
+    let text: String
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let vc = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+        vc.excludedActivityTypes = [.copyToPasteboard, .addToReadingList, .saveToCameraRoll, .print, .assignToContact]
+        return vc
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }

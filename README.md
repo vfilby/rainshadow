@@ -4,7 +4,8 @@
 
 An end-to-end encrypted, metadata-minimizing chat system with IRC-style naming
 (networks, open and secret `#channels`, queries, nicks, ops). Two equal clients on one core: a
-weechat-style terminal client and a macOS desktop app. A rain shadow is the dry lee side of a mountain range, where the clouds have already dropped
+weechat-style terminal client and a macOS desktop app, plus a native iOS app (proof of concept,
+`apps/rainshadow-ios`). A rain shadow is the dry lee side of a mountain range, where the clouds have already dropped
 their rain; the mountain range is the project mark.
 
 * **MLS** (OpenMLS) with the post-quantum hybrid **X-Wing** ciphersuite (X25519 + ML-KEM-768).
@@ -41,6 +42,9 @@ your machine.
 | `crates/rainshadow-commands` | slash-command parser, shared by both clients |
 | `crates/rainshadow-tui` | `rainshadow` terminal client |
 | `apps/rainshadow-desktop` | `rainshadow.app` desktop client (Tauri 2 + Svelte 5), see its README |
+| `crates/rainshadow-dto` | display DTOs shared by the GUI clients (desktop bridge, iOS) |
+| `crates/rainshadow-ffi` | C ABI over the core for the iOS app (JSON DTOs in and out; keys stay in Rust) |
+| `apps/rainshadow-ios` | iOS app (SwiftUI, no web view), see its README |
 | `crates/rainshadow-e2e` | end-to-end tests: real server over HTTP + clients + server-DB plaintext scan |
 | `scripts/demo.sh` | demo: starts a LAN-reachable server, prints client commands |
 
@@ -99,6 +103,13 @@ target/release/rainshadow --data-dir /tmp/rainshadow-bob          # another term
 
 `rainshadow --fake` runs the UI against canned data, with no server and no crypto.
 `/help start` walks through first steps; `/set` shows the settings in `tui.conf`.
+
+### iOS app
+
+`cd apps/rainshadow-ios && xcodegen generate && open Rainshadow.xcodeproj`, then Run. It always
+encrypts its data at rest (a passcode on first run, Face ID optional) and locks whenever it
+leaves the foreground. Details, security model and the end-to-end test:
+`apps/rainshadow-ios/README.md`.
 
 ### Desktop app
 

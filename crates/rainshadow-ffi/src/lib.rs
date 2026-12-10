@@ -119,12 +119,21 @@ pub unsafe extern "C" fn rs_call(
     let args = zeroize::Zeroizing::new(copy(args, args_len));
     let body = copy(body, body_len);
     let rt = runtime();
+    // Lifecycle calls run to completion; everything else holds a `Client` and is aborted by
+    // a `lock` that finds it still running.
+    let abortable = !matches!(method.as_str(), "lock" | "erase_all" | "app_info" | "setup" | "unlock" | "unlock_biometric");
     rt.spawn(async move {
-        // The inner task may panic; the outer one still answers, so Swift's continuation
-        // always resumes.
+        // The inner task may panic or be aborted; the outer one still answers, so Swift's
+        // continuation always resumes.
+        let st = state.clone();
         let inner = tokio::spawn(async move { dispatch::call(&state, &method, &args, body).await });
+        let id = abortable.then(|| st.track(inner.abort_handle()));
         let c = ctx;
-        match inner.await {
+        let result = inner.await;
+        if let Some(id) = id {
+            st.untrack(id);
+        }
+        match result {
             Ok(Ok(dispatch::Out::Json(v))) => {
                 let json = serde_json::to_vec(&v).unwrap_or_else(|_| b"null".to_vec());
                 done(c.0, true, json.as_ptr(), json.len());

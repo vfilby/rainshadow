@@ -7,12 +7,19 @@ import UIKit
 @MainActor
 enum ImageCache {
     private static var images: [String: UIImage] = [:]
+    /// Bumped by `clear`: a preview fetched before a lock isn't kept after it.
+    private(set) static var generation = 0
     static func get(_ k: String) -> UIImage? { images[k] }
-    static func put(_ k: String, _ i: UIImage) {
+    static func put(_ k: String, _ i: UIImage, generation g: Int) -> Bool {
+        guard g == generation else { return false }
         if images.count > 60 { images.removeAll() }
         images[k] = i
+        return true
     }
-    static func clear() { images.removeAll() }
+    static func clear() {
+        images.removeAll()
+        generation &+= 1
+    }
 }
 
 struct FileView: View {
@@ -72,11 +79,11 @@ struct FileView: View {
 
     private func loadPreview() async {
         if let i = ImageCache.get(line.key) { image = i; return }
+        let gen = ImageCache.generation
         do {
             let data = try await Core.shared.raw("file_preview", ["buffer": line.buffer.json, "id": .s(line.id ?? "")])
             if let i = UIImage(data: data) {
-                ImageCache.put(line.key, i)
-                image = i
+                if ImageCache.put(line.key, i, generation: gen) { image = i }
             } else {
                 failed = true
             }

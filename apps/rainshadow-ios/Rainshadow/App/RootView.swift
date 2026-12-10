@@ -49,7 +49,9 @@ struct RootView: View {
     /// decrypted line is dropped from memory. A background task gives the shutdown time to
     /// save state before iOS suspends the app.
     private func lockInBackground() {
-        guard model.phase == .running else { return }
+        // Always, not only when running: an unlock may be in flight (Argon2id takes a
+        // moment), and the core refuses to start after a lock it didn't see coming.
+        guard model.phase != nil else { return }
         let app = UIApplication.shared
         let task = BackgroundTask()
         task.id = app.beginBackgroundTask(withName: "lock") { task.end() }
