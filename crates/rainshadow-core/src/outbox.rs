@@ -342,6 +342,7 @@ impl Engine {
                 self.grec_mut(g)?.cur.my_seqs.insert(seq);
                 self.dirty = true;
                 self.note_sent(g, id);
+                self.fan_out_wakes(g, &msg.body);
                 Ok(id)
             }
             AppendOutcome::CommitConflict { .. } => {

@@ -54,6 +54,15 @@ pub struct ClientConfig {
     /// Argon2id cost for passcodes set through this client. Default
     /// [`crate::atrest::KdfParams::DEFAULT`]; tests lower it.
     pub kdf_params: crate::atrest::KdfParams,
+    /// Relays this client will post wakes to (SPEC §8.9). Caps naming any other relay are
+    /// ignored. The relay in this device's own [`crate::push::PushSettings`] is always
+    /// allowed. Default: `RAINSHADOW_PUSH_RELAYS` ([`crate::push::relays_from_env`]).
+    pub push_relays: Vec<String>,
+    /// Each wake waits a random 0..this before going out, so the relay sees a group's
+    /// wakes spread out rather than as one burst. Default 3 s; tests use zero.
+    pub wake_jitter: Duration,
+    /// Test hook; `None` = [`crate::push::HttpWakeSink`].
+    pub wake_sink: Option<Arc<dyn crate::push::WakeSink>>,
 }
 
 impl ClientConfig {
@@ -71,6 +80,9 @@ impl ClientConfig {
             transport_factory: None,
             data_key: None,
             kdf_params: crate::atrest::KdfParams::DEFAULT,
+            push_relays: crate::push::relays_from_env(),
+            wake_jitter: Duration::from_secs(3),
+            wake_sink: None,
         }
     }
 }
@@ -713,6 +725,9 @@ pub enum Event {
     /// C18: someone whose fingerprint I compared now has a different key (same member, or
     /// a member claiming the nick I compared). A notice also goes to the network buffer.
     ComparedKeyChanged { network: NetworkId, member: MemberId, nick: String, compared_ms: u64 },
+    /// SPEC §8.9: the set of notify keys (what opens previews) changed. Re-read
+    /// [`Client::push_notify_seeds`] and hand them to the notification extension.
+    PushKeysChanged,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1594,6 +1609,46 @@ impl Client {
     /// C20: change or clear (`None` / empty) an invite's note.
     pub async fn set_invite_note(&self, network: NetworkId, id: &str, note: Option<&str>) -> Result<()> {
         with_engine!(self, |e| e.set_invite_note(network, id, note))
+    }
+
+    // ----- notifications (SPEC §8.9) -----
+
+    /// Turn notifications on (or change them) for this device, or off with `None`.
+    /// Caps are published, replaced or retracted in every group right away where the
+    /// server is reachable, and on later poll passes elsewhere.
+    pub async fn set_push(&self, settings: Option<crate::push::PushSettings>) -> Result<()> {
+        with_engine!(self, |e| {
+            e.set_push(settings)?;
+            e.push_upkeep().await;
+            Ok(())
+        })
+    }
+
+    /// Current settings and per-network overrides.
+    pub async fn push_settings(
+        &self,
+    ) -> (Option<crate::push::PushSettings>, Vec<(NetworkId, crate::push::NetworkPush)>) {
+        self.inner.engine.lock().await.push_settings()
+    }
+
+    /// Override (or with `None`, stop overriding) the settings for one network.
+    pub async fn set_network_push(
+        &self,
+        network: NetworkId,
+        p: Option<crate::push::NetworkPush>,
+    ) -> Result<()> {
+        with_engine!(self, |e| {
+            e.set_network_push(network, p)?;
+            e.push_upkeep().await;
+            Ok(())
+        })
+    }
+
+    /// Seeds of my live notify keys: give them to the notification extension so it can
+    /// open previews ([`rainshadow_proto::wake::open_preview`]). Changes are announced
+    /// with [`Event::PushKeysChanged`].
+    pub async fn push_notify_seeds(&self) -> Vec<[u8; 32]> {
+        self.inner.engine.lock().await.push_notify_seeds()
     }
 
     /// C21 `/why <msgid>`: the path a line took, from local knowledge.

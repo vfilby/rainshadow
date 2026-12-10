@@ -1463,6 +1463,8 @@ impl App {
                 }
                 self.cu_dirty = true;
             }
+            // Notify keys only matter to a phone's notification extension.
+            Event::PushKeysChanged => {}
             // Someone whose key I compared has a different one now: say it loudly, where
             // I'll see it. (The core also leaves a notice in the network buffer.)
             Event::ComparedKeyChanged { network, nick, compared_ms, .. } => {

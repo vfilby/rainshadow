@@ -1126,6 +1126,9 @@ pub enum EventDto {
     /// Someone whose fingerprint I compared now has a different key. Say so loudly; a notice
     /// also goes to the network buffer.
     ComparedKeyChanged { network: String, member: String, nick: String, compared_ms: u64 },
+    /// The notify keys changed (SPEC §8.9): re-read them and hand them to the notification
+    /// extension.
+    PushKeysChanged,
     /// The event stream lagged and dropped events: re-query everything.
     Resync,
 }
@@ -1176,6 +1179,7 @@ impl From<&Event> for EventDto {
                 nick: clean(nick),
                 compared_ms: *compared_ms,
             },
+            Event::PushKeysChanged => EventDto::PushKeysChanged,
         }
     }
 }

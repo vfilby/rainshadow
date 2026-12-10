@@ -442,6 +442,8 @@ pub(crate) struct Engine {
     pub(crate) sent_pending: HashMap<MsgId, u64>,
     /// C16: my own kick reasons, by kicked member, for the seam of the commit being made.
     pub(crate) kick_reasons: HashMap<MemberId, String>,
+    /// Where wakes go (SPEC §8.9): `cfg.wake_sink` or HTTP.
+    pub(crate) wake_sink: Arc<dyn crate::push::WakeSink>,
     /// Test hook (adversarial tests): skip the StateSnapshot after the next network add.
     #[cfg(test)]
     pub(crate) t_skip_snapshot: bool,
@@ -470,8 +472,13 @@ impl Engine {
         let events = local_err
             .map(|text| vec![Event::Error { buffer: None, text }])
             .unwrap_or_default();
+        let wake_sink = cfg
+            .wake_sink
+            .clone()
+            .unwrap_or_else(|| Arc::new(crate::push::HttpWakeSink::default()));
         Ok(Self {
             cfg,
+            wake_sink,
             paths,
             provider,
             state,
@@ -1176,6 +1183,7 @@ impl Engine {
             cur: MailboxCursor::new(keys),
             prev: None,
             prev_until_ms: 0,
+            wake: Default::default(),
         })
     }
 
@@ -1693,6 +1701,8 @@ impl Engine {
         if joined.is_empty() && left.is_empty() {
             return;
         }
+        // SPEC §8.9: ex-members hold my old cap and joiners never saw it.
+        self.mark_wake_dirty(g);
         let net = g.net();
         let me = self.my_member(net).ok();
         let b = g.buffer();
@@ -2053,6 +2063,7 @@ impl Engine {
                 );
             }
             AppBody::File(f) => self.apply_file(g, sender, id, ts_ms, f, mine),
+            AppBody::WakeCap(c) => self.apply_wake_cap(g, sender, ts_ms, c),
             AppBody::Edit { target, text } => {
                 if text.len() > names::MAX_TEXT_LEN {
                     return;
@@ -2486,6 +2497,7 @@ impl Engine {
         }
         self.flush_outbox().await;
         self.after_pass_commits().await;
+        self.push_upkeep().await;
         self.prefetch.clear();
         self.prev_errors = std::mem::take(&mut self.cur_errors);
         self.save_or_report();
@@ -2857,6 +2869,7 @@ impl Engine {
                 cur: MailboxCursor::new(keys),
                 prev: None,
                 prev_until_ms: 0,
+                wake: Default::default(),
             },
             channels: vec![],
             queries: vec![],
@@ -3016,6 +3029,7 @@ impl Engine {
                         cur: MailboxCursor::new(keys),
                         prev: None,
                         prev_until_ms: 0,
+                        wake: Default::default(),
                     },
                     closed,
                     topic: dir.as_ref().map(|d| d.topic.clone()).unwrap_or_default(),
@@ -3069,6 +3083,7 @@ impl Engine {
                         cur: MailboxCursor::new(keys),
                         prev: None,
                         prev_until_ms: 0,
+                        wake: Default::default(),
                     },
                     topic: String::new(),
                     created_by_me: false,
@@ -3749,6 +3764,7 @@ impl Engine {
                     cur: MailboxCursor::new(keys),
                     prev: Some(prev),
                     prev_until_ms: now_ms() + PREV_WINDOW_MS,
+                    wake: Default::default(),
                 },
                 closed: false,
                 topic: ann.topic.clone(),
@@ -3856,6 +3872,7 @@ impl Engine {
             return Ok(());
         };
         self.deliver_welcome(net, target, &welcome).await?;
+        self.wake_invite(&g, target);
         let who = self.display_nick(net, &target);
         self.notice(buffer, "--", format!("you invited {who} to {name}"));
         Ok(())
@@ -3899,6 +3916,7 @@ impl Engine {
             }
         };
         self.deliver_welcome(net, target, &welcome).await?;
+        self.wake_invite(&g, target);
         if let Some(bi) = self.buffer_info(&b) {
             self.emit(Event::BufferOpened(bi));
         }
@@ -4449,6 +4467,9 @@ pub(crate) mod encryption;
 
 #[path = "files.rs"]
 pub(crate) mod files;
+
+#[path = "wake.rs"]
+pub(crate) mod wake;
 
 #[cfg(test)]
 #[path = "adversarial_tests.rs"]

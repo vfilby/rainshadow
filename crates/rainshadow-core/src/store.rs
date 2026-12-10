@@ -162,6 +162,44 @@ pub struct GroupRec {
     pub prev: Option<MailboxCursor>,
     #[serde(default)]
     pub prev_until_ms: u64,
+    /// Notifications (SPEC §8.9): my cap here and the other members'.
+    #[serde(default)]
+    pub wake: GroupWake,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct GroupWake {
+    /// What I last published in this group (`None`: nothing, or retracted).
+    pub mine: Option<MyWake>,
+    /// The latest live cap of each other member, as they sent it.
+    pub peers: Vec<PeerCap>,
+    /// Membership changed since I published: publish a fresh cap (ex-members hold the
+    /// old one; joiners never saw it).
+    pub dirty: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MyWake {
+    pub relay: String,
+    pub relay_key_id: u8,
+    pub token: B64,
+    pub env: rainshadow_proto::wake::ApnsEnv,
+    pub tier: rainshadow_proto::wake::PreviewTier,
+    pub level: rainshadow_proto::wake::WakeLevel,
+    pub expires_ms: u64,
+    /// Seed of this group's notify key (opens previews); `Some` iff tier isn't Activity.
+    pub notify_seed: Option<Secret32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PeerCap {
+    pub member: MemberId,
+    pub cap: B64,
+    pub relay: String,
+    pub tier: rainshadow_proto::wake::PreviewTier,
+    pub notify_pk: Option<B64>,
+    pub level: rainshadow_proto::wake::WakeLevel,
+    pub expires_ms: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -329,6 +367,12 @@ pub struct State {
     /// channels were keyed by group ID), migrated at open.
     #[serde(default)]
     pub layout: u32,
+    /// How this device is woken (SPEC §8.9); `None` = notifications off.
+    #[serde(default)]
+    pub push: Option<crate::push::PushSettings>,
+    /// Per-network overrides of `push`.
+    #[serde(default)]
+    pub push_networks: Vec<(NetworkIdS, crate::push::NetworkPush)>,
 }
 
 /// Current local layout: 1 = channels (buffers, history files, outbox) keyed by group ID.

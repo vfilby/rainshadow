@@ -75,7 +75,14 @@ pub struct WakeCap {
     pub level: WakeLevel,
     /// ms since Unix epoch; at most [`CAP_LIFETIME_MS`] after the message's own time.
     pub expires_ms: u64,
+    /// Base URL of the relay the cap is sealed to. Senders post only to relays on their
+    /// own allowlist: a member could otherwise name a server of theirs and collect every
+    /// other member's IP and message timing.
+    pub relay: String,
 }
+
+/// Longest relay URL in a [`WakeCap`].
+pub const MAX_RELAY_URL_LEN: usize = 256;
 
 impl WakeCap {
     /// Shape check (receivers drop a cap that fails it; senders never build one).
@@ -86,6 +93,8 @@ impl WakeCap {
             Some(c) => {
                 c.len() <= MAX_CAP_LEN
                     && c.len() > ENC_LEN
+                    && !self.relay.is_empty()
+                    && self.relay.len() <= MAX_RELAY_URL_LEN
                     && match (&self.tier, &self.notify_pk) {
                         (PreviewTier::Activity, None) => true,
                         (PreviewTier::Where | PreviewTier::Full, Some(pk)) => {
@@ -104,7 +113,27 @@ impl WakeCap {
             notify_pk: None,
             level: WakeLevel::Direct,
             expires_ms: 0,
+            relay: String::new(),
         }
+    }
+}
+
+/// Normalized relay base URL for allowlist comparison: trimmed, no trailing slash,
+/// lowercase scheme and host.
+pub fn normalize_relay_url(url: &str) -> String {
+    let u = url.trim().trim_end_matches('/');
+    match u.find("://") {
+        Some(i) => {
+            let rest = &u[i + 3..];
+            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            format!(
+                "{}://{}{}",
+                u[..i].to_lowercase(),
+                host.to_lowercase(),
+                path
+            )
+        }
+        None => u.to_string(),
     }
 }
 
@@ -459,9 +488,24 @@ mod tests {
             notify_pk: None,
             level: WakeLevel::Direct,
             expires_ms: 1,
+            relay: "https://push.example".into(),
         };
         assert!(ok.is_valid());
         assert!(WakeCap::retract().is_valid());
+        assert!(
+            !WakeCap {
+                relay: String::new(),
+                ..ok.clone()
+            }
+            .is_valid()
+        );
+        assert!(
+            !WakeCap {
+                relay: "x".repeat(MAX_RELAY_URL_LEN + 1),
+                ..ok.clone()
+            }
+            .is_valid()
+        );
         let full = WakeCap {
             tier: PreviewTier::Full,
             notify_pk: Some(KeyPair::generate().public_key()),
@@ -488,6 +532,18 @@ mod tests {
                 ..ok
             }
             .is_valid()
+        );
+    }
+
+    #[test]
+    fn relay_urls_normalize() {
+        assert_eq!(
+            normalize_relay_url(" HTTPS://Push.Example.com/ "),
+            "https://push.example.com"
+        );
+        assert_eq!(
+            normalize_relay_url("http://h:7979/Base/"),
+            "http://h:7979/Base"
         );
     }
 
