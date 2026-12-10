@@ -9,6 +9,14 @@ export type BufferDto = { id: BufferRef,
  */
 title: string, topic: string | null, unread: number, closed: boolean, 
 /**
+ * Listed channel that only members can add people to (`/mode invite`).
+ */
+invite_only: boolean, 
+/**
+ * Sidebar group of a listed channel, shared by every member; `None` = ungrouped.
+ */
+group: string | null, 
+/**
  * Unread lines that mention me; every unread line in a query counts. Reset by `mark_read`.
  */
 mentions: number, 
@@ -33,7 +41,20 @@ name: string, topic: string, closed: boolean, joined: boolean, member_count: num
 /**
  * I created this channel, so I may kick here without being a network op.
  */
-i_created: boolean, };
+i_created: boolean, 
+/**
+ * Listed, but joined only by invitation (`/join` is refused). Always false for closed ones.
+ */
+invite_only: boolean, 
+/**
+ * Sidebar group (listed channels only).
+ */
+group: string | null, 
+/**
+ * I may rename it and change its mode and group: I'm in it and I created it or I'm a
+ * network op (listed channels only).
+ */
+can_manage: boolean, };
 
 export type MemberDto = { id: string, nick: string, op: boolean, 
 /**
@@ -144,7 +165,7 @@ queued: number,
  */
 next_retry_ms: number | null, };
 
-export type EventDto = { "type": "line", line: ChatLineDto, } | { "type": "line_updated", line: ChatLineDto, } | { "type": "buffer_opened", buffer: BufferDto, } | { "type": "buffer_closed", buffer: BufferRef, } | { "type": "topic", buffer: BufferRef, topic: string, by: string | null, } | { "type": "members_changed", buffer: BufferRef, } | { "type": "network_joined", network: NetworkDto, } | { "type": "directory_changed", network: string, } | { "type": "status", buffer: BufferRef, text: string, } | { "type": "error", buffer: BufferRef | null, text: string, } | { "type": "buffer_updated", buffer: BufferDto, } | { "type": "network_updated", network: NetworkDto, } | { "type": "network_left", network: string, } | { "type": "server_status", url: string, reachable: boolean, last_ok_ms: number | null, } | { "type": "connectivity", server_url: string, online: boolean, since_ms: number, queued: number, } | { "type": "line_removed", buffer: BufferRef, id: string, } | { "type": "resync" };
+export type EventDto = { "type": "line", line: ChatLineDto, } | { "type": "line_updated", line: ChatLineDto, } | { "type": "buffer_opened", buffer: BufferDto, } | { "type": "buffer_closed", buffer: BufferRef, } | { "type": "buffer_renamed", from: BufferRef, to: BufferDto, } | { "type": "topic", buffer: BufferRef, topic: string, by: string | null, } | { "type": "members_changed", buffer: BufferRef, } | { "type": "network_joined", network: NetworkDto, } | { "type": "directory_changed", network: string, } | { "type": "status", buffer: BufferRef, text: string, } | { "type": "error", buffer: BufferRef | null, text: string, } | { "type": "buffer_updated", buffer: BufferDto, } | { "type": "network_updated", network: NetworkDto, } | { "type": "network_left", network: string, } | { "type": "server_status", url: string, reachable: boolean, last_ok_ms: number | null, } | { "type": "connectivity", server_url: string, online: boolean, since_ms: number, queued: number, } | { "type": "line_removed", buffer: BufferRef, id: string, } | { "type": "resync" };
 
 export type ErrorDto = { 
 /**
@@ -230,9 +251,13 @@ threads_inline: boolean,
  */
 poll_ms: number, 
 /**
+ * Sidebar channel groups the user folded, as `<network id>/<group>`.
+ */
+collapsed_groups: Array<string>, 
+/**
  * Core data dir chosen in the app (None = the default shared with the TUI).
  * `RAINSHADOW_DATA_DIR` overrides it.
  */
 data_dir?: string, };
 
-export type Command = { "kind": "say", "args": string } | { "kind": "server_add", "args": { url: string, token: string, } } | { "kind": "server_list" } | { "kind": "network_create", "args": { name: string, nick: string | null, } } | { "kind": "network_invite" } | { "kind": "network_join", "args": { link: string | null, nick: string, } } | { "kind": "network_list" } | { "kind": "network_leave" } | { "kind": "network_pending" } | { "kind": "network_cancel", "args": string } | { "kind": "network_invites" } | { "kind": "network_revoke", "args": string } | { "kind": "nick", "args": string } | { "kind": "join", "args": { channel: string, closed: boolean, } } | { "kind": "invite", "args": { nick: string, channel: string | null, } } | { "kind": "part", "args": string | null } | { "kind": "topic", "args": string | null } | { "kind": "list" } | { "kind": "names" } | { "kind": "whois", "args": string } | { "kind": "query", "args": string } | { "kind": "msg", "args": { target: string, text: string, } } | { "kind": "me", "args": string } | { "kind": "reply", "args": { prefix: string, text: string, } } | { "kind": "thread", "args": string } | { "kind": "edit", "args": { prefix: string, text: string, } } | { "kind": "react", "args": { prefix: string, emoji: string, } } | { "kind": "op", "args": string } | { "kind": "deop", "args": string } | { "kind": "kick", "args": { nick: string, channel: string | null, reason: string | null, } } | { "kind": "search", "args": string } | { "kind": "mark_unread", "args": string } | { "kind": "buffer", "args": number } | { "kind": "close" } | { "kind": "poll" } | { "kind": "ids" } | { "kind": "help", "args": string | null } | { "kind": "quit" };
+export type Command = { "kind": "say", "args": string } | { "kind": "server_add", "args": { url: string, token: string, } } | { "kind": "server_list" } | { "kind": "network_create", "args": { name: string, nick: string | null, } } | { "kind": "network_invite" } | { "kind": "network_join", "args": { link: string | null, nick: string, } } | { "kind": "network_list" } | { "kind": "network_leave" } | { "kind": "network_pending" } | { "kind": "network_cancel", "args": string } | { "kind": "network_invites" } | { "kind": "network_revoke", "args": string } | { "kind": "nick", "args": string } | { "kind": "join", "args": { channel: string, closed: boolean, } } | { "kind": "invite", "args": { nick: string, channel: string | null, } } | { "kind": "part", "args": string | null } | { "kind": "topic", "args": string | null } | { "kind": "rename", "args": string } | { "kind": "mode", "args": boolean | null } | { "kind": "group", "args": string | null } | { "kind": "ungroup" } | { "kind": "list" } | { "kind": "names" } | { "kind": "whois", "args": string } | { "kind": "query", "args": string } | { "kind": "msg", "args": { target: string, text: string, } } | { "kind": "me", "args": string } | { "kind": "reply", "args": { prefix: string, text: string, } } | { "kind": "thread", "args": string } | { "kind": "edit", "args": { prefix: string, text: string, } } | { "kind": "react", "args": { prefix: string, emoji: string, } } | { "kind": "op", "args": string } | { "kind": "deop", "args": string } | { "kind": "kick", "args": { nick: string, channel: string | null, reason: string | null, } } | { "kind": "search", "args": string } | { "kind": "mark_unread", "args": string } | { "kind": "buffer", "args": number } | { "kind": "close" } | { "kind": "poll" } | { "kind": "ids" } | { "kind": "help", "args": string | null } | { "kind": "quit" };

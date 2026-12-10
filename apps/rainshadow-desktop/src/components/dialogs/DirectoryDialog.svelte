@@ -1,5 +1,6 @@
-<!-- Channel directory (/list, GUI.md §4.7): open channels with topic and members, Join buttons,
-     plus the closed channels I'm in (only I see those). -->
+<!-- Channel directory (/list, GUI.md §4.7): listed channels with topic, members and group, Join
+     buttons (not for invite-only ones I'm not in), plus the closed channels I'm in (only I see
+     those). -->
 <script lang="ts">
   import { onMount } from "svelte";
   import type { ChannelDto } from "../../lib/api";
@@ -15,7 +16,12 @@
   let error = $state<string | null>(null);
   let filter = $state("");
 
-  const shown = $derived((chans ?? []).filter((c) => !filter || c.name.includes(filter.toLowerCase()) || c.topic.toLowerCase().includes(filter.toLowerCase())));
+  const shown = $derived(
+    (chans ?? []).filter((c) => {
+      const f = filter.toLowerCase();
+      return !f || c.name.includes(f) || c.topic.toLowerCase().includes(f) || !!c.group?.toLowerCase().includes(f);
+    }),
+  );
 
   async function load() {
     try {
@@ -26,6 +32,14 @@
     }
   }
   onMount(load);
+  // Someone renamed, regrouped or locked a channel while this is open.
+  let seen = app.directoryRev;
+  $effect(() => {
+    if (app.directoryRev !== seen) {
+      seen = app.directoryRev;
+      void load();
+    }
+  });
 
   async function join(c: ChannelDto) {
     try {
@@ -50,10 +64,20 @@
       {#each shown as c (`${c.closed ? "closed" : "open"}:${c.name}`)}
         <li>
           <div class="meta">
-            <div class="name">{c.closed ? "🔒 " : ""}{c.name}{#if c.closed}<span class="dim kind"> · closed</span>{/if}{#if c.member_count !== null}<span class="dim count"> · {c.member_count}</span>{/if}</div>
+            <div class="name">
+              {c.closed ? "🔒 " : ""}{c.name}{#if c.closed}<span class="dim kind"> · closed</span>{:else if c.invite_only}<span class="dim kind"
+                  > · invite-only</span
+                >{/if}{#if c.member_count !== null}<span class="dim count"> · {c.member_count}</span>{/if}{#if c.group}<span class="group"
+                  >{c.group}</span
+                >{/if}
+            </div>
             <div class="topic dim">{c.topic || "no topic"}</div>
           </div>
-          <button class="btn" class:primary={!c.joined} onclick={() => join(c)} data-testid="dir-join-{c.name}">{c.joined ? "Open" : "Join"}</button>
+          {#if c.invite_only && !c.joined}
+            <span class="dim inv" title="ask someone in it to /invite you" data-testid="dir-invite-only-{c.name}">✉︎ invite-only</span>
+          {:else}
+            <button class="btn" class:primary={!c.joined} onclick={() => join(c)} data-testid="dir-join-{c.name}">{c.joined ? "Open" : "Join"}</button>
+          {/if}
         </li>
       {/each}
     </ul>
@@ -90,8 +114,22 @@
   .name {
     font-weight: 650;
   }
-  .count {
+  .count,
+  .kind {
     font-weight: 400;
+  }
+  .group {
+    margin-left: 8px;
+    padding: 0 6px;
+    border-radius: 8px;
+    background: var(--bg-active);
+    color: var(--fg-dim);
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .inv {
+    font-size: 12px;
+    white-space: nowrap;
   }
   .topic {
     font-size: 12px;

@@ -552,5 +552,79 @@
       "args": "Muninn",
       "kind": "query"
     }
+  },
+  {
+    "input": "/rename #lobby",
+    "ok": {
+      "args": "#lobby",
+      "kind": "rename"
+    }
+  },
+  {
+    "input": "/rename Lobby",
+    "ok": {
+      "args": "#lobby",
+      "kind": "rename"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/rename"
+  },
+  {
+    "error": "usage",
+    "input": "/rename #a #b"
+  },
+  {
+    "input": "/mode",
+    "ok": {
+      "args": null,
+      "kind": "mode"
+    }
+  },
+  {
+    "input": "/mode invite",
+    "ok": {
+      "args": true,
+      "kind": "mode"
+    }
+  },
+  {
+    "input": "/mode Invite-Only",
+    "ok": {
+      "args": true,
+      "kind": "mode"
+    }
+  },
+  {
+    "input": "/mode open",
+    "ok": {
+      "args": false,
+      "kind": "mode"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/mode +i"
+  },
+  {
+    "input": "/group",
+    "ok": {
+      "args": null,
+      "kind": "group"
+    }
+  },
+  {
+    "input": "/group  Side projects ",
+    "ok": {
+      "args": "Side projects",
+      "kind": "group"
+    }
+  },
+  {
+    "input": "/ungroup",
+    "ok": {
+      "kind": "ungroup"
+    }
   }
 ]

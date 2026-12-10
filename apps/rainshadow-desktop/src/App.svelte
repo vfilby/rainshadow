@@ -177,7 +177,8 @@
     <section class="center">
       <TopBar />
       {#if cur}
-        {#key bufferKey(cur.dto.id)}
+        <!-- keyed by the view itself: a renamed channel keeps its pane (and scroll) -->
+        {#key cur}
           <MessageList view={cur} />
         {/key}
         <Composer buffer={cur.dto.id} main placeholder={placeholder()} />

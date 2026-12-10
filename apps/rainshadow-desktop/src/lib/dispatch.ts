@@ -40,6 +40,12 @@ function needChannel(t: Target, name: string | null): BufferRef {
   return fail("run it in a channel, or name one: #chan");
 }
 
+/** Channel management commands act on the channel you're in. */
+function hereChannel(t: Target, cmd: string): BufferRef & { kind: "channel" } {
+  if (t.buffer.kind !== "channel") return fail(`${cmd} works in channels`);
+  return t.buffer;
+}
+
 /**
  * Parse and run one composer input. Resolves to null on success or the error text to show
  * under the composer (usage errors, command failures).
@@ -190,6 +196,38 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       await be.setTopic(t.buffer, cmd.args);
       return;
     }
+    case "rename":
+      await be.renameChannel(hereChannel(t, "/rename"), cmd.args); // buffer_renamed moves the view
+      return;
+    case "mode": {
+      const ch = hereChannel(t, "/mode");
+      if (cmd.args === null) {
+        const d = app.view(bufferKey(ch))?.dto;
+        app.info(
+          d?.closed
+            ? `${ch.name} is closed: not listed; members /invite others`
+            : d?.invite_only
+              ? `${ch.name} is invite-only: listed, but only members can add people (/mode open to change)`
+              : `${ch.name} is open: anyone on the network can /join it (/mode invite to change)`,
+        );
+        return;
+      }
+      await be.setChannelInviteOnly(ch, cmd.args);
+      return;
+    }
+    case "group": {
+      const ch = hereChannel(t, "/group");
+      if (cmd.args === null) {
+        const g = app.view(bufferKey(ch))?.dto.group;
+        app.info(g ? `${ch.name} is in the group ${g}` : `${ch.name} isn't in a group (/group <name> files it)`);
+        return;
+      }
+      await be.setChannelGroup(ch, cmd.args);
+      return;
+    }
+    case "ungroup":
+      await be.setChannelGroup(hereChannel(t, "/ungroup"), null);
+      return;
     case "list":
       app.open({ kind: "directory", network: needNet(t) });
       return;

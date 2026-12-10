@@ -52,7 +52,11 @@
       {/if}
     {:else}
       <h1 data-testid="buffer-title">
-        {#if id.kind === "channel" && v?.dto.closed}<span class="lock" title="closed channel: not listed in the directory; members invite others">🔒</span>{/if}{v?.dto.title}
+        {#if id.kind === "channel" && v?.dto.closed}<span class="lock" title="closed channel: not listed in the directory; members invite others">🔒</span>{/if}{v?.dto.title}{#if id.kind === "channel" && v?.dto.invite_only}<span
+            class="inv"
+            title="invite-only: listed in the directory, but only members can add people"
+            data-testid="title-invite-only">✉︎</span
+          >{/if}
       </h1>
       {#if id.kind === "channel"}
         {#if editing}
@@ -88,6 +92,13 @@
           title="Invite to {chan.name}"
           onclick={() => app.open({ kind: "invite_to_channel", channel: chan })}
           data-testid="invite-to-channel">＋</button
+        >
+        <button
+          class="icon-btn"
+          aria-label="Channel settings for {chan.name}"
+          title="Channel settings: name, who can join, group"
+          onclick={() => app.open({ kind: "channel_settings", channel: chan })}
+          data-testid="channel-settings">⚙</button
         >
       {/if}
       {#if net?.i_am_op}
@@ -136,6 +147,12 @@
   .lock {
     font-size: 11px;
     margin-right: 4px;
+  }
+  .inv {
+    margin-left: 6px;
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--fg-faint);
   }
   .topic {
     min-width: 0;

@@ -42,6 +42,30 @@
     "args": "none"
   },
   {
+    "name": "rename",
+    "usage": "/rename #newname",
+    "what": "rename this channel (creator or op)",
+    "args": "required"
+  },
+  {
+    "name": "mode",
+    "usage": "/mode [invite|open]",
+    "what": "show or set who can join this channel",
+    "args": "optional"
+  },
+  {
+    "name": "group",
+    "usage": "/group [name]",
+    "what": "file this channel under a sidebar group",
+    "args": "optional"
+  },
+  {
+    "name": "ungroup",
+    "usage": "/ungroup",
+    "what": "take this channel out of its group",
+    "args": "none"
+  },
+  {
     "name": "whois",
     "usage": "/whois <nick>",
     "what": "fingerprint and op status",

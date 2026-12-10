@@ -648,6 +648,29 @@ pub async fn set_topic(state: State<'_, AppState>, channel: BufferRef, topic: St
     Ok(())
 }
 
+/// `/rename #new`: rename a listed channel (its creator or a network op). Returns the new
+/// buffer; a `buffer_renamed` event follows.
+#[tauri::command]
+pub async fn rename_channel(state: State<'_, AppState>, channel: BufferRef, new_name: String) -> R<BufferRef> {
+    let b = state.client().await?.rename_channel(&buf(&channel)?, &new_name).await?;
+    Ok((&b).into())
+}
+
+/// `/mode invite|open`: make a listed channel invite-only, or open to self-join again.
+#[tauri::command]
+pub async fn set_channel_invite_only(state: State<'_, AppState>, channel: BufferRef, invite_only: bool) -> R<()> {
+    state.client().await?.set_channel_invite_only(&buf(&channel)?, invite_only).await?;
+    Ok(())
+}
+
+/// `/group <name>` / `/ungroup`: file a listed channel under a sidebar group (`None` or
+/// empty = ungroup).
+#[tauri::command]
+pub async fn set_channel_group(state: State<'_, AppState>, channel: BufferRef, group: Option<String>) -> R<()> {
+    state.client().await?.set_channel_group(&buf(&channel)?, group.as_deref()).await?;
+    Ok(())
+}
+
 // ----- queries -----
 
 #[tauri::command]
@@ -874,6 +897,9 @@ macro_rules! bridge_handlers {
             $crate::bridge::kick,
             $crate::bridge::part,
             $crate::bridge::set_topic,
+            $crate::bridge::rename_channel,
+            $crate::bridge::set_channel_invite_only,
+            $crate::bridge::set_channel_group,
             $crate::bridge::open_query,
             $crate::bridge::send,
             $crate::bridge::send_action,

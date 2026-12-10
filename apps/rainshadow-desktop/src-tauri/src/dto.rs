@@ -118,6 +118,10 @@ pub struct BufferDto {
     pub topic: Option<String>,
     pub unread: usize,
     pub closed: bool,
+    /// Listed channel that only members can add people to (`/mode invite`).
+    pub invite_only: bool,
+    /// Sidebar group of a listed channel, shared by every member; `None` = ungrouped.
+    pub group: Option<String>,
     /// Unread lines that mention me; every unread line in a query counts. Reset by `mark_read`.
     pub mentions: usize,
     /// Newest line's timestamp (ms since epoch); 0 if the buffer is empty.
@@ -132,6 +136,8 @@ impl From<&BufferInfo> for BufferDto {
             topic: b.topic.as_deref().map(clean),
             unread: b.unread,
             closed: b.closed,
+            invite_only: b.invite_only,
+            group: b.group.as_deref().map(clean),
             mentions: b.mentions,
             last_activity_ms: b.last_activity_ms,
         }
@@ -192,6 +198,13 @@ pub struct ChannelDto {
     pub member_count: Option<usize>,
     /// I created this channel, so I may kick here without being a network op.
     pub i_created: bool,
+    /// Listed, but joined only by invitation (`/join` is refused). Always false for closed ones.
+    pub invite_only: bool,
+    /// Sidebar group (listed channels only).
+    pub group: Option<String>,
+    /// I may rename it and change its mode and group: I'm in it and I created it or I'm a
+    /// network op (listed channels only).
+    pub can_manage: bool,
 }
 
 impl From<&ChannelInfo> for ChannelDto {
@@ -203,6 +216,9 @@ impl From<&ChannelInfo> for ChannelDto {
             joined: c.joined,
             member_count: c.member_count,
             i_created: c.i_created,
+            invite_only: c.invite_only,
+            group: c.group.as_deref().map(clean),
+            can_manage: c.can_manage,
         }
     }
 }
@@ -463,6 +479,9 @@ pub enum EventDto {
     LineUpdated { line: ChatLineDto },
     BufferOpened { buffer: BufferDto },
     BufferClosed { buffer: BufferRef },
+    /// A channel was renamed: `from` no longer exists, `to` is the same buffer under its new
+    /// name (history and unread counts moved with it). Move per-buffer UI state across.
+    BufferRenamed { from: BufferRef, to: BufferDto },
     Topic { buffer: BufferRef, topic: String, by: Option<String> },
     MembersChanged { buffer: BufferRef },
     NetworkJoined { network: NetworkDto },
@@ -496,6 +515,7 @@ impl From<&Event> for EventDto {
             Event::LineUpdated(l) => EventDto::LineUpdated { line: l.into() },
             Event::BufferOpened(b) => EventDto::BufferOpened { buffer: b.into() },
             Event::BufferClosed(b) => EventDto::BufferClosed { buffer: b.into() },
+            Event::BufferRenamed { from, to } => EventDto::BufferRenamed { from: from.into(), to: to.into() },
             Event::Topic { buffer, topic, by } => EventDto::Topic {
                 buffer: buffer.into(),
                 topic: clean(topic),
@@ -780,6 +800,8 @@ mod tests {
             topic: Some("caw".into()),
             unread: 4,
             closed: false,
+            invite_only: true,
+            group: Some("Pro\u{202e}jects".into()),
             mentions: 2,
             last_activity_ms: 1_700_000_000_000,
         }
@@ -824,7 +846,9 @@ mod tests {
         "/kick bob", "/kick bob #general", "/kick bob #general too noisy", "/kick bob too noisy",
         "/kick", "/search raven", "/find raven", "/search", "/unread a64a", "/unread",
         "/buffer 3", "/buffer", "/close", "/poll", "/ids", "/help", "/help kick", "/quit",
-        "/frobnicate", "/QUERY Muninn",
+        "/frobnicate", "/QUERY Muninn", "/rename #lobby", "/rename Lobby", "/rename",
+        "/rename #a #b", "/mode", "/mode invite", "/mode Invite-Only", "/mode open", "/mode +i",
+        "/group", "/group  Side projects ", "/ungroup",
     ];
 
     fn parse_fixture() -> String {
@@ -964,6 +988,7 @@ mod tests {
             (Event::LineUpdated(line()), "line_updated"),
             (Event::BufferOpened(info()), "buffer_opened"),
             (Event::BufferClosed(chan()), "buffer_closed"),
+            (Event::BufferRenamed { from: chan(), to: info() }, "buffer_renamed"),
             (Event::Topic { buffer: chan(), topic: "t".into(), by: Some("alice".into()) }, "topic"),
             (Event::MembersChanged(chan()), "members_changed"),
             (Event::NetworkJoined(net()), "network_joined"),
@@ -1009,6 +1034,8 @@ mod tests {
         let b = BufferDto::from(&info());
         assert_eq!((b.unread, b.mentions, b.last_activity_ms), (4, 2, 1_700_000_000_000));
         assert_eq!(b.id, BufferRef::Channel { network: "07".repeat(16), name: "#general".into() });
+        assert!(b.invite_only);
+        assert_eq!(b.group.as_deref(), Some("Projects"), "group names are stripped like topics");
 
         let n = NetworkDto::from(&net());
         assert_eq!(n.my_fingerprint, rainshadow_core::Fingerprint([0xab; 16]).grouped());

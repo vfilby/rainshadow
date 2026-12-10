@@ -91,6 +91,12 @@ export class TauriBackend implements Backend {
     invoke<void>("kick", { channel, nick, reason });
   part = (buffer: BufferRef, reason: string | null) => invoke<void>("part", { buffer, reason });
   setTopic = (channel: BufferRef, topic: string) => invoke<void>("set_topic", { channel, topic });
+  renameChannel = (channel: BufferRef, newName: string) =>
+    invoke<BufferRef>("rename_channel", { channel, newName });
+  setChannelInviteOnly = (channel: BufferRef, inviteOnly: boolean) =>
+    invoke<void>("set_channel_invite_only", { channel, inviteOnly });
+  setChannelGroup = (channel: BufferRef, group: string | null) =>
+    invoke<void>("set_channel_group", { channel, group });
 
   openQuery = (network: string, nick: string) => invoke<BufferRef>("open_query", { network, nick });
 

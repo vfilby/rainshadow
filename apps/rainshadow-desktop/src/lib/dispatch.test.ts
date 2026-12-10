@@ -109,6 +109,39 @@ describe("dispatch", () => {
     expect(err).toMatch(/looks like an invite link/);
   });
 
+  it("/rename, /mode, /group and /ungroup manage the current channel", async () => {
+    const { app, here } = await boot();
+    expect(await submit(app, "/mode", here())).toBeNull();
+    expect(app.current!.lines.at(-1)!.text).toMatch(/#general is open/);
+    expect(await submit(app, "/mode invite", here())).toBeNull();
+    expect(app.current!.dto.invite_only).toBe(true);
+    expect(await submit(app, "/mode", here())).toBeNull();
+    expect(app.current!.lines.at(-1)!.text).toMatch(/#general is invite-only/);
+    expect(await submit(app, "/group  Side projects ", here())).toBeNull();
+    expect(app.current!.dto.group).toBe("Side projects");
+    expect(await submit(app, "/group", here())).toBeNull();
+    expect(app.current!.lines.at(-1)!.text).toBe("#general is in the group Side projects");
+    expect(await submit(app, "/ungroup", here())).toBeNull();
+    expect(app.current!.dto.group).toBeNull();
+    expect(await submit(app, "/rename Lobby", here())).toBeNull();
+    await tick();
+    expect(app.current!.dto.title).toBe("#lobby");
+    expect(await submit(app, "/rename #roost", here())).toMatch(/already listed/);
+    expect(await submit(app, "/mode +i", here())).toMatch(/^usage: \/mode/);
+  });
+
+  it("channel management is refused where core refuses it", async () => {
+    const { app, here } = await boot();
+    await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "#nest")!.dto.id));
+    expect(await submit(app, "/rename hideout", here())).toMatch(/closed channels can't be renamed/);
+    await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "#watch")!.dto.id));
+    expect(await submit(app, "/group Night", here())).toMatch(/only #watch's creator or a network op/);
+    await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "muninn")!.dto.id));
+    expect(await submit(app, "/mode", here())).toMatch(/\/mode works in channels/);
+    // invite-only channels can't be self-joined
+    expect(await submit(app, "/join council", here())).toMatch(/invite-only: ask someone in it to \/invite you/);
+  });
+
   it("/query opens and switches to a query; /buffer switches by number", async () => {
     const { app, here } = await boot();
     expect(await submit(app, "/query corvus", here())).toBeNull();

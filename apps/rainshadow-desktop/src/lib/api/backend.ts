@@ -109,6 +109,13 @@ export interface Backend {
   kick(channel: BufferRef, nick: string, reason: string | null): Promise<void>;
   part(buffer: BufferRef, reason: string | null): Promise<void>;
   setTopic(channel: BufferRef, topic: string): Promise<void>;
+  /** Listed channels only, by their creator or a network op (`can_manage` in listChannels).
+   *  Returns the new buffer; a `buffer_renamed` event moves the old one. */
+  renameChannel(channel: BufferRef, newName: string): Promise<BufferRef>;
+  /** Invite-only: still listed, but `/join` is refused; members `/invite` people. */
+  setChannelInviteOnly(channel: BufferRef, inviteOnly: boolean): Promise<void>;
+  /** Sidebar group every member sees; null or "" = ungrouped. */
+  setChannelGroup(channel: BufferRef, group: string | null): Promise<void>;
 
   // queries
   openQuery(network: string, nick: string): Promise<BufferRef>;

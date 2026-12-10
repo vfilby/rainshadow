@@ -1,5 +1,6 @@
-<!-- Sidebar (GUI.md §3): networks; under each, its #channels and its direct messages as
-     separate sections; badges, pending joins. -->
+<!-- Sidebar (GUI.md §3): networks; under each, its #channels (ungrouped first, then each
+     shared group under a foldable header) and its direct messages as separate sections;
+     badges, pending joins. -->
 <script lang="ts">
   import { bufferKey } from "../lib/api";
   import { errText, type BufView } from "../lib/state/app.svelte";
@@ -54,6 +55,11 @@
       <span class="glyph" aria-hidden="true">{b.dto.closed ? "🔒" : "#"}</span>
       <span class="title">{b.dto.title.replace(/^#/, "")}</span>
       {#if b.dto.closed}<span class="sr-only">closed channel</span>{/if}
+      {#if b.dto.invite_only}
+        <span class="inv" title="invite-only: listed, but only members can add people" data-testid="invite-only-{b.dto.title}"
+          >✉︎<span class="sr-only">invite-only channel</span></span
+        >
+      {/if}
     {:else if b.dto.id.kind === "query"}
       <span class="glyph at" aria-hidden="true">●</span>
       <span class="title">{b.dto.title}</span>
@@ -136,8 +142,35 @@
             >
           </div>
         {/if}
-        {#each s.channels as b (bufferKey(b.dto.id))}
-          {@render row(b, true)}
+        {#each s.groups as g (g.key ?? "")}
+          {@const folded = app.groupCollapsed(g.key)}
+          {#if g.key !== null}
+            {@const unread = g.channels.reduce((n, b) => n + b.dto.unread, 0)}
+            {@const mentions = g.channels.reduce((n, b) => n + app.mentionsOf(b), 0)}
+            {@const key = g.key}
+            <button
+              class="group"
+              class:unread={folded && unread > 0}
+              aria-expanded={!folded}
+              data-testid="group-{s.net.name}-{g.name}"
+              title={folded ? "Show channels" : "Fold this group"}
+              onclick={() => app.toggleGroup(key)}
+            >
+              <span class="caret" aria-hidden="true">{folded ? "▸" : "▾"}</span>
+              <span class="title">{g.name}</span>
+              {#if folded && mentions > 0}
+                <span class="badge mention" aria-label="{mentions} mentions">{mentions}</span>
+              {:else if folded && unread > 0}
+                <span class="badge" aria-label="{unread} unread">{unread}</span>
+              {/if}
+            </button>
+          {/if}
+          {#each g.channels as b (bufferKey(b.dto.id))}
+            <!-- a folded group still shows the channel you're in -->
+            {#if !folded || bufferKey(b.dto.id) === app.currentKey}
+              {@render row(b, true)}
+            {/if}
+          {/each}
         {/each}
         <div class="sub" data-testid="sub-dms-{s.net.name}">
           <span>Direct messages</span>
@@ -339,6 +372,40 @@
   .sub:hover .sub-add,
   .sub:focus-within .sub-add {
     opacity: 1;
+  }
+  .group {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    margin-top: 4px;
+    padding: 0 8px 0 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--fg-faint);
+  }
+  .group:hover {
+    background: var(--bg-hover);
+    color: var(--fg-dim);
+  }
+  .group.unread {
+    color: var(--fg-dim);
+  }
+  .caret {
+    width: 10px;
+    flex: none;
+    font-size: 9px;
+    text-align: center;
+  }
+  .inv {
+    flex: none;
+    font-size: 10px;
+    color: var(--fg-faint);
   }
   .row.empty {
     color: var(--fg-faint);

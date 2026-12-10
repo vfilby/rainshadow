@@ -65,13 +65,14 @@ export type DialogKind =
   | "whois"
   | "search"
   | "help"
-  | "leave_network";
+  | "leave_network"
+  | "channel_settings";
 
 export interface DialogState {
   kind: DialogKind;
   /** Network the dialog acts on, when it has one. */
   network?: string;
-  /** Channel for invite_to_channel. */
+  /** Channel for invite_to_channel and channel_settings. */
   channel?: BufferRef;
   /** Prefill (join link, channel name, search query, …). */
   value?: string;
@@ -83,6 +84,31 @@ export interface ServerStatus {
   last_ok_ms: number | null;
   /** When core will try again (ms since epoch), if it said. */
   next_retry_ms?: number | null;
+}
+
+/** One sidebar section of a network's channels: `name` null = ungrouped. */
+export interface ChannelGroup {
+  name: string | null;
+  /** Key for `settings.collapsed_groups` (`<network>/<group>`); null when ungrouped. */
+  key: string | null;
+  channels: BufView[];
+}
+
+/** Ungrouped channels first, then named groups A–Z (case-insensitive); channels A–Z inside. */
+export function groupChannels(network: string, channels: BufView[]): ChannelGroup[] {
+  const by = new Map<string | null, BufView[]>();
+  for (const b of [...channels].sort((a, c) => a.dto.title.localeCompare(c.dto.title))) {
+    const g = b.dto.group || null;
+    if (!by.has(g)) by.set(g, []);
+    by.get(g)!.push(b);
+  }
+  const named = [...by.keys()]
+    .filter((g): g is string => g !== null)
+    .sort((a, c) => a.toLowerCase().localeCompare(c.toLowerCase()) || a.localeCompare(c));
+  const out: ChannelGroup[] = [];
+  if (by.has(null)) out.push({ name: null, key: null, channels: by.get(null)! });
+  for (const g of named) out.push({ name: g, key: `${network}/${g}`, channels: by.get(g)! });
+  return out;
 }
 
 export interface Toast {
@@ -183,6 +209,8 @@ export class AppState {
   windowFocused = $state(true);
   /** A /network join is in flight; switch to the network when it arrives. */
   awaitingJoin = $state(false);
+  /** Bumped on every `directory_changed`: open directory/channel dialogs re-query. */
+  directoryRev = $state(0);
   /** Composer requests (prefill, edit), consumed by the main Composer. */
   composerRequest = $state<{ text?: string; edit?: { id: string; text: string }; n: number } | null>(null);
 
@@ -238,16 +266,26 @@ export class AppState {
     return b.dto.mentions;
   }
 
-  /** Sidebar order: networks in creation order; under each, channels A–Z then queries by activity. */
-  get sidebar(): Array<{ net: NetworkDto; netBuf: BufView | undefined; channels: BufView[]; queries: BufView[] }> {
+  /** Sidebar order: networks in creation order; under each, channels (ungrouped A–Z, then
+   *  each group A–Z) then queries by activity. `channels` is `groups` flattened. */
+  get sidebar(): Array<{
+    net: NetworkDto;
+    netBuf: BufView | undefined;
+    groups: ChannelGroup[];
+    channels: BufView[];
+    queries: BufView[];
+  }> {
     return this.networks.map((net) => {
       const mine = this.bufs.filter((b) => b.dto.id.kind !== "status" && b.dto.id.network === net.id);
+      const groups = groupChannels(
+        net.id,
+        mine.filter((b) => b.dto.id.kind === "channel"),
+      );
       return {
         net,
         netBuf: mine.find((b) => b.dto.id.kind === "network"),
-        channels: mine
-          .filter((b) => b.dto.id.kind === "channel")
-          .sort((a, b) => a.dto.title.localeCompare(b.dto.title)),
+        groups,
+        channels: groups.flatMap((g) => g.channels),
         queries: mine
           .filter((b) => b.dto.id.kind === "query")
           .sort((a, b) => b.dto.last_activity_ms - a.dto.last_activity_ms || a.dto.title.localeCompare(b.dto.title)),
@@ -473,6 +511,9 @@ export class AppState {
         }
         break;
       }
+      case "buffer_renamed":
+        this.renameView(e.from, e.to);
+        break;
       case "buffer_closed": {
         const k = bufferKey(e.buffer);
         this.bufs = this.bufs.filter((b) => bufferKey(b.dto.id) !== k);
@@ -519,6 +560,7 @@ export class AppState {
         break;
       }
       case "directory_changed":
+        this.directoryRev++;
         break;
       case "server_status":
         this.setServerStatus(e.url, { reachable: e.reachable, last_ok_ms: e.last_ok_ms });
@@ -554,6 +596,47 @@ export class AppState {
     }
   }
 
+  /** A channel was renamed (core's BufferRenamed): the same view moves to the new id, with
+   *  its lines, paging state, members, thread panel, selection and any dialog about it. */
+  private renameView(from: BufferRef, to: BufferDto): void {
+    const fk = bufferKey(from);
+    const tk = bufferKey(to.id);
+    const v = this.view(fk);
+    if (!v) {
+      // Never saw the old one: treat it as an open.
+      const t = this.view(tk);
+      if (t) t.dto = { ...to };
+      else this.bufs.push(this.newView({ ...to }));
+      return;
+    }
+    // A stray view under the new name (a line that raced the rename) folds into this one.
+    const stray = fk !== tk ? this.view(tk) : undefined;
+    if (stray) this.bufs = this.bufs.filter((b) => b !== stray);
+    const move = (l: UiLine): UiLine => ({ ...l, buffer: to.id });
+    v.dto = { ...to };
+    v.lines = v.lines.map(move);
+    v.pending = v.pending.map(move);
+    if (stray) {
+      const merged = mergeLines(v.lines, stray.lines.map(move));
+      v.lines = merged.lines;
+      v.keys = merged.keys;
+    }
+    if (this.members[fk]) {
+      this.members[tk] = this.members[fk]!;
+      delete this.members[fk];
+    }
+    if (this.thread && bufferKey(this.thread.buffer) === fk) {
+      this.thread = { ...this.thread, buffer: to.id, lines: this.thread.lines.map(move) };
+    }
+    if (this.pendingSwitch === fk) this.pendingSwitch = tk;
+    // Mutate (not replace) so an open dialog about this channel stays mounted.
+    if (this.dialog?.channel && bufferKey(this.dialog.channel) === fk) this.dialog.channel = to.id;
+    if (this.currentKey === fk) {
+      this.currentKey = tk;
+      this.syncView();
+    }
+  }
+
   private async onMembersChanged(buffer: BufferRef) {
     const k = bufferKey(buffer);
     if (this.members[k] || k === this.currentKey) await this.refreshMembers(buffer);
@@ -575,6 +658,8 @@ export class AppState {
         topic: null,
         unread: 0,
         closed: false,
+        invite_only: false,
+        group: null,
         mentions: 0,
         last_activity_ms: line.ts_ms,
       });
@@ -993,6 +1078,18 @@ export class AppState {
 
   isOp(network: string | null | undefined): boolean {
     return this.net(network)?.i_am_op ?? false;
+  }
+
+  /** Is this sidebar group folded? (`ChannelGroup.key`) */
+  groupCollapsed(key: string | null): boolean {
+    return !!key && this.settings.collapsed_groups.includes(key);
+  }
+
+  toggleGroup(key: string): void {
+    const cur = this.settings.collapsed_groups;
+    void this.updateSettings({
+      collapsed_groups: cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key],
+    });
   }
 }
 

@@ -59,11 +59,17 @@ in Rust.
 **Sidebar (left, ~200px, resizable).** Networks in creation order. Under each, two
 sections: **Channels** (joined `#channels`, alphabetical) and **Direct messages** (queries, by
 last activity), each with a `+` (new channel · new DM via the palette). The TUI's buffer list
-shows the same split with a `direct messages` divider. The network row opens its
-network buffer (network status, joins, nick changes). Markers:
+shows the same split with a `direct messages` divider. Channels with a **group** (a shared
+label a listed channel's creator or an op sets, `/group`) sit under small foldable group
+headers after the ungrouped ones, groups A–Z ignoring case; a folded group still shows the
+channel you're in and sums its badges on the header (folds are kept in the GUI settings,
+`collapsed_groups`). The network row opens its network buffer (network status, joins, nick
+changes). Markers:
 - `@` after the network name if I'm an op;
 - closed channels get a small lock glyph (it means "not listed, invitation only", not "more
   encrypted"; the TUI writes `(closed)`);
+- invite-only channels (listed, but `/join` is refused; members `/invite`) get a faint `✉︎`
+  after the name, also in the title bar;
 - unread count badge (dim), mention count badge (accent `--mention`), bold title if unread.
 
 Hovering a network shows `+` (new channel) and `⋯` (invite, nick, list channels, leave).
@@ -102,7 +108,8 @@ top, replies below, its own composer (replies go to the root). Esc closes the th
 the nicklist comes back. Collapsible (⌘⇧L).
 
 **Title bar.** Buffer title, topic (click to edit if permitted → `set_topic`), member
-count. Network buffers show the network name plus my nick and fingerprint.
+count, and for channels a ⚙ that opens Channel settings (§4). Network buffers show the
+network name plus my nick and fingerprint.
 
 **Composer (bottom).** Single line that grows to multi-line with ⇧↩; ↩ sends.
 - Prompt shows `[nick]` like the TUI.
@@ -143,9 +150,19 @@ its footer ("or type `/network join <link> <nick>`").
    outside it; members add people with /invite), then create. The footer shows the command
    (`/join #name` / `/join #name closed`). If an open channel with that name exists → offer
    "Join it instead"; if I'm already in a closed one → "Open it".
-7. **Channel directory** (`/list`): a sheet listing open channels with topic and member
-   count, plus Join buttons, and the closed channels I'm in (🔒, "closed"; only I see them).
+7. **Channel directory** (`/list`): a sheet listing open channels with topic, member
+   count and group, plus Join buttons, and the closed channels I'm in (🔒, "closed"; only I
+   see them). Invite-only channels I'm not in say "invite-only" instead of Join (core refuses
+   the join; the ⌘K palette leaves them out too).
 8. **Invite to channel**: nick picker (network members not in the channel).
+12. **Channel settings** (title bar ⚙): name, **Open** / **Invite-only** and a free-text
+   group with suggestions from the network's other groups. Editable when `list_channels`
+   says `can_manage` (I'm in it and created it or I'm an op); otherwise read-only with "Only
+   the channel's creator or a network op can change these". Closed channels can't be changed
+   yet (the sheet says so). Save runs `set_channel_group`, `set_channel_invite_only`, then
+   `rename_channel` (renaming changes the buffer id); the footer shows the slash forms
+   (`/rename #new`, `/mode invite|open`, `/group <name>`, `/ungroup`; `/mode` and `/group`
+   alone print the current state).
 9. **Settings** (⌘,): theme (system/light/dark), message font (proportional/monospace),
    show msgids always, notifications (mentions+queries / all / none), poll interval
    (restart required until core supports changing it live), data directory (read-only
@@ -207,10 +224,14 @@ generated `src/lib/api/bindings.ts`, and `src/lib/api/backend.ts` (the `Backend`
 - **Commands** mirror `rainshadow_core::Client` 1:1 (snake_case in Rust, camelCase args in JS):
   `app_info, parse_command, command_help, poll_now, servers, add_server, networks,
   create_network, create_invite, join_network, set_nick, set_op, list_channels,
-  create_channel, join_channel, invite, part, set_topic, open_query, send, send_action,
+  create_channel, join_channel, invite, part, set_topic, rename_channel,
+  set_channel_invite_only, set_channel_group, open_query, send, send_action,
   edit, react, buffers, mark_read, names, whois, history, thread, resolve_msgid`.
 - **Events**: one channel, `rainshadow://event`, payload `EventDto` (tagged by `type`),
   mirroring `rainshadow_core::Event`, plus `resync` when the forwarder lagged.
+  `buffer_renamed { from, to }`: the channel `from` is gone and `to` is the same buffer under
+  its new name; the UI moves its view (lines, paging, members, thread panel, selection, any
+  dialog about it) instead of closing and reopening.
 - **IDs**: network = 32 hex (local handle), member = base64url, msgid = 64 hex. Buffers
   are `BufferRef` (tagged by `kind`); `bufferKey()` gives a stable string.
 - **Errors**: `ErrorDto { kind, message }` with stable kinds (`no_such_channel`,

@@ -201,6 +201,44 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("topic")).toContainText("myths, omens");
   });
 
+  test("channel settings: rename, invite-only and group", async ({ page }) => {
+    await open(page);
+    // the directory shows invite-only channels without a Join button
+    await send(page, "/list");
+    const dir = page.getByTestId("directory-dialog");
+    await expect(page.getByTestId("dir-invite-only-#council")).toBeVisible();
+    await expect(dir.getByTestId("dir-join-#council")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    // groups are sidebar sections, foldable
+    await expect(page.getByTestId("group-corvidae-Projects")).toBeVisible();
+    await expect(page.getByTestId("buf-#roost")).toBeVisible();
+    await page.getByTestId("group-corvidae-Projects").click();
+    await expect(page.getByTestId("buf-#roost")).toBeHidden();
+    await page.getByTestId("group-corvidae-Projects").click();
+    // manage #general from its top bar
+    await page.getByTestId("channel-settings").click();
+    const dlg = page.getByTestId("channel-settings-dialog");
+    await page.getByTestId("channel-settings-name").fill("lobby");
+    await page.getByTestId("channel-settings-invite-only").check();
+    await page.getByTestId("channel-settings-group").fill("Projects");
+    await expect(dlg).toContainText("/rename #lobby");
+    await page.getByTestId("channel-settings-save").click();
+    await expect(dlg).toBeHidden();
+    await expect(page.getByTestId("buffer-title")).toContainText("#lobby");
+    await expect(page.getByTestId("title-invite-only")).toBeVisible();
+    await expect(page.getByTestId("buf-#lobby")).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("invite-only-#lobby")).toBeVisible();
+    await expect(page.getByTestId("messages")).toContainText("huginn renamed #general to #lobby");
+    // read-only where I can't manage it
+    await page.getByTestId("buf-#watch").click();
+    await page.getByTestId("channel-settings").click();
+    await expect(page.getByTestId("channel-settings-note")).toContainText("Only the channel's creator or a network op");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("buf-#nest").click();
+    await page.getByTestId("channel-settings").click();
+    await expect(page.getByTestId("channel-settings-note")).toContainText("Closed channels can't be renamed");
+  });
+
   test("quick switcher, ⌘1..9 and ⌘[ ⌘]", async ({ page }) => {
     await open(page);
     await page.keyboard.press("ControlOrMeta+k");

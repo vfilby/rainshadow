@@ -10,6 +10,9 @@
 // * mentions_me: whole word, case-insensitive; every incoming query line counts.
 // * seq: per-buffer position (0 = oldest); history_before's `before` is exclusive.
 // * kick: ops / channel creator only; shows as a /me from the kicker.
+// * Listed channels' creator or a network op may rename them (BufferRenamed moves the buffer
+//   and its lines), make them invite-only (/join refused) or file them under a group; closed
+//   channels can't be changed. A notice in the channel, then DirectoryChanged.
 // * ServerStatus only on change (servers start assumed reachable).
 // * startup_error (data dir locked): every core call fails with kind "startup" until
 //   retry_startup succeeds.
@@ -68,6 +71,7 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   nicklist_visible: true,
   threads_inline: false,
   poll_ms: 2000,
+  collapsed_groups: [],
 };
 
 const SETTINGS_KEY = "rainshadow.mock.settings.v1";
@@ -98,6 +102,22 @@ function b64(n: number): string {
 function mentionRe(nick: string): RegExp {
   const e = nick.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(^|[^\\p{L}\\p{N}_\\-\\[\\]\\\\\`^{}|~])${e}($|[^\\p{L}\\p{N}_\\-\\[\\]\\\\\`^{}|~])`, "iu");
+}
+
+/** A directory entry with defaults (listed, not joined, ungrouped). */
+function chanDto(name: string, topic: string, o: Partial<ChannelDto> = {}): ChannelDto {
+  return {
+    name,
+    topic,
+    closed: false,
+    joined: false,
+    member_count: null,
+    i_created: false,
+    invite_only: false,
+    group: null,
+    can_manage: false,
+    ...o,
+  };
 }
 
 interface Net {
@@ -321,11 +341,21 @@ export class MockBackend implements Backend {
     return net;
   }
 
-  private openBuffer(id: BufferRef, title: string, topic: string | null, closed: boolean): BufferDto {
+  private openBuffer(id: BufferRef, title: string, topic: string | null, closed: boolean, chan?: ChannelDto): BufferDto {
     const k = bufferKey(id);
     let b = this.bufs.get(k);
     if (!b) {
-      b = { id, title, topic, unread: 0, closed: closed, mentions: 0, last_activity_ms: 0 };
+      b = {
+        id,
+        title,
+        topic,
+        unread: 0,
+        closed: closed,
+        invite_only: chan?.invite_only ?? false,
+        group: chan?.group ?? null,
+        mentions: 0,
+        last_activity_ms: 0,
+      };
       this.bufs.set(k, b);
       this.lines.set(k, []);
       this.emit({ type: "buffer_opened", buffer: { ...b } });
@@ -409,9 +439,11 @@ export class MockBackend implements Backend {
     const corv = this.addNet("corvidae", "huginn", true, [mun, corvus, poe, lenore]);
     const nid = corv.dto.id;
     corv.channels = [
-      { name: "#general", topic: "Nevermore · be kind to the flock", closed: false, joined: true, member_count: 5, i_created: false },
-      { name: "#lore", topic: "myths, omens, Odin's ravens", closed: false, joined: false, member_count: 3, i_created: false },
-      { name: "#nest", topic: "ops only", closed: true, joined: true, member_count: 2, i_created: true },
+      chanDto("#general", "Nevermore · be kind to the flock", { joined: true, member_count: 5 }),
+      chanDto("#lore", "myths, omens, Odin's ravens", { member_count: 3 }),
+      chanDto("#nest", "ops only", { closed: true, joined: true, member_count: 2, i_created: true }),
+      chanDto("#roost", "where the flock builds things", { joined: true, member_count: 3, group: "Projects" }),
+      chanDto("#council", "elders only; ask for an invite", { member_count: 2, invite_only: true, group: "Projects" }),
     ];
     this.notice({ kind: "network", network: nid }, "--", "network corvidae: 5 members, you are an op");
 
@@ -431,6 +463,11 @@ export class MockBackend implements Backend {
     this.openBuffer(nest, "#nest", "ops only", true);
     this.notice(nest, "-->", "huginn created #nest (closed: not listed; members invite others)");
 
+    const roost: BufferRef = { kind: "channel", network: nid, name: "#roost" };
+    this.openBuffer(roost, "#roost", "where the flock builds things", false, corv.channels[3]);
+    this.notice(roost, "-->", "huginn joined #roost");
+    this.push(roost, corvus, "corvus", "privmsg", "the new nest schematics are up", null);
+
     const q: BufferRef = { kind: "query", network: nid, peer: mun.id };
     this.openBuffer(q, "muninn", null, false);
     this.push(q, mun, "muninn", "privmsg", "thought and memory, reporting in", null);
@@ -438,7 +475,7 @@ export class MockBackend implements Backend {
 
     const sent = this.member("sentinel", true, false);
     const nw = this.addNet("night-watch", "huginn", false, [sent]);
-    nw.channels = [{ name: "#watch", topic: "all quiet", closed: false, joined: true, member_count: 2, i_created: false }];
+    nw.channels = [chanDto("#watch", "all quiet", { joined: true, member_count: 2 })];
     const w: BufferRef = { kind: "channel", network: nw.dto.id, name: "#watch" };
     this.openBuffer(w, "#watch", "all quiet", false);
     // A long night's log, so scrollback has to page ("load older").
@@ -836,7 +873,10 @@ export class MockBackend implements Backend {
   // ----- channels -----
 
   async listChannels(network: string) {
-    return this.net(network).channels.filter((c) => !c.closed || c.joined).map((c) => ({ ...c }));
+    const n = this.net(network);
+    return n.channels
+      .filter((c) => !c.closed || c.joined)
+      .map((c) => ({ ...c, can_manage: c.joined && !c.closed && (n.dto.i_am_op || c.i_created) }));
   }
 
   async createChannel(network: string, name: string, closed: boolean): Promise<BufferRef> {
@@ -845,7 +885,7 @@ export class MockBackend implements Backend {
     const chan = name.startsWith("#") ? name.toLowerCase() : `#${name.toLowerCase()}`;
     if (!/^#[\p{L}\p{N}_-]{1,32}$/u.test(chan)) throw err("invalid", `invalid input: bad channel name ${chan}`);
     if (n.channels.some((c) => c.name === chan)) throw err("invalid", `invalid input: ${chan} already exists`);
-    n.channels.push({ name: chan, topic: "", closed: closed, joined: true, member_count: 1, i_created: true });
+    n.channels.push(chanDto(chan, "", { closed, joined: true, member_count: 1, i_created: true }));
     const id: BufferRef = { kind: "channel", network, name: chan };
     this.openBuffer(id, chan, null, closed);
     this.notice(id, "-->", `${n.dto.my_nick} created ${chan}${closed ? " (closed: not listed; members invite others)" : ""}`);
@@ -859,9 +899,10 @@ export class MockBackend implements Backend {
     const chan = name.startsWith("#") ? name.toLowerCase() : `#${name.toLowerCase()}`;
     const c = n.channels.find((x) => x.name === chan && !x.closed);
     if (!c) throw err("no_such_channel", `no such channel ${chan}`);
+    if (c.invite_only && !c.joined) throw err("not_permitted", `not permitted: ${chan} is invite-only: ask someone in it to /invite you`);
     c.joined = true;
     const id: BufferRef = { kind: "channel", network, name: chan };
-    this.openBuffer(id, chan, c.topic || null, false);
+    this.openBuffer(id, chan, c.topic || null, false, c);
     this.notice(id, "-->", `${n.dto.my_nick} joined ${chan}`);
     if (c.topic) this.emit({ type: "topic", buffer: id, topic: c.topic, by: null });
     return id;
@@ -919,6 +960,75 @@ export class MockBackend implements Backend {
     this.emit({ type: "topic", buffer: channel, topic, by: n.dto.my_nick });
     this.bufferUpdated(b);
     this.notice(channel, "--", `${n.dto.my_nick} set the topic: ${topic}`);
+  }
+
+  /** Core's `manageable`: a listed channel I'm in, and I created it or I'm an op. */
+  private manageable(channel: BufferRef, what: string): { n: Net; c: ChannelDto; name: string } {
+    if (channel.kind !== "channel") throw err("invalid", `invalid input: ${what} works in channels`);
+    const n = this.net(channel.network);
+    const c = n.channels.find((x) => x.name === channel.name && x.joined);
+    if (!c) throw err("no_such_buffer", "no such buffer");
+    if (c.closed) {
+      throw err("not_permitted", `not permitted: ${c.name} is closed (not listed): closed channels can't be renamed, regrouped or opened yet`);
+    }
+    this.needOnline(what);
+    if (!n.dto.i_am_op && !c.i_created) throw err("not_permitted", `not permitted: only ${c.name}'s creator or a network op can ${what}`);
+    return { n, c, name: c.name };
+  }
+
+  async renameChannel(channel: BufferRef, newName: string): Promise<BufferRef> {
+    const to = newName.startsWith("#") ? newName.toLowerCase() : `#${newName.toLowerCase()}`;
+    if (!/^#[\p{L}\p{N}_-]{1,32}$/u.test(to)) throw err("invalid", `invalid input: bad channel name ${to}`);
+    const { n, c, name } = this.manageable(channel, "rename it");
+    if (to === name) throw err("invalid", `invalid input: it is already called ${to}`);
+    if (n.channels.some((x) => x.name === to)) throw err("invalid", `invalid input: ${to} is already listed`);
+    c.name = to;
+    // Move the buffer: same lines, unread and topic under the new id (core's rename_channel_local).
+    const from: BufferRef = { kind: "channel", network: n.dto.id, name };
+    const id: BufferRef = { kind: "channel", network: n.dto.id, name: to };
+    const b = this.buf(from);
+    const ls = this.lines.get(bufferKey(from)) ?? [];
+    this.bufs.delete(bufferKey(from));
+    this.lines.delete(bufferKey(from));
+    b.id = id;
+    b.title = to;
+    for (const l of ls) l.buffer = id;
+    this.bufs.set(bufferKey(id), b);
+    this.lines.set(bufferKey(id), ls);
+    for (const q of this.queue) if (bufferKey(q.buffer) === bufferKey(from)) q.buffer = id;
+    this.emit({ type: "buffer_renamed", from, to: { ...b } });
+    this.notice(id, "--", `${n.dto.my_nick} renamed ${name} to ${to}`);
+    this.emit({ type: "directory_changed", network: n.dto.id });
+    return id;
+  }
+
+  async setChannelInviteOnly(channel: BufferRef, inviteOnly: boolean): Promise<void> {
+    const { n, c, name } = this.manageable(channel, inviteOnly ? "make it invite-only" : "open it");
+    if (c.invite_only === inviteOnly) {
+      this.notice(channel, "--", `${name} is already ${inviteOnly ? "invite-only" : "open"}`);
+      return;
+    }
+    c.invite_only = inviteOnly;
+    this.buf(channel).invite_only = inviteOnly;
+    this.notice(
+      channel,
+      "--",
+      inviteOnly
+        ? `${n.dto.my_nick} made ${name} invite-only (members /invite others)`
+        : `${n.dto.my_nick} opened ${name}: anyone on the network can /join it`,
+    );
+    this.emit({ type: "directory_changed", network: n.dto.id });
+  }
+
+  async setChannelGroup(channel: BufferRef, group: string | null): Promise<void> {
+    const g = (group ?? "").trim();
+    if (g && (g.length > 32 || /[\p{Cc}\p{Cf}]/u.test(g))) throw err("invalid", `invalid input: invalid channel group "${g}"`);
+    const { n, c, name } = this.manageable(channel, "change its group");
+    if ((c.group ?? "") === g) return;
+    c.group = g || null;
+    this.buf(channel).group = g || null;
+    this.notice(channel, "--", g ? `${n.dto.my_nick} filed ${name} under ${g}` : `${n.dto.my_nick} took ${name} out of its group`);
+    this.emit({ type: "directory_changed", network: n.dto.id });
   }
 
   async openQuery(network: string, nick: string): Promise<BufferRef> {
@@ -1082,6 +1192,10 @@ const MOCK_HELP: Array<[string, string]> = [
   ["kick", "/kick <nick> [#chan] [reason]"],
   ["part", "/part [reason]"],
   ["topic", "/topic [text]"],
+  ["rename", "/rename #newname   (listed channels; creator or op)"],
+  ["mode", "/mode [invite|open]   (invite: listed, but only members can add people)"],
+  ["group", "/group [name]   (file this channel under a sidebar group; creator or op)"],
+  ["ungroup", "/ungroup"],
   ["list", "/list"],
   ["names", "/names"],
   ["whois", "/whois <nick>"],
@@ -1140,6 +1254,19 @@ export function parseMock(input: string): Command {
       return { kind: "part", args: args || null };
     case "topic":
       return { kind: "topic", args: args || null };
+    case "rename":
+      return { kind: "rename", args: chan(one()) };
+    case "mode": {
+      const m = args.toLowerCase();
+      if (m === "") return { kind: "mode", args: null };
+      if (m === "invite" || m === "invite-only") return { kind: "mode", args: true };
+      if (m === "open") return { kind: "mode", args: false };
+      throw usage();
+    }
+    case "group":
+      return { kind: "group", args: args || null };
+    case "ungroup":
+      return { kind: "ungroup" };
     case "nick":
       return { kind: "nick", args: one() };
     case "query":

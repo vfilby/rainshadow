@@ -5,7 +5,6 @@
 -->
 <script lang="ts">
   import { tick } from "svelte";
-  import { bufferKey } from "../lib/api";
   import { dayKey, dayLabel } from "../lib/format";
   import { mdPlain } from "../lib/markdown";
   import type { BufView, UiLine } from "../lib/state/app.svelte";
@@ -16,14 +15,16 @@
   let { view }: { view: BufView } = $props();
 
   const app = useApp();
-  const key = $derived(bufferKey(view.dto.id));
+  // Anchor on the view, not its buffer id: a renamed channel (buffer_renamed) is the same
+  // view under a new id and keeps its scroll position.
+  const key = $derived(view);
   const byId = $derived(new Map(view.lines.filter((l) => l.id).map((l) => [l.id!, l])));
   /** Panel mode (default): replies live in the thread panel, not the channel. */
   const lines = $derived(app.settings.threads_inline ? view.lines : view.lines.filter((l) => !l.reply_to));
 
   let scroller: HTMLDivElement | undefined = $state();
   let atBottom = true;
-  let lastKey = "";
+  let lastKey: BufView | null = null;
   let lastCount = 0;
   let lastFirst: string | undefined;
   let loadingOlder = false;

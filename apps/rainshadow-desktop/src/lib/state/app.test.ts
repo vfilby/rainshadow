@@ -1,7 +1,7 @@
 // AppState against MockBackend: event handling, unread/mentions, paging, threads, startup.
 import { describe, expect, it } from "vitest";
 import { bufferKey, MockBackend } from "../api";
-import { AppState, capView, PAGE, type BufView, type UiLine } from "./app.svelte";
+import { AppState, capView, groupChannels, PAGE, type BufView, type UiLine } from "./app.svelte";
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 
@@ -26,8 +26,8 @@ describe("AppState", () => {
     expect(app.current?.loaded).toBe(true);
     expect(app.current?.lines.length).toBeGreaterThan(3);
     expect(app.current?.dto.unread).toBe(0);
-    // sidebar: networks in order, channels A–Z, then queries
-    expect(app.order.map((b) => b.dto.title)).toEqual(["corvidae", "#general", "#nest", "muninn", "night-watch", "#watch"]);
+    // sidebar: networks in order, ungrouped channels A–Z, then each group, then queries
+    expect(app.order.map((b) => b.dto.title)).toEqual(["corvidae", "#general", "#nest", "#roost", "muninn", "night-watch", "#watch"]);
   });
 
   it("appends live lines to the current buffer and counts unread elsewhere", async () => {
@@ -148,6 +148,75 @@ describe("AppState", () => {
     await tick(20);
     expect(app.current?.dto.title).toMatch(/^flock-/);
     expect(app.pending.length).toBe(0);
+  });
+});
+
+describe("channel management", () => {
+  it("groups channels: ungrouped first, then groups A–Z ignoring case, A–Z inside", () => {
+    const v = (title: string, group: string | null) => ({ dto: { title, group } }) as unknown as BufView;
+    const gs = groupChannels("n", [v("#zed", "beta"), v("#b", null), v("#a", "Alpha"), v("#y", "beta"), v("#c", null), v("#e", "")]);
+    expect(gs.map((g) => [g.name, g.key, g.channels.map((b) => b.dto.title)])).toEqual([
+      [null, null, ["#b", "#c", "#e"]],
+      ["Alpha", "n/Alpha", ["#a"]],
+      ["beta", "n/beta", ["#y", "#zed"]],
+    ]);
+  });
+
+  it("keeps you on a renamed channel with its lines, members and thread", async () => {
+    const { be, app } = await boot();
+    const general = app.current!;
+    const oldKey = bufferKey(general.dto.id);
+    const root = general.lines.find((l) => l.reply_count > 0)!;
+    await app.openThread(general.dto.id, root.id!);
+    await app.refreshMembers(general.dto.id);
+    const before = general.lines.length;
+    const id = await be.renameChannel(general.dto.id, "lobby");
+    await tick();
+    expect(id).toEqual({ kind: "channel", network: app.networks[0]!.id, name: "#lobby" });
+    expect(app.currentKey).toBe(bufferKey(id));
+    expect(app.current).toBe(general); // same view, moved
+    expect(app.current!.dto.title).toBe("#lobby");
+    expect(app.view(oldKey)).toBeUndefined();
+    expect(app.current!.lines.length).toBe(before + 1); // + "renamed" notice
+    expect(app.current!.lines.at(-1)!.text).toBe("huginn renamed #general to #lobby");
+    expect(app.current!.lines.every((l) => bufferKey(l.buffer) === bufferKey(id))).toBe(true);
+    expect(app.members[bufferKey(id)]?.length).toBeGreaterThan(0);
+    expect(app.members[oldKey]).toBeUndefined();
+    expect(app.thread?.buffer).toEqual(id);
+    // live lines keep arriving in the moved view
+    await be.send(id, "still here", null);
+    await tick();
+    expect(app.current!.lines.some((l) => l.text === "still here")).toBe(true);
+  });
+
+  it("renaming another channel leaves the selection alone and moves any dialog about it", async () => {
+    const { be, app } = await boot();
+    const roost = app.view(key(app, "#roost"))!;
+    app.open({ kind: "channel_settings", channel: roost.dto.id });
+    const dialog = app.dialog;
+    await be.renameChannel(roost.dto.id, "#workshop");
+    expect(app.current!.dto.title).toBe("#general");
+    expect(app.dialog).toBe(dialog); // not replaced, so it stays mounted
+    expect(app.dialog?.channel).toEqual({ kind: "channel", network: app.networks[0]!.id, name: "#workshop" });
+    expect(app.order.map((b) => b.dto.title)).toContain("#workshop");
+  });
+
+  it("files channels under groups as their mode and group change; folding persists", async () => {
+    const { be, app } = await boot();
+    const general = app.current!.dto.id;
+    await be.setChannelGroup(general, "Projects");
+    await be.setChannelInviteOnly(general, true);
+    await tick();
+    const corv = app.sidebar[0]!;
+    expect(corv.groups.map((g) => [g.name, g.channels.map((b) => b.dto.title)])).toEqual([
+      [null, ["#nest"]],
+      ["Projects", ["#general", "#roost"]],
+    ]);
+    expect(app.current!.dto.invite_only).toBe(true);
+    app.toggleGroup(corv.groups[1]!.key!);
+    await tick();
+    expect(app.groupCollapsed(`${app.networks[0]!.id}/Projects`)).toBe(true);
+    expect((await be.getSettings()).collapsed_groups).toEqual([`${app.networks[0]!.id}/Projects`]);
   });
 });
 

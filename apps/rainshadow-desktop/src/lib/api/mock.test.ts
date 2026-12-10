@@ -31,6 +31,36 @@ describe("MockBackend", () => {
   });
 });
 
+describe("MockBackend channel management", () => {
+  it("lists invite-only, group and can_manage like core", async () => {
+    const be = new MockBackend({ botDelayMs: 0 });
+    const [corv, nw] = await be.networks();
+    const cs = await be.listChannels(corv!.id);
+    const pick = (n: string) => cs.find((c) => c.name === n)!;
+    expect(pick("#general")).toMatchObject({ can_manage: true, invite_only: false, group: null });
+    expect(pick("#council")).toMatchObject({ can_manage: false, invite_only: true, group: "Projects", joined: false });
+    expect(pick("#nest").can_manage).toBe(false); // closed
+    expect((await be.listChannels(nw!.id))[0]!.can_manage).toBe(false); // not op, not creator
+    await expect(be.joinChannel(corv!.id, "#council")).rejects.toMatchObject({ kind: "not_permitted" });
+  });
+
+  it("rename moves the buffer and its history, then says so in it", async () => {
+    const be = new MockBackend({ botDelayMs: 0 });
+    const general = (await be.buffers()).find((b) => b.title === "#general")!.id;
+    const n = (await be.history(general, 500)).length;
+    const seen: EventDto[] = [];
+    await be.onEvent((e) => seen.push(e));
+    const to = await be.renameChannel(general, "#Lobby");
+    expect(to).toMatchObject({ kind: "channel", name: "#lobby" });
+    expect(seen[0]).toMatchObject({ type: "buffer_renamed", from: general, to: { id: to, title: "#lobby" } });
+    expect(seen.map((e) => e.type)).toContain("directory_changed");
+    await expect(be.history(general, 5)).rejects.toMatchObject({ kind: "no_such_buffer" });
+    const moved = await be.history(to, 500);
+    expect(moved.length).toBe(n + 1);
+    expect(moved.every((l) => l.buffer.kind === "channel" && l.buffer.name === "#lobby")).toBe(true);
+  });
+});
+
 describe("MockBackend encryption at rest", () => {
   it("is locked until the right passcode; core calls fail meanwhile", async () => {
     const be = new MockBackend({ botDelayMs: 0, encrypted: true });

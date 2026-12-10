@@ -54,6 +54,8 @@ pub struct SettingsDto {
     pub threads_inline: bool,
     /// Mailbox poll interval in ms (applied live). `RAINSHADOW_POLL_MS` overrides it at launch.
     pub poll_ms: u64,
+    /// Sidebar channel groups the user folded, as `<network id>/<group>`.
+    pub collapsed_groups: Vec<String>,
     /// Core data dir chosen in the app (None = the default shared with the TUI).
     /// `RAINSHADOW_DATA_DIR` overrides it.
     #[ts(optional)]
@@ -77,6 +79,7 @@ impl Default for SettingsDto {
             nicklist_visible: true,
             threads_inline: false,
             poll_ms: 2000,
+            collapsed_groups: Vec::new(),
             data_dir: None,
         }
     }
@@ -181,7 +184,13 @@ mod tests {
     fn round_trip_and_defaults() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(load(dir.path()), SettingsDto::default());
-        let s = SettingsDto { theme: ThemeDto::Light, font_size: 15, show_msgids: true, ..Default::default() };
+        let s = SettingsDto {
+            theme: ThemeDto::Light,
+            font_size: 15,
+            show_msgids: true,
+            collapsed_groups: vec!["0a0b/Projects".into()],
+            ..Default::default()
+        };
         save(dir.path(), &s).unwrap();
         assert_eq!(load(dir.path()), s);
     }
