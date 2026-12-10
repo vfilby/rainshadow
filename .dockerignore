@@ -1,0 +1,12 @@
+# The image only builds rainshadow-server. Cargo still needs every workspace member's
+# manifest and sources to resolve the workspace, but not the apps' UI or build output.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!crates/
+!apps/rainshadow-desktop/src-tauri/
+crates/*/target
+apps/rainshadow-desktop/src-tauri/target
+apps/rainshadow-desktop/src-tauri/gen
+**/.DS_Store

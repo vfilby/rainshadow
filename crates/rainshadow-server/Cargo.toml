@@ -25,6 +25,11 @@ tracing-subscriber.workspace = true
 axum = "0.8"
 rusqlite = { version = "0.37", features = ["bundled"] }
 clap = { version = "4", features = ["derive", "env"] }
+axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower = { version = "0.5", features = ["limit"] }
+tower-http = { version = "0.6", features = ["timeout", "set-header"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

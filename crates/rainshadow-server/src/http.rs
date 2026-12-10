@@ -11,7 +11,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use rainshadow_proto::api::{
@@ -26,6 +26,9 @@ use rainshadow_proto::ids::{MailboxId, ServerNetId};
 use rainshadow_proto::invite::ticket_ok;
 use rainshadow_proto::kdf;
 use serde::de::DeserializeOwned;
+use tower::limit::GlobalConcurrencyLimitLayer;
+use tower_http::set_header::SetResponseHeaderLayer;
+use tower_http::timeout::TimeoutLayer;
 
 use crate::AppState;
 use crate::db::{AppendOutcome, Db, KeyState};
@@ -34,7 +37,31 @@ use crate::db::{AppendOutcome, Db, KeyState};
 /// Also caps a whole KP deposit, which is far below this in practice (~8 KiB sealed each).
 pub const MAX_BODY: usize = MAX_PAYLOAD / 3 * 4 + 4 + 4096;
 
+/// The API with its limits: a deadline per request (408), a cap on requests in flight across
+/// all routes, and headers telling caches and proxies (a Cloudflare tunnel, say) not to keep
+/// responses.
 pub fn router(state: AppState) -> Router {
+    let timeout = state.inner.cfg.request_timeout;
+    let in_flight = state.inner.cfg.max_in_flight.max(1);
+    routes(state).layer(
+        tower::ServiceBuilder::new()
+            .layer(TimeoutLayer::with_status_code(
+                StatusCode::REQUEST_TIMEOUT,
+                timeout,
+            ))
+            .layer(GlobalConcurrencyLimitLayer::new(in_flight))
+            .layer(SetResponseHeaderLayer::overriding(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store"),
+            ))
+            .layer(SetResponseHeaderLayer::overriding(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            )),
+    )
+}
+
+fn routes(state: AppState) -> Router {
     Router::new()
         .route("/v2/info", get(info))
         .route("/v2/networks", post(create_network))
@@ -189,6 +216,7 @@ fn log_id(state: &AppState, op: &str, id: &MailboxId) {
 async fn info(State(state): State<AppState>) -> axum::Json<ServerInfo> {
     axum::Json(ServerInfo {
         software: "rainshadow".into(),
+        version: Some(env!("CARGO_PKG_VERSION").into()),
         protocol: rainshadow_proto::PROTOCOL_VERSION.into(),
         ttl_secs: state.ttl_secs(),
         max_payload: MAX_PAYLOAD as u64,

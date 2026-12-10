@@ -51,6 +51,29 @@ fn authority_ok(a: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-.:[]".contains(&b))
 }
 
+/// True if `authority` (`host[:port]`) names this machine: `localhost`, `127.0.0.0/8` or
+/// `[::1]`. Plain HTTP is only acceptable there, where nothing crosses a network (SPEC §6.6).
+pub fn is_loopback_authority(authority: &str) -> bool {
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((h, _)) => h,
+            None => return false,
+        }
+    } else {
+        authority.rsplit_once(':').map_or(authority, |(h, _)| h)
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// `http(s)://host[:port]` → whether it is TLS and whether it is loopback.
+pub fn server_url_security(server_url: &str) -> Result<(bool, bool)> {
+    let (tls, authority) = split_server_url(server_url)?;
+    Ok((tls, is_loopback_authority(&authority)))
+}
+
 fn server_url(tls: bool, authority: &str) -> String {
     format!("{}://{}", if tls { "https" } else { "http" }, authority)
 }
@@ -216,6 +239,29 @@ impl CreateLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_authorities() {
+        for a in ["localhost", "LOCALHOST:7878", "127.0.0.1", "127.8.9.1:80", "[::1]", "[::1]:7878"] {
+            assert!(is_loopback_authority(a), "{a}");
+        }
+        for a in [
+            "chat.example.org",
+            "chat.example.org:443",
+            "localhost.example.org",
+            "10.0.1.5:7878",
+            "192.168.1.2",
+            "[fe80::1]:7878",
+            "[::1",
+            "",
+        ] {
+            assert!(!is_loopback_authority(a), "{a}");
+        }
+        assert_eq!(server_url_security("https://chat.example.org").unwrap(), (true, false));
+        assert_eq!(server_url_security("http://127.0.0.1:7878/").unwrap(), (false, true));
+        assert_eq!(server_url_security("http://10.0.1.5:7878").unwrap(), (false, false));
+        assert!(server_url_security("ftp://x").is_err());
+    }
 
     #[test]
     fn roundtrip() {

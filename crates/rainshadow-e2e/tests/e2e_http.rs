@@ -62,6 +62,7 @@ async fn start_server() -> Server {
             ttl_secs: rainshadow_server::DEFAULT_TTL_SECS,
             network_idle_days: rainshadow_server::DEFAULT_NETWORK_IDLE_DAYS,
             debug_log_ids: false,
+            ..Default::default()
         },
         SystemClock,
     );

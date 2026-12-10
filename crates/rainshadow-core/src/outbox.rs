@@ -29,6 +29,9 @@ pub(crate) struct ConnState {
     pub next_probe_ms: u64,
     /// (online, queued) last reported in an [`Event::Connectivity`].
     pub last_emit: Option<(bool, usize)>,
+    /// Why the server answers but can't be used (a client/server version mismatch), as
+    /// last reported; cleared once it works again.
+    pub incompatible: Option<String>,
 }
 
 impl ConnState {
@@ -40,6 +43,7 @@ impl ConnState {
             fail_streak: 0,
             next_probe_ms: 0,
             last_emit: None,
+            incompatible: None,
         }
     }
 }
@@ -180,6 +184,7 @@ impl Engine {
         st.fail_streak = 0;
         st.next_probe_ms = 0;
         st.last_ok_ms = Some(now);
+        st.incompatible = None;
         self.conn.insert(url.to_string(), st);
         self.emit_conn(url);
     }
@@ -255,7 +260,22 @@ impl Engine {
         for (url, r) in results {
             match r {
                 Err(e) if is_unavailable(&e) => self.mark_offline(&url),
-                // Any HTTP answer means the server is reachable again.
+                // Reachable but unusable: the server's API differs from this client's (one
+                // of them needs updating). Keep it offline, so messages stay queued, and say
+                // why once rather than on every probe.
+                Err(TransportError::Protocol(m)) => {
+                    let mut st = self.conn_state(&url);
+                    if st.incompatible.as_deref() != Some(m.as_str()) {
+                        st.incompatible = Some(m.clone());
+                        self.conn.insert(url.clone(), st);
+                        self.emit(Event::Error {
+                            buffer: None,
+                            text: format!("{}: {m}", host_of(&url)),
+                        });
+                    }
+                    self.mark_offline(&url);
+                }
+                // Any other HTTP answer means the server is reachable again.
                 _ => self.mark_online(&url),
             }
         }

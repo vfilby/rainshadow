@@ -702,7 +702,7 @@ impl Engine {
         }
         let t = match &self.cfg.transport_factory {
             Some(f) => f(url),
-            None => Arc::new(HttpTransport::new(url)) as Arc<dyn Transport>,
+            None => Arc::new(HttpTransport::new(url)?) as Arc<dyn Transport>,
         };
         self.transports.insert(url.to_string(), t.clone());
         Ok(t)

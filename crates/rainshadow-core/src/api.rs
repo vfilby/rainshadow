@@ -827,6 +827,13 @@ macro_rules! with_engine {
     }};
 }
 
+/// `d` ±30%, uniformly: a client's polls don't tick at an exact, recognisable period, and
+/// many clients drift apart instead of polling in step (SPEC §12).
+fn jittered(d: Duration) -> Duration {
+    use rand::Rng;
+    d.mul_f64(rand::thread_rng().gen_range(0.7..=1.3))
+}
+
 impl Client {
     // ----- lifecycle -----
 
@@ -872,7 +879,7 @@ impl Client {
                 let client = Client { inner };
                 let _ = client.poll_once().await;
                 let inner = client.inner;
-                let interval = Duration::from_millis(inner.poll_ms.load(Ordering::SeqCst));
+                let interval = jittered(Duration::from_millis(inner.poll_ms.load(Ordering::SeqCst)));
                 tokio::select! {
                     _ = tokio::time::sleep(interval) => {}
                     _ = inner.wake.notified() => {}

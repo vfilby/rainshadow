@@ -16,7 +16,17 @@ use rainshadow_proto::api::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-const SCHEMA: &str = "
+/// Schema migrations, in order; `PRAGMA user_version` counts how many have run. Released
+/// entries are never edited or reordered: a schema change is a new entry at the end.
+///
+/// The first is the schema as it stood before versioning, written idempotently so it also
+/// adopts databases from those servers (their `user_version` is 0).
+const MIGRATIONS: &[&str] = &[SCHEMA_1];
+
+/// The schema version this server writes.
+pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
+const SCHEMA_1: &str = "
 CREATE TABLE IF NOT EXISTS meta (
     k TEXT PRIMARY KEY,
     v TEXT NOT NULL
@@ -79,6 +89,69 @@ CREATE TABLE IF NOT EXISTS invites (
     expires INTEGER NOT NULL
 ) WITHOUT ROWID;
 ";
+
+/// Runs the migrations `conn` hasn't had, each in its own transaction. `path` is the file
+/// to back up first (None for in-memory databases).
+fn migrate(conn: &Connection, path: Option<&str>) -> anyhow::Result<()> {
+    let have: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    anyhow::ensure!(
+        have <= SCHEMA_VERSION,
+        "the database has schema version {have}, written by a newer rainshadow-server (this \
+         one knows up to {SCHEMA_VERSION}); run the newer server, or restore the backup made \
+         when it upgraded the database"
+    );
+    if have == SCHEMA_VERSION {
+        return Ok(());
+    }
+    let has_tables: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table')",
+        [],
+        |r| r.get(0),
+    )?;
+    if let (Some(path), true) = (path, has_tables) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let dest = format!("{path}.schema{have}-{now}.bak");
+        conn.execute("VACUUM INTO ?1", [&dest])?;
+        restrict(&dest)?;
+        tracing::info!(from = have, to = SCHEMA_VERSION, backup = %dest, "migrating database");
+    }
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(have as usize) {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", (i + 1) as u32)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+/// Creates `path` readable by its owner only, if it doesn't exist yet. SQLite gives the
+/// `-wal` and `-shm` files the database file's permissions.
+fn create_private(path: &str) -> std::io::Result<()> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    match o.open(path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Makes an existing file owner-only.
+fn restrict(path: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
 
 /// Unused tickets are dropped after this long.
 pub const TICKET_TTL_SECS: u64 = 30 * 24 * 3600;
@@ -145,20 +218,52 @@ fn clamp_i64(v: u64) -> i64 {
 
 impl Db {
     /// Opens (creating if needed) the database at `path`; `":memory:"` for an in-memory one.
-    pub fn open(path: &str) -> rusqlite::Result<Self> {
+    ///
+    /// Brings the schema up to [`SCHEMA_VERSION`]. An existing file that needs migrating is
+    /// first copied to `<path>.schema<N>-<unix time>.bak`, so an upgrade can always be undone
+    /// by putting that file back under the older server. A database written by a newer
+    /// server is refused rather than used.
+    pub fn open(path: &str) -> anyhow::Result<Self> {
         let conn = if path == ":memory:" {
             Connection::open_in_memory()?
         } else {
+            create_private(path)?;
             let c = Connection::open(path)?;
             c.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
             c.pragma_update(None, "synchronous", "NORMAL")?;
+            // No temp files: the container image has a read-only root and no writable /tmp.
+            c.pragma_update(None, "temp_store", "MEMORY")?;
             c
         };
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.execute_batch(SCHEMA)?;
+        migrate(&conn, (path != ":memory:").then_some(path))?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    /// Writes a consistent copy of the database at `src` to `dest` (which must not exist),
+    /// safely while a server is using `src`. The copy is not migrated.
+    pub fn backup(src: &str, dest: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            std::path::Path::new(src).exists(),
+            "no database at {src}"
+        );
+        anyhow::ensure!(
+            !std::path::Path::new(dest).exists(),
+            "{dest} already exists"
+        );
+        let c = Connection::open_with_flags(src, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        c.busy_timeout(std::time::Duration::from_secs(5))?;
+        c.execute("VACUUM INTO ?1", [dest])?;
+        restrict(dest)?;
+        Ok(())
+    }
+
+    /// The schema version of an open database.
+    pub fn schema_version(&self) -> rusqlite::Result<u32> {
+        self.conn()
+            .pragma_query_value(None, "user_version", |r| r.get(0))
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {

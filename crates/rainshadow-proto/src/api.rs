@@ -59,6 +59,9 @@ pub const MAX_FETCH_BYTES: usize = 4 * 1024 * 1024;
 pub struct ServerInfo {
     /// Always "rainshadow".
     pub software: String,
+    /// The server's release, e.g. "0.1.0". Absent from servers before 0.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     /// [`crate::PROTOCOL_VERSION`].
     pub protocol: String,
     /// Retention for entries, slots and key packages, in seconds.

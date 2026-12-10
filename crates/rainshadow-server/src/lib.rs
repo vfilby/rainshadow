@@ -69,11 +69,32 @@ pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 /// Networks not written to for this many days are forgotten, with their keys (SPEC §6.1).
 pub const DEFAULT_NETWORK_IDLE_DAYS: u64 = 365;
 
+/// Default deadline for a whole request, body included (a 1 MiB payload on a slow link).
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Default number of requests handled at once; further ones wait their turn.
+pub const DEFAULT_MAX_IN_FLIGHT: usize = 256;
+
 pub struct ServerConfig {
     pub ttl_secs: u64,
     pub network_idle_days: u64,
     /// Allow mailbox IDs in debug-level logs. Off by default (SPEC §6.5).
     pub debug_log_ids: bool,
+    /// A request not answered within this gets 408.
+    pub request_timeout: Duration,
+    /// Requests handled at once, across all routes.
+    pub max_in_flight: usize,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            ttl_secs: DEFAULT_TTL_SECS,
+            network_idle_days: DEFAULT_NETWORK_IDLE_DAYS,
+            debug_log_ids: false,
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            max_in_flight: DEFAULT_MAX_IN_FLIGHT,
+        }
+    }
 }
 
 /// Shared server state; cheap to clone.

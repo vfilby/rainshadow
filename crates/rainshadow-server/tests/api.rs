@@ -47,6 +47,7 @@ fn server_with_db(db: Db) -> Srv {
             ttl_secs: TTL,
             network_idle_days: 365,
             debug_log_ids: false,
+            ..Default::default()
         },
         clock.clone(),
     );

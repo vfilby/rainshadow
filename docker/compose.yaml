@@ -1,0 +1,81 @@
+# rainshadow-server with Docker Compose. See docker/README.md.
+#
+#   cp docker/env.example docker/.env     # then edit it
+#   docker compose -f docker/compose.yaml up -d
+#
+# Tailscale is optional: set COMPOSE_PROFILES=tailscale (and TS_AUTHKEY) in .env and the
+# server is reachable at https://<TS_HOSTNAME>.<your tailnet>.ts.net from your tailnet only,
+# with no port opened anywhere. Without it, put your own TLS in front of 127.0.0.1:7878
+# (a reverse proxy or a tunnel); clients won't use plain HTTP to another machine.
+
+name: rainshadow
+
+services:
+  rainshadow:
+    image: ${RAINSHADOW_IMAGE:-git.l.filby.co/vfilby/rainshadow-server}:${RAINSHADOW_TAG:-0.1}
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    restart: unless-stopped
+    environment:
+      # The URL clients use; `docker compose exec rainshadow rainshadow-server ticket`
+      # mints creation links for it.
+      RAINSHADOW_PUBLIC_URL: ${RAINSHADOW_PUBLIC_URL:?set RAINSHADOW_PUBLIC_URL in .env}
+      RAINSHADOW_TTL_SECS: ${RAINSHADOW_TTL_SECS:-1209600}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - data:/data
+    # Loopback only: for a reverse proxy or tunnel on this host. Tailscale reaches the
+    # server over the compose network instead.
+    ports:
+      - "127.0.0.1:${RAINSHADOW_HOST_PORT:-7878}:7878"
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 512m
+    stop_grace_period: 15s
+
+  # Optional: serve the relay on your tailnet with a ts.net certificate. Userspace
+  # networking, so it needs no capabilities, no /dev/net/tun and no root.
+  tailscale:
+    profiles: [tailscale]
+    # The official image plus a state directory owned by the unprivileged user (a fresh
+    # named volume takes the directory's owner). `docker compose build --pull tailscale`
+    # picks up a new Tailscale release.
+    image: rainshadow-tailscale:local
+    pull_policy: build
+    build:
+      dockerfile_inline: |
+        FROM tailscale/tailscale:${TAILSCALE_TAG:-stable}
+        RUN install -d -o 65532 -g 65532 -m 0700 /var/lib/tailscale
+    restart: unless-stopped
+    # No `hostname:` here: TS_HOSTNAME names the node on the tailnet, and a container
+    # hostname of "rainshadow" would shadow the relay service's name in this container.
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_HOSTNAME: ${TS_HOSTNAME:-rainshadow}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SOCKET: /tmp/tailscaled.sock
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:-}
+    volumes:
+      - tailscale:/var/lib/tailscale
+      - ./tailscale/${TS_SERVE_FILE:-serve.json}:/config/serve.json:ro
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    depends_on:
+      rainshadow:
+        condition: service_healthy
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 256m
+
+volumes:
+  data:
+  tailscale:

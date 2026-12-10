@@ -39,6 +39,9 @@ pub enum TransportError {
     Server { status: u16, message: String },
     #[error("protocol error: {0}")]
     Protocol(String),
+    /// The server URL is plain HTTP to another machine (SPEC §6.6). Display-ready.
+    #[error("{0}")]
+    Insecure(String),
 }
 
 /// Result of [`Transport::append`].
@@ -203,18 +206,63 @@ pub struct HttpTransport {
     http: reqwest::Client,
 }
 
+/// Set to `1` to let clients use plain HTTP to a server on another machine. For LAN demos
+/// only (`scripts/demo.sh`): everything, mailbox IDs and network keys included, crosses the
+/// network readable.
+pub const ALLOW_INSECURE_HTTP_ENV: &str = "RAINSHADOW_ALLOW_INSECURE_HTTP";
+
+/// Whether the client may talk to `base_url` (SPEC §6.6): HTTPS always, plain HTTP only to
+/// this machine or with [`ALLOW_INSECURE_HTTP_ENV`].
+pub fn check_server_url(base_url: &str) -> Result<(), TransportError> {
+    let (tls, loopback) = rainshadow_proto::invite::server_url_security(base_url)
+        .map_err(|e| TransportError::Protocol(e.to_string()))?;
+    if tls || loopback || std::env::var(ALLOW_INSECURE_HTTP_ENV).is_ok_and(|v| v == "1") {
+        Ok(())
+    } else {
+        Err(TransportError::Insecure(format!(
+            "{base_url} is plain HTTP; rainshadow only talks to other machines over HTTPS. \
+             Ask the server's owner for an https link"
+        )))
+    }
+}
+
+/// TLS for server connections: TLS 1.3 only, preferring the post-quantum hybrid key
+/// exchange (X25519MLKEM768), against Mozilla's root store.
+fn tls_config() -> Result<rustls::ClientConfig, TransportError> {
+    use rustls::crypto::aws_lc_rs::{self as provider, kx_group};
+    let mut p = provider::default_provider();
+    p.kx_groups = vec![kx_group::X25519MLKEM768, kx_group::X25519, kx_group::SECP256R1];
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let mut c = rustls::ClientConfig::builder_with_provider(Arc::new(p))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| TransportError::Protocol(format!("TLS setup: {e}")))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    c.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(c)
+}
+
 impl HttpTransport {
-    /// `base_url` like `http://127.0.0.1:7878` (no trailing slash).
-    pub fn new(base_url: &str) -> Self {
-        Self {
+    /// `base_url` like `https://chat.example.org` (no trailing slash). Refuses plain HTTP
+    /// to other machines ([`check_server_url`]).
+    pub fn new(base_url: &str) -> Result<Self, TransportError> {
+        check_server_url(base_url)?;
+        let http = reqwest::Client::builder()
+            .use_preconfigured_tls(tls_config()?)
+            .https_only(!base_url.starts_with("http://"))
+            // A redirect could only lead somewhere the link didn't name (or down to HTTP).
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(30))
+            // Fail fast when the server is down, so the client goes "offline" promptly.
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .build()
+            .map_err(|e| TransportError::Network(format!("HTTP client setup: {e}")))?;
+        Ok(Self {
             base_url: base_url.trim_end_matches('/').to_string(),
-            http: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
-                // Fail fast when the server is down, so the client goes "offline" promptly.
-                .connect_timeout(std::time::Duration::from_secs(5))
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
-        }
+            http,
+        })
     }
 
     fn url(&self, path: &str) -> String {
@@ -808,6 +856,7 @@ impl Transport for MemTransport {
         self.check_up()?;
         Ok(ServerInfo {
             software: "rainshadow".into(),
+            version: None,
             protocol: rainshadow_proto::PROTOCOL_VERSION.into(),
             ttl_secs: 14 * 24 * 3600,
             max_payload: api::MAX_PAYLOAD as u64,
@@ -1014,6 +1063,22 @@ impl Transport for MemTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_http_only_to_this_machine() {
+        // Assumes RAINSHADOW_ALLOW_INSECURE_HTTP isn't set in the test environment.
+        assert!(HttpTransport::new("https://chat.example.org").is_ok());
+        assert!(HttpTransport::new("https://chat.example.org:8443/").is_ok());
+        assert!(HttpTransport::new("http://127.0.0.1:7878").is_ok());
+        assert!(HttpTransport::new("http://localhost:7878").is_ok());
+        assert!(HttpTransport::new("http://[::1]:7878").is_ok());
+        for url in ["http://10.0.1.5:7878", "http://chat.example.org", "http://192.168.1.4"] {
+            match HttpTransport::new(url) {
+                Err(TransportError::Insecure(m)) => assert!(m.contains("HTTPS"), "{m}"),
+                other => panic!("{url}: {:?}", other.map(|_| ())),
+            }
+        }
+    }
 
     #[tokio::test]
     async fn mem_semantics() {
