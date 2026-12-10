@@ -54,7 +54,8 @@ pub fn validate_nick(n: &str) -> Result<()> {
     }
 }
 
-/// Channel: `#` + 1–31 of `[a-z0-9_-]` (lowercase; use [`normalize_channel`] first).
+/// Channel: `#` + 1–31 of `[a-z0-9_-]` (lowercase; use [`normalize_channel`] first). `~` is
+/// never part of a name: it separates a closed channel's tag (`crate::chantag`).
 pub fn validate_channel(c: &str) -> Result<()> {
     let ok = c.len() <= MAX_CHANNEL_LEN
         && c.strip_prefix('#').is_some_and(|r| {
@@ -121,6 +122,7 @@ mod tests {
         assert!(validate_channel_group("a\u{202e}b").is_err());
         assert!(validate_channel_group(&"x".repeat(33)).is_err());
         assert!(validate_channel("#Gen").is_err());
+        assert!(validate_channel("#gen~abcdef").is_err());
         assert!(validate_network_name("fnet").is_ok());
         assert!(validate_network_name("f\u{202E}tenf").is_err());
         assert_eq!(strip_unsafe("a\u{202E}b\u{200B}c\x1b[31m"), "abc[31m");
