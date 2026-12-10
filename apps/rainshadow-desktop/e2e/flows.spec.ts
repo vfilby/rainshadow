@@ -218,7 +218,7 @@ test.describe("trust surfaces (REDESIGN §6)", () => {
     await expect(dlg).toContainText("it never sees");
     await expect(dlg).toContainText("who shares a group with whom");
     await expect(dlg).toContainText("the operator's word, not math");
-    await expect(page.getByTestId("server-view")).toContainText("not a commit");
+    await expect(page.getByTestId("server-view")).toContainText("ordinary message, not a membership change");
     await expect(dlg).toContainText("Based on SPEC §13");
     await page.getByTestId("tab-mac").click();
     await expect(page.getByTestId("privacy-mac")).toContainText("Not encrypted at rest");

@@ -111,9 +111,14 @@
               <dt>mailbox</dt><dd>{mailbox ?? "an anonymous 32-byte ID"}</dd>
               <dt>size</dt><dd>{bucketFor(new TextEncoder().encode(last.line.text).length)} bucket</dd>
               <dt>at</dt><dd>{new Date(last.line.ts_ms).toLocaleTimeString("en-GB")}</dd>
-              <dt>kind</dt><dd>not a commit</dd>
+              <dt>type</dt><dd>ordinary message, not a membership change</dd>
               <dt>content</dt><dd class="sealed">sealed; unreadable without the group's keys</dd>
             </dl>
+            <p class="why" data-testid="server-type-note">
+              The server can tell ordinary messages from membership changes (someone joining, leaving or
+              being removed, or the group's keys changing), because it keeps those changes in order so every
+              member agrees which came first. It can't see what changed, or who.
+            </p>
           {:else}
             <p class="said">Nothing you've written on {name} is in the history loaded here yet.</p>
             <dl class="mono">
@@ -271,6 +276,12 @@
   }
   .blob .sealed {
     color: #8a93b8;
+  }
+  .blob .why {
+    margin: 10px 0 0;
+    font-size: var(--text-xs, 11px);
+    line-height: 1.5;
+    color: #a2b0d8;
   }
   .promise {
     margin: 16px 0 10px;

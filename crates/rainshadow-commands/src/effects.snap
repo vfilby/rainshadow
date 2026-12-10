@@ -1,18 +1,18 @@
 /kick
-  what happens: Removes this person from this channel with a commit (network ops, or the creator of an open channel). Nothing said here from now on reaches this person.
-  who sees what: Everyone in this channel sees that you removed this person; the commit itself says who did it. A reason, if you give one, is sent afterwards as an ordinary message, so this person doesn't see it.
+  what happens: Removes this person from this channel (network ops, or the creator of an open channel). Nothing said here from now on reaches this person.
+  who sees what: Everyone in this channel sees that you removed this person; the change itself says who made it. A reason, if you give one, is sent afterwards as an ordinary message, so this person doesn't see it.
   the person affected: This person sees they were removed, and by you. They keep everything they saw before.
-  what the server sees: An encrypted commit in the channel's mailbox, after which the channel moves to a new mailbox. Not that it is a removal, nor who was removed.
+  what the server sees: A sealed membership change in the channel's mailbox, after which the channel moves to a new mailbox. Not that someone was removed, nor who.
   undo: can't be undone: This person keeps what they saw. /invite this person lets them back in, without what was said meanwhile.
 /invite
-  what happens: Adds this person to this channel: claims one of their key packages, commits an Add and leaves a Welcome in their inbox.
+  what happens: Adds this person to this channel: uses one of the single-use join keys they left on the server, and leaves a sealed welcome for them.
   who sees what: Everyone in this channel sees this person join, added by you. Others on the network can tell that this person was invited to some channel or query, and when, but not which one or by whom.
   the person affected: This person gets this channel, its name and its members. They see what is said from now on, never what was said before.
-  what the server sees: A key-package claim from this person's store, a commit in the channel's mailbox and an envelope in this person's Welcome inbox. Not the channel, its name or who sent it.
+  what the server sees: That one of this person's single-use join keys was used, a sealed membership change in the channel's mailbox and a sealed welcome waiting for this person. Not the channel, its name or who sent it.
   undo: can't be undone: This person keeps what they see while in. /kick this person takes them out again (ops or the channel's creator).
 /part
-  what happens: Leaves this channel: sends your reason, then asks to be removed; the next member online commits it. You stop receiving this channel right away.
-  who sees what: Everyone in this channel sees you leave, with your reason. Until your removal is committed (usually seconds) your old membership still counts.
+  what happens: Leaves this channel: sends your reason, then asks to be removed; the next member who comes online applies it. You stop receiving this channel right away.
+  who sees what: Everyone in this channel sees you leave, with your reason. Until your removal is applied (usually seconds) your old membership still counts.
   what the server sees: Two encrypted messages in the channel's mailbox (your reason and the removal request), then you stop polling it.
   undo: undo: /join this channel for an open channel, without what was said meanwhile. A secret channel needs a member to /invite you.
 /close
@@ -23,13 +23,13 @@
 /join
   what happens: Joins this channel if it is listed, or creates it if not. With `secret`, always creates a new channel that isn't listed and that only its members can add people to.
   who sees what: Open: everyone on the network sees this channel in the directory, and its members see you join. Secret: only the people you invite ever learn it exists.
-  what the server sees: Joining: a commit in the channel's mailbox. Creating: a new mailbox, and for an open channel its join information in a slot only network members can find. Never the name.
+  what the server sees: Joining: a sealed membership change in the channel's mailbox. Creating: a new mailbox, and for an open channel its sealed join details in a spot only network members can find. Never the name.
   undo: undo: /part
 /query
   what happens: Opens a direct message with this person: a group of exactly the two of you.
   who sees what: This person gets the conversation right away. Others on the network can tell that this person was invited to some channel or query, and when, but not by whom.
   the person affected: This person sees a new direct message from you.
-  what the server sees: A key-package claim from this person's store, a commit and an envelope in this person's Welcome inbox. Not that it is a direct message.
+  what the server sees: That one of this person's single-use join keys was used, a sealed membership change and a sealed welcome waiting for this person. Not that it is a direct message.
   undo: only on this device; undo: /close hides it on this device; this person keeps it.
 /network invite
   what happens: Makes a single-use invite link, valid 7 days, and registers its key on the server. While you're online your client lets in the first person who uses it, by itself.
@@ -38,20 +38,20 @@
   what the server sees: That an invite key was registered for your network, then a join request and the reply in its mailbox. Not who it is for: a note you add stays on this device.
   undo: undo: /network revoke <id>, while it is unused.
 /network kick
-  what happens: Removes this person from the whole network (ops only). That starts a new generation: the network secret and write key rotate, and members' clients take this person out of every channel within seconds (the cascade).
-  who sees what: Everyone on the network sees that you removed this person; in each channel they were in, "removing this person" until the cascade lands. A reason, if you give one, is sent afterwards as chat in the network buffer.
+  what happens: Removes this person from the whole network (ops only). The network's keys change, and members' apps take this person out of every channel within seconds.
+  who sees what: Everyone on the network sees that you removed this person; in each channel they were in, "removing this person" until that finishes. A reason, if you give one, is sent afterwards as chat in the network buffer.
   the person affected: This person's client drops the network. They keep what they saw before, and can't read or write anything after.
-  what the server sees: A commit in the network's mailbox and a new write key; the old key stops working after 300 seconds. It never learns who was removed.
+  what the server sees: A sealed membership change in the network's mailbox and a new key for writing to it; the old key stops working after 300 seconds. It never learns who was removed.
   undo: can't be undone: Only a new invite brings this person back, as a new member with a new key; what was said meanwhile stays out of reach.
 /network leave
   what happens: Leaves this network: asks to be removed from every channel, direct message and the network itself, then forgets all of it on this device, history included.
-  who sees what: Everyone sees you leave. Once your removal is committed the network's secrets rotate, so you can't read or write anything new.
+  who sees what: Everyone sees you leave. Once your removal is applied the network's keys change, so you can't read or write anything new.
   what the server sees: Removal requests in each of your groups' mailboxes, then you stop polling them.
   undo: can't be undone: Joining again takes a new invite link from an op, as a new member with a new key.
 /mode
   what happens: /mode invite keeps this channel listed but stops self-joins (members add people with /invite); /mode open lets anyone on the network join again. Creator or op.
   who sees what: Everyone on the network sees the mode in the directory.
-  what the server sees: An encrypted message in the network's mailbox; then, for invite, a commit in the channel's, or, for open, the channel's join information published again. Not the mode.
+  what the server sees: An encrypted message in the network's mailbox; then, for invite, a sealed membership change in the channel's, or, for open, the channel's sealed join details published again. Not the mode.
   undo: undo: /mode open, or /mode invite
 /topic
   what happens: Sets the topic of this channel or direct message.

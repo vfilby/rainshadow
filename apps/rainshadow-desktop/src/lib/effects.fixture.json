@@ -3,15 +3,15 @@
     {
       "empty": {
         "name": "kick",
-        "preview": "Removes this person from this channel with a commit (network ops, or the creator of an open channel). Nothing said here from now on reaches this person.",
+        "preview": "Removes this person from this channel (network ops, or the creator of an open channel). Nothing said here from now on reaches this person.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Removes this person from this channel with a commit (network ops, or the creator of an open channel). Nothing said here from now on reaches this person."
+            "text": "Removes this person from this channel (network ops, or the creator of an open channel). Nothing said here from now on reaches this person."
           },
           {
             "label": "who sees what",
-            "text": "Everyone in this channel sees that you removed this person; the commit itself says who did it. A reason, if you give one, is sent afterwards as an ordinary message, so this person doesn't see it."
+            "text": "Everyone in this channel sees that you removed this person; the change itself says who made it. A reason, if you give one, is sent afterwards as an ordinary message, so this person doesn't see it."
           },
           {
             "label": "the person affected",
@@ -19,7 +19,7 @@
           },
           {
             "label": "what the server sees",
-            "text": "An encrypted commit in the channel's mailbox, after which the channel moves to a new mailbox. Not that it is a removal, nor who was removed."
+            "text": "A sealed membership change in the channel's mailbox, after which the channel moves to a new mailbox. Not that someone was removed, nor who."
           },
           {
             "label": "undo",
@@ -30,15 +30,15 @@
       },
       "sample": {
         "name": "kick",
-        "preview": "Removes lenore from #nest~n7edv4 with a commit (network ops, or the creator of an open channel). Nothing said here from now on reaches lenore.",
+        "preview": "Removes lenore from #nest~n7edv4 (network ops, or the creator of an open channel). Nothing said here from now on reaches lenore.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Removes lenore from #nest~n7edv4 with a commit (network ops, or the creator of an open channel). Nothing said here from now on reaches lenore."
+            "text": "Removes lenore from #nest~n7edv4 (network ops, or the creator of an open channel). Nothing said here from now on reaches lenore."
           },
           {
             "label": "who sees what",
-            "text": "Everyone in #nest~n7edv4 sees that you removed lenore; the commit itself says who did it. A reason, if you give one, is sent afterwards as an ordinary message, so lenore doesn't see it."
+            "text": "Everyone in #nest~n7edv4 sees that you removed lenore; the change itself says who made it. A reason, if you give one, is sent afterwards as an ordinary message, so lenore doesn't see it."
           },
           {
             "label": "the person affected",
@@ -46,7 +46,7 @@
           },
           {
             "label": "what the server sees",
-            "text": "An encrypted commit in the channel's mailbox, after which the channel moves to a new mailbox. Not that it is a removal, nor who was removed."
+            "text": "A sealed membership change in the channel's mailbox, after which the channel moves to a new mailbox. Not that someone was removed, nor who."
           },
           {
             "label": "undo",
@@ -56,11 +56,11 @@
         "undo": "irreversible"
       },
       "template": {
-        "effect": "Removes {nick} from {chan} with a commit (network ops, or the creator of an open channel). Nothing said here from now on reaches {nick}.",
+        "effect": "Removes {nick} from {chan} (network ops, or the creator of an open channel). Nothing said here from now on reaches {nick}.",
         "name": "kick",
         "person": "{nick} sees they were removed, and by you. They keep everything they saw before.",
-        "seen_by": "Everyone in {chan} sees that you removed {nick}; the commit itself says who did it. A reason, if you give one, is sent afterwards as an ordinary message, so {nick} doesn't see it.",
-        "server_sees": "An encrypted commit in the channel's mailbox, after which the channel moves to a new mailbox. Not that it is a removal, nor who was removed.",
+        "seen_by": "Everyone in {chan} sees that you removed {nick}; the change itself says who made it. A reason, if you give one, is sent afterwards as an ordinary message, so {nick} doesn't see it.",
+        "server_sees": "A sealed membership change in the channel's mailbox, after which the channel moves to a new mailbox. Not that someone was removed, nor who.",
         "undo": {
           "how": "{nick} keeps what they saw. /invite {nick} lets them back in, without what was said meanwhile.",
           "kind": "irreversible"
@@ -70,11 +70,11 @@
     {
       "empty": {
         "name": "invite",
-        "preview": "Adds this person to this channel: claims one of their key packages, commits an Add and leaves a Welcome in their inbox.",
+        "preview": "Adds this person to this channel: uses one of the single-use join keys they left on the server, and leaves a sealed welcome for them.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Adds this person to this channel: claims one of their key packages, commits an Add and leaves a Welcome in their inbox."
+            "text": "Adds this person to this channel: uses one of the single-use join keys they left on the server, and leaves a sealed welcome for them."
           },
           {
             "label": "who sees what",
@@ -86,7 +86,7 @@
           },
           {
             "label": "what the server sees",
-            "text": "A key-package claim from this person's store, a commit in the channel's mailbox and an envelope in this person's Welcome inbox. Not the channel, its name or who sent it."
+            "text": "That one of this person's single-use join keys was used, a sealed membership change in the channel's mailbox and a sealed welcome waiting for this person. Not the channel, its name or who sent it."
           },
           {
             "label": "undo",
@@ -97,11 +97,11 @@
       },
       "sample": {
         "name": "invite",
-        "preview": "Adds lenore to #nest~n7edv4: claims one of their key packages, commits an Add and leaves a Welcome in their inbox.",
+        "preview": "Adds lenore to #nest~n7edv4: uses one of the single-use join keys they left on the server, and leaves a sealed welcome for them.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Adds lenore to #nest~n7edv4: claims one of their key packages, commits an Add and leaves a Welcome in their inbox."
+            "text": "Adds lenore to #nest~n7edv4: uses one of the single-use join keys they left on the server, and leaves a sealed welcome for them."
           },
           {
             "label": "who sees what",
@@ -113,7 +113,7 @@
           },
           {
             "label": "what the server sees",
-            "text": "A key-package claim from lenore's store, a commit in the channel's mailbox and an envelope in lenore's Welcome inbox. Not the channel, its name or who sent it."
+            "text": "That one of lenore's single-use join keys was used, a sealed membership change in the channel's mailbox and a sealed welcome waiting for lenore. Not the channel, its name or who sent it."
           },
           {
             "label": "undo",
@@ -123,11 +123,11 @@
         "undo": "irreversible"
       },
       "template": {
-        "effect": "Adds {nick} to {chan}: claims one of their key packages, commits an Add and leaves a Welcome in their inbox.",
+        "effect": "Adds {nick} to {chan}: uses one of the single-use join keys they left on the server, and leaves a sealed welcome for them.",
         "name": "invite",
         "person": "{nick} gets {chan}, its name and its members. They see what is said from now on, never what was said before.",
         "seen_by": "Everyone in {chan} sees {nick} join, added by you. Others on the network can tell that {nick} was invited to some channel or query, and when, but not which one or by whom.",
-        "server_sees": "A key-package claim from {nick}'s store, a commit in the channel's mailbox and an envelope in {nick}'s Welcome inbox. Not the channel, its name or who sent it.",
+        "server_sees": "That one of {nick}'s single-use join keys was used, a sealed membership change in the channel's mailbox and a sealed welcome waiting for {nick}. Not the channel, its name or who sent it.",
         "undo": {
           "how": "{nick} keeps what they see while in. /kick {nick} takes them out again (ops or the channel's creator).",
           "kind": "irreversible"
@@ -137,15 +137,15 @@
     {
       "empty": {
         "name": "part",
-        "preview": "Leaves this channel: sends your reason, then asks to be removed; the next member online commits it. You stop receiving this channel right away.",
+        "preview": "Leaves this channel: sends your reason, then asks to be removed; the next member who comes online applies it. You stop receiving this channel right away.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Leaves this channel: sends your reason, then asks to be removed; the next member online commits it. You stop receiving this channel right away."
+            "text": "Leaves this channel: sends your reason, then asks to be removed; the next member who comes online applies it. You stop receiving this channel right away."
           },
           {
             "label": "who sees what",
-            "text": "Everyone in this channel sees you leave, with your reason. Until your removal is committed (usually seconds) your old membership still counts."
+            "text": "Everyone in this channel sees you leave, with your reason. Until your removal is applied (usually seconds) your old membership still counts."
           },
           {
             "label": "what the server sees",
@@ -160,15 +160,15 @@
       },
       "sample": {
         "name": "part",
-        "preview": "Leaves #nest~n7edv4: sends your reason, then asks to be removed; the next member online commits it. You stop receiving #nest~n7edv4 right away.",
+        "preview": "Leaves #nest~n7edv4: sends your reason, then asks to be removed; the next member who comes online applies it. You stop receiving #nest~n7edv4 right away.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Leaves #nest~n7edv4: sends your reason, then asks to be removed; the next member online commits it. You stop receiving #nest~n7edv4 right away."
+            "text": "Leaves #nest~n7edv4: sends your reason, then asks to be removed; the next member who comes online applies it. You stop receiving #nest~n7edv4 right away."
           },
           {
             "label": "who sees what",
-            "text": "Everyone in #nest~n7edv4 sees you leave, with your reason. Until your removal is committed (usually seconds) your old membership still counts."
+            "text": "Everyone in #nest~n7edv4 sees you leave, with your reason. Until your removal is applied (usually seconds) your old membership still counts."
           },
           {
             "label": "what the server sees",
@@ -182,10 +182,10 @@
         "undo": "reversible"
       },
       "template": {
-        "effect": "Leaves {chan}: sends your reason, then asks to be removed; the next member online commits it. You stop receiving {chan} right away.",
+        "effect": "Leaves {chan}: sends your reason, then asks to be removed; the next member who comes online applies it. You stop receiving {chan} right away.",
         "name": "part",
         "person": null,
-        "seen_by": "Everyone in {chan} sees you leave, with your reason. Until your removal is committed (usually seconds) your old membership still counts.",
+        "seen_by": "Everyone in {chan} sees you leave, with your reason. Until your removal is applied (usually seconds) your old membership still counts.",
         "server_sees": "Two encrypted messages in the channel's mailbox (your reason and the removal request), then you stop polling it.",
         "undo": {
           "how": "/join {chan} for an open channel, without what was said meanwhile. A secret channel needs a member to /invite you.",
@@ -267,7 +267,7 @@
           },
           {
             "label": "what the server sees",
-            "text": "Joining: a commit in the channel's mailbox. Creating: a new mailbox, and for an open channel its join information in a slot only network members can find. Never the name."
+            "text": "Joining: a sealed membership change in the channel's mailbox. Creating: a new mailbox, and for an open channel its sealed join details in a spot only network members can find. Never the name."
           },
           {
             "label": "undo",
@@ -290,7 +290,7 @@
           },
           {
             "label": "what the server sees",
-            "text": "Joining: a commit in the channel's mailbox. Creating: a new mailbox, and for an open channel its join information in a slot only network members can find. Never the name."
+            "text": "Joining: a sealed membership change in the channel's mailbox. Creating: a new mailbox, and for an open channel its sealed join details in a spot only network members can find. Never the name."
           },
           {
             "label": "undo",
@@ -304,7 +304,7 @@
         "name": "join",
         "person": null,
         "seen_by": "Open: everyone on the network sees {chan} in the directory, and its members see you join. Secret: only the people you invite ever learn it exists.",
-        "server_sees": "Joining: a commit in the channel's mailbox. Creating: a new mailbox, and for an open channel its join information in a slot only network members can find. Never the name.",
+        "server_sees": "Joining: a sealed membership change in the channel's mailbox. Creating: a new mailbox, and for an open channel its sealed join details in a spot only network members can find. Never the name.",
         "undo": {
           "how": "/part",
           "kind": "reversible"
@@ -330,7 +330,7 @@
           },
           {
             "label": "what the server sees",
-            "text": "A key-package claim from this person's store, a commit and an envelope in this person's Welcome inbox. Not that it is a direct message."
+            "text": "That one of this person's single-use join keys was used, a sealed membership change and a sealed welcome waiting for this person. Not that it is a direct message."
           },
           {
             "label": "undo",
@@ -357,7 +357,7 @@
           },
           {
             "label": "what the server sees",
-            "text": "A key-package claim from lenore's store, a commit and an envelope in lenore's Welcome inbox. Not that it is a direct message."
+            "text": "That one of lenore's single-use join keys was used, a sealed membership change and a sealed welcome waiting for lenore. Not that it is a direct message."
           },
           {
             "label": "undo",
@@ -371,7 +371,7 @@
         "name": "query",
         "person": "{nick} sees a new direct message from you.",
         "seen_by": "{nick} gets the conversation right away. Others on the network can tell that {nick} was invited to some channel or query, and when, but not by whom.",
-        "server_sees": "A key-package claim from {nick}'s store, a commit and an envelope in {nick}'s Welcome inbox. Not that it is a direct message.",
+        "server_sees": "That one of {nick}'s single-use join keys was used, a sealed membership change and a sealed welcome waiting for {nick}. Not that it is a direct message.",
         "undo": {
           "how": "/close hides it on this device; {nick} keeps it.",
           "kind": "local"
@@ -448,15 +448,15 @@
     {
       "empty": {
         "name": "network kick",
-        "preview": "Removes this person from the whole network (ops only). That starts a new generation: the network secret and write key rotate, and members' clients take this person out of every channel within seconds (the cascade).",
+        "preview": "Removes this person from the whole network (ops only). The network's keys change, and members' apps take this person out of every channel within seconds.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Removes this person from the whole network (ops only). That starts a new generation: the network secret and write key rotate, and members' clients take this person out of every channel within seconds (the cascade)."
+            "text": "Removes this person from the whole network (ops only). The network's keys change, and members' apps take this person out of every channel within seconds."
           },
           {
             "label": "who sees what",
-            "text": "Everyone on the network sees that you removed this person; in each channel they were in, \"removing this person\" until the cascade lands. A reason, if you give one, is sent afterwards as chat in the network buffer."
+            "text": "Everyone on the network sees that you removed this person; in each channel they were in, \"removing this person\" until that finishes. A reason, if you give one, is sent afterwards as chat in the network buffer."
           },
           {
             "label": "the person affected",
@@ -464,7 +464,7 @@
           },
           {
             "label": "what the server sees",
-            "text": "A commit in the network's mailbox and a new write key; the old key stops working after 300 seconds. It never learns who was removed."
+            "text": "A sealed membership change in the network's mailbox and a new key for writing to it; the old key stops working after 300 seconds. It never learns who was removed."
           },
           {
             "label": "undo",
@@ -475,15 +475,15 @@
       },
       "sample": {
         "name": "network kick",
-        "preview": "Removes lenore from the whole network (ops only). That starts a new generation: the network secret and write key rotate, and members' clients take lenore out of every channel within seconds (the cascade).",
+        "preview": "Removes lenore from the whole network (ops only). The network's keys change, and members' apps take lenore out of every channel within seconds.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Removes lenore from the whole network (ops only). That starts a new generation: the network secret and write key rotate, and members' clients take lenore out of every channel within seconds (the cascade)."
+            "text": "Removes lenore from the whole network (ops only). The network's keys change, and members' apps take lenore out of every channel within seconds."
           },
           {
             "label": "who sees what",
-            "text": "Everyone on the network sees that you removed lenore; in each channel they were in, \"removing lenore\" until the cascade lands. A reason, if you give one, is sent afterwards as chat in the network buffer."
+            "text": "Everyone on the network sees that you removed lenore; in each channel they were in, \"removing lenore\" until that finishes. A reason, if you give one, is sent afterwards as chat in the network buffer."
           },
           {
             "label": "the person affected",
@@ -491,7 +491,7 @@
           },
           {
             "label": "what the server sees",
-            "text": "A commit in the network's mailbox and a new write key; the old key stops working after 300 seconds. It never learns who was removed."
+            "text": "A sealed membership change in the network's mailbox and a new key for writing to it; the old key stops working after 300 seconds. It never learns who was removed."
           },
           {
             "label": "undo",
@@ -501,11 +501,11 @@
         "undo": "irreversible"
       },
       "template": {
-        "effect": "Removes {nick} from the whole network (ops only). That starts a new generation: the network secret and write key rotate, and members' clients take {nick} out of every channel within seconds (the cascade).",
+        "effect": "Removes {nick} from the whole network (ops only). The network's keys change, and members' apps take {nick} out of every channel within seconds.",
         "name": "network kick",
         "person": "{nick}'s client drops the network. They keep what they saw before, and can't read or write anything after.",
-        "seen_by": "Everyone on the network sees that you removed {nick}; in each channel they were in, \"removing {nick}\" until the cascade lands. A reason, if you give one, is sent afterwards as chat in the network buffer.",
-        "server_sees": "A commit in the network's mailbox and a new write key; the old key stops working after 300 seconds. It never learns who was removed.",
+        "seen_by": "Everyone on the network sees that you removed {nick}; in each channel they were in, \"removing {nick}\" until that finishes. A reason, if you give one, is sent afterwards as chat in the network buffer.",
+        "server_sees": "A sealed membership change in the network's mailbox and a new key for writing to it; the old key stops working after 300 seconds. It never learns who was removed.",
         "undo": {
           "how": "Only a new invite brings {nick} back, as a new member with a new key; what was said meanwhile stays out of reach.",
           "kind": "irreversible"
@@ -523,7 +523,7 @@
           },
           {
             "label": "who sees what",
-            "text": "Everyone sees you leave. Once your removal is committed the network's secrets rotate, so you can't read or write anything new."
+            "text": "Everyone sees you leave. Once your removal is applied the network's keys change, so you can't read or write anything new."
           },
           {
             "label": "what the server sees",
@@ -546,7 +546,7 @@
           },
           {
             "label": "who sees what",
-            "text": "Everyone sees you leave. Once your removal is committed the network's secrets rotate, so you can't read or write anything new."
+            "text": "Everyone sees you leave. Once your removal is applied the network's keys change, so you can't read or write anything new."
           },
           {
             "label": "what the server sees",
@@ -563,7 +563,7 @@
         "effect": "Leaves {network}: asks to be removed from every channel, direct message and the network itself, then forgets all of it on this device, history included.",
         "name": "network leave",
         "person": null,
-        "seen_by": "Everyone sees you leave. Once your removal is committed the network's secrets rotate, so you can't read or write anything new.",
+        "seen_by": "Everyone sees you leave. Once your removal is applied the network's keys change, so you can't read or write anything new.",
         "server_sees": "Removal requests in each of your groups' mailboxes, then you stop polling them.",
         "undo": {
           "how": "Joining again takes a new invite link from an op, as a new member with a new key.",
@@ -586,7 +586,7 @@
           },
           {
             "label": "what the server sees",
-            "text": "An encrypted message in the network's mailbox; then, for invite, a commit in the channel's, or, for open, the channel's join information published again. Not the mode."
+            "text": "An encrypted message in the network's mailbox; then, for invite, a sealed membership change in the channel's, or, for open, the channel's sealed join details published again. Not the mode."
           },
           {
             "label": "undo",
@@ -609,7 +609,7 @@
           },
           {
             "label": "what the server sees",
-            "text": "An encrypted message in the network's mailbox; then, for invite, a commit in the channel's, or, for open, the channel's join information published again. Not the mode."
+            "text": "An encrypted message in the network's mailbox; then, for invite, a sealed membership change in the channel's, or, for open, the channel's sealed join details published again. Not the mode."
           },
           {
             "label": "undo",
@@ -623,7 +623,7 @@
         "name": "mode",
         "person": null,
         "seen_by": "Everyone on the network sees the mode in the directory.",
-        "server_sees": "An encrypted message in the network's mailbox; then, for invite, a commit in the channel's, or, for open, the channel's join information published again. Not the mode.",
+        "server_sees": "An encrypted message in the network's mailbox; then, for invite, a sealed membership change in the channel's, or, for open, the channel's sealed join details published again. Not the mode.",
         "undo": {
           "how": "/mode open, or /mode invite",
           "kind": "reversible"

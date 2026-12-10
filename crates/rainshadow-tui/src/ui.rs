@@ -1701,7 +1701,7 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         assert!(find(&s, "e.g. /kick mallory #general spam"), "{all}");
-        assert!(find(&s, "what the server sees: An encrypted commit"), "{all}");
+        assert!(find(&s, "what the server sees: A sealed membership change"), "{all}");
         assert!(find(&s, "undo: can't be undone:"), "{all}");
     }
 
