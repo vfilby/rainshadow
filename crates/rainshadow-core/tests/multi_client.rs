@@ -39,11 +39,9 @@ fn texts(lines: &[ChatLine]) -> Vec<String> {
         .collect()
 }
 
-fn chan(net: NetworkId, name: &str) -> BufferId {
-    BufferId::Channel {
-        network: net,
-        name: name.to_string(),
-    }
+/// `c`'s buffer for a channel typed as `name` (`#name` or `#name~tag`).
+async fn chan(c: &Client, net: NetworkId, name: &str) -> BufferId {
+    c.resolve_channel(net, name).await.unwrap()
 }
 
 struct Net {
@@ -159,7 +157,7 @@ async fn network_invite_join_and_nicks() {
 async fn open_channel_messages_threads_edits_reactions() {
     let n = setup().await;
     let general = n.alice.create_channel(n.net, "#General", false).await.unwrap();
-    assert_eq!(general, chan(n.net, "#general"));
+    assert_eq!(general, chan(&n.alice, n.net, "#general").await);
     poll(&[&n.alice, &n.bob, &n.carol]).await;
 
     let list = n.bob.list_channels(n.net).await.unwrap();

@@ -78,11 +78,9 @@ impl Net {
     }
 }
 
-fn chan(net: NetworkId, name: &str) -> BufferId {
-    BufferId::Channel {
-        network: net,
-        name: name.to_string(),
-    }
+/// `c`'s buffer for a channel typed as `name` (`#name` or `#name~tag`).
+async fn chan(c: &crate::Client, net: NetworkId, name: &str) -> BufferId {
+    c.resolve_channel(net, name).await.unwrap()
 }
 
 // ---------------------------------------------------------------------------------------
@@ -274,6 +272,17 @@ impl Engine {
 
     fn t_group_id(&self, g: &GroupRef) -> Option<Vec<u8>> {
         self.grec(g).ok().map(|r| r.group_id.0.clone())
+    }
+
+    /// My channel typed as `name`.
+    pub(super) fn t_chan(&self, net: NetworkId, name: &str) -> GroupRef {
+        GroupRef::from_buffer(&self.resolve_channel(net, name).unwrap()).unwrap()
+    }
+
+    /// Group ID of my channel typed as `name`, if it resolves.
+    fn t_chan_gid(&self, net: NetworkId, name: &str) -> Option<Vec<u8>> {
+        let b = self.resolve_channel(net, name).ok()?;
+        self.t_group_id(&GroupRef::from_buffer(&b).ok()?)
     }
 
     fn t_member_count_with(&self, g: &GroupRef, m: &MemberId) -> usize {
@@ -557,7 +566,7 @@ async fn h2_squatted_commit_slot_does_not_freeze_member_commits() {
     poll_all(&[&n.alice, &n.bob, &n.carol]).await;
     {
         let mut e = n.carol.inner.engine.lock().await;
-        let g = GroupRef::Channel(n.net, "#general".into());
+        let g = e.t_chan(n.net, "#general");
         let rec = e.grec(&g).unwrap().clone();
         let junk = seal::seal(
             &rec.cur.seal,
@@ -586,7 +595,7 @@ async fn h2_squatted_commit_slot_does_not_block_external_join() {
     poll_all(&[&n.alice, &n.bob, &n.carol]).await;
     {
         let mut e = n.bob.inner.engine.lock().await;
-        let g = GroupRef::Channel(n.net, "#general".into());
+        let g = e.t_chan(n.net, "#general");
         e.t_append_raw(&g, b"not even sealed".to_vec(), true).await;
     }
     n.alice
@@ -695,7 +704,7 @@ async fn h4_fake_group_info_in_join_slot_is_rejected() {
         .engine
         .lock()
         .await
-        .t_group_id(&GroupRef::Channel(n.net, "#general".into()))
+        .t_chan_gid(n.net, "#general")
         .unwrap();
     {
         let mut e = n.carol.inner.engine.lock().await;
@@ -708,7 +717,7 @@ async fn h4_fake_group_info_in_join_slot_is_rejected() {
         .engine
         .lock()
         .await
-        .t_group_id(&GroupRef::Channel(n.net, "#general".into()));
+        .t_chan_gid(n.net, "#general");
     assert!(
         r.is_err() || got.as_ref() == Some(&real),
         "alice joined carol's fake #general"
@@ -726,7 +735,7 @@ async fn m3_classical_ciphersuite_group_info_is_rejected() {
         .engine
         .lock()
         .await
-        .t_group_id(&GroupRef::Channel(n.net, "#general".into()))
+        .t_chan_gid(n.net, "#general")
         .unwrap();
     {
         let mut e = n.carol.inner.engine.lock().await;
@@ -754,7 +763,7 @@ async fn h4_fake_channel_welcome_is_rejected() {
         .engine
         .lock()
         .await
-        .t_group_id(&GroupRef::Channel(n.net, "#general".into()))
+        .t_chan_gid(n.net, "#general")
         .unwrap();
     {
         let mut e = n.carol.inner.engine.lock().await;
@@ -784,7 +793,7 @@ async fn h4_fake_channel_welcome_is_rejected() {
         .engine
         .lock()
         .await
-        .t_group_id(&GroupRef::Channel(n.net, "#general".into()));
+        .t_chan_gid(n.net, "#general");
     assert!(
         got.is_none() || got.as_ref() == Some(&real),
         "alice was put into carol's fake #general"
@@ -850,7 +859,7 @@ async fn l3_oversized_remote_strings_are_dropped() {
     poll_all(&[&n.bob, &n.carol]).await;
     {
         let mut e = n.carol.inner.engine.lock().await;
-        let g = GroupRef::Channel(n.net, "#general".into());
+        let g = e.t_chan(n.net, "#general");
         e.send_app(
             &g,
             AppBody::Privmsg {
@@ -1014,7 +1023,6 @@ async fn network_join_notice_uses_nick() {
         !notices.iter().any(|t| t.contains(" is bobnick")),
         "join shown by member ID first: {notices:?}"
     );
-    let _ = chan(n.net, "#x");
 }
 
 /// A line that arrives before its sender's Nick is rendered with a raw member ID. When the
@@ -1154,10 +1162,12 @@ async fn m1_welcome_inboxes_reveal_no_group_label() {
     // bob got all three, from the labels inside MLS.
     let bb = n.bob.buffers().await;
     let alice_id = n.alice.networks().await[0].my_member;
-    assert!(bb.iter().any(|b| b.id == chan(n.net, HIDDEN) && b.closed), "{bb:?}");
-    assert!(bb.iter().any(|b| b.id == chan(n.net, OPEN) && !b.closed), "{bb:?}");
+    let (bh, bo) = (chan(&n.bob, n.net, HIDDEN).await, chan(&n.bob, n.net, OPEN).await);
+    assert_eq!(bh, hidden, "same group, same channel");
+    assert!(bb.iter().any(|b| b.id == bh && b.closed), "{bb:?}");
+    assert!(bb.iter().any(|b| b.id == bo && !b.closed), "{bb:?}");
     assert!(bb.iter().any(|b| b.id == BufferId::Query { network: n.net, peer: alice_id }));
-    let h = n.bob.history(&chan(n.net, HIDDEN), 50).await.unwrap();
+    let h = n.bob.history(&bh, 50).await.unwrap();
     assert!(h.iter().any(|l| l.text == "zq hidden message"), "{h:?}");
 
     let carol_secret = n.carol.inner.engine.lock().await.t_secret(n.net);
@@ -1264,9 +1274,9 @@ async fn m1_bad_group_labels_are_rejected() {
     assert_eq!(after.len(), before, "alice accepted a badly labelled Welcome: {after:?}");
 }
 
-/// The label decides what the group is, and the SPEC §8.2/§8.3 rules apply to it: a closed
-/// label can't take a directory name, an open label needs its directory entry, and a query
-/// label needs exactly {me, sender}.
+/// The label decides what the group is, and the SPEC §8.2/§8.3 rules apply to it: an open
+/// label needs its directory entry, and a query label needs exactly {me, sender}. A closed
+/// label may use a directory name (SPEC §8.2a): it is another channel, shown with its tag.
 #[tokio::test]
 async fn m1_label_rules_are_enforced() {
     let n = setup().await;
@@ -1299,15 +1309,27 @@ async fn m1_label_rules_are_enforced() {
     }
     n.alice.poll_once().await.unwrap();
     let ab = n.alice.buffers().await;
-    assert!(!ab.iter().any(|x| x.id == chan(n.net, "#general")), "fake closed #general: {ab:?}");
-    assert!(!ab.iter().any(|x| x.id == chan(n.net, "#nowhere")), "open channel outside the directory");
+    // carol's closed #general is a closed channel of its own, never the open #general.
+    let fake = chan(&n.alice, n.net, "#general").await;
+    let shown = ab.iter().find(|x| x.id == fake).unwrap();
+    assert!(shown.closed && shown.title.starts_with("#general~"), "{shown:?}");
+    assert!(n.alice.resolve_channel(n.net, "#nowhere").await.is_err(), "open channel outside the directory");
     let carol_id = n.carol.networks().await[0].my_member;
     assert!(
         !ab.iter().any(|x| x.id == BufferId::Query { network: n.net, peer: carol_id }),
         "three-member query"
     );
-    // The real #general still works for her.
-    n.alice.join_channel(n.net, "#general").await.unwrap();
+    // The real #general still works for her, as a second channel.
+    let real = n.alice.join_channel(n.net, "#general").await.unwrap();
+    assert_ne!(real, fake);
+    assert_eq!(chan(&n.alice, n.net, "#general").await, real, "bare name = the open one");
+    let bg = n.bob.list_channels(n.net).await.unwrap();
+    let real_gid = n.bob.inner.engine.lock().await.t_chan_gid(n.net, "#general").unwrap();
+    assert_eq!(
+        n.alice.inner.engine.lock().await.t_group_id(&GroupRef::from_buffer(&real).unwrap()),
+        Some(real_gid),
+        "{bg:?}"
+    );
 }
 
 /// carol overwrites #general's join slot with a group that has the real group ID but is
@@ -1325,7 +1347,7 @@ async fn m1_join_info_with_wrong_label_is_rejected() {
         .engine
         .lock()
         .await
-        .t_group_id(&GroupRef::Channel(n.net, "#general".into()))
+        .t_chan_gid(n.net, "#general")
         .unwrap();
     for label in [
         GroupLabel::Channel { name: "#general".into(), closed: true },
@@ -1358,9 +1380,10 @@ async fn m1_join_info_with_wrong_label_is_rejected() {
     }
 }
 
-/// Name clash: bob's closed #clash predates carol's open #clash. bob's channel keeps
-/// working, both show in his /list, invites to the closed one are refused up front (invitees
-/// would reject them), and its topic never reaches carol's directory entry.
+/// Name clash: bob's closed #clash predates carol's open #clash. They are two channels
+/// (SPEC §8.2a): both show in his /list, the closed one keeps working and can still be
+/// invited to (carol accepts it next to her open one), bob can join the open one too, and the
+/// closed one's topic never reaches the directory entry.
 #[tokio::test]
 async fn m1_closed_and_open_channel_name_clash() {
     let n = setup().await;
@@ -1368,29 +1391,38 @@ async fn m1_closed_and_open_channel_name_clash() {
     n.bob.invite(&closed, "alicenick").await.unwrap();
     poll_all(&[&n.alice, &n.bob, &n.carol]).await;
     // carol can't know: her create succeeds and lands in the directory.
-    n.carol.create_channel(n.net, "#clash", false).await.unwrap();
+    let open = n.carol.create_channel(n.net, "#clash", false).await.unwrap();
     poll_all(&[&n.alice, &n.bob, &n.carol]).await;
     let l = n.bob.list_channels(n.net).await.unwrap();
     let clash: Vec<_> = l.iter().filter(|c| c.name == "#clash").collect();
     assert_eq!(clash.len(), 2, "{l:?}");
-    assert!(clash.iter().any(|c| c.closed && c.joined));
-    assert!(clash.iter().any(|c| !c.closed && !c.joined));
+    assert!(clash.iter().any(|c| c.closed && c.joined && c.display.starts_with("#clash~")));
+    assert!(clash.iter().any(|c| !c.closed && !c.joined && c.display == "#clash"));
     let nb = n.bob.history(&BufferId::Network(n.net), 50).await.unwrap();
-    assert!(nb.iter().any(|x| x.text.contains("your closed #clash")), "{nb:?}");
+    assert!(!nb.iter().any(|x| x.text.contains("your closed")), "{nb:?}");
 
-    let r = n.bob.invite(&closed, "carolnick").await;
-    assert!(r.is_err(), "inviting to a shadowed closed channel should fail up front");
-    let r = n.bob.join_channel(n.net, "#clash").await;
-    assert!(format!("{r:?}").contains("closed channel named #clash"), "{r:?}");
+    n.bob.invite(&closed, "carolnick").await.expect("closed channels don't care about the directory");
+    let bob_open = n.bob.join_channel(n.net, "#clash").await.unwrap();
+    assert_ne!(bob_open, closed);
     n.bob.set_topic(&closed, "zq clash topic").await.unwrap();
     n.bob.send(&closed, "still private", None).await.unwrap();
+    n.bob.send(&bob_open, "hello open", None).await.unwrap();
     poll_all(&[&n.alice, &n.bob, &n.carol]).await;
-    let h = n.alice.history(&chan(n.net, "#clash"), 50).await.unwrap();
+    let h = n.alice.history(&chan(&n.alice, n.net, "#clash").await, 50).await.unwrap();
     assert!(h.iter().any(|x| x.text == "still private"), "{h:?}");
+    // carol is in both now: the bare name is her open one; the closed one needs its tag.
+    assert_eq!(chan(&n.carol, n.net, "#clash").await, open);
+    let shown = n.bob.buffers().await.into_iter().find(|b| b.id == closed).unwrap().title;
+    let carol_closed = chan(&n.carol, n.net, &shown).await;
+    let ch = n.carol.history(&carol_closed, 50).await.unwrap();
+    assert!(ch.iter().any(|x| x.text == "still private"), "{ch:?}");
+    let co = n.carol.history(&open, 50).await.unwrap();
+    assert!(co.iter().any(|x| x.text == "hello open"), "{co:?}");
+    assert!(!co.iter().any(|x| x.text == "still private"), "{co:?}");
     let cl = n.carol.list_channels(n.net).await.unwrap();
-    let c = cl.iter().find(|c| c.name == "#clash").unwrap();
+    let c = cl.iter().find(|c| c.name == "#clash" && !c.closed).unwrap();
     assert!(c.topic.is_empty() && c.joined, "{c:?}");
-    assert_eq!(c.member_count, Some(1), "carol's #clash is hers alone");
+    assert_eq!(c.member_count, Some(2), "carol and bob");
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1425,7 +1457,7 @@ async fn invite_only_join_slot_stays_stale() {
     // A member commit (alice commits bob's /part) must not republish either.
     n.bob.part(&ch, None).await.unwrap();
     poll_all(&[&n.alice, &n.bob, &n.carol]).await;
-    let g = GroupRef::Channel(n.net, "#general".into());
+    let g = GroupRef::from_buffer(&ch).unwrap();
     let (slot_epoch, epoch, gid) = {
         let mut e = n.alice.inner.engine.lock().await;
         let gid = e.t_group_id(&g).unwrap();
@@ -1469,7 +1501,7 @@ async fn channel_update_and_meta_snapshot_authorization() {
     poll_all(&[&n.alice, &n.bob, &n.carol]).await;
     let gid = {
         let e = n.bob.inner.engine.lock().await;
-        e.t_group_id(&GroupRef::Channel(n.net, "#general".into())).unwrap()
+        e.t_group_id(&GroupRef::from_buffer(&ch).unwrap()).unwrap()
     };
     // carol (not creator, not op) sends what her client would refuse to.
     {
@@ -1534,3 +1566,6 @@ async fn state_from_another_protocol_is_refused() {
     assert!(check_protocol(&mut st).is_ok());
     assert_eq!(st.protocol, rainshadow_proto::CLIENT_PROTOCOL);
 }
+
+#[path = "channel_id_tests.rs"]
+mod channel_ids;

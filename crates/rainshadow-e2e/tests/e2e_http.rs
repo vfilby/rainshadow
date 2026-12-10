@@ -104,11 +104,9 @@ fn texts(lines: &[ChatLine]) -> Vec<String> {
         .collect()
 }
 
-fn chan(net: NetworkId, name: &str) -> BufferId {
-    BufferId::Channel {
-        network: net,
-        name: name.to_string(),
-    }
+/// `c`'s buffer for a channel typed as `name` (`#name` or `#name~tag`).
+async fn chan(c: &Client, net: NetworkId, name: &str) -> BufferId {
+    c.resolve_channel(net, name).await.unwrap()
 }
 
 async fn nicks(c: &Client, b: &BufferId) -> Vec<String> {
@@ -181,7 +179,7 @@ async fn full_flow_over_http_leaks_no_plaintext() {
 
     // --- open channel + external join ------------------------------------------------
     let open = alice.create_channel(net, OPEN_CHAN, false).await.unwrap();
-    assert_eq!(open, chan(net, OPEN_CHAN));
+    assert_eq!(open, chan(&alice, net, OPEN_CHAN).await);
     alice.set_topic(&open, TOPIC).await.unwrap();
     poll(&[&alice, &bob, &carol]).await;
     let listed = bob.list_channels(net).await.unwrap();

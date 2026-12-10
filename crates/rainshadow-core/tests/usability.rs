@@ -92,8 +92,9 @@ async fn poll(cs: &[&Client]) {
     }
 }
 
-fn chan(net: NetworkId, name: &str) -> BufferId {
-    BufferId::Channel { network: net, name: name.to_string() }
+/// `c`'s buffer for a channel typed as `name` (`#name` or `#name~tag`).
+async fn chan(c: &Client, net: NetworkId, name: &str) -> BufferId {
+    c.resolve_channel(net, name).await.unwrap()
 }
 
 struct Net {
@@ -134,7 +135,7 @@ async fn setup() -> Net {
 #[tokio::test]
 async fn mentions_activity_and_buffer_updates() {
     let n = setup().await;
-    let general = chan(n.net, "#general");
+    let general = chan(&n.alice, n.net, "#general").await;
     n.alice.mark_read(&general).await;
     n.bob.send(&general, "hey Alice, look at this", None).await.unwrap();
     n.bob.send(&general, "malice aforethought", None).await.unwrap();
@@ -196,7 +197,7 @@ async fn mentions_activity_and_buffer_updates() {
 #[tokio::test]
 async fn history_paging_and_seq() {
     let n = setup().await;
-    let general = chan(n.net, "#general");
+    let general = chan(&n.alice, n.net, "#general").await;
     for i in 0..25 {
         n.alice.send(&general, &format!("m{i}"), None).await.unwrap();
     }
@@ -230,7 +231,7 @@ async fn history_paging_and_seq() {
 #[tokio::test]
 async fn search_local_history() {
     let n = setup().await;
-    let general = chan(n.net, "#general");
+    let general = chan(&n.alice, n.net, "#general").await;
     n.alice.send(&general, "the Raven flies at midnight", None).await.unwrap();
     n.bob.send(&general, "ravens are corvids", None).await.unwrap();
     n.bob.send(&general, "unrelated", None).await.unwrap();
@@ -248,7 +249,7 @@ async fn search_local_history() {
 #[tokio::test]
 async fn mark_unread_from_a_line() {
     let n = setup().await;
-    let general = chan(n.net, "#general");
+    let general = chan(&n.alice, n.net, "#general").await;
     let a = n.bob.send(&general, "one", None).await.unwrap();
     n.bob.send(&general, "two alice", None).await.unwrap();
     n.alice.send(&general, "mine", None).await.unwrap();
@@ -262,7 +263,7 @@ async fn mark_unread_from_a_line() {
 #[tokio::test]
 async fn leave_network_cleans_up_everywhere() {
     let n = setup().await;
-    let general = chan(n.net, "#general");
+    let general = chan(&n.alice, n.net, "#general").await;
     let q = n.bob.open_query(n.net, "carol").await.unwrap();
     n.bob.send(&q, "hi", None).await.unwrap();
     poll(&[&n.alice, &n.bob, &n.carol]).await;
@@ -309,7 +310,7 @@ async fn leave_network_cleans_up_everywhere() {
 #[tokio::test]
 async fn kick_needs_op_or_creator() {
     let n = setup().await;
-    let general = chan(n.net, "#general");
+    let general = chan(&n.alice, n.net, "#general").await;
     // carol is neither an op nor the creator of #general
     let created = |cs: Vec<ChannelInfo>| cs.iter().find(|c| c.name == "#general").unwrap().i_created;
     assert!(created(n.alice.list_channels(n.net).await.unwrap()), "alice created #general");
@@ -451,7 +452,7 @@ async fn polling_does_not_hold_the_lock_during_fetches() {
     let c = client(flaky.clone(), dir.path()).await;
     c.add_server("http://mem.test:7878", "tok").await.unwrap();
     let net = c.create_network(None, "solo", "me").await.unwrap();
-    c.create_channel(net, "#a", false).await.unwrap();
+    let a = c.create_channel(net, "#a", false).await.unwrap();
     flaky.slow_fetch.store(true, Ordering::SeqCst);
     let poller = {
         let c = c.clone();
@@ -463,7 +464,7 @@ async fn polling_does_not_hold_the_lock_during_fetches() {
     let bufs = tokio::time::timeout(Duration::from_millis(300), c.buffers()).await;
     assert!(bufs.is_ok(), "buffers() blocked behind the poller's network I/O");
     assert!(t0.elapsed() < Duration::from_millis(300));
-    let hist = tokio::time::timeout(Duration::from_millis(300), c.history(&chan(net, "#a"), 10)).await;
+    let hist = tokio::time::timeout(Duration::from_millis(300), c.history(&a, 10)).await;
     assert!(hist.is_ok());
     poller.await.unwrap().unwrap();
 }

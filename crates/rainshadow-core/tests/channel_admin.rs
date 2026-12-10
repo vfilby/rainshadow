@@ -33,8 +33,13 @@ async fn poll(cs: &[&Client]) -> Vec<Event> {
     all
 }
 
-fn chan(net: NetworkId, name: &str) -> BufferId {
-    BufferId::Channel { network: net, name: name.to_string() }
+/// `c`'s buffer for a channel typed as `name` (`#name` or `#name~tag`).
+async fn chan(c: &Client, net: NetworkId, name: &str) -> BufferId {
+    c.resolve_channel(net, name).await.unwrap()
+}
+
+async fn title(c: &Client, b: &BufferId) -> Option<String> {
+    c.buffers().await.into_iter().find(|x| x.id == *b).map(|x| x.title)
 }
 
 struct Net {
@@ -103,11 +108,12 @@ fn not_permitted<T: std::fmt::Debug>(r: Result<T, ClientError>) -> String {
     }
 }
 
+/// A channel is its group (SPEC §8.2a): a rename changes what it's called, never which
+/// buffer it is, so history and queued messages stay where they are.
 #[tokio::test]
-async fn rename_moves_buffer_history_and_directory_for_everyone() {
+async fn rename_keeps_buffer_and_history_and_updates_directory_for_everyone() {
     let mut n = setup().await;
-    let general = chan(n.net, "#general");
-    let lobby = chan(n.net, "#lobby");
+    let general = chan(&n.alice, n.net, "#general").await;
     n.bob.send(&general, "before the rename", None).await.unwrap();
     poll(&n.all()).await;
 
@@ -115,17 +121,19 @@ async fn rename_moves_buffer_history_and_directory_for_everyone() {
     let m = not_permitted(n.bob.rename_channel(&general, "#lobby").await);
     assert!(m.contains("creator or a network op"), "{m}");
 
-    let b = n.alice.rename_channel(&general, "Lobby").await.unwrap();
-    assert_eq!(b, lobby);
+    let lobby = n.alice.rename_channel(&general, "Lobby").await.unwrap();
+    assert_eq!(lobby, general, "same buffer");
     let evs = poll(&n.all()).await;
     assert!(
-        evs.iter().any(|e| matches!(e, Event::BufferRenamed { from, to } if *from == general && to.id == lobby)),
+        evs.iter().any(|e| matches!(e, Event::BufferRenamed { from, to }
+            if *from == general && to.id == general && to.title == "#lobby")),
         "{evs:?}"
     );
 
     for c in n.all() {
-        let ids: Vec<BufferId> = c.buffers().await.into_iter().map(|b| b.id).collect();
-        assert!(ids.contains(&lobby) && !ids.contains(&general), "{ids:?}");
+        assert_eq!(title(c, &lobby).await.as_deref(), Some("#lobby"));
+        assert_eq!(chan(c, n.net, "#lobby").await, lobby);
+        assert!(c.resolve_channel(n.net, "#general").await.is_err());
         let h = c.history(&lobby, 50).await.unwrap();
         assert!(h.iter().any(|l| l.text == "before the rename"), "history moved");
         assert!(h.iter().any(|l| l.text.contains("renamed #general to #lobby")));
@@ -163,7 +171,7 @@ async fn rename_moves_buffer_history_and_directory_for_everyone() {
 #[tokio::test]
 async fn invite_only_blocks_self_join_but_not_invites() {
     let mut n = setup().await;
-    let general = chan(n.net, "#general");
+    let general = chan(&n.alice, n.net, "#general").await;
     let dave = n.newcomer("dave").await;
 
     let m = not_permitted(n.carol.set_channel_invite_only(&general, true).await);
@@ -208,7 +216,7 @@ async fn invite_only_blocks_self_join_but_not_invites() {
 #[tokio::test]
 async fn groups_are_shared_and_reach_newcomers() {
     let mut n = setup().await;
-    let general = chan(n.net, "#general");
+    let general = chan(&n.alice, n.net, "#general").await;
 
     let m = not_permitted(n.bob.set_channel_group(&general, Some("Social")).await);
     assert!(m.contains("creator or a network op"), "{m}");
@@ -249,7 +257,9 @@ async fn ops_manage_others_channels_and_closed_ones_are_refused() {
     assert!(listed(&n.alice, n.net, "#random").await.unwrap().can_manage);
     n.alice.set_channel_group(&random, Some("Fun")).await.unwrap();
     let fun = n.alice.rename_channel(&random, "#fun").await.unwrap();
+    assert_eq!(fun, random);
     poll(&n.all()).await;
+    assert_eq!(title(&n.carol, &fun).await.as_deref(), Some("#fun"));
     let ci = listed(&n.carol, n.net, "#fun").await.unwrap();
     assert!(ci.joined && ci.i_created && ci.can_manage);
     assert_eq!(ci.group.as_deref(), Some("Fun"));
@@ -262,4 +272,23 @@ async fn ops_manage_others_channels_and_closed_ones_are_refused() {
     let secret = n.bob.create_channel(n.net, "#hush", true).await.unwrap();
     let m = not_permitted(n.bob.rename_channel(&secret, "#quiet").await);
     assert!(m.contains("closed"), "{m}");
+}
+
+/// A listed channel may be renamed to the name of a closed channel someone is in: the two
+/// never look alike, since the closed one always shows its tag (SPEC §8.2a).
+#[tokio::test]
+async fn rename_onto_a_closed_name_keeps_them_apart() {
+    let n = setup().await;
+    let general = chan(&n.bob, n.net, "#general").await;
+    let hush = n.bob.create_channel(n.net, "#hush", true).await.unwrap();
+    let tagged = title(&n.bob, &hush).await.unwrap();
+    assert!(tagged.starts_with("#hush~"), "{tagged}");
+    n.alice.rename_channel(&general, "#hush").await.unwrap();
+    poll(&n.all()).await;
+    assert_eq!(title(&n.bob, &general).await.as_deref(), Some("#hush"));
+    assert_eq!(title(&n.bob, &hush).await.as_deref(), Some(tagged.as_str()), "tag unchanged");
+    assert_eq!(chan(&n.bob, n.net, "#hush").await, general, "bare name = the listed one");
+    assert_eq!(chan(&n.bob, n.net, &tagged).await, hush);
+    let nb = n.bob.history(&BufferId::Network(n.net), 50).await.unwrap();
+    assert!(!nb.iter().any(|l| l.text.contains("stays")), "{nb:?}");
 }

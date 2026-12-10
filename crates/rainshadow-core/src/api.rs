@@ -97,6 +97,35 @@ impl std::fmt::Display for NetworkId {
     }
 }
 
+/// Local handle for a channel: its MLS group ID (16 bytes). A channel *is* its group;
+/// its name is only a label, and several channels may share one (SPEC §8.2a). Never sent to
+/// a server outside a sealed envelope. Show [`BufferInfo::title`] (the display name), never
+/// this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ChannelId(pub [u8; 16]);
+
+impl ChannelId {
+    pub fn from_slice(b: &[u8]) -> Option<Self> {
+        Some(Self(b.try_into().ok()?))
+    }
+
+    /// 32 lowercase hex characters.
+    pub fn to_hex(&self) -> String {
+        self.0.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    pub fn from_hex(s: &str) -> Option<Self> {
+        if s.len() != 32 || !s.is_ascii() {
+            return None;
+        }
+        let mut out = [0u8; 16];
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+        }
+        Some(Self(out))
+    }
+}
+
 /// A UI window.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BufferId {
@@ -105,8 +134,9 @@ pub enum BufferId {
     /// Per-network status window (joins to the network, nick changes, directory notices,
     /// and messages sent to the network group itself).
     Network(NetworkId),
-    /// `name` includes the leading `#`, normalized lowercase.
-    Channel { network: NetworkId, name: String },
+    /// A channel, by its group ID (never its name). Its name is in [`BufferInfo::title`];
+    /// turn typed `#name` / `#name~tag` into one with [`Client::resolve_channel`].
+    Channel { network: NetworkId, id: ChannelId },
     Query { network: NetworkId, peer: MemberId },
 }
 
@@ -142,8 +172,12 @@ pub struct NetworkInfo {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelInfo {
-    /// With leading `#`.
+    /// The label name, with leading `#` (what `/join` takes for an open channel).
     pub name: String,
+    /// What to show: `name` for open channels, `#name~tag` for closed ones (SPEC §8.2a).
+    pub display: String,
+    /// My buffer for it, if I'm in this very channel.
+    pub buffer: Option<BufferId>,
     pub topic: String,
     /// Closed channels are only listed if I am in them (and only to me).
     pub closed: bool,
@@ -175,7 +209,7 @@ pub struct Member {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BufferInfo {
     pub id: BufferId,
-    /// Display title: `status`, network name, `#chan`, or peer nick.
+    /// Display title: `status`, network name, `#chan` (`#chan~tag` if closed), or peer nick.
     pub title: String,
     pub topic: Option<String>,
     pub unread: usize,
@@ -367,6 +401,9 @@ pub enum ClientError {
     NoSuchBuffer,
     #[error("no such channel {0}")]
     NoSuchChannel(String),
+    /// Several of my channels match a typed name; display-ready, lists them.
+    #[error("{0}")]
+    AmbiguousChannel(String),
     #[error("no such nick {0}")]
     NoSuchNick(String),
     #[error("no server configured; use /server add <url> <token>")]
@@ -677,16 +714,16 @@ impl Client {
 
     // ----- channels -----
 
-    /// `/list`: open channels from the network directory plus closed channels I'm in. A
-    /// closed channel of mine and a later open channel may share a name: both are listed.
+    /// `/list`: open channels from the network directory plus closed channels I'm in. Open
+    /// and closed channels may share a name: all are listed, closed ones with their tag.
     pub async fn list_channels(&self, network: NetworkId) -> Result<Vec<ChannelInfo>> {
         self.inner.engine.lock().await.list_channels(network)
     }
 
     /// Create a channel; I become its first member. Open channels are announced in the
-    /// network directory (POC: any network member may create one); `closed` channels are
-    /// never announced, and only their members can invite others. Errors if an open
-    /// channel of that name exists.
+    /// network directory (POC: any network member may create one) and error if an open
+    /// channel of that name exists. `closed` channels are never announced, only their
+    /// members can invite others, and any number may share a name (each shows its tag).
     pub async fn create_channel(
         &self,
         network: NetworkId,
@@ -696,11 +733,21 @@ impl Client {
         with_engine_net!(self, |e| e.create_channel(network, name, closed).await)
     }
 
-    /// Join an existing open channel from the directory (MLS external commit).
+    /// Join an existing open channel from the directory (MLS external commit), or return
+    /// my buffer if I'm in it. A bare `#name` always means the open channel, even if I'm in
+    /// closed channels of that name; `#name~tag` switches to one of mine (SPEC §8.2a).
     /// Errors with `NoSuchChannel` if it's not in the directory. (The TUI's `/join`
     /// calls `create_channel` in that case.)
     pub async fn join_channel(&self, network: NetworkId, name: &str) -> Result<BufferId> {
         with_engine_net!(self, |e| e.join_channel(network, name).await)
+    }
+
+    /// Typed `#name` or `#name~tag` → one of my channels (SPEC §8.2a): a tag may be any
+    /// prefix of at least 6 characters that is unique among my channels; a bare name works
+    /// when it is unambiguous (my open channel of that name, or my only closed one).
+    /// `NoSuchChannel`, or `AmbiguousChannel` listing the candidates by display name.
+    pub async fn resolve_channel(&self, network: NetworkId, input: &str) -> Result<BufferId> {
+        self.inner.engine.lock().await.resolve_channel(network, input)
     }
 
     /// `/invite <nick> [#chan]`: add a network member to a channel I'm in (claims one of

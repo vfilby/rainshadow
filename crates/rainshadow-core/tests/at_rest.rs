@@ -41,12 +41,6 @@ async fn poll(cs: &[&Client]) {
     }
 }
 
-fn chan(net: NetworkId, name: &str) -> BufferId {
-    BufferId::Channel {
-        network: net,
-        name: name.to_string(),
-    }
-}
 
 /// Every file under `dir`, recursively.
 fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
@@ -197,17 +191,17 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
     carol.enable_encryption(PASS).await.unwrap();
     assert!(carol.encryption_status().await.unwrap().is_encrypted());
     carol
-        .send(&chan(net, CHANNEL), "second message after the switch", None)
+        .send(&ch, "second message after the switch", None)
         .await
         .unwrap();
     poll(&[&alice, &bob, &carol]).await;
     // Queued while offline: the outbox lives in state.json too.
     t.set_offline(true);
     carol
-        .send(&chan(net, CHANNEL), "queued while the server sleeps", None)
+        .send(&ch, "queued while the server sleeps", None)
         .await
         .unwrap();
-    bob.send(&chan(net, CHANNEL), "bob queued this one too", None)
+    bob.send(&ch, "bob queued this one too", None)
         .await
         .unwrap();
     for c in [&alice, &bob, &carol] {
@@ -284,7 +278,7 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
         .unwrap();
     poll(&[&alice, &bob, &carol]).await;
     let h: Vec<String> = carol
-        .history(&chan(net, CHANNEL), 50)
+        .history(&ch, 50)
         .await
         .unwrap()
         .into_iter()
@@ -299,7 +293,7 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
         assert!(h.iter().any(|t| t == want), "{want:?} missing from {h:?}");
     }
     let hc: Vec<String> = carol
-        .history(&chan(net, CLOSED), 50)
+        .history(&cc, 50)
         .await
         .unwrap()
         .into_iter()
@@ -318,7 +312,7 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
         .collect();
     assert!(hq.iter().any(|t| t == "psst a private whisper"), "{hq:?}");
     let ha: Vec<String> = alice
-        .history(&chan(net, CHANNEL), 50)
+        .history(&ch, 50)
         .await
         .unwrap()
         .into_iter()
@@ -346,7 +340,7 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
         None
     );
     carol
-        .send(&chan(net, CHANNEL), "plaintext again", None)
+        .send(&ch, "plaintext again", None)
         .await
         .unwrap();
     carol.shutdown().await.unwrap();
@@ -354,7 +348,7 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
     assert_eq!(atrest::inspect(dirs[2].path()).unwrap(), AtRest::Plaintext);
     let carol = Client::open(cfg(&t, dirs[2].path(), None)).await.unwrap();
     let h: Vec<String> = carol
-        .history(&chan(net, CHANNEL), 50)
+        .history(&ch, 50)
         .await
         .unwrap()
         .into_iter()

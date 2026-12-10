@@ -258,11 +258,11 @@ impl Engine {
     pub async fn leave_network(&mut self, net: NetworkId) -> Result<()> {
         self.require_online_net(net, "/network leave")?;
         let n = self.net(net)?;
-        let chans: Vec<String> = n.channels.iter().map(|c| c.name.clone()).collect();
+        let chans: Vec<ChannelId> = n.channels.iter().map(cid).collect();
         let peers: Vec<MemberId> = n.queries.iter().map(|q| q.peer).collect();
         let name = n.name.clone();
         for c in chans {
-            let b = BufferId::Channel { network: net, name: c };
+            let b = BufferId::Channel { network: net, id: c };
             if let Err(e) = self.part(&b, Some("left the network")).await {
                 self.report(Some(b), &e);
             }
@@ -287,7 +287,7 @@ impl Engine {
         let mut groups: Vec<GroupRef> = n
             .channels
             .iter()
-            .map(|c| GroupRef::Channel(net, c.name.clone()))
+            .map(|c| GroupRef::Channel(net, cid(c)))
             .collect();
         groups.extend(n.queries.iter().map(|q| GroupRef::Query(net, q.peer)));
         for g in &groups {
@@ -329,17 +329,18 @@ impl Engine {
         nick: &str,
         reason: Option<&str>,
     ) -> Result<()> {
-        let BufferId::Channel { network: net, name } = channel else {
+        let BufferId::Channel { network: net, id: group } = channel else {
             return Err(ClientError::Invalid("/kick works in channels".into()));
         };
         let net = *net;
         self.require_online_net(net, "/kick")?;
-        self.channel(net, name).ok_or(ClientError::NoSuchBuffer)?;
+        let ch = self.channel(net, group).cloned().ok_or(ClientError::NoSuchBuffer)?;
+        let name = self.channel_display(net, group).unwrap_or_else(|| ch.name.clone());
         let target = self.member_by_nick(net, nick)?;
         if target == self.my_member(net)? {
             return Err(ClientError::Invalid("use /part to leave a channel".into()));
         }
-        let g = GroupRef::Channel(net, name.clone());
+        let g = GroupRef::Channel(net, *group);
         self.sync_group(&g).await?;
         if !member_ids(&self.load_gref(&g)?).contains(&target) {
             return Err(ClientError::Invalid(format!("{nick} is not in {name}")));
@@ -349,10 +350,11 @@ impl Engine {
         let me = self.my_member(net)?;
         let gid = self.load_gref(&g)?.group_id().as_slice().to_vec();
         let n = self.net(net)?;
-        let creator = n
-            .directory
-            .iter()
-            .any(|d| &d.name == name && d.group_id == gid && d.created_by == me);
+        // Same rule as the commit policy (check_staged): open channels only.
+        let creator = !ch.closed
+            && n.directory
+                .iter()
+                .any(|d| d.name == ch.name && d.group_id == gid && d.created_by == me);
         if !n.ops.contains(&me) && !creator {
             return Err(ClientError::NotPermitted(
                 "only network ops or the channel's creator can kick".into(),

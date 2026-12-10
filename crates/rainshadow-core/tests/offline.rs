@@ -102,8 +102,9 @@ async fn poll(cs: &[&Client]) -> Vec<Event> {
     all
 }
 
-fn chan(net: NetworkId, name: &str) -> BufferId {
-    BufferId::Channel { network: net, name: name.to_string() }
+/// `c`'s buffer for a channel typed as `name` (`#name` or `#name~tag`).
+async fn chan(c: &Client, net: NetworkId, name: &str) -> BufferId {
+    c.resolve_channel(net, name).await.unwrap()
 }
 
 fn texts(lines: &[ChatLine]) -> Vec<String> {
@@ -173,7 +174,7 @@ async fn reconnect(n: &Net) -> Vec<Event> {
 #[tokio::test]
 async fn queued_sends_deliver_in_order_after_reconnect() {
     let n = setup().await;
-    let general = chan(n.net, "#general");
+    let general = chan(&n.alice, n.net, "#general").await;
     let first = n.alice.send(&general, "before the outage", None).await.unwrap();
     poll(&[&n.alice, &n.bob]).await;
 
@@ -249,7 +250,7 @@ async fn queued_sends_deliver_in_order_after_reconnect() {
 #[tokio::test]
 async fn outbox_survives_restart() {
     let Net { mem, cut, dirs, alice, bob, carol, net } = setup().await;
-    let general = chan(net, "#general");
+    let general = chan(&alice, net, "#general").await;
     cut.set(true);
     let id = alice.send(&general, "written on a plane", None).await.unwrap();
     alice.shutdown().await.unwrap();
@@ -275,7 +276,7 @@ async fn outbox_survives_restart() {
 #[tokio::test]
 async fn epoch_change_while_offline_still_delivers() {
     let n = setup().await;
-    let general = chan(n.net, "#general");
+    let general = chan(&n.alice, n.net, "#general").await;
     n.cut.set(true);
     n.alice.send(&general, "queued before carol joined", None).await.unwrap();
     // The channel's epoch moves on without alice: carol joins.
@@ -302,7 +303,7 @@ async fn permanent_failure_marks_the_line_failed() {
     poll(&[&n.alice, &n.bob]).await;
     n.alice.join_channel(n.net, "#bobs").await.unwrap();
     poll(&[&n.alice, &n.bob]).await;
-    let bobs = chan(n.net, "#bobs");
+    let bobs = chan(&n.alice, n.net, "#bobs").await;
 
     n.cut.set(true);
     let id = n.alice.send(&bobs, "you can't kick me", None).await.unwrap();
@@ -326,7 +327,7 @@ async fn permanent_failure_marks_the_line_failed() {
 #[tokio::test]
 async fn offline_commands_fail_fast_with_offline() {
     let n = setup().await;
-    let general = chan(n.net, "#general");
+    let general = chan(&n.alice, n.net, "#general").await;
     n.cut.set(true);
     // Not yet known to be offline: the network failure is mapped, and marks it offline.
     let e = n.alice.create_channel(n.net, "#new", false).await.unwrap_err();
@@ -359,7 +360,7 @@ async fn offline_commands_fail_fast_with_offline() {
 #[tokio::test]
 async fn whole_server_outage_and_connectivity_api() {
     let n = setup().await;
-    let general = chan(n.net, "#general");
+    let general = chan(&n.alice, n.net, "#general").await;
     n.mem.set_offline(true);
     let evs = n.bob.poll_once().await.unwrap();
     assert!(errors(&evs).is_empty(), "{:?}", errors(&evs));
@@ -452,7 +453,7 @@ async fn bad_token_is_reported_once_not_per_buffer() {
 #[tokio::test]
 async fn failed_message_can_be_retried_or_discarded() {
     let n = setup().await;
-    let general = chan(n.net, "#general");
+    let general = chan(&n.alice, n.net, "#general").await;
     n.cut.set(true);
     let keep = n.alice.send(&general, "retry me", None).await.unwrap();
     let toss = n.alice.send(&general, "throw me away", None).await.unwrap();

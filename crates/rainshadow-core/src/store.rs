@@ -166,6 +166,7 @@ pub struct GroupRec {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChannelRec {
+    /// The group label's name. Not an identity: the group ID is (SPEC §8.2a).
     pub name: String,
     pub group: GroupRec,
     /// Closed channel: not in the directory, joined only by invitation (SPEC §8.2).
@@ -291,13 +292,23 @@ pub struct State {
     /// 0 = written before the field existed (protocol v1).
     #[serde(default)]
     pub protocol: u32,
+    /// Local storage layout ([`STATE_LAYOUT`]); 0 = channels keyed by name (before
+    /// channels were keyed by group ID), migrated at open.
+    #[serde(default)]
+    pub layout: u32,
 }
+
+/// Current local layout: 1 = channels (buffers, history files, outbox) keyed by group ID.
+pub const STATE_LAYOUT: u32 = 1;
 
 /// Which group an outbox entry is for (serde-friendly `GroupRef`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OutboxTarget {
     Network(NetworkIdS),
+    /// Layout 0 (by channel name); rewritten to `ChannelGroup` at open.
     Channel(NetworkIdS, String),
+    /// A channel by group ID.
+    ChannelGroup(NetworkIdS, B64),
     Query(NetworkIdS, MemberId),
 }
 
@@ -370,16 +381,89 @@ pub struct Hist {
     pub dirty: bool,
 }
 
-/// Stable file key for a buffer's history.
+/// Stable file key for a buffer's history. Channels by group ID (layout 1).
 pub fn buffer_key(b: &BufferId) -> String {
     let canon = match b {
         BufferId::Status => "status".to_string(),
         BufferId::Network(n) => format!("net:{}", hex(&n.0)),
-        BufferId::Channel { network, name } => format!("chan:{}:{name}", hex(&network.0)),
+        BufferId::Channel { network, id: group } => {
+            format!("channel:{}:{}", hex(&network.0), hex(&group.0))
+        }
         BufferId::Query { network, peer } => format!("query:{}:{}", hex(&network.0), peer.to_hex()),
     };
+    key_of(&canon)
+}
+
+/// Layout 0's key for a channel's history: by name.
+pub(crate) fn legacy_channel_key(network: NetworkId, name: &str) -> String {
+    key_of(&format!("chan:{}:{name}", hex(&network.0)))
+}
+
+fn key_of(canon: &str) -> String {
     let d = Sha256::digest(canon.as_bytes());
     hex(&d[..16])
+}
+
+/// Move a layout-0 data dir to layout 1 (channels keyed by group ID): copy each channel's
+/// history file to its new name (in an encrypted dir it is re-encrypted, since the name is
+/// in the AAD), delete the old files, rewrite outbox targets, then save `state.json` with
+/// the new layout. Crash-safe: until `state.json` says layout 1 nothing writes new-named
+/// files, so a rerun copies again from any old file still there, and an old file is only
+/// deleted once every copy is written. A channel I left keeps its history if an open
+/// channel of that name is listed in the directory (as it did under layout 0).
+pub fn migrate_layout(paths: &Paths, state: &mut State) -> Result<()> {
+    let mut moves: Vec<(String, BufferId)> = Vec::new();
+    for n in &state.networks {
+        let net: NetworkId = n.id.into();
+        let mut seen: Vec<&str> = Vec::new();
+        let mine = n.channels.iter().map(|c| (c.name.as_str(), &c.group.group_id.0[..]));
+        let listed = n.directory.iter().map(|d| (d.name.as_str(), &d.group_id[..]));
+        for (name, gid) in mine.chain(listed) {
+            let Some(group) = crate::api::ChannelId::from_slice(gid) else { continue };
+            if seen.contains(&name) {
+                continue;
+            }
+            seen.push(name);
+            moves.push((legacy_channel_key(net, name), BufferId::Channel { network: net, id: group }));
+        }
+    }
+    let mut old_files = Vec::new();
+    for (old, b) in &moves {
+        let old_rel = format!("history/{old}.jsonl");
+        if let Some(bytes) = paths.read(&old_rel)? {
+            paths.write(&Paths::history_rel(b), &bytes)?;
+            old_files.push(paths.dir.join(crate::atrest::disk_rel(paths.key.as_ref(), &old_rel)));
+        }
+    }
+    if !old_files.is_empty() {
+        sync_dir(&paths.dir.join("history"));
+        for f in old_files {
+            let _ = std::fs::remove_file(f);
+        }
+        sync_dir(&paths.dir.join("history"));
+    }
+    for o in state.outbox.iter_mut().chain(state.failed.iter_mut()) {
+        if let OutboxTarget::Channel(n, name) = &o.target {
+            let net: NetworkId = (*n).into();
+            let gid = state
+                .networks
+                .iter()
+                .find(|x| NetworkId::from(x.id) == net)
+                .and_then(|x| x.channels.iter().find(|c| &c.name == name))
+                .map(|c| c.group.group_id.clone());
+            if let Some(g) = gid {
+                o.target = OutboxTarget::ChannelGroup(*n, g);
+            }
+        }
+    }
+    state.layout = STATE_LAYOUT;
+    paths.save_state(state)
+}
+
+fn sync_dir(dir: &Path) {
+    if let Ok(f) = std::fs::File::open(dir) {
+        let _ = f.sync_all();
+    }
 }
 
 /// Opaque 16-hex handle for an invite secret (pending joins, invites). One-way, so the

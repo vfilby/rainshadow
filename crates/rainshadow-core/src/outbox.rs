@@ -75,7 +75,7 @@ fn backoff_ms(streak: u32) -> u64 {
 fn target_of(g: &GroupRef) -> OutboxTarget {
     match g {
         GroupRef::Network(n) => OutboxTarget::Network((*n).into()),
-        GroupRef::Channel(n, name) => OutboxTarget::Channel((*n).into(), name.clone()),
+        GroupRef::Channel(n, c) => OutboxTarget::ChannelGroup((*n).into(), B64(c.0.to_vec())),
         GroupRef::Query(n, p) => OutboxTarget::Query((*n).into(), *p),
     }
 }
@@ -83,7 +83,12 @@ fn target_of(g: &GroupRef) -> OutboxTarget {
 fn gref_of(t: &OutboxTarget) -> GroupRef {
     match t {
         OutboxTarget::Network(n) => GroupRef::Network((*n).into()),
-        OutboxTarget::Channel(n, name) => GroupRef::Channel((*n).into(), name.clone()),
+        // Layout 0, not migrated (the channel was gone): matches no channel.
+        OutboxTarget::Channel(n, _) => GroupRef::Channel((*n).into(), ChannelId([0; 16])),
+        OutboxTarget::ChannelGroup(n, g) => GroupRef::Channel(
+            (*n).into(),
+            ChannelId::from_slice(&g.0).unwrap_or(ChannelId([0; 16])),
+        ),
         OutboxTarget::Query(n, p) => GroupRef::Query((*n).into(), *p),
     }
 }
