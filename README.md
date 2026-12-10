@@ -12,6 +12,8 @@ their rain; the mountain range is the project mark.
 * **Dead-drop server:** clients post sealed blobs to rotating, derived 32-byte mailbox IDs
   and poll them. The server has no accounts, user IDs, group IDs or names.
 * Self-hosted or central: the same `rainshadow-server` binary.
+* **Notifications** (iOS) without telling the server anything: members wake each other through a
+  blind push relay, `rainshadow-push`, with caps that only the relay can open (SPEC §8.9).
 
 Status: prototype. See `SPEC.md` for the protocol, `GUI.md` for the desktop app, and
 `TEAM.md` / `TEAM-GUI.md` for how it was built.
@@ -38,6 +40,7 @@ your machine.
 |---|---|
 | `crates/rainshadow-proto` | wire formats, mailbox derivation, outer seal, invite links |
 | `crates/rainshadow-server` | `rainshadow-server` relay (axum + SQLite) |
+| `crates/rainshadow-push` | `rainshadow-push` push relay for notifications (wake caps → APNs) |
 | `crates/rainshadow-core` | client engine (MLS, mailboxes, local state), shared by both clients |
 | `crates/rainshadow-commands` | slash-command parser, shared by both clients |
 | `crates/rainshadow-tui` | `rainshadow` terminal client |
@@ -50,6 +53,7 @@ your machine.
 | `docker/` | server container image and compose file (optional Tailscale), see its README |
 | `HomebrewFormula/` | Homebrew formula: this repo is its own tap |
 | `scripts/release.sh`, `scripts/publish-image.sh` | cut a release; build and push the image |
+| `.forgejo/workflows/images.yml` | CI: server-side tests, then the server and push relay images |
 
 ## Install
 
@@ -111,6 +115,59 @@ commands set `RAINSHADOW_ALLOW_INSECURE_HTTP=1`; never use that beyond a demo.
 On a fresh machine: clone, `cargo build --release` for the TUI; for the desktop app also
 `cd apps/rainshadow-desktop && pnpm install` (and `pnpm exec playwright install chromium
 webkit` only if you want to run the GUI e2e tests).
+
+### Push relay (notifications)
+
+Optional. The iOS app can be woken when someone mentions you, writes in a query or invites
+you (SPEC §8.9). Senders' clients pass the recipient's wake cap to the push relay, which opens
+it, merges wakes per device and sends one content-free APNs push. The rainshadow server isn't
+involved. There is one relay per app build (it needs that app's APNs key), whichever servers
+its users are on.
+
+```sh
+rainshadow-push --keys relay-keys.json key new     # once: makes the relay's key, prints ID + public key
+rainshadow-push --keys relay-keys.json key list    # what the app is built with (RS_PUSH_RELAY_KEY_ID / _KEY)
+rainshadow-push --keys relay-keys.json --listen 0.0.0.0:7979 \
+  --apns-key AuthKey_XXXXXXXXXX.p8 --apns-key-id XXXXXXXXXX --apns-team-id XXXXXXXXXX \
+  --apns-topic com.eff3.rainshadow.ios
+```
+
+Without `--apns-key` it runs and logs instead of pushing (development). Every setting can
+also be an environment variable (`RAINSHADOW_PUSH_LISTEN`, `RAINSHADOW_PUSH_KEYS`,
+`RAINSHADOW_PUSH_APNS_KEY`, `…_KEY_ID`, `…_TEAM_ID`, `…_TOPIC`) or a line in a TOML file given
+with `--config` (`listen = "…"`, `keys = "…"`, `apns_key = "…"`, …). Put it behind TLS.
+
+**Docker.** The image keeps its key file in `/data`:
+
+```sh
+docker build --target push -t rainshadow-push .          # or: --target server
+docker run --rm -v push-data:/data rainshadow-push key new
+docker run -d -p 7979:7979 -v push-data:/data -v ./AuthKey.p8:/apns.p8:ro \
+  -e RAINSHADOW_PUSH_APNS_KEY=/apns.p8 -e RAINSHADOW_PUSH_APNS_KEY_ID=… \
+  -e RAINSHADOW_PUSH_APNS_TEAM_ID=… -e RAINSHADOW_PUSH_APNS_TOPIC=com.eff3.rainshadow.ios rainshadow-push
+```
+
+CI (`.forgejo/workflows/images.yml`) runs the server-side tests in the Dockerfile's `test`
+stage, then builds both images and pushes them to `git.l.filby.co/vfilby/rainshadow-push` and
+`…/rainshadow-server` (tags: commit SHA, `main`/`latest`, `vX.Y.Z`). It needs a Forgejo
+Actions runner labelled `docker` and a `REGISTRY_TOKEN` secret with package write access.
+
+**Homebrew** (macOS; builds from source with Homebrew's Rust):
+
+```sh
+brew tap vfilby/rainshadow https://git.l.filby.co/vfilby/rainshadow.git
+brew install vfilby/rainshadow/rainshadow-push     # makes a key in $(brew --prefix)/var/rainshadow-push
+$EDITOR $(brew --prefix)/etc/rainshadow-push/config.toml   # APNs key, team, topic
+brew services start rainshadow-push
+```
+
+The version follows the workspace version in `Cargo.toml`; between bumps,
+`brew update && brew reinstall rainshadow-push` builds the current `main`.
+
+**Who may be woken through which relay.** Clients post wakes only to relays on their
+allowlist, so a member can't aim everyone's client at a server of theirs: the TUI and desktop
+app read `RAINSHADOW_PUSH_RELAYS` (comma-separated URLs; unset = they wake nobody), the iOS app
+uses the relay it was built with.
 
 ### Terminal client
 

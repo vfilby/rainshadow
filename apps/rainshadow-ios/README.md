@@ -75,15 +75,26 @@ Everything the desktop does (SPEC §9.1, GUI.md §2), plus what a phone needs:
 | No URL scheme | Other apps can't push links into rainshadow. |
 | Remote strings | Control and bidi characters are stripped in Rust before display (as on the desktop). |
 | Plain-HTTP servers | Network details warn when the server doesn't use TLS (content is still end-to-end encrypted; the connection itself is visible). |
+| Notifications | Off until turned on in Settings. Other members' apps wake this iPhone through the push relay the build names; the rainshadow server isn't involved (SPEC §8.9). Lock screen shows "New activity" by default; "Network, channel and who" or "The message itself" are sealed by the sender to a per-group notify key, opened by the Notification Service Extension. The extension reads only those keys, from a keychain group it shares with the app (after first unlock, this device only), never the app's own items or its data. |
 
 Erasing (Settings) needs the passcode, removes the Keychain item and the data dir, and refuses while anything still holds the engine (so nothing writes files back).
 
 ## Limits of the POC
 
-- Messages arrive only while the app is open: the server has no accounts, so there's no push
-  (APNs would need a per-device token the server could link). Background fetch is off because
-  the app locks in the background by design.
+- Messages are fetched only while the app is open and unlocked; a notification says that
+  something arrived (and, if you chose, what), then opening the app fetches it. Background
+  fetch is off because the app locks in the background by design.
 - One data dir per install; no import from the desktop (MLS state can't safely be copied).
 - Not ported yet: catch-up screen (For you is), search, highlights, channel rename/group from
   the UI (the slash commands work), the full command receipts.
 - Screen recording isn't blocked (iOS can't prevent it); screenshots aren't either.
+
+## Notifications
+
+Set the push relay in `project.yml` (or on the `xcodebuild` command line) before building:
+`RS_PUSH_RELAY_URL` (its public HTTPS URL), `RS_PUSH_RELAY_KEY_ID` and `RS_PUSH_RELAY_KEY` (from
+`rainshadow-push key list`). Empty means the build has no notifications (Settings says so).
+Debug builds use the APNs sandbox, Release builds production (`RS_APNS_ENV`). Signing needs a
+team with the Push Notifications capability and a keychain group
+`<team>.com.eff3.rainshadow.shared` for the app and the `RainshadowNotify` extension; the relay
+runs with that team's APNs key and `--apns-topic com.eff3.rainshadow.ios` (README "Push relay").

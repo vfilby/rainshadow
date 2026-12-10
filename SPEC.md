@@ -53,6 +53,11 @@ which every member and ex-member of every network held, with access scoped to on
 The server API moved to `/v2` (the old one is gone), and v2 data dirs holding networks are
 refused like v1 ones (§9). Dev mode in both clients shows the IDs this involves (§10.1).
 
+**Notifications** (no protocol bump; §8.9): a device can ask the other members of each group
+to wake it through a push relay (`rainshadow-push`). The cap travels in a new app message,
+`WakeCap`, appended to `AppBody`; older clients skip it and simply don't wake anyone. The
+rainshadow server and its API are unchanged and learn nothing new.
+
 ---
 
 ## 0. Properties (do not trade these away)
@@ -797,6 +802,7 @@ appended after the network removal it follows, so every validator has seen that 
 * `Topic{topic}`: POC, any channel member.
 * `Part{reason}`: sent before leaving.
 * `File(FileShare)`: a shared file (§8.8); appended after v2.
+* `WakeCap(WakeCap)`: any group; wake me for this group, or stop (§8.9). Appended after v2.
 * Network-only: `Nick`, `ChannelAnnounce`, `ChannelRetire`, `Op`, `StateSnapshot`,
   `ChannelUpdate`, `ChannelMetaSnapshot` (§8.1a).
 
@@ -860,6 +866,60 @@ whose message they saw while still in the group.
 
 What a network member outside the group learns: nothing (no slot ID or key without the
 secret). What the server learns: §13.
+
+### 8.9 Notifications (`rainshadow_proto::wake`, `engine/wake.rs`, `rainshadow-push`)
+
+Optional, per device. Only the iOS app has a push token, so only it asks to be woken; every
+client wakes others. Design and threat analysis: `docs/design/proposals/notify/PROPOSAL.md`.
+
+* **Relay.** `rainshadow-push`, one per app publisher (only the holder of the app's APNs key
+  can push to it), serving every rainshadow server. It holds X-Wing key pairs with IDs 0-255
+  (32-byte seeds); the app is built with the relay's URL, key ID and public key.
+* **HPKE** everywhere below: RFC 9180 base mode, KEM X-Wing draft-06 (`0x647a`), HKDF-SHA256,
+  ChaCha20-Poly1305; sealed form `enc (1120) ‖ ciphertext`.
+* **`WakeCap{cap, tier, notify_pk, level, expires_ms, relay}`** (app message, any group).
+  `cap = key_id ‖ HPKE-Seal(relay key, info "rainshadow/v1/wake-cap", aad key_id,
+  postcard(CapInner{cap_id[16] random, apns_token, apns_env, expires_ms}))`, at most 1633
+  bytes. `cap = None` retracts. `tier` is `Activity | Where | Full`; `notify_pk` (X-Wing, 1216
+  bytes) is present iff the tier isn't `Activity`. `level` is `All | Direct`. `relay` is the
+  relay's base URL (≤ 256 bytes). `expires_ms` ≤ now + 30 days. Every publication is fresh: a
+  new `cap_id`, a new encapsulation and a new notify key, so nothing in two caps of the same
+  device matches, within a group or across networks.
+* **Receiving.** Keep the latest valid cap per (group, sender); drop it on retraction, on
+  expiry, or once the sender is no longer in the group. Valid: shape as above, expiry in the
+  future and ≤ the message's time + 30 days + 1 day of skew. Own caps are ignored.
+* **Publishing** (after every poll pass, and right away when settings change): send a fresh
+  cap in a group when none is published, when the settings for its network differ from what
+  was published, when it expires within 7 days, or when the group's membership changed since
+  (joins too: a joiner never saw the earlier cap; removals: the ex-member holds it). Send a
+  retraction when notifications are turned off, globally or for that network.
+* **Allowlist.** A client posts wakes only to relays on its own list
+  (`ClientConfig::push_relays`, default `RAINSHADOW_PUSH_RELAYS`, comma-separated) plus the
+  relay in its own settings; caps naming any other relay are ignored. Otherwise a member could
+  name a server of theirs and collect every other member's IP and message timing.
+* **Waking.** After one of my `Privmsg`, `Action` or `File` messages is appended to a group
+  (sent directly or from the outbox), for each other current member with a live cap on an
+  allowed relay: `All` wakes on every line; `Direct` only in queries or when the text (a file's
+  caption or name) mentions their nick (word boundary, case-insensitive). After delivering a
+  Welcome to a channel or query, the invitee is woken through their **network-group** cap,
+  whatever its level, with `invite = true`. Each wake is its own `POST <relay>/v1/wake
+  {cap, preview?}` (JSON, base64url), sent after a random 0-3 s delay; failures are dropped.
+* **Previews.** `Where`: `Preview{network, channel (None for queries), sender, invite}`;
+  `Full`: plus `text`, cut to 300 bytes. Plaintext `u16 len ‖ postcard(Preview)` padded with
+  zeros to a multiple of 64, sealed with HPKE to the member's `notify_pk`, info
+  `"rainshadow/v1/preview"`, at most 2048 bytes. Names are the sender's view. Notify seeds live
+  in `state.json` (encrypted at rest when that's on); the iOS app copies them to a keychain
+  group shared with its Notification Service Extension (readable after first unlock, this
+  device only), which opens previews with `rs_open_preview` and nothing else.
+* **Relay behaviour.** `POST /v1/wake` answers 202 to every well-formed request, live cap or
+  not; `GET /v1/info` lists `{key_id, public_key}`. A cap that names an unknown key, fails to
+  open or has expired is ignored. Per device token, at most one push per cap per 30 s and one
+  per token per 10 s, each after a further 0-2 s; wakes inside the window fold into the
+  scheduled push (latest preview wins). Rate state is in memory and forgotten 5 minutes after
+  a device's last push; nothing about tokens, caps, IPs or timing is logged. The APNs push is
+  an alert ("New activity", `mutable-content`, one constant collapse ID, 1 h expiration) with
+  the sealed preview, if any, as `p`.
+* **The rainshadow server** is not involved: no API, no stored state, nothing new to see.
 
 ## 9. Client local storage
 
@@ -1064,12 +1124,15 @@ are never shown.
 
 ## 11. Polling and retention
 
-There is no push. The client polls every 2 s (configurable; each wait is randomized ±30% so
+The client polls every 2 s (configurable; each wait is randomized ±30% so
 polls have no exact period) with one GET per mailbox, and does not batch mailboxes into one
 request (batching links them; a per-request linkage
 via a shared connection still exists, see §12). A device offline longer than the server TTL
 loses those entries. If its epoch mailbox has expired it cannot catch up. The POC reports
 `Event::Error` ("out of sync; rejoin"). Peer resync is future work.
+
+Notifications (§8.9) only wake the iOS app's user; the app still fetches by polling once it is
+opened and unlocked. Nothing is fetched in the background.
 
 ## 12. POC shortcuts (deliberate, to revisit)
 
@@ -1089,6 +1152,11 @@ loses those entries. If its epoch mailbox has expired it cannot catch up. The PO
 | Sender-claimed timestamps | Same (display only), plus local receive time |
 | Shared files (§8.8): whole file in memory, no resumable or background transfer, no progress beyond "uploading"; a file's chunks are uploaded in one burst (size and timing visible, §13); the local file cache has no size limit and isn't cleared when leaving a network; no thumbnails, so an image is fetched in full to show it | Streamed, resumable transfers with progress; uniform chunk padding and decoy traffic; cache limits and cleanup on leave; small encrypted thumbnails in the message |
 | Ed25519 signatures | Hybrid ML-DSA when OpenMLS supports it for 0x004D-like suites |
+| Wakes go to the push relay over plain HTTPS, so the relay sees the sender's IP next to the recipient's token (§8.9) | OHTTP through a gateway run by someone other than the relay's operator |
+| At low traffic the relay can tell from timing which devices are woken together, i.e. likely co-membership (§13.2) | Wider batching windows, decoy wakes, mixing at scale |
+| One wake request per recipient per message: O(N) in big channels | Relay-side fan-out (careful: a fan-out token is a membership list) |
+| Caps are republished on every membership change, so a join or leave in a big channel makes every member with notifications send a `WakeCap` | Batch republishing; caps derived per epoch instead of sent |
+| Notifications only on iOS (APNs) | FCM through the same relay |
 
 ## 13. What the server learns (POC)
 
@@ -1153,6 +1221,26 @@ label) and join events are visible to every network member.
 An **ex-member of a secret channel** keeps whatever they saw while in it (name, history),
 and can't read anything after their removal (MLS FS/PCS).
 
+### 13.2 What notifications reveal (§8.9)
+
+The rainshadow server learns nothing new: caps travel inside MLS and wakes go elsewhere.
+
+* **Members of a group** see that a member has notifications on there, with their level and
+  tier, and when it was (re)published. They don't see the APNs token or the relay's key, and
+  nothing links one device's caps across groups or networks.
+* **The push relay** sees device tokens and when each is woken; how many caps a token has
+  (one per group, distinct `cap_id`s); preview sizes (padded); and, until OHTTP, the IP of
+  each sender. From timing it can infer which devices are woken together, i.e. who is likely
+  in a group with whom. It never sees groups, mailboxes, names, text or which server.
+* **Apple** sees that the app on a device it can tie to an Apple ID got pushes, and when.
+* **Relay and rainshadow server together** could match an append at *t* to pushes at
+  *t* + ε and so tie a mailbox's group to device tokens. The server already infers
+  co-membership by IP from polling (M6); this would tie it to tokens, and with Apple's help to
+  Apple IDs. That is the cost of notifications, and why they can be turned off (per network
+  or for the device).
+* **Ex-members** hold a removed member's view of my cap until the next membership change makes
+  me republish (the next poll pass); until then they can trigger rate-limited wakes.
+
 ## 14. Known limitations / roadmap (security review, phase 4)
 
 Fixed in v1 (each with an adversarial test in `rainshadow-core/src/adversarial_tests.rs` or
@@ -1200,4 +1288,6 @@ Still open, by design or because the fix is a redesign:
 | Invite-only race | Invite-only (§8.1a) works by not publishing GroupInfo. A member who commits before its client has seen the `ChannelUpdate` still republishes JoinInfo for the new epoch, reopening the channel to self-joins until the next commit by an up-to-date member; old clients always do. | A channel-group app message or GroupContext extension for the mode, so it is ordered with the channel's own commits, plus rotating `join_secret` when a channel turns invite-only. |
 | Ghost member | If a joiner backs off because of a plausible junk commit but members accepted its join, members see a leaf the joiner doesn't have. The joiner's next join resyncs (replaces its old leaf), but until then the ghost holds a leaf. | Same as H2-residual; or peer confirmation of external joins. |
 | Tag grinding | An inviter can choose a group ID whose tag collides with one of my secret channels of the same name on the shown characters (§8.2a), so both show longer tags on my screen. Cosmetic and local; it reveals nothing to the inviter. | None needed; tags could be longer by default at the cost of noise. |
+| Push metadata | With notifications on, the relay (with Apple, or with the rainshadow server) can link devices woken together, and so learn likely co-membership tied to device tokens (§13.2). | OHTTP for wakes, wider batching and decoy wakes at the relay; users who need more turn notifications off. |
+| Wake spam | Any member of a group can make the relay wake the other members' devices, rate-limited per cap (30 s) and device (10 s), until removed. | Per-sender limits inside the cap (needs sender-bound tokens), mute per group. |
 | At rest | Encryption at rest (§9.1) is on by default for new data dirs (but can be declined, and older dirs stay as they were); when on, an attacker who can *write* the data dir can roll a file back to an older encrypted version, or remove the vault and plant a plaintext dir; plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. | Remember "this dir is encrypted" outside the dir (Keychain) and refuse plaintext; a monotonic counter in the vault, bound into each file's AAD. |

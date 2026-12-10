@@ -1,6 +1,15 @@
 # Notifications: sender wake through a blind push relay
 
-*Slug: `notify`. Status: proposal, 2026-12-10. Scope: iOS push; the desktop and TUI keep polling while running.*
+*Slug: `notify`. Status: built, 2026-12-10 (normative text: SPEC §8.9, §13.2). Scope: iOS push; the desktop and TUI keep polling while running, and wake others.*
+
+**Changed while building** (SPEC is current):
+1. **Relay allowlist.** A cap names its relay URL, so any client can deliver it, but a
+   client posts only to relays on its own allowlist (`RAINSHADOW_PUSH_RELAYS`, or the relay the
+   iOS app was built with). Otherwise a member could publish a cap naming a server of theirs and
+   collect every other member's IP and the timing of each message.
+2. **Republish on joins too**, not only removals: joiners never see caps published before they
+   arrived.
+3. `WakeCap` carries an explicit `tier`; previews are padded to 64-byte steps.
 
 ## Decision
 
@@ -59,10 +68,10 @@ Rules:
   so §1's "nothing links your nicks across networks" holds.
 * **Latest wins.** Receivers keep the newest valid `WakeCap` per (group, member), drop expired
   ones, and drop all of a member's when the member leaves the group.
-* **Republish** after every commit that **removes** someone (ex-members hold the old cap and must
-  not keep ringing your phone), when the APNs token changes, when the level or tier changes, and
-  7 days before expiry. A removal republish goes out as the first app message of the new epoch,
-  right after any `StateSnapshot`.
+* **Republish** after every membership change: removals (ex-members hold the old cap and must
+  not keep ringing your phone) *and* joins (MLS gives joiners no history, so they never saw the
+  earlier cap and couldn't wake you). Also when the APNs token, level or tier changes, and 7 days
+  before expiry. It goes out on the next poll pass.
 * Only sent if the client has a token, i.e. only iOS today. The desktop and TUI never send one.
 
 ### 2. Sender fan-out (core)
