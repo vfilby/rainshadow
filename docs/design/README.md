@@ -1,5 +1,8 @@
 # GUI redesign: six proposals and a recommendation
 
+**To compare them visually, open [`compare.html`](compare.html)** (`open docs/design/compare.html`): every
+proposal's screens side by side, with the table, agreements, conflicts and decisions on one page.
+
 December 2026. The owner asked for a much better desktop GUI and stepped aside, so that the
 redesign wouldn't drift toward Slack, the only chat app they know well. Six designers each took one lens
 and worked independently from the same brief ([`BRIEF.md`](BRIEF.md)) and the same baseline

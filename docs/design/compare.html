@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>rainshadow GUI redesign: six proposals compared</title>
+<style>
+  :root { --fg:#1d1f29; --dim:#5d5f6e; --line:#e2ded3; --bg:#faf8f3; --card:#fff; --accent:#a8481e; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.55 -apple-system, "SF Pro Text", system-ui, sans-serif; }
+  main { max-width: 1400px; margin: 0 auto; padding: 40px 32px 80px; }
+  h1 { font: 600 30px/1.2 ui-serif, "New York", Georgia, serif; margin: 0 0 8px; }
+  h2 { font: 600 22px/1.3 ui-serif, "New York", Georgia, serif; margin: 56px 0 6px; padding-top: 16px; border-top: 1px solid var(--line); }
+  h3 { font-size: 15px; margin: 28px 0 10px; }
+  p.lead { font-size: 17px; max-width: 70ch; margin: 0 0 6px; }
+  .note { color: var(--dim); max-width: 75ch; }
+  nav.toc { margin: 18px 0 0; display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 14px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code { font: 12.5px ui-monospace, "SF Mono", Menlo, monospace; background: #efebe1; padding: 1px 4px; border-radius: 3px; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(600px, 1fr)); gap: 22px; margin-top: 18px; }
+  .row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(520px, 1fr); gap: 18px; overflow-x: auto; padding-bottom: 8px; }
+  figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  figure.today { border-color: #b9b4a5; border-style: dashed; }
+  figure img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top left; border-bottom: 1px solid var(--line); background:#222; }
+  figure.tall img { aspect-ratio: auto; }
+  figcaption { padding: 12px 14px 14px; font-size: 14px; }
+  figcaption b { font-size: 15px; }
+  figcaption .tag { display: inline-block; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--dim); margin-right: 6px; }
+  figcaption .links { margin-top: 6px; font-size: 13px; color: var(--dim); }
+
+  table { border-collapse: collapse; width: 100%; margin-top: 14px; background: var(--card); font-size: 14px; }
+  th, td { text-align: left; vertical-align: top; padding: 10px 12px; border: 1px solid var(--line); }
+  th { background: #f1ede3; font-weight: 600; }
+  td:first-child { font-weight: 600; white-space: nowrap; }
+  ol, ul { max-width: 85ch; padding-left: 22px; }
+  li { margin: 4px 0; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>rainshadow GUI redesign: six proposals compared</h1>
+<p class="lead">Six designers each redesigned the desktop app from one angle. They aren't rival versions of the whole app,
+so the recommendation is to combine them: audit's fixes first, then identity's look with calm's reading layout, then nav's
+sidebar with keys' keyboard model, with trust's privacy wording throughout.</p>
+<p class="note">Each folder in <code>docs/design/proposals/</code> is one designer's proposal: a <code>PROPOSAL.md</code>,
+static HTML mockups and screenshots. Click any image for full size. Today's app is shown first with a dashed border.</p>
+<nav class="toc">
+  <a href="#main">1 · The main window, seven ways</a>
+  <a href="#table">2 · Side-by-side table</a>
+  <a href="#screens">3 · Other screens by topic</a>
+  <a href="#agree">4 · Where they agree</a>
+  <a href="#conflicts">5 · Where they differ</a>
+  <a href="#decide">6 · Decisions for you and the plan</a>
+</nav>
+
+<!-- ============================================================ -->
+<h2 id="main">1 · The main window: today, then each proposal</h2>
+<p class="note">The same channel (#general on corvidae) as each designer would draw it.</p>
+<div class="grid">
+  <figure class="today">
+    <a href="current/dark-general.png" target="_blank"><img src="current/dark-general.png" alt="today"></a>
+    <figcaption><span class="tag">today</span><b>The current app</b><br>
+      IRC-style lines (time, nick, text) on every message. Sidebar grouped into Channels / Direct messages. Member list always open. Red "new messages" line. Unlabelled icons in the top bar.</figcaption>
+  </figure>
+  <figure>
+    <a href="proposals/calm/channel-dark.png" target="_blank"><img src="proposals/calm/channel-dark.png" alt="calm"></a>
+    <figcaption><span class="tag">calm</span><b>Built for reading</b><br>
+      Text in a 66-character column. One name per run of messages. Joins and topic changes fold into one faint line. Unread is "3 new since you stepped away at 18:20", not red. The member list moves to the header.
+      <div class="links"><a href="proposals/calm/PROPOSAL.md">proposal</a> · <a href="proposals/calm/mockup-channel.html">mockup</a></div></figcaption>
+  </figure>
+  <figure>
+    <a href="proposals/keys/main-dark.png" target="_blank"><img src="proposals/keys/main-dark.png" alt="keys"></a>
+    <figcaption><span class="tag">keys</span><b>Keyboard-first, like IRC/weechat</b><br>
+      Numbered buffers (⌘1–9). A status line lists what needs you; ⌥A jumps there. Select a line with ⌥↑ and act on it with single keys. GUI and terminal share one keymap.
+      <div class="links"><a href="proposals/keys/PROPOSAL.md">proposal</a> · <a href="proposals/keys/mockup-main.html">mockup</a></div></figcaption>
+  </figure>
+  <figure>
+    <a href="proposals/trust/channel-dark.png" target="_blank"><img src="proposals/trust/channel-dark.png" alt="trust"></a>
+    <figcaption><span class="tag">trust</span><b>Says who can read it</b><br>
+      "Sealed for muninn, corvus, poe and you" above the composer. Joins and leaves show their consequence in the timeline. A "Who can read #nest" panel replaces the member list. Message states are honest: queued, in the drop, failed. No padlocks.
+      <div class="links"><a href="proposals/trust/PROPOSAL.md">proposal</a> · <a href="proposals/trust/mockup-channel.html">mockup</a></div></figcaption>
+  </figure>
+  <figure>
+    <a href="proposals/nav/layout-dark.png" target="_blank"><img src="proposals/nav/layout-dark.png" alt="nav"></a>
+    <figcaption><span class="tag">nav</span><b>A map and a "For you" list</b><br>
+      Flat numbered list under a coloured band per network ("corvidae, as huginn"). No Channels/DMs headings. A short "For you" list on top (DMs, mentions, replies, followed threads), each saying why it's there. Thread panel on the right.
+      <div class="links"><a href="proposals/nav/PROPOSAL.md">proposal</a> · <a href="proposals/nav/mockup-layout.html">mockup</a></div></figcaption>
+  </figure>
+  <figure>
+    <a href="proposals/identity/main-dark.png" target="_blank"><img src="proposals/identity/main-dark.png" alt="identity"></a>
+    <figcaption><span class="tag">identity</span><b>A look of its own</b><br>
+      Night-sky palette with one warm colour that always means "you". Serif for place names. One drawn icon set. The mountain ridge as start-of-history marker and as the connection indicator (moon = fine, rain = offline).
+      <div class="links"><a href="proposals/identity/PROPOSAL.md">proposal</a> · <a href="proposals/identity/mockup-main.html">mockup</a> · <a href="proposals/identity/mockup-styleguide.html">style guide</a></div></figcaption>
+  </figure>
+  <figure>
+    <a href="proposals/audit/mockup-quickwins-1-dark.png" target="_blank"><img src="proposals/audit/mockup-quickwins-1-dark.png" alt="audit"></a>
+    <figcaption><span class="tag">audit</span><b>Today's layout, fixed</b><br>
+      The same layout after about a week of small fixes: readable contrast, keyboard access to message actions, no fake "online" dot, "queued" in words. The floor the other proposals build on.
+      <div class="links"><a href="proposals/audit/PROPOSAL.md">proposal</a> · <a href="proposals/audit/mockup-quickwins.html">mockup</a></div></figcaption>
+  </figure>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="table">2 · Side-by-side</h2>
+<table>
+  <tr><th>Proposal</th><th>Big idea</th><th>Biggest changes</th><th>Cost</th><th>Needs core changes?</th><th>Terminal client</th></tr>
+  <tr><td>calm</td><td>A conversation is something you read</td>
+      <td>Reading column, runs of messages, Letter / Log density (⌘⇧D), wider thread panel, quiet header and composer, offline shown calmly</td>
+      <td>Medium</td><td>No</td><td>Gets runs, the "3 new since" line, folded join lines. Stays one line per message.</td></tr>
+  <tr><td>keys</td><td>IRC heritage is the selling point</td>
+      <td>Numbered buffers, status line, line select mode, live preview card for /commands (what happens, who sees it, what the server sees, undo), shared keymap, split panes</td>
+      <td>Small to large</td><td>Command catalog gains effect text (shared with the TUI)</td><td>Same keymap and numbers; one-line command preview</td></tr>
+  <tr><td>trust</td><td>State who can read it; mark only the exceptions</td>
+      <td>Audience line, membership seams in the timeline, "Who can read" panel, channel Details, "What the server sees", invite/join ending in a spoken fingerprint check</td>
+      <td>Medium</td><td>Leave events with actor and reason; local "compared" marks</td><td>Same words: <code>/privacy</code>, <code>/verify</code>, <code>/why</code></td></tr>
+  <tr><td>nav</td><td>Separate "where things are" from "what needs you"</td>
+      <td>Numbered list with network bands, "For you" list, Catch-up home screen (⌘0), followed threads, roster in the title bar, notify levels</td>
+      <td>Medium</td><td>Unread positions saved across restarts; followed threads</td><td>Hotlist, a catch-up buffer, <code>[huginn@corvidae]</code> prompt</td></tr>
+  <tr><td>identity</td><td>Look like the lee of a mountain range at night</td>
+      <td>New palette as drop-in tokens, one icon set, serif for places, ridge and horizon mark, even nick colours, motion, empty states</td>
+      <td>Small to medium</td><td>No</td><td>Same nick colours and meaning of colours; no serif or icons</td></tr>
+  <tr><td>audit</td><td>Fix the floor, then rebuild onboarding</td>
+      <td>~15 accessibility and bug fixes, layout that survives 200% zoom, first run as one paste field, invite as a three-step sheet</td>
+      <td>Small (fixes), medium (flows)</td><td>No</td><td>Same onboarding wording; no presence dot</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="screens">3 · Other screens, grouped by topic</h2>
+<p class="note">Scroll each row sideways if it doesn't fit.</p>
+
+<h3>Threads</h3>
+<div class="row">
+  <figure class="today"><a href="current/dark-thread.png" target="_blank"><img src="current/dark-thread.png"></a><figcaption><span class="tag">today</span>360px thread panel, root squeezed into three lines.</figcaption></figure>
+  <figure><a href="proposals/calm/thread-dark.png" target="_blank"><img src="proposals/calm/thread-dark.png"></a><figcaption><span class="tag">calm</span>Wider panel, root set once in large type, replies grouped.</figcaption></figure>
+  <figure><a href="proposals/calm/thread-light.png" target="_blank"><img src="proposals/calm/thread-light.png"></a><figcaption><span class="tag">calm</span>The same, light theme.</figcaption></figure>
+</div>
+
+<h3>Commands and the palette</h3>
+<div class="row">
+  <figure class="today"><a href="current/dark-palette-commands.png" target="_blank"><img src="current/dark-palette-commands.png"></a><figcaption><span class="tag">today</span>⌘K lists command names only.</figcaption></figure>
+  <figure><a href="proposals/keys/compose-dark.png" target="_blank"><img src="proposals/keys/compose-dark.png"></a><figcaption><span class="tag">keys</span>Typing <code>/kick</code> shows what will happen, who sees it, what the server sees, and that it can't be undone.</figcaption></figure>
+  <figure><a href="proposals/keys/palette-dark.png" target="_blank"><img src="proposals/keys/palette-dark.png"></a><figcaption><span class="tag">keys</span>⌘K with a details pane, shortcuts and recent commands.</figcaption></figure>
+  <figure><a href="proposals/keys/keys-dark.png" target="_blank"><img src="proposals/keys/keys-dark.png"></a><figcaption><span class="tag">keys</span>One keymap sheet for GUI and terminal (⌘/).</figcaption></figure>
+  <figure><a href="proposals/keys/split-light.png" target="_blank"><img src="proposals/keys/split-light.png"></a><figcaption><span class="tag">keys</span>Split panes: two buffers, or a buffer and a thread.</figcaption></figure>
+</div>
+
+<h3>Catching up</h3>
+<div class="row">
+  <figure><a href="proposals/nav/catchup-dark.png" target="_blank"><img src="proposals/nav/catchup-dark.png"></a><figcaption><span class="tag">nav</span>Catch-up home: one column per network, "For you" cards with inline reply.</figcaption></figure>
+  <figure><a href="proposals/nav/layout-roster.png" target="_blank"><img src="proposals/nav/layout-roster.png"></a><figcaption><span class="tag">nav</span>Members in the title bar, with a card showing "last spoke" instead of online status.</figcaption></figure>
+  <figure><a href="proposals/nav/options.png" target="_blank"><img src="proposals/nav/options.png"></a><figcaption><span class="tag">nav</span>The three sidebar models compared; B is recommended.</figcaption></figure>
+</div>
+
+<h3>Getting in: first run and invites</h3>
+<div class="row">
+  <figure class="today"><a href="current/dark-first-run.png" target="_blank"><img src="current/dark-first-run.png"></a><figcaption><span class="tag">today</span>First run: two doors (create / join).</figcaption></figure>
+  <figure><a href="proposals/audit/mockup-first-run-2-link-read.png" target="_blank"><img src="proposals/audit/mockup-first-run-2-link-read.png"></a><figcaption><span class="tag">audit</span>One paste field; check the inviter's fingerprint out loud.</figcaption></figure>
+  <figure><a href="proposals/audit/mockup-first-run-3-waiting.png" target="_blank"><img src="proposals/audit/mockup-first-run-3-waiting.png"></a><figcaption><span class="tag">audit</span>A waiting room that says who you're waiting on.</figcaption></figure>
+  <figure class="today"><a href="current/dark-invite.png" target="_blank"><img src="current/dark-invite.png"></a><figcaption><span class="tag">today</span>Invite sheet: makes a new link every time it opens.</figcaption></figure>
+  <figure><a href="proposals/audit/mockup-invite-2-send.png" target="_blank"><img src="proposals/audit/mockup-invite-2-send.png"></a><figcaption><span class="tag">audit</span>Invite: copy the link and read your fingerprint, side by side.</figcaption></figure>
+  <figure><a href="proposals/trust/invite-dark.png" target="_blank"><img src="proposals/trust/invite-dark.png"></a><figcaption><span class="tag">trust</span>Invite as numbered steps, ending in a fingerprint check.</figcaption></figure>
+  <figure><a href="proposals/trust/invite-channel-dark.png" target="_blank"><img src="proposals/trust/invite-channel-dark.png"></a><figcaption><span class="tag">trust</span>Adding someone to a channel shows what they will and won't see.</figcaption></figure>
+</div>
+
+<h3>Privacy views</h3>
+<div class="row">
+  <figure><a href="proposals/trust/details-light.png" target="_blank"><img src="proposals/trust/details-light.png"></a><figcaption><span class="tag">trust</span>Channel Details: who sees what.</figcaption></figure>
+  <figure><a href="proposals/trust/server-light.png" target="_blank"><img src="proposals/trust/server-light.png"></a><figcaption><span class="tag">trust</span>"What the server sees", including the honest limits.</figcaption></figure>
+</div>
+
+<h3>Offline</h3>
+<div class="row">
+  <figure class="today"><a href="current/dark-offline-queued.png" target="_blank"><img src="current/dark-offline-queued.png"></a><figcaption><span class="tag">today</span>Amber banner across the top, plus dots and footer text.</figcaption></figure>
+  <figure><a href="proposals/calm/channel-light-offline.png" target="_blank"><img src="proposals/calm/channel-light-offline.png"></a><figcaption><span class="tag">calm</span>"offline · 1 waiting" in the sidebar and composer; banner only after 2 minutes.</figcaption></figure>
+  <figure><a href="proposals/identity/offline-dark.png" target="_blank"><img src="proposals/identity/offline-dark.png"></a><figcaption><span class="tag">identity</span>"Rain over corvidae": calm blue-grey, not an alarm.</figcaption></figure>
+</div>
+
+<h3>Light theme, density and the style guide</h3>
+<div class="row">
+  <figure class="today"><a href="current/light-general.png" target="_blank"><img src="current/light-general.png"></a><figcaption><span class="tag">today</span>Light theme.</figcaption></figure>
+  <figure><a href="proposals/identity/main-light.png" target="_blank"><img src="proposals/identity/main-light.png"></a><figcaption><span class="tag">identity</span>Light theme: sandstone paper.</figcaption></figure>
+  <figure><a href="proposals/nav/layout-light.png" target="_blank"><img src="proposals/nav/layout-light.png"></a><figcaption><span class="tag">nav</span>Light theme layout.</figcaption></figure>
+  <figure><a href="proposals/calm/density-dark.png" target="_blank"><img src="proposals/calm/density-dark.png"></a><figcaption><span class="tag">calm</span>Letter, Cozy and Log densities.</figcaption></figure>
+  <figure><a href="proposals/identity/styleguide-top.png" target="_blank"><img src="proposals/identity/styleguide-top.png"></a><figcaption><span class="tag">identity</span>Style guide (<a href="proposals/identity/styleguide.png">full page</a>).</figcaption></figure>
+  <figure><a href="proposals/audit/mockup-quickwins-3-zoom200.png" target="_blank"><img src="proposals/audit/mockup-quickwins-3-zoom200.png"></a><figcaption><span class="tag">audit</span>Layout that still works at 200% zoom.</figcaption></figure>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="agree">4 · Where they agree</h2>
+<p class="note">Reached independently by several designers. Recommended as settled.</p>
+<ol>
+  <li><b>No green dot on DMs.</b> It reads as "online", and rainshadow can't know who is online. (trust, nav, identity, audit)</li>
+  <li><b>Closed channels are marked by their tag, not a padlock.</b> Everything is encrypted; the padlock wrongly suggests other channels aren't. (trust, keys, nav)</li>
+  <li><b>Unread is calm.</b> No red line; counts only for things that are for you (DMs, mentions, followed threads), a dot for the rest. (calm, identity, nav)</li>
+  <li><b>Show the buffer numbers</b> and drop the Channels / Direct messages headings. (keys, nav)</li>
+  <li><b>Show which network and nick you're speaking as</b>: <code>huginn@corvidae</code>. (nav, trust, keys)</li>
+  <li><b>Offline is weather, not an alarm.</b> Red only for messages that failed for good. (calm, identity)</li>
+  <li><b>A serif for place names</b> (channel and network titles). (calm, identity)</li>
+  <li><b>Mentions highlight your nick, not the whole row.</b> (calm, identity, audit)</li>
+  <li><b>Everything reachable by keyboard</b>, matching the terminal client. (keys, audit, nav)</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="conflicts">5 · Where they differ, and the recommendation</h2>
+<table>
+  <tr><th>Question</th><th>The positions</th><th>Recommendation</th></tr>
+  <tr><td>Colours</td><td>calm: periwinkle for unread, amber for mentions. identity: one warm colour that always means "you", blue-grey for server/offline.</td><td>identity's system. Contrast is measured, and it fixes four clashing ambers.</td></tr>
+  <tr><td>Right-hand panel</td><td>calm: members as a header popover. nav: a roster in the title bar. trust: a permanent "Who can read" panel.</td><td>Closed by default; roster and "closed · 4 can read" in the title bar; ⌘⇧L opens trust's "Who can read" panel. Threads use that column.</td></tr>
+  <tr><td>Where "what needs me" lives</td><td>keys: a status line. nav: a "For you" list at the top of the sidebar.</td><td>nav's list in the GUI, keys' status line in the terminal. ⌥A jumps in both.</td></tr>
+  <tr><td>⌥↑ / ⌥↓</td><td>GUI today: next unread. Terminal and keys: select a line.</td><td>Select a line in both (this is also the keyboard-access fix). Next activity moves to ⌥A.</td></tr>
+  <tr><td>Message layout</td><td>calm: Letter (runs, 66-character column). keys/IRC: one line per message.</td><td>Ship both, switchable with ⌘⇧D. The default is your decision.</td></tr>
+  <tr><td>Above the composer</td><td>trust: who can read. keys: the command preview.</td><td>One slot: who can read normally, the command preview while typing a <code>/command</code>.</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="decide">6 · Decisions for you, and the plan</h2>
+<h3>Decisions</h3>
+<ol>
+  <li><b>Default message layout:</b> Letter (easier to read, fewer lines on screen) or Log (today's IRC lines)? Or ask on first run?</li>
+  <li><b>Serif</b> for channel and network titles: yes or no?</li>
+  <li><b>Catch-up</b> as the screen you land on at launch, or only when something is for you?</li>
+  <li><b>⌥ shortcuts on non-US keyboards</b> (⌥A types å): let ⌥ type when the composer has text, or use ⌃ shortcuts?</li>
+  <li><b>Tab in an empty composer</b> moves focus (for accessibility) instead of completing nicks: OK?</li>
+  <li><b>Admitting the leaks:</b> show plainly that the server can tell which devices share a group? Recommended: yes.</li>
+  <li><b>Unread counts</b> only for things that are for you: OK?</li>
+</ol>
+<h3>Plan</h3>
+<ol>
+  <li><b>The floor, about a week (app only):</b> audit's fixes (invite sheet focus, Tab trap, keyboard access, contrast, reduced motion), no presence dot, tag instead of padlock, calm unread line.</li>
+  <li><b>Look and reading (app only):</b> identity's tokens, icons, serif and horizon; calm's runs, reading column and thread panel; layout that survives 200% zoom.</li>
+  <li><b>Navigation and flows (app only):</b> nav's sidebar and "For you"; keys' select mode and shared keymap; audit's first run and invite sheet; trust's "who can read" line and honest message states.</li>
+  <li><b>Needs core work (local only, no protocol or server change):</b> Catch-up and followed threads (saved unread positions), membership seams (leave events), "compared" marks, command previews, "What the server sees".</li>
+</ol>
+<p class="note">Full reasoning: <a href="README.md">README.md</a>. Each proposal's own document is linked under its image in section 1.</p>
+
+</main>
+</body>
+</html>
