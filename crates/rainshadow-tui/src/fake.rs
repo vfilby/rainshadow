@@ -1212,6 +1212,16 @@ impl Backend for FakeBackend {
         self.lock().servers.clone()
     }
 
+    async fn move_server(&self, from: &str, to: &str) -> Result<usize> {
+        let mut s = self.lock();
+        let from = from.trim_end_matches('/');
+        let Some(e) = s.servers.iter_mut().find(|e| e.url == from) else {
+            return Err(ClientError::Invalid(format!("nothing uses {from}")));
+        };
+        e.url = to.trim_end_matches('/').to_string();
+        Ok(0)
+    }
+
     async fn create_network(&self, creation_link: &str, name: &str, nick: &str) -> Result<NetworkId> {
         let (url, ticket) = parse_creation_link(creation_link)?;
         self.need_server("/network create")?;

@@ -550,6 +550,20 @@ pub fn inspect(dir: &Path) -> Result<AtRest> {
     out
 }
 
+/// True if `dir` holds no rainshadow data yet (no vault, no state files): a first run.
+/// Clients create such a dir encrypted unless the user opts out (SPEC §9.1). Takes the
+/// data-dir lock briefly, like [`inspect`].
+pub fn is_new(dir: &Path) -> Result<bool> {
+    if !dir.exists() {
+        return Ok(true);
+    }
+    let lock = crate::store::lock_data_dir(dir)?;
+    recover(dir)?;
+    let new = Vault::load(dir)?.is_none() && private_files(dir)?.is_empty();
+    drop(lock);
+    Ok(new)
+}
+
 pub(crate) fn inspect_locked(dir: &Path) -> Result<AtRest> {
     recover(dir)?;
     Ok(match Vault::load(dir)? {
@@ -984,6 +998,23 @@ mod tests {
         let p = plain_dir();
         assert!(create_encrypted(p.path(), "correct horse", P).is_err());
         assert_eq!(inspect(p.path()).unwrap(), AtRest::Plaintext);
+    }
+
+    #[test]
+    fn is_new_only_without_vault_or_state() {
+        let d = tempfile::tempdir().unwrap();
+        // Missing, or there but empty: new.
+        assert!(is_new(&d.path().join("missing")).unwrap());
+        let empty = d.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        assert!(is_new(&empty).unwrap());
+        // Encrypted from the start: not new.
+        let enc = d.path().join("enc");
+        create_encrypted(&enc, "correct horse", P).unwrap();
+        assert!(!is_new(&enc).unwrap());
+        // Plaintext with state: not new.
+        let p = plain_dir();
+        assert!(!is_new(p.path()).unwrap());
     }
 
     #[test]

@@ -2988,6 +2988,11 @@ impl App {
                     self.info(&format!("server {}  ttl {}d{state}", s.url, s.ttl_secs / 86400));
                 }
             }
+            Command::ServerMove { from, to } => {
+                let n = be.move_server(&from, &to).await?;
+                self.info(&format!("{n} network(s) now use {to}"));
+                self.nets = be.networks().await;
+            }
             Command::NetworkCreate { link, name, nick } => {
                 let link = match link {
                     Some(l) => l,

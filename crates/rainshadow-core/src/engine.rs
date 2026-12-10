@@ -3140,6 +3140,63 @@ impl Engine {
             .collect()
     }
 
+    /// Point everything that uses server `from` at `to`: the same server reached at a new
+    /// URL, e.g. once it is behind HTTPS (SPEC §6.7). Checked first: `to` must answer as a
+    /// rainshadow server and accept each moved network's write key, so a typo or a different
+    /// server changes nothing. Returns how many networks moved.
+    pub async fn move_server(&mut self, from: &str, to: &str) -> Result<usize> {
+        let norm = |u: &str| u.trim().trim_end_matches('/').to_string();
+        let (from, to) = (norm(from), norm(to));
+        if from == to {
+            return Err(ClientError::Invalid("that's the same URL".into()));
+        }
+        let nets: Vec<(String, ServerNetId, Option<Secret32>)> = self
+            .state
+            .networks
+            .iter()
+            .filter(|n| n.server_url == from)
+            .filter_map(|n| Some((n.name.clone(), n.server_net?, n.write_key)))
+            .collect();
+        let pending = self.state.pending_joins.iter().filter(|p| p.server_url == from).count();
+        if nets.is_empty() && pending == 0 && !self.state.servers.iter().any(|s| s.url == from) {
+            return Err(ClientError::Invalid(format!("nothing uses {from}")));
+        }
+        let t = self.transport_for(&to)?;
+        let info = t.info().await?;
+        for (name, net, key) in &nets {
+            let Some(key) = key else { continue };
+            match t.key_status(net, key).await {
+                Ok(_) => {}
+                Err(TransportError::Unauthorized) => {
+                    return Err(ClientError::Invalid(format!(
+                        "{to} doesn't know network {name}: it isn't the server at {from}"
+                    )));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        for n in self.state.networks.iter_mut().filter(|n| n.server_url == from) {
+            n.server_url = to.clone();
+        }
+        for p in self.state.pending_joins.iter_mut().filter(|p| p.server_url == from) {
+            p.server_url = to.clone();
+        }
+        self.state.servers.retain(|s| s.url != from && s.url != to);
+        self.state.servers.push(ServerRec {
+            url: to.clone(),
+            ttl_secs: info.ttl_secs,
+        });
+        self.transports.remove(&from);
+        self.conn.remove(&from);
+        self.dirty = true;
+        self.mark_online(&to);
+        self.emit(Event::Status {
+            buffer: BufferId::Status,
+            text: format!("moved {} network(s) from {from} to {to}", nets.len()),
+        });
+        Ok(nets.len())
+    }
+
     /// SPEC §7.1: redeem the owner's creation link for a new network.
     pub async fn create_network(&mut self, link: &str, name: &str, nick: &str) -> Result<NetworkId> {
         let link = CreateLink::parse(link)?;

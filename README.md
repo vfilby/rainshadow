@@ -47,6 +47,24 @@ your machine.
 | `apps/rainshadow-ios` | iOS app (SwiftUI, no web view), see its README |
 | `crates/rainshadow-e2e` | end-to-end tests: real server over HTTP + clients + server-DB plaintext scan |
 | `scripts/demo.sh` | demo: starts a LAN-reachable server, prints client commands |
+| `docker/` | server container image and compose file (optional Tailscale), see its README |
+| `HomebrewFormula/` | Homebrew formula: this repo is its own tap |
+| `scripts/release.sh`, `scripts/publish-image.sh` | cut a release; build and push the image |
+
+## Install
+
+```sh
+# terminal client and server (builds from source)
+brew tap vfilby/rainshadow https://git.l.filby.co/vfilby/rainshadow.git
+brew install rainshadow            # brew upgrade rainshadow for new releases
+
+# server, the usual way
+cp docker/env.example docker/.env && $EDITOR docker/.env
+docker compose -f docker/compose.yaml up -d
+```
+
+Server setup, Tailscale, updates and backups: `docker/README.md`. Release notes:
+`CHANGELOG.md`.
 
 ## Build
 
@@ -79,11 +97,16 @@ Writes need the network's own key, which every member holds and which changes wh
 someone leaves or is removed, so ex-members can't write to (or watch) the network afterwards
 (`SPEC.md` §6.3, §7.4).
 
+Clients only use plain HTTP to a server on the same machine. For anyone else the server needs
+HTTPS: run it with Docker behind Tailscale (`docker/README.md`), behind your own TLS proxy, or
+give it a certificate (`--tls-cert`, `--tls-key`). `ticket --url` must then be the https URL.
+
 `scripts/demo.sh` does this for you and prints the client commands below with a fresh
 creation link. It listens on `0.0.0.0` so clients on other machines can connect, and prints
 the URL to use (this machine's hostname; override with `HOST=…`, or `BIND=127.0.0.1` for
 local only). Creation and invite links carry the server URL, so mint them with that
-reachable URL, not `127.0.0.1`.
+reachable URL, not `127.0.0.1`. The demo is plain HTTP across the LAN, so its client
+commands set `RAINSHADOW_ALLOW_INSECURE_HTTP=1`; never use that beyond a demo.
 
 On a fresh machine: clone, `cargo build --release` for the TUI; for the desktop app also
 `cd apps/rainshadow-desktop && pnpm install` (and `pnpm exec playwright install chromium
@@ -124,15 +147,20 @@ says so and offers Retry, or a different data dir. `RAINSHADOW_DATA_DIR=<dir>` p
 For development, `cd apps/rainshadow-desktop && pnpm dev` runs the UI in a browser against a
 mock backend (no server, no crypto).
 
-### Encryption at rest (optional)
+### Encryption at rest
 
-By default the data dir is plaintext, readable only by your user (0700/0600). Encrypt it with a
-passcode and everything private in it (MLS keys, network secrets and write keys, nicks,
-channel names, history, the offline queue) is encrypted with a random key that only the
-passcode, or Touch ID in a signed app, unlocks. Both clients then ask for it before starting.
+A new data dir is encrypted from the start: on first run every client asks for a passcode,
+and everything private (MLS keys, network secrets and write keys, nicks, channel names,
+history, the offline queue) is encrypted with a random key that only the passcode, or Touch ID
+in a signed app, unlocks. Clients then ask for it before starting. You can decline on first
+run (TUI `--no-encrypt`, or "Continue without encryption" in the app); the files are then
+plaintext, readable only by your user (0700/0600). Data dirs from before 0.1 stay as they
+were until you encrypt them.
 
 ```sh
-rainshadow --encrypt                 # asks for a new passcode twice, encrypts the data dir, exits
+rainshadow                           # first run: asks for a new passcode twice; later: unlocks
+rainshadow --new-passcode-cmd "op read op://Private/rainshadow/password"   # first run, scripted
+rainshadow --encrypt                 # encrypt an existing plaintext data dir, exits
 rainshadow                           # asks for the passcode (no echo), then starts
 rainshadow --passcode-cmd "op read op://Private/rainshadow/password"   # or from a password manager
 rainshadow --change-passcode         # rewraps the key; nothing else is rewritten
@@ -151,6 +179,7 @@ Both clients take the same slash commands (the app's composer uses the shared pa
 | Command | What it does |
 |---|---|
 | `/server list` | servers in use (they come with creation and invite links) |
+| `/server move <old url> <new url>` | the same server at a new address (say, now behind HTTPS): moves your networks there after checking it knows them |
 | `/network create [<creation link>] <name> [nick]` | new encrypted network from the server owner's creation link (omit it to read the clipboard); you're its first op (`@`) |
 | `/network invite` · `invites` · `revoke <id>` | single-use `rainshadow://` invite link (ops only; stay online until they join) · list · revoke |
 | `/network join [<link>] <nick>` | join a network from an invite link (pasted, even if wrapped; omit it to read the clipboard) |

@@ -1000,6 +1000,13 @@ impl Client {
         self.inner.engine.lock().await.servers()
     }
 
+    /// `/server move <old url> <new url>`: the same server at a new URL (say, now behind
+    /// HTTPS). Checks that the new URL knows this client's networks before changing anything;
+    /// returns how many networks moved (SPEC §6.7).
+    pub async fn move_server(&self, from: &str, to: &str) -> Result<usize> {
+        with_engine!(self, |e| e.move_server(from, to).await)
+    }
+
     // ----- networks (/network) -----
 
     /// `/network create <creation link> <name> [nick]` (SPEC §7.1): redeem a single-use

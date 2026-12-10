@@ -314,14 +314,55 @@ drops expired tickets, network keys past their grace, expired invite keys and id
 ### 6.5 Operational rules
 
 * `rainshadow-server [--listen 127.0.0.1:7878] [--db rainshadow.db] [--ttl-secs N]
-  [--network-idle-days N]` serves; `rainshadow-server --db <path> ticket [--url <public
-  url>]` mints a creation link and exits (it may run while the server is up: SQLite WAL with
-  a busy timeout). `:memory:` is for tests.
+  [--network-idle-days N] [--tls-cert PEM --tls-key PEM]` serves. Subcommands, all safe while
+  the server is up (SQLite WAL with a busy timeout): `ticket --url <public https url>` mints a
+  creation link; `backup <dest>` writes a consistent copy of the database; `health` exits 0 if
+  the server at `--listen` answers (container health checks). Every option can be set from
+  the environment instead (`RAINSHADOW_LISTEN`, `RAINSHADOW_DB`, `RAINSHADOW_PUBLIC_URL`,
+  `RAINSHADOW_TLS_CERT`, …). `:memory:` is for tests.
 * Caps: 16 live commits and 16384 live entries per mailbox; 4 MiB of payload per fetch.
+* Request deadline 60 s (408), at most 256 requests in flight across all routes (more wait),
+  10 s to send request headers. Responses carry `Cache-Control: no-store`. SIGTERM finishes
+  in-flight requests (up to 10 s) and exits.
 * **No request logging of mailbox IDs, network IDs or client IPs** at info level. Debug
   logging may print them only behind an explicit `--debug-log-ids` flag.
 * No per-client state, sessions or cookies.
 * Body limit 1 MiB plus JSON/base64 overhead (≈1.4 MiB raw).
+
+### 6.6 Transport
+
+Clients talk to a server over HTTPS only. Plain HTTP is accepted for loopback servers
+(`localhost`, `127.0.0.0/8`, `[::1]`), where nothing crosses a network, and otherwise only with
+`RAINSHADOW_ALLOW_INSECURE_HTTP=1` (LAN demos). The check sits where every client transport is
+made (`HttpTransport::new`), so links, stored networks and every client go through it;
+`rainshadow-server ticket` refuses to mint plain-HTTP links for anything but loopback (unless
+`--allow-insecure-http`).
+
+* TLS 1.3 only, rustls with the aws-lc-rs provider. Key exchange prefers the post-quantum hybrid
+  X25519MLKEM768, then X25519, then P-256. Mozilla's root store (webpki-roots).
+* Redirects are not followed: a link names its server, and a redirect could only lead elsewhere
+  or down to HTTP.
+* The server may terminate TLS itself (`--tls-cert/--tls-key`, the same TLS 1.3 settings,
+  certificates reloaded when the files change) or sit behind something that does (Tailscale
+  serve, a reverse proxy, a tunnel). With a TLS-terminating proxy, see L6 (§14) about access
+  logs.
+
+### 6.7 Versions and upgrades
+
+* `GET /v2/info` reports `protocol` (the API, [`PROTOCOL_VERSION`]) and, since 0.1, `version`
+  (the server release). A client whose probe finds another protocol keeps the server offline,
+  queues as usual and reports the mismatch once (`Event::Error`), naming which side to update.
+* The database schema is numbered (`PRAGMA user_version`). A server applies the migrations it
+  is missing at start, each in a transaction, after copying the database to
+  `<db>.schema<N>-<unix time>.bak`; downgrading means stopping the server and restoring that
+  copy. A database with a newer schema than the server knows is refused, never written.
+  Released migrations are never edited, only appended.
+* A server that gets a new address (most often: it moved behind HTTPS) keeps its networks:
+  `/server move <old url> <new url>` points a client's networks, pending joins and server list at
+  the new URL, after checking that it answers as a rainshadow server and accepts each network's
+  write key (so it is the same server, not a typo or another one).
+* Releases are semver tags (`vX.Y.Z`); container images are tagged `X.Y.Z`, `X.Y` and `latest`
+  (docker/README.md).
 
 ## 7. Networks
 
@@ -859,9 +900,12 @@ the copy from whatever old files are left. History kept from a channel I had lef
 directory entry of that name, as it did before. A newer layout is refused with an error, like
 a newer protocol.
 
-### 9.1 Encryption at rest (optional)
+### 9.1 Encryption at rest
 
-Off by default; turned on per data dir (TUI `--encrypt`, app Settings → Encryption). Code:
+On by default: every client creates a new data dir encrypted under a passcode chosen on first
+run (iOS always; desktop setup screen; TUI prompt or `--new-passcode-cmd`). The desktop app and
+the TUI let the user opt out at that point (TUI `--no-encrypt`). An existing plaintext dir is
+turned on later per data dir (TUI `--encrypt`, app Settings → Encryption). Code:
 `rainshadow_core::atrest` (formats, vault, migration) and `engine/encryption.rs`.
 
 * **Data key (DEK):** 32 random bytes (OS RNG), made when encryption is turned on, never
@@ -1020,8 +1064,9 @@ are never shown.
 
 ## 11. Polling and retention
 
-There is no push. The client polls every 2 s (configurable) with one GET per mailbox, and does
-not batch mailboxes into one request (batching links them; a per-request linkage
+There is no push. The client polls every 2 s (configurable; each wait is randomized ±30% so
+polls have no exact period) with one GET per mailbox, and does not batch mailboxes into one
+request (batching links them; a per-request linkage
 via a shared connection still exists, see §12). A device offline longer than the server TTL
 loses those entries. If its epoch mailbox has expired it cannot catch up. The POC reports
 `Event::Error` ("out of sync; rejoin"). Peer resync is future work.
@@ -1031,11 +1076,11 @@ loses those entries. If its epoch mailbox has expired it cannot catch up. The PO
 | Shortcut | Proper version |
 |---|---|
 | Per-network write key: the server sees which network a write is for while handling it (not stored) | Privacy Pass-style anonymous rate-limited tokens (ARC), per network |
-| Plain HTTP on localhost; all of a client's polls share a connection and IP | TLS, OHTTP relay per request, jittered polling |
+| All of a client's polls share a connection and IP (TLS-only and jittered polling are done, §6.6, §11) | OHTTP relay per request |
 | Network secret rotates only on removals; between removals KP store / Welcome inbox IDs are stable per member (linkable pseudonyms on the server) | Derive KP/Welcome mailboxes per network epoch |
 | Join slot key: all network members can read an open channel's GroupInfo and current epoch mailbox ID (open channels are network-public anyway) | same |
 | Network invites need the op online; auto-accept | Offline invites via an external commit to the network, plus op approval UI |
-| Encryption at rest is optional and off by default (§9.1); plaintext dirs are owner-only files. File sizes, counts and mtimes show; no rollback protection; whole-file rewrites | On by default with Touch ID; per-record encryption (e.g. SQLCipher) instead of rewriting whole files; a monotonic counter against rollback |
+| Encryption at rest is on by default for new data dirs but can be declined on desktop and in the TUI (§9.1); plaintext dirs are owner-only files. File sizes, counts and mtimes show; no rollback protection; whole-file rewrites | Touch ID by default; per-record encryption (e.g. SQLCipher) instead of rewriting whole files; a monotonic counter against rollback |
 | Single device per identity | Per-device leaves + device linking |
 | Topics settable by any channel member, any member may announce channels; only a listed channel's creator or a network op manages it (§8.1a) | Channel ops / modes (`+t`, `+o`) |
 | Query creation race resolved by member-ID order (§8.3) | Deterministic query group ID derived from both member IDs |
@@ -1147,12 +1192,12 @@ Still open, by design or because the fix is a redesign:
 | M2 | KP stores are addressed by `network_secret` + member ID. Any current member can **drain** a victim's KPs (they can't be invited or queried until they top up) or **plant junk** (claims skip up to 4 bad KPs, but enough junk still blocks), and the unauthenticated `/kp/{id}/count` lets them watch when the victim is invited. Ex-members can't since v3 (rotation). | Per-epoch store IDs, claim tokens handed out inside the network group. |
 | Key squatting | Any holder of a still-valid network key may register a successor (§7.4), because the server can't verify MLS. A removed member running a modified client can do so during the 300 s grace and keep **write** access to the network's scope: storage abuse within that network. They can't compute any current object ID, so they read nothing and can't touch the network's real mailboxes. The same holds for 7 days after the grace (the rekey window), which exists so honest members can't be locked out. A current member can also register a successor at any time, which makes every member rekey (a network commit) within about a minute: a nuisance, like H2-residual, not a lockout. Only if every honest member stays offline for the whole 7-day window after such a registration does the network become unwritable. Write revocation therefore holds against stock clients, and is bounded (storage, 7 days to start) against modified ones. | Server-verifiable rotation (the server checks a signature by a key bound to the MLS epoch), per-network quotas; Privacy Pass-style tokens. |
 | Window | An ex-member reads channel messages until the cascade commit lands (≥ 10 s after the network removal is seen) and keeps their old IDs until then. | Commit the cascade in the same pass as the removal when the committer is in the channel. |
-| M6 | Polling pattern reveals the group membership graph to the server (§13). | One OHTTP request per mailbox fetch, random order and jitter, decoy fetches; batch-free PIR later. |
+| M6 | Polling pattern reveals the group membership graph to the server (§13). Poll timing is jittered (§11), which only blurs timing. | One OHTTP request per mailbox fetch, random order and jitter, decoy fetches; batch-free PIR later. |
 | L5 | Members never compare epoch authenticators, so a server that forks a group or withholds messages goes unnoticed. | Gossip the epoch authenticator in app messages and alert on mismatch. |
-| L6 | Mailbox IDs are in URL paths, so reverse-proxy access logs record them next to client IPs, against the intent of §6.5. | Move IDs into request bodies/headers, or document that proxies must not log paths. |
+| L6 | Mailbox IDs are in URL paths, so reverse-proxy access logs record them next to client IPs, against the intent of §6.5. Whatever terminates TLS decides: nginx and Cloudflare log request paths by default. | Move IDs into request bodies/headers, or document that proxies must not log paths. |
 | L7 | The `commit` flag plus size buckets let the server tell KPs, Welcomes, GroupInfo, commits and chat apart. | Uniform bucket for control traffic; drop the plaintext flag (needs server-verifiable commits). |
 | H2-residual | First-valid-commit-wins stops a *single* junk commit, but anyone holding the network key and an epoch mailbox ID (any member of the group; any network member for open channels) can fill the 16-commit cap with junk and block membership changes for that epoch. They can also block **external joins**: a joiner can't decrypt other commits, so a plausible-looking junk commit (right group ID and epoch in the clear header) makes it back off. Members can still invite via Welcome. | Server-verifiable commits: mailbox ID = H(epoch-derived verification key); the server accepts only commits signed by the matching key (insiders can still spam, but outsiders and ex-members can't), plus rate-limited anonymous tokens. |
 | Invite-only race | Invite-only (§8.1a) works by not publishing GroupInfo. A member who commits before its client has seen the `ChannelUpdate` still republishes JoinInfo for the new epoch, reopening the channel to self-joins until the next commit by an up-to-date member; old clients always do. | A channel-group app message or GroupContext extension for the mode, so it is ordered with the channel's own commits, plus rotating `join_secret` when a channel turns invite-only. |
 | Ghost member | If a joiner backs off because of a plausible junk commit but members accepted its join, members see a leaf the joiner doesn't have. The joiner's next join resyncs (replaces its old leaf), but until then the ghost holds a leaf. | Same as H2-residual; or peer confirmation of external joins. |
 | Tag grinding | An inviter can choose a group ID whose tag collides with one of my secret channels of the same name on the shown characters (§8.2a), so both show longer tags on my screen. Cosmetic and local; it reveals nothing to the inviter. | None needed; tags could be longer by default at the cost of noise. |
-| At rest | Encryption at rest (§9.1) is optional; when on, an attacker who can *write* the data dir can roll a file back to an older encrypted version, or remove the vault and plant a plaintext dir; plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. | Remember "this dir is encrypted" outside the dir (Keychain) and refuse plaintext; a monotonic counter in the vault, bound into each file's AAD; encryption on from first run. |
+| At rest | Encryption at rest (§9.1) is on by default for new data dirs (but can be declined, and older dirs stay as they were); when on, an attacker who can *write* the data dir can roll a file back to an older encrypted version, or remove the vault and plant a plaintext dir; plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. | Remember "this dir is encrypted" outside the dir (Keychain) and refuse plaintext; a monotonic counter in the vault, bound into each file's AAD. |

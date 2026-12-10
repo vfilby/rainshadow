@@ -62,9 +62,14 @@ struct Args {
     /// Decrypt the data dir back to plaintext files, then exit.
     #[arg(long, conflicts_with_all = ["fake", "fake_empty"])]
     decrypt: bool,
-    /// With --encrypt / --change-passcode: take the new passcode from this command's output.
+    /// With --encrypt / --change-passcode, or on first run: take the new passcode from this
+    /// command's output.
     #[arg(long, value_name = "CMD")]
     new_passcode_cmd: Option<String>,
+    /// On first run, keep the new data dir in plaintext files instead of encrypting it.
+    /// Anyone who can read your account's files or backups can then read your history.
+    #[arg(long, conflicts_with_all = ["encrypt", "change_passcode", "decrypt", "fake", "fake_empty"])]
+    no_encrypt: bool,
 }
 
 impl Args {
@@ -121,6 +126,25 @@ async fn main() -> anyhow::Result<()> {
                     std::process::exit(1);
                 }
             }
+        } else if args.maintenance().is_none()
+            && !args.no_encrypt
+            && atrest::is_new(&dir).unwrap_or_else(|e| fail(e))
+        {
+            // First run: a new data dir starts encrypted (SPEC §9.1).
+            match first_run_encrypt(&dir, args.new_passcode_cmd.as_deref()) {
+                Ok((key, p)) => {
+                    data_key = Some(key);
+                    Some(p)
+                }
+                Err(e) => {
+                    eprintln!("rainshadow: {e:#}");
+                    eprintln!(
+                        "  (a new data dir is encrypted: --new-passcode-cmd supplies its passcode, \
+                         --no-encrypt keeps it in plaintext files instead)"
+                    );
+                    std::process::exit(1);
+                }
+            }
         } else {
             None
         };
@@ -164,6 +188,21 @@ async fn main() -> anyhow::Result<()> {
     ratatui::restore();
     backend.shutdown().await.ok();
     res
+}
+
+/// Creates the new data dir `dir` encrypted under a passcode chosen now.
+fn first_run_encrypt(
+    dir: &std::path::Path,
+    new_cmd: Option<&str>,
+) -> anyhow::Result<(atrest::DataKey, unlock::Passcode)> {
+    if new_cmd.is_none() {
+        println!("rainshadow keeps its data in {}, encrypted with a passcode.", dir.display());
+        println!("  You'll need it every time rainshadow starts. There is no way to recover");
+        println!("  the data without it.");
+    }
+    let p = unlock::new_passcode(new_cmd)?;
+    let key = atrest::create_encrypted(dir, &p, atrest::KdfParams::DEFAULT)?;
+    Ok((key, p))
 }
 
 fn set_mouse(on: bool) {
