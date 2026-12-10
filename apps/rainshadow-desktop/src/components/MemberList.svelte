@@ -1,13 +1,12 @@
 <!--
-  Who can read (trust P4; REDESIGN §2.3), the right column's panel (⌘⇧L). Replaces the bare
-  nick list: a header sentence, the members with when they arrived and whether *you* compared
-  fingerprints, then who else could know something (rest of the network, earlier members,
-  the server) and a link to What the server sees. Click a member for fingerprint, compare,
-  message, op and removal (same actions as before).
+  The members of a channel or conversation, with what you can do about each one: their
+  fingerprint and whether *you* compared it (C18), when they started reading ("sees from"),
+  Message, op/deop, and removal from the channel or the network (with a confirmation).
+  Shown on the Details sheet's Members tab, the one place for "who can read this".
 -->
 <script lang="ts">
   import { bufferKey, sameBuffer, type BufferRef, type MemberDto } from "../lib/api";
-  import { exMembers, kindSentence, noHistoryForNewcomers, retention, compared as comparedCopy, type ChannelKind } from "../lib/copy/trust";
+  import { compared as comparedCopy } from "../lib/copy/trust";
   import { nickColorVar } from "../lib/format";
   import { errText } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
@@ -26,13 +25,6 @@
   const net = $derived(buffer.kind === "status" ? undefined : app.net(buffer.network));
   const view = $derived(app.view(bufferKey(buffer)));
   const title = $derived(view?.dto.title ?? "the channel");
-  const kind = $derived<ChannelKind>(
-    buffer.kind === "query" ? "direct" : view?.dto.closed ? "closed" : view?.dto.invite_only ? "invite" : "open",
-  );
-  const netMembers = $derived(buffer.kind === "status" ? [] : (app.members[bufferKey({ kind: "network", network: buffer.network })] ?? []));
-  const rest = $derived(netMembers.filter((m) => !members.some((x) => x.id === m.id)).map((m) => m.nick));
-  const server = $derived(net?.server_url.replace(/^\w+:\/\//, "") ?? "the server");
-  const ttl = $derived(app.servers.find((s) => s.url === net?.server_url)?.ttl_secs);
 
   let open = $state<string | null>(null);
   /** Member whose removal is being confirmed, from the channel or the whole network. */
@@ -68,19 +60,6 @@
     return `sees from ${whenText(l.ts_ms)}`;
   }
 
-  function restText(k: ChannelKind): string {
-    switch (k) {
-      case "closed":
-        return "Can't see the name, topic, members or anything said. May notice that someone got an invitation, and when, but not to what.";
-      case "invite":
-        return `Can see ${title} is listed, its topic and who is in it. Only a member can add them; they'd read from then on.`;
-      case "open":
-        return `Can see ${title} is listed, its topic and who joins. Anyone can join and read from then on, nothing earlier.`;
-      case "direct":
-        return "Can't tell this conversation exists, only that an invitation went to someone, and when.";
-    }
-  }
-
   async function kick(m: MemberDto) {
     if (buffer.kind === "status") return;
     const b = buffer;
@@ -104,18 +83,15 @@
   async function query(m: MemberDto) {
     if (buffer.kind === "status") return;
     const network = buffer.network;
-    await act(async () => app.goTo(await app.backend.openQuery(network, m.nick)));
+    await act(async () => {
+      const q = await app.backend.openQuery(network, m.nick);
+      app.close();
+      app.goTo(q);
+    });
   }
 </script>
 
-<aside class="who scroll" aria-label="Who can read {title}" data-testid="nicklist">
-  <header>
-    <h2>Who can read {title}</h2>
-    <p class="lead">{net ? kindSentence(kind, net.name, members.length) : ""}</p>
-    <button class="icon-btn close" aria-label="Close (⌘⇧L)" title="Close (⌘⇧L)" onclick={() => (shell.whoOpen = false)}><Icon name="close" size={14} /></button>
-  </header>
-
-  <ul aria-label="Members">
+<ul class="members" aria-label="Members" data-testid="nicklist">
     {#each members as m (m.id)}
       {@const cmp = buffer.kind === "status" ? "no" : shell.comparedOf(buffer.network, m)}
       {@const from = seesFrom(m)}
@@ -207,63 +183,7 @@
     {/each}
   </ul>
 
-  <section class="blocks">
-    {#if net}
-      <div class="block">
-        <h3>Rest of {net.name}{#if rest.length}<span class="names">{rest.join(", ")}</span>{/if}</h3>
-        <p>{restText(kind)}</p>
-      </div>
-      {#if kind !== "direct"}
-        <div class="block">
-          <h3>Earlier members</h3>
-          <p>{exMembers}</p>
-        </div>
-      {/if}
-      <div class="block">
-        <h3>The server<span class="names mono">{server}</span></h3>
-        <p>
-          Sees sealed blobs, their rough size and timing. Never names or text. Can tell which devices fetch the same
-          mailboxes, so it could guess that {members.length} devices share a group.
-        </p>
-      </div>
-      <button class="more" onclick={() => app.open({ kind: "privacy", network: net.id })} data-testid="what-server-sees">
-        What the server sees, in full <Icon name="forward" size={12} />
-      </button>
-    {/if}
-  </section>
-
-  <footer>
-    <p>{noHistoryForNewcomers} Messages and files leave the server after {retention(ttl)}.</p>
-  </footer>
-</aside>
-
 <style>
-  .who {
-    display: flex;
-    flex-direction: column;
-    padding: 14px 14px 12px;
-    background: var(--bg);
-  }
-  header {
-    position: relative;
-    padding-right: 24px;
-  }
-  h2 {
-    margin: 0;
-    font-size: var(--text-md);
-    font-weight: 600;
-    color: var(--fg-strong);
-  }
-  .lead {
-    margin: 4px 0 10px;
-    color: var(--fg-dim);
-    font-size: var(--text-sm);
-  }
-  .close {
-    position: absolute;
-    top: -4px;
-    right: -6px;
-  }
   ul {
     margin: 0;
     padding: 0;
@@ -368,49 +288,5 @@
   }
   .confirm p {
     margin: 0;
-  }
-  .blocks {
-    margin-top: 14px;
-    padding-top: 12px;
-    border-top: 1px solid var(--border);
-  }
-  .block h3 {
-    margin: 0 0 2px;
-    font-size: var(--text-md);
-    font-weight: 600;
-    color: var(--fg);
-  }
-  .names {
-    margin-left: 6px;
-    font-weight: 400;
-    font-size: var(--text-sm);
-    color: var(--fg-muted);
-  }
-  .block p {
-    margin: 0 0 12px;
-    font-size: var(--text-sm);
-    color: var(--fg-dim);
-  }
-  .more {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    border: 0;
-    background: none;
-    padding: 0;
-    color: var(--link);
-    font-size: var(--text-sm);
-  }
-  footer {
-    margin-top: auto;
-    padding-top: 16px;
-  }
-  footer p {
-    margin: 0;
-    padding: 10px 12px;
-    border-radius: var(--radius-lg);
-    background: var(--bg-sunk);
-    font-size: var(--text-sm);
-    color: var(--fg-dim);
   }
 </style>

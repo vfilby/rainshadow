@@ -505,7 +505,7 @@ test.describe("rainshadow desktop", () => {
       const m = (globalThis as unknown as { __rainshadowMock: { emitApp: (e: unknown) => void } }).__rainshadowMock;
       m.emitApp({ type: "menu", action: "toggle_nicklist" });
     });
-    // the right column is closed by default; the menu opens Who can read
+    // the menu's Who Can Read opens the Details sheet on Members
     await expect(page.getByTestId("nicklist")).toBeVisible();
     await page.evaluate(async () => {
       const m = (globalThis as unknown as { __rainshadowMock: { emitApp: (e: unknown) => void; buffers: () => Promise<Array<{ id: unknown; title: string }>> } }).__rainshadowMock;
@@ -531,6 +531,7 @@ test.describe("rainshadow desktop", () => {
     await page.keyboard.press("Escape");
     await page.keyboard.press("ControlOrMeta+Shift+L");
     await expect(page.getByTestId("nick-fp").first()).toHaveText(/^[0-9a-f]{8}$/);
+    await page.keyboard.press("Escape");
     await page.getByTestId("open-dev").click();
     const dev = page.getByTestId("dev-dialog");
     await expect(dev).toContainText("Dev · corvidae");
@@ -564,6 +565,7 @@ test.describe("rainshadow desktop", () => {
     await confirm.getByRole("textbox", { name: "Removal reason" }).fill("bye");
     await page.getByTestId("network-kick-go").click();
     await expect(page.getByTestId("nick-lenore")).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await page.getByTestId("open-dev").click();
     await expect(page.getByTestId("dev-generation")).toHaveText("1");
     await expect(page.getByTestId("dev-members")).not.toContainText("lenore");

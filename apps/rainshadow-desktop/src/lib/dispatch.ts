@@ -250,7 +250,7 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       const ms = [...(await app.refreshMembers(b))].sort(
         (a, c) => Number(c.op) - Number(a.op) || a.nick.toLowerCase().localeCompare(c.nick.toLowerCase()),
       );
-      app.showNicklist = true;
+      app.shell.openWho("members");
       app.info(`${ms.length} members: ${ms.map((m) => `[${m.op ? "@" : ""}${m.nick}]`).join(" ")}`);
       return;
     }

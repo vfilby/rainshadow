@@ -96,7 +96,7 @@ export const KEYS: KeyRow[] = [
   { id: "complete", section: "lines", what: "complete a nick, #channel or /command", mac: ["⇥"], terminal: ["Tab"], command: [] },
   { id: "history", section: "lines", what: "input history (in an empty composer)", mac: ["↑", "↓"], terminal: ["↑", "↓"], command: [], change: "changed" },
   { id: "edit_last", section: "lines", what: "edit your last message", mac: ["⌥↑", "e"], terminal: ["Alt-↑", "e"], command: ["/edit"] },
-  { id: "who_can_read", section: "panels", what: "who can read this buffer", mac: ["⌘⇧L"], terminal: ["F3"], command: ["/names"] },
+  { id: "who_can_read", section: "panels", what: "who can read this: members, files, settings", mac: ["⌘⇧L"], terminal: ["F3"], command: ["/names"] },
   { id: "density", section: "panels", what: "Letter or Log layout", mac: ["⌘⇧D"], terminal: [], command: [], change: "new" },
   { id: "msgids", section: "panels", what: "message ids", mac: ["⌘⇧M"], terminal: ["F2"], command: ["/ids"] },
   { id: "find", section: "panels", what: "find in this buffer", mac: ["⌘F"], terminal: [], command: ["/search"] },

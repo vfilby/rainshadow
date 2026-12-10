@@ -259,14 +259,6 @@ export class AppState {
     return this.firstRunHold || (this.servers.length === 0 && this.networks.length === 0 && this.pending.length === 0);
   }
 
-  /** The right column's Who can read panel (⌘⇧L; closed by default since phase R). */
-  get showNicklist(): boolean {
-    return this.settings.who_can_read_visible ?? false;
-  }
-  set showNicklist(v: boolean) {
-    void this.updateSettings({ who_can_read_visible: v });
-  }
-
   get showIds(): boolean {
     return this.settings.show_msgids;
   }

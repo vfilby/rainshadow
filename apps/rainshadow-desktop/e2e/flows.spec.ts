@@ -176,7 +176,7 @@ test.describe("trust surfaces (REDESIGN §6)", () => {
   test("Details: who sees what, members with compared marks, tabs by keyboard", async ({ page }) => {
     await shell(page);
     await nest(page);
-    await page.getByTestId("open-details").click();
+    await page.getByTestId("kind-pill").click();
     const dlg = page.getByTestId("details-dialog");
     await expect(dlg).toContainText("Who sees what");
     await expect(page.getByTestId("details-who")).toContainText("Rest of corvidae");
@@ -186,11 +186,12 @@ test.describe("trust surfaces (REDESIGN §6)", () => {
     await page.keyboard.press("ArrowRight");
     await expect(page.getByTestId("tab-members")).toBeFocused();
     await expect(page.getByTestId("details-members")).toBeVisible();
-    await expect(page.getByTestId("compared-muninn")).toHaveText(/not compared/);
-    await page.getByRole("button", { name: "Compare…" }).first().click();
-    await page.getByTestId("mark-compared").click();
-    await expect(page.getByTestId("compared-muninn")).toHaveText(/compared/);
-    await expect(page.getByTestId("compared-muninn")).not.toHaveText(/not compared/);
+    const muninn = page.getByTestId("details-members").getByTestId("nick-muninn");
+    await expect(muninn).toContainText(/not compared/);
+    await muninn.click();
+    await page.getByTestId("mark-compared-muninn").click();
+    await expect(muninn).toContainText(/compared/);
+    await expect(muninn).not.toContainText(/not compared/);
     // the old channel settings live on the Settings tab
     await page.getByTestId("tab-settings").click();
     await expect(page.getByTestId("channel-settings")).toBeVisible();
@@ -200,7 +201,7 @@ test.describe("trust surfaces (REDESIGN §6)", () => {
   test("Details → Settings saves a listed channel and closes", async ({ page }) => {
     await shell(page);
     await page.locator('[data-testid^="buf-#general"]').first().click();
-    await page.getByTestId("open-details").click();
+    await page.getByTestId("kind-pill").click();
     await page.getByTestId("tab-settings").click();
     await page.getByTestId("channel-settings-group").fill("Projects");
     await expect(page.getByTestId("channel-settings")).toContainText("/group Projects");
@@ -211,7 +212,7 @@ test.describe("trust surfaces (REDESIGN §6)", () => {
   test("What the server sees: never / can see, your last message, This Mac", async ({ page }) => {
     await shell(page);
     await nest(page);
-    await page.getByTestId("open-details").click();
+    await page.getByTestId("kind-pill").click();
     await page.getByTestId("open-privacy").click();
     const dlg = page.getByTestId("privacy-dialog");
     await expect(dlg).toContainText("it never sees");
@@ -228,7 +229,7 @@ test.describe("trust surfaces (REDESIGN §6)", () => {
   test("Add to channel shows the consequences first", async ({ page }) => {
     await shell(page);
     await nest(page);
-    await page.getByTestId("open-details").click();
+    await page.getByTestId("kind-pill").click();
     await page.getByTestId("details-add").click();
     const dlg = page.getByTestId("invite-channel-dialog");
     await expect(dlg).toBeVisible();
@@ -270,7 +271,7 @@ test.describe("trust surfaces (REDESIGN §6)", () => {
   test("trust copy names the protocol basis and never says verified", async ({ page }) => {
     await shell(page);
     await nest(page);
-    await page.getByTestId("open-details").click();
+    await page.getByTestId("kind-pill").click();
     await expect(page.getByTestId("details-dialog")).not.toContainText(/verified|trusted/i);
   });
 });

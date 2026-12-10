@@ -209,23 +209,23 @@ export class ShellState {
     await this.app.switchTo(last && this.app.view(last) ? last : fallback);
   }
 
-  // ----- right column -----
+  // ----- who can read: one place, the Details sheet -----
 
-  get whoOpen(): boolean {
-    return this.app.settings.who_can_read_visible ?? false;
-  }
-  set whoOpen(v: boolean) {
-    void this.app.updateSettings({ who_can_read_visible: v });
+  /** Open Details for the current channel or conversation ("who" = Who sees what, or
+   *  "members"). The kind pill, the roster's +N, ⌘⇧L, "who?" and /names all land here. */
+  openWho(tab: "who" | "members" = "who"): void {
+    const id = this.app.current?.dto.id;
+    if (!id || (id.kind !== "channel" && id.kind !== "query")) return;
+    this.app.open({ kind: "details", channel: id, value: tab });
   }
 
-  /** ⌘⇧L: Who can read (closes a thread that held the column). */
+  /** ⌘⇧L: Details on Members; again closes it. */
   toggleWho(): void {
-    if (this.app.thread) {
-      this.app.closeThread();
-      this.whoOpen = true;
+    if (this.app.dialog?.kind === "details") {
+      this.app.close();
       return;
     }
-    this.whoOpen = !this.whoOpen;
+    this.openWho("members");
   }
 
   // ----- network colours (local, never sent) -----

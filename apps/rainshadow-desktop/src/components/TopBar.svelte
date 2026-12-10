@@ -150,8 +150,8 @@
           <button
             class="pill"
             class:closed={v?.dto.closed}
-            onclick={() => (shell.whoOpen = true)}
-            title="Who can read {v?.dto.title} (⌘⇧L)"
+            onclick={() => shell.openWho("who")}
+            title="Who can read {v?.dto.title}: members, files, settings (⌘⇧L)"
             data-testid="kind-pill"
           >
             {#if id.kind === "channel" && v?.dto.invite_only}<span data-testid="title-invite-only">{pill.split(" · ")[0]}</span>{:else}<b>{pill.split(" · ")[0]}</b>{/if}
@@ -199,7 +199,7 @@
               title="{m.nick}{m.op ? ' (op)' : ''}{m.is_me ? ' (you)' : ''}"
               onclick={(e) => openCard(e, m)}
               data-testid="roster-{m.nick}">{m.op ? "@" : ""}{m.nick}</button
-            >{/each}{#if roster.more > 0}<button class="rmore" onclick={() => (shell.whoOpen = true)} title="Who can read (⌘⇧L)" data-testid="roster-more"
+            >{/each}{#if roster.more > 0}<button class="rmore" onclick={() => shell.openWho("members")} title="All members (⌘⇧L)" data-testid="roster-more"
               >{roster.shown.length ? `+${roster.more}` : `${roster.more} members`}</button
             >{/if}</span>
         </span>
@@ -212,11 +212,6 @@
       <button class="tool" onclick={() => app.open({ kind: "search", scope: "buffer" })} title="Find in this buffer (⌘F)" data-testid="open-search">
         <Icon name="search" size={14} /><span class="tl">Find</span>
       </button>
-      {#if id.kind === "channel" || id.kind === "query"}
-        <button class="tool" onclick={() => app.open({ kind: "details", channel: id })} title="Who sees what, members, files, settings" data-testid="open-details">
-          <Icon name="info" size={14} /><span class="tl">Details</span>
-        </button>
-      {/if}
       {#if app.settings.dev_mode}
         <button class="tool mono" title="Dev panel: IDs, epochs, mailboxes (/dev)" onclick={() => app.open({ kind: "dev", network: id.network })} data-testid="open-dev">dev</button>
       {/if}

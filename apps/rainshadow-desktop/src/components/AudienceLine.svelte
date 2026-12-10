@@ -67,7 +67,7 @@
   });
 
   function who() {
-    app.shell.whoOpen = true;
+    app.shell.openWho("members");
   }
 </script>
 

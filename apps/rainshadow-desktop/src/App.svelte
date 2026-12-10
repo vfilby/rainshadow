@@ -1,6 +1,6 @@
 <!--
   rainshadow desktop (GUI.md §3–§6, REDESIGN §2). Layout: sidebar | title bar + messages +
-  composer (or Catch-up) | right column, closed by default: Who can read (⌘⇧L) or a thread.
+  composer (or Catch-up) | right column: a thread when one is open. Who can read lives on the Details sheet (⌘⇧L).
   Menu actions arrive from the native menu on "rainshadow://app"; the keymap (lib/state/shell.ts
   KEYS) is bound here too, matched on KeyboardEvent.code, for the browser and for keys the
   menu doesn't own (⌥A, ⌥⇥, ⌘1–9, F6).
@@ -16,7 +16,6 @@
   import MessageList from "./components/MessageList.svelte";
   import NickCard from "./components/NickCard.svelte";
   import OfflineBanner from "./components/OfflineBanner.svelte";
-  import NickList from "./components/NickList.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import StartupError from "./components/StartupError.svelte";
   import ThreadPanel from "./components/ThreadPanel.svelte";
@@ -47,9 +46,6 @@
 
   const cur = $derived(app.current);
   const curNet = $derived(cur && cur.dto.id.kind !== "status" ? cur.dto.id.network : null);
-  const rightWho = $derived(
-    !app.thread && shell.whoOpen && !shell.inCatchUp && !!cur && cur.dto.id.kind !== "status" && cur.dto.id.kind !== "network",
-  );
 
   function placeholder(): string {
     const id = cur?.dto.id;
@@ -285,10 +281,6 @@
       {#if app.thread && !shell.inCatchUp}
         <div class="right thread-col" data-testid="right-column">
           <ThreadPanel thread={app.thread} />
-        </div>
-      {:else if rightWho && cur}
-        <div class="right" data-testid="right-column">
-          <NickList buffer={cur.dto.id} />
         </div>
       {/if}
     </div>

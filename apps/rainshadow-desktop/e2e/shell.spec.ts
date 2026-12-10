@@ -83,7 +83,7 @@ test("keymap: ⌘1–9 numbers, ⌥A next for you, ⌥⇥ previous, ⌘[ back", 
   await expect(page.getByTestId("buffer-title")).not.toHaveText("#general");
 });
 
-test("title bar: breadcrumb, kind pill, roster → nick card; Who can read with ⌘⇧L", async ({ page }) => {
+test("title bar: breadcrumb, kind pill, roster → nick card; who can read lives on Details", async ({ page }) => {
   await open(page);
   await expect(page.getByTestId("kind-pill")).toHaveText(/open\s·\s5 can read/);
   await page.getByTestId("roster-poe").click();
@@ -93,21 +93,20 @@ test("title bar: breadcrumb, kind pill, roster → nick card; Who can read with 
   await card.getByTestId("nick-card-compare").click();
   await card.getByTestId("nick-card-mark").click();
   await expect(page.getByTestId("toast-command")).toContainText("/verify poe");
-  // right column: closed by default, ⌘⇧L toggles Who can read
-  await expect(page.getByTestId("nicklist")).toHaveCount(0);
+  // one place for who can read: the Details sheet. No side panel, no separate ⓘ button.
+  await expect(page.getByTestId("open-details")).toHaveCount(0);
+  await expect(page.getByTestId("right-column")).toHaveCount(0);
+  // ⌘⇧L opens it on Members, with the member actions
   await page.keyboard.press("ControlOrMeta+Shift+L");
-  const who = page.getByTestId("nicklist");
-  await expect(who).toContainText("Who can read #general");
-  await expect(who).toContainText("Anyone on corvidae can join and read from then on.");
-  await expect(who.getByTestId("nick-poe")).toContainText("compared");
-  await expect(who).toContainText("The server");
-  await page.keyboard.press("ControlOrMeta+Shift+L");
-  await expect(page.getByTestId("nicklist")).toHaveCount(0);
-  // the pill opens it too
+  const sheet = page.getByTestId("details-dialog");
+  await expect(sheet.getByTestId("nicklist").getByTestId("nick-poe")).toContainText("compared");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  // the kind pill opens it on Who sees what
   await page.getByTestId("buf-#nest~n7edv4").click();
   await expect(page.getByTestId("kind-pill")).toContainText("closed");
   await page.getByTestId("kind-pill").click();
-  await expect(page.getByTestId("nicklist")).toContainText("nobody else on corvidae knows it exists");
+  await expect(sheet.getByTestId("details-who")).toBeVisible();
 });
 
 test("⋯ menu: notify level with an echo toast; Letter / Log for this buffer", async ({ page }) => {
@@ -181,6 +180,5 @@ test("narrow windows: right column gives way, the sidebar becomes an overlay", a
   await page.getByTestId("buf-#roost").click();
   await expect(page.getByTestId("buffer-title")).toHaveText("#roost");
   await expect(page.locator("nav.sidebar")).toBeHidden();
-  await page.keyboard.press("ControlOrMeta+Shift+L");
-  await expect(page.getByTestId("nicklist")).toBeHidden();
+  await expect(page.getByTestId("right-column")).toHaveCount(0);
 });

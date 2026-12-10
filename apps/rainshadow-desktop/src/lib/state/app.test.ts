@@ -122,9 +122,9 @@ describe("AppState", () => {
     await app.updateSettings({ poll_ms: 10, theme: "dark" });
     expect(app.settings.poll_ms).toBe(250);
     expect(app.settings.theme).toBe("dark");
-    app.showNicklist = true;
+    await app.updateSettings({ density: "log" });
     await tick();
-    expect(app.settings.who_can_read_visible).toBe(true);
+    expect(app.settings.density).toBe("log");
   });
 
   it("tells the backend what's on screen (null under a dialog)", async () => {

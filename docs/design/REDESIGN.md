@@ -28,6 +28,7 @@ Shorthand: `calm P1` = proposal calm, item P1. Core gaps continue GUI.md §8's n
 | Leaks | Admit them plainly (trust P6), versioned with SPEC §13. |
 | Composer (owner feedback 2026-12-10) | A roomy rounded box with space around it. **No `nick@network` chip** (the sidebar band says who you are). **No standing hints** (placeholder says "/ for commands"; keys in ⌘/). The audience line shows **only when the audience changed** since you last wrote there; sending acknowledges it. Offline and transient hints still show under the box. |
 | Sidebar sections (owner feedback 2026-12-10) | Each network keeps **"channels" and "direct messages" headings** (lowercase labels, + on hover), with groups as dividers inside channels. Numbers continue across both. |
+| Who can read: one place (owner feedback 2026-12-10) | The **Details sheet** is the only place. The title bar's kind pill ("open · 5 can read") opens it on Who sees what; ⌘⇧L, the roster's +N, the composer's "who?" and `/names` open it on Members, which now carries the member actions (compare, message, op, remove). **No right-column Who can read panel** and **no separate ⓘ Details button**. The right column is for threads only. |
 | Deferred (not this phase) | keys P6 ⌘Z undo, keys P7 split panes, nav "open thread as buffer", calm Cozy density. Echo toasts ("same as typing `/group projects`") are in. |
 
 ## 1. Look (identity)
