@@ -48,9 +48,19 @@ pub const VAULT_FILE: &str = "vault.json";
 const MIGRATION_FILE: &str = "migration.json";
 const MIGRATING_EXT: &str = "migrating";
 
-/// Files in the data dir (relative paths) that hold private data, besides `history/*.jsonl`.
-/// `tui.conf` (display settings) and `lock` (a pid) stay plaintext on purpose.
+/// Files in the data dir (relative paths) that hold private data, besides those in
+/// [`PRIVATE_DIRS`]. `tui.conf` (display settings) and `lock` (a pid) stay plaintext on purpose.
 pub const PRIVATE_FILES: &[&str] = &["state.json", "openmls.json", "tui-state"];
+
+/// Subdirectories whose files (by extension) are private: buffer histories and the cache of
+/// shared files (SPEC §8.8).
+pub const PRIVATE_DIRS: &[(&str, &str)] = &[("history", ".jsonl"), ("files", ".bin")];
+
+fn sync_private_dirs(dir: &Path) {
+    for (sub, _) in PRIVATE_DIRS {
+        sync_dir(&dir.join(sub));
+    }
+}
 
 /// Shortest passcode accepted when setting one.
 pub const MIN_PASSCODE_LEN: usize = 8;
@@ -736,18 +746,20 @@ fn private_files(dir: &Path) -> Result<Vec<String>> {
         .filter(|f| dir.join(f).is_file())
         .map(|f| f.to_string())
         .collect();
-    match std::fs::read_dir(dir.join("history")) {
-        Ok(rd) => {
-            for e in rd {
-                let e = e.map_err(storage_err)?;
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".jsonl") && e.file_type().map_err(storage_err)?.is_file() {
-                    out.push(format!("history/{name}"));
+    for (sub, ext) in PRIVATE_DIRS {
+        match std::fs::read_dir(dir.join(sub)) {
+            Ok(rd) => {
+                for e in rd {
+                    let e = e.map_err(storage_err)?;
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.ends_with(ext) && e.file_type().map_err(storage_err)?.is_file() {
+                        out.push(format!("{sub}/{name}"));
+                    }
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(storage_err(e)),
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(storage_err(e)),
     }
     out.sort();
     Ok(out)
@@ -755,7 +767,7 @@ fn private_files(dir: &Path) -> Result<Vec<String>> {
 
 fn leftovers(dir: &Path) -> Vec<PathBuf> {
     let mut out = vec![];
-    for d in [dir.to_path_buf(), dir.join("history")] {
+    for d in std::iter::once(dir.to_path_buf()).chain(PRIVATE_DIRS.iter().map(|(s, _)| dir.join(s))) {
         let Ok(rd) = std::fs::read_dir(&d) else {
             continue;
         };
@@ -812,7 +824,7 @@ fn roll_forward(dir: &Path, m: &Migration) -> Result<()> {
             Err(e) => return Err(storage_err(e)),
         }
     }
-    sync_dir(&dir.join("history"));
+    sync_private_dirs(dir);
     sync_dir(dir);
     std::fs::remove_file(dir.join(MIGRATION_FILE)).map_err(storage_err)?;
     sync_dir(dir);
@@ -867,7 +879,7 @@ fn migrate(dir: &Path, from: Option<&DataKey>, to: Option<(&DataKey, &Vault)>) -
         }
         None => m.remove.push(VAULT_FILE.into()),
     }
-    sync_dir(&dir.join("history"));
+    sync_private_dirs(dir);
     sync_dir(dir);
     crash_point("before-commit")?;
     // 2. Commit point.

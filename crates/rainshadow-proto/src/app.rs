@@ -59,6 +59,40 @@ pub enum AppBody {
     /// Sent by the adder right after `StateSnapshot`: what `ChannelAnnouncement` can't
     /// carry. Accepted once, only from the snapshot's sender.
     ChannelMetaSnapshot(Vec<ChannelMeta>),
+    /// A shared file (channels and queries): where to find it and how to read it
+    /// (SPEC §8.8). Older clients skip it.
+    File(FileShare),
+}
+
+/// A file shared in a channel or query. The chunks live in server slots derived from
+/// `secret` ([`crate::files::chunk_keys`]); this message is the only place the secret is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileShare {
+    /// Display and save name; must equal [`crate::files::sanitize_file_name`] of itself.
+    pub name: String,
+    /// Sender's media type. Informational: receivers sniff the bytes before rendering.
+    pub mime: String,
+    /// Bytes; at most [`crate::files::MAX_FILE_SIZE`]. Gives the chunk count.
+    pub size: u64,
+    /// Root of the chunk slot IDs and seal keys.
+    pub secret: Secret32,
+    /// SHA-256 of the whole file, checked after download.
+    pub sha256: [u8; 32],
+    /// Optional text sent with the file (≤ `MAX_TEXT_LEN`); empty = none.
+    pub caption: String,
+    pub reply_to: Option<MsgId>,
+}
+
+impl FileShare {
+    /// Receivers drop a share that fails this; senders never build one.
+    pub fn is_valid(&self) -> bool {
+        use crate::files;
+        !self.name.is_empty()
+            && files::sanitize_file_name(&self.name) == self.name
+            && files::valid_mime(&self.mime)
+            && self.size <= files::MAX_FILE_SIZE
+            && self.caption.len() <= crate::names::MAX_TEXT_LEN
+    }
 }
 
 /// Change to a listed channel's directory entry, addressed by group ID (names change).
@@ -166,6 +200,18 @@ mod tests {
             group: "Projects".into(),
         }]));
         assert_eq!(AppMessage::decode(&m.encode()).unwrap(), m);
+        let f = AppMessage::new(AppBody::File(FileShare {
+            name: "a.png".into(),
+            mime: "image/png".into(),
+            size: 3,
+            secret: Secret32::random(),
+            sha256: [0; 32],
+            caption: String::new(),
+            reply_to: None,
+        }));
+        let b = f.encode();
+        assert_eq!(b[idx_at], 13);
+        assert_eq!(AppMessage::decode(&b).unwrap(), f);
     }
 
     #[test]

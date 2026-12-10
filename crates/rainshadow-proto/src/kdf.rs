@@ -74,6 +74,11 @@ fn pair(prk: &Hkdf<Sha256>, mb: &[u8], seal: &[u8], suffix: &[u8]) -> MailboxKey
     }
 }
 
+/// A mailbox/seal pair from a static secret (used by [`crate::files::chunk_keys`]).
+pub fn static_pair(secret: &Secret32, mb: &[u8], seal: &[u8], suffix: &[u8]) -> MailboxKeys {
+    pair(&static_prk(secret), mb, seal, suffix)
+}
+
 /// Per-epoch message mailbox of any MLS group (network, channel, query).
 /// `epoch_secret` = MLS `export_secret(EXPORTER_LABEL, b"", 32)` in that epoch.
 pub fn epoch_keys(epoch_secret: &[u8; 32]) -> MailboxKeys {

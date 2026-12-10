@@ -382,6 +382,22 @@ pub struct ChatLine {
     /// offline), `Failed` if delivery was given up. Always `Sent` for others' lines and
     /// notices. A change arrives as [`Event::LineUpdated`].
     pub state: LineState,
+    /// A shared file (SPEC §8.8); `text` is then its caption (may be empty). Get the bytes
+    /// with [`Client::fetch_file`] or [`Client::save_file`].
+    pub file: Option<FileInfo>,
+}
+
+/// A file attached to a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileInfo {
+    /// Sanitized: no path separators, control or bidi characters; safe to save under.
+    pub name: String,
+    /// The sender's claimed media type. Don't render by it: sniff the bytes
+    /// ([`rainshadow_proto::files::sniff_image`]).
+    pub mime: String,
+    pub size: u64,
+    /// The bytes are kept locally (sent by me or opened before): fetching needs no server.
+    pub cached: bool,
 }
 
 /// Delivery state of a line (see [`ChatLine::state`]).
@@ -901,6 +917,177 @@ impl Client {
         with_engine!(self, |e| e.send(buffer, text, reply_to, true).await)
     }
 
+    // ----- files (SPEC §8.8) -----
+
+    /// `/attach <path> [caption]`: share a file (at most
+    /// [`rainshadow_proto::files::MAX_FILE_SIZE`]) in a buffer. See [`Client::send_file_bytes`].
+    pub async fn send_file(
+        &self,
+        buffer: &BufferId,
+        path: &std::path::Path,
+        caption: &str,
+        reply_to: Option<MsgId>,
+    ) -> Result<MsgId> {
+        let meta = tokio::fs::metadata(path)
+            .await
+            .map_err(|e| ClientError::Invalid(format!("{}: {e}", path.display())))?;
+        if !meta.is_file() {
+            return Err(ClientError::Invalid(format!("{} is not a file", path.display())));
+        }
+        check_file_size(meta.len())?;
+        let bytes = tokio::fs::read(path)
+            .await
+            .map_err(|e| ClientError::Invalid(format!("{}: {e}", path.display())))?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.send_file_bytes(buffer, &name, bytes, caption, reply_to).await
+    }
+
+    /// Share a file from memory (pasted image, drag and drop). Encrypts it in chunks under a
+    /// fresh secret, uploads them to slots on the buffer's server, then posts the `File`
+    /// message (queued in the outbox like any message if the server drops in between).
+    /// The upload needs the server: offline it fails with [`ClientError::Offline`]. The
+    /// engine is not locked during the upload, so polling and other commands go on.
+    pub async fn send_file_bytes(
+        &self,
+        buffer: &BufferId,
+        name: &str,
+        bytes: Vec<u8>,
+        caption: &str,
+        reply_to: Option<MsgId>,
+    ) -> Result<MsgId> {
+        use rainshadow_proto::files as pf;
+        check_file_size(bytes.len() as u64)?;
+        if caption.len() > rainshadow_proto::names::MAX_TEXT_LEN {
+            return Err(ClientError::Invalid(format!(
+                "caption too long (max {} bytes)",
+                rainshadow_proto::names::MAX_TEXT_LEN
+            )));
+        }
+        let name = pf::sanitize_file_name(name);
+        let target = with_engine!(self, |e| e.file_target(buffer))?;
+        let share = rainshadow_proto::app::FileShare {
+            mime: pf::mime_for_name(&name).to_string(),
+            name,
+            size: bytes.len() as u64,
+            secret: rainshadow_proto::ids::Secret32::random(),
+            sha256: pf::sha256(&bytes),
+            caption: caption.to_string(),
+            reply_to,
+        };
+        let bytes = Arc::new(bytes);
+        let secret = share.secret;
+        let (t, shared) = (target.link.clone(), bytes.clone());
+        let r = for_each_chunk(share.size, move |i| {
+            let (t, bytes) = (t.clone(), shared.clone());
+            async move {
+                let start = i as usize * pf::CHUNK_LEN;
+                let end = (start + pf::CHUNK_LEN).min(bytes.len());
+                let (slot, sealed) = pf::seal_chunk(&secret, i, &bytes[start..end])?;
+                t.put_slot(&slot, sealed).await?;
+                Ok(())
+            }
+        })
+        .await;
+        let bytes = Arc::try_unwrap(bytes).unwrap_or_else(|b| (*b).clone());
+        if let Err(err) = r {
+            return with_engine_net!(self, |e| {
+                e.last_url = Some(target.url.clone());
+                Err::<MsgId, _>(err)
+            });
+        }
+        with_engine!(self, |e| e.post_file(buffer, share, &bytes).await)
+    }
+
+    /// The bytes of the file on line `id`: from the local cache, else downloaded from the
+    /// server (checked against the size and SHA-256 in the message) and then cached. Fails
+    /// once the server has dropped the chunks (its TTL, 14 days by default) unless cached.
+    pub async fn fetch_file(&self, buffer: &BufferId, id: MsgId) -> Result<Vec<u8>> {
+        use rainshadow_proto::files as pf;
+        let (share, cached, target) = {
+            let mut e = self.inner.engine.lock().await;
+            let share = e.file_share(buffer, id)?;
+            let cached = e.read_cached_file(&share);
+            let target = match cached {
+                Some(_) => None,
+                None => Some(e.file_target(buffer)),
+            };
+            (share, cached, target)
+        };
+        if let Some(b) = cached {
+            return Ok(b);
+        }
+        let target = match target.expect("not cached") {
+            Ok(t) => t,
+            Err(err) => return Err(err),
+        };
+        let n = pf::chunk_count(share.size) as usize;
+        let parts = Arc::new(std::sync::Mutex::new(vec![Vec::new(); n]));
+        let (secret, size) = (share.secret, share.size);
+        let t = target.link.clone();
+        let p2 = parts.clone();
+        let r = for_each_chunk(size, move |i| {
+            let (t, parts) = (t.clone(), p2.clone());
+            async move {
+                let k = pf::chunk_keys(&secret, i);
+                let sealed = t
+                    .get_slot(&k.mailbox)
+                    .await?
+                    .ok_or_else(|| ClientError::Invalid(MISSING.into()))?;
+                let plain = pf::open_chunk(&secret, size, i, &sealed)
+                    .map_err(|_| ClientError::Invalid(CORRUPT.into()))?;
+                parts.lock().unwrap()[i as usize] = plain;
+                Ok(())
+            }
+        })
+        .await;
+        let ttl_days = target.ttl_secs / 86_400;
+        let r = r.map_err(|e| match e {
+            ClientError::Invalid(m) if m == MISSING => ClientError::Invalid(format!(
+                "{} is no longer on the server (it keeps files {} days)",
+                share.name,
+                ttl_days.max(1)
+            )),
+            ClientError::Invalid(m) if m == CORRUPT => {
+                ClientError::Invalid(format!("{} is damaged on the server", share.name))
+            }
+            other => other,
+        });
+        if let Err(err) = r {
+            return with_engine_net!(self, |e| {
+                e.last_url = Some(target.url.clone());
+                Err::<Vec<u8>, _>(err)
+            });
+        }
+        let bytes: Vec<u8> = std::mem::take(&mut *parts.lock().unwrap()).concat();
+        if bytes.len() as u64 != share.size || pf::sha256(&bytes) != share.sha256 {
+            return Err(ClientError::Invalid(format!("{} is damaged on the server", share.name)));
+        }
+        with_engine!(self, |e| e.cache_file(buffer, id, &share, &bytes));
+        Ok(bytes)
+    }
+
+    /// `/save <msgid-prefix> [path]`: fetch the file on line `id` and write it to `dest`.
+    /// If `dest` is a directory, the file's own name is used there, with ` (1)`, ` (2)`...
+    /// added rather than overwriting anything. Returns the path written.
+    pub async fn save_file(
+        &self,
+        buffer: &BufferId,
+        id: MsgId,
+        dest: &std::path::Path,
+    ) -> Result<std::path::PathBuf> {
+        let bytes = self.fetch_file(buffer, id).await?;
+        let path = if dest.is_dir() {
+            let name = self.inner.engine.lock().await.file_share(buffer, id)?.name;
+            crate::engine::files::unique_path(dest, &name)
+        } else {
+            dest.to_path_buf()
+        };
+        tokio::fs::write(&path, &bytes)
+            .await
+            .map_err(|e| ClientError::Invalid(format!("{}: {e}", path.display())))?;
+        Ok(path)
+    }
+
     /// `/edit <msgid-prefix> <text>`: only my own messages.
     pub async fn edit(&self, buffer: &BufferId, target: MsgId, text: &str) -> Result<()> {
         with_engine!(self, |e| e.edit(buffer, target, text).await)
@@ -1055,5 +1242,47 @@ impl Client {
         self.inner
             .poll_ms
             .store(interval.as_millis().max(1) as u64, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// file transfer helpers (SPEC §8.8)
+// ---------------------------------------------------------------------------------------
+
+const MISSING: &str = "\0file chunk missing";
+const CORRUPT: &str = "\0file chunk damaged";
+
+fn check_file_size(n: u64) -> Result<()> {
+    let max = rainshadow_proto::files::MAX_FILE_SIZE;
+    if n > max {
+        return Err(ClientError::Invalid(format!(
+            "file too large ({}; the limit is {})",
+            rainshadow_proto::files::human_size(n),
+            rainshadow_proto::files::human_size(max)
+        )));
+    }
+    Ok(())
+}
+
+/// Run `job(i)` for every chunk of a file of `size` bytes, a few at a time; first error wins.
+async fn for_each_chunk<F, Fut>(size: u64, job: F) -> Result<()>
+where
+    F: Fn(u32) -> Fut,
+    Fut: std::future::Future<Output = Result<()>> + Send + 'static,
+{
+    let n = rainshadow_proto::files::chunk_count(size);
+    let mut set = tokio::task::JoinSet::new();
+    let mut next = 0u32;
+    loop {
+        while next < n && set.len() < crate::engine::files::FILE_PARALLELISM {
+            set.spawn(job(next));
+            next += 1;
+        }
+        match set.join_next().await {
+            None => return Ok(()),
+            Some(Ok(Ok(()))) => {}
+            Some(Ok(Err(e))) => return Err(e),
+            Some(Err(e)) => return Err(ClientError::Storage(format!("file transfer: {e}"))),
+        }
     }
 }

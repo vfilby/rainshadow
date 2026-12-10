@@ -9,6 +9,7 @@
 //! | invite mailbox (append)               | `JoinRequest` (joiner), `JoinAccept` (inviter) |
 //! | member KeyPackage store (kp deposit)  | `KeyPackage`                               |
 //! | member Welcome inbox (append)         | `GroupWelcome`                             |
+//! | file chunk slot (slot)                | `FileChunk`                                |
 
 use serde::{Deserialize, Serialize};
 
@@ -63,4 +64,8 @@ pub enum Payload {
         /// TLS-serialized `MLSMessage(Welcome)`.
         welcome: Vec<u8>,
     },
+
+    // ---- appended later: new variants must only ever be appended ----
+    /// One chunk of a shared file, in the slot [`crate::files::chunk_keys`] names (SPEC §8.8).
+    FileChunk(Vec<u8>),
 }

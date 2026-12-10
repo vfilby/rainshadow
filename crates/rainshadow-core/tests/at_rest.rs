@@ -16,6 +16,7 @@ const CHANNEL: &str = "#midnightcouncil";
 const CLOSED: &str = "#hushedconclave";
 const TOPIC: &str = "the topic is quoth the raven";
 const PASS: &str = "correct horse battery";
+const FILE_BODY: &[u8] = b"nevermore-ledger: the contents of a shared file";
 
 fn cfg(t: &Arc<MemTransport>, dir: &Path, key: Option<atrest::DataKey>) -> ClientConfig {
     let mut c = ClientConfig::new(dir.to_path_buf());
@@ -162,6 +163,15 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
     let q = bob.open_query(net, "carolnickname").await.unwrap();
     bob.send(&q, "psst a private whisper", None).await.unwrap();
     poll(&[&alice, &bob, &carol]).await;
+    // A shared file both open: its bytes land in their caches (carol's still plaintext).
+    let file_id = alice
+        .send_file_bytes(&ch, "ledgerofravens.txt", FILE_BODY.to_vec(), "", None)
+        .await
+        .unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    assert_eq!(bob.fetch_file(&ch, file_id).await.unwrap(), FILE_BODY);
+    assert_eq!(carol.fetch_file(&ch, file_id).await.unwrap(), FILE_BODY);
+    assert!(files(dirs[2].path()).iter().any(|(n, b)| n.starts_with("files/") && b == FILE_BODY));
 
     // carol turns encryption on with history, MLS state and secrets already on disk.
     assert_eq!(carol.encryption_status().await.unwrap(), AtRest::Plaintext);
@@ -216,6 +226,8 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
         "after the switch",
         "server sleeps",
         "bob queued",
+        "ledgerofravens",
+        "nevermore-ledger",
         "mem.test",
     ]
     .iter()
@@ -301,6 +313,10 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
         .map(|l| l.text)
         .collect();
     assert!(hq.iter().any(|t| t == "psst a private whisper"), "{hq:?}");
+    // The cached file came through the migration and needs no server.
+    t.set_offline(true);
+    assert_eq!(carol.fetch_file(&ch, file_id).await.unwrap(), FILE_BODY);
+    t.set_offline(false);
     let ha: Vec<String> = alice
         .history(&ch, 50)
         .await

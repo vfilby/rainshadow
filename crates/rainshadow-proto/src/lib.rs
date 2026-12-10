@@ -9,12 +9,14 @@
 //! * [`invite`]: `rainshadow://` invite and creation links (SPEC.md §7).
 //! * [`label`]: the in-MLS group label (channel name, open/closed, query; SPEC.md §8.2).
 //! * [`chantag`]: closed-channel tags and display names, channel input resolution (SPEC.md §8.2a).
+//! * [`files`]: shared files: chunking, chunk slots and keys (SPEC.md §8.8).
 //! * [`names`]: nick / channel name validation.
 
 pub mod api;
 pub mod app;
 pub mod b64;
 pub mod chantag;
+pub mod files;
 pub mod ids;
 pub mod invite;
 pub mod kdf;

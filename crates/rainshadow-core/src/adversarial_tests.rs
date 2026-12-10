@@ -1057,6 +1057,7 @@ async fn line_before_nick_is_refreshed_when_nick_arrives() {
             reactions: vec![],
             mine: false,
             state: Default::default(),
+            file: None,
         },
     );
     e.push_line(
@@ -1073,6 +1074,7 @@ async fn line_before_nick_is_refreshed_when_nick_arrives() {
             reactions: vec![("🪶".into(), vec![stranger])],
             mine: true,
             state: Default::default(),
+            file: None,
         },
     );
     let early = e.take_events();

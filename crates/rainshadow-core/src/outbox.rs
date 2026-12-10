@@ -108,6 +108,7 @@ fn preview(body: &AppBody) -> String {
         AppBody::Reaction { emoji, remove: false, .. } => format!("react {emoji}"),
         AppBody::Reaction { emoji, remove: true, .. } => format!("unreact {emoji}"),
         AppBody::Topic { topic } => format!("topic: {}", short(topic)),
+        AppBody::File(f) => format!("file: {}", short(&f.name)),
         AppBody::ChannelAnnounce(a) => format!("directory update for {}", a.name),
         _ => "message".into(),
     }

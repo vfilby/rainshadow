@@ -382,6 +382,9 @@ pub struct StoredLine {
     /// Delivery state of my own lines (absent in older history = sent).
     #[serde(default, skip_serializing_if = "StoredState::is_sent")]
     pub state: StoredState,
+    /// A shared file (SPEC §8.8); `text` is then its caption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<rainshadow_proto::app::FileShare>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

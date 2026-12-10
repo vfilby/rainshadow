@@ -223,7 +223,8 @@ impl Engine {
             for (i, l) in h.lines.iter().enumerate() {
                 if l.kind != Kind::Notice
                     && !l.state.is_discarded()
-                    && l.text.to_lowercase().contains(&q)
+                    && (l.text.to_lowercase().contains(&q)
+                        || l.file.as_ref().is_some_and(|f| f.name.to_lowercase().contains(&q)))
                 {
                     hits.push(self.render(&b, i, l, &counts));
                 }

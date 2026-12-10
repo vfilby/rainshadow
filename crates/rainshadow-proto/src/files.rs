@@ -1,0 +1,233 @@
+//! Shared files (SPEC.md §8.8). A file is encrypted in chunks under a random per-file
+//! secret and stored in server **slots**; the secret, name, type, size and hash travel in an
+//! MLS application message ([`crate::app::FileShare`]), so only the group can find or read it.
+//!
+//! * Chunk *i* (0-based) holds plaintext bytes `[i·CHUNK_LEN, (i+1)·CHUNK_LEN)`.
+//! * Its slot ID and seal key are [`chunk_keys`]`(secret, i)`: HKDF from the secret (static
+//!   root, as for join secrets) with info `rainshadow/v1/mailbox/file` / `…/seal/file`
+//!   followed by `u32be(i)`. So the message needs no list of slot IDs, and a chunk can't be
+//!   moved to another index or file.
+//! * The chunk is `seal(Payload::FileChunk(bytes))`: the ordinary outer envelope. A full chunk
+//!   fills the 768 KiB bucket exactly (the largest under the server's 1 MiB cap), so all
+//!   full chunks look alike; the last one is padded to its bucket like any blob.
+//! * Receivers know the chunk count from `size`, and check every chunk's length and the
+//!   SHA-256 of the whole file.
+
+use sha2::{Digest, Sha256};
+
+use crate::ids::{MailboxId, Secret32};
+use crate::kdf::{self, MailboxKeys};
+use crate::names;
+use crate::seal;
+use crate::wire::Payload;
+use crate::{ProtoError, Result};
+
+/// Plaintext bytes per chunk: a sealed full chunk is exactly 3 × 256 KiB of padded plaintext.
+pub const CHUNK_LEN: usize = 768 * 1024 - 64;
+/// Largest file a client sends or accepts.
+pub const MAX_FILE_SIZE: u64 = 64 * 1024 * 1024;
+/// File name, in bytes.
+pub const MAX_FILE_NAME_LEN: usize = 255;
+/// Media type, in bytes.
+pub const MAX_MIME_LEN: usize = 127;
+
+pub const INFO_MAILBOX_FILE: &[u8] = b"rainshadow/v1/mailbox/file";
+pub const INFO_SEAL_FILE: &[u8] = b"rainshadow/v1/seal/file";
+
+/// Slot ID and seal key of chunk `index` of the file with this secret.
+pub fn chunk_keys(secret: &Secret32, index: u32) -> MailboxKeys {
+    kdf::static_pair(secret, INFO_MAILBOX_FILE, INFO_SEAL_FILE, &index.to_be_bytes())
+}
+
+/// Number of chunks a file of `size` bytes has (0 for an empty file).
+pub fn chunk_count(size: u64) -> u32 {
+    size.div_ceil(CHUNK_LEN as u64) as u32
+}
+
+/// Plaintext length of chunk `index` of a file of `size` bytes.
+pub fn chunk_len(size: u64, index: u32) -> usize {
+    let start = index as u64 * CHUNK_LEN as u64;
+    size.saturating_sub(start).min(CHUNK_LEN as u64) as usize
+}
+
+/// Seal chunk `index`; returns the slot to put it in and the sealed bytes.
+pub fn seal_chunk(secret: &Secret32, index: u32, bytes: &[u8]) -> Result<(MailboxId, Vec<u8>)> {
+    if bytes.len() > CHUNK_LEN {
+        return Err(ProtoError::TooLarge);
+    }
+    let k = chunk_keys(secret, index);
+    let sealed = seal::seal(&k.seal, &k.mailbox, &Payload::FileChunk(bytes.to_vec()))?;
+    Ok((k.mailbox, sealed))
+}
+
+/// Open chunk `index` of a file of `size` bytes, fetched from its slot.
+pub fn open_chunk(secret: &Secret32, size: u64, index: u32, sealed: &[u8]) -> Result<Vec<u8>> {
+    let k = chunk_keys(secret, index);
+    match seal::open(&k.seal, &k.mailbox, sealed)? {
+        Payload::FileChunk(b) if b.len() == chunk_len(size, index) => Ok(b),
+        _ => Err(ProtoError::Seal),
+    }
+}
+
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// A file name safe to show and to save under: no path separators, control or bidi/format
+/// characters, no leading dots or outer spaces, at most [`MAX_FILE_NAME_LEN`] bytes (the
+/// extension is kept when cutting). Never empty.
+pub fn sanitize_file_name(name: &str) -> String {
+    let cleaned: String = names::strip_unsafe(name)
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':') { '_' } else { c })
+        .collect();
+    let mut s = cleaned.trim().trim_start_matches('.').trim().to_string();
+    if s.len() > MAX_FILE_NAME_LEN {
+        let ext = match s.rfind('.') {
+            Some(i) if s.len() - i <= 16 => s[i..].to_string(),
+            _ => String::new(),
+        };
+        let mut cut = MAX_FILE_NAME_LEN - ext.len();
+        while !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        s.truncate(cut);
+        s = s.trim_end().to_string();
+        s.push_str(&ext);
+    }
+    if s.is_empty() { "file".into() } else { s }
+}
+
+/// Media type for a file name, from its extension (`application/octet-stream` if unknown).
+/// Informational only: receivers decide what to render from the bytes ([`sniff_image`]).
+pub fn mime_for_name(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "gz" | "tgz" => "application/gzip",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "key" => "application/vnd.apple.keynote",
+        "pages" => "application/vnd.apple.pages",
+        "numbers" => "application/vnd.apple.numbers",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "wav" => "audio/wav",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        _ => "application/octet-stream",
+    }
+}
+
+/// A valid media type field: printable ASCII without spaces, `type/subtype`, short.
+pub fn valid_mime(m: &str) -> bool {
+    !m.is_empty()
+        && m.len() <= MAX_MIME_LEN
+        && m.bytes().all(|b| b.is_ascii_graphic())
+        && m.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
+}
+
+/// If `bytes` start like a raster image a viewer may show inline, its media type. Decided by
+/// magic bytes, never by the sender's claimed type; SVG (scriptable) is never inline.
+pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// `1.2 MB`, `340 KB`, `12 B` (decimal units, like Finder).
+pub fn human_size(n: u64) -> String {
+    if n < 1000 {
+        return format!("{n} B");
+    }
+    let units = ["KB", "MB", "GB"];
+    let mut v = n as f64 / 1000.0;
+    let mut u = 0;
+    while v >= 1000.0 && u < units.len() - 1 {
+        v /= 1000.0;
+        u += 1;
+    }
+    if v < 10.0 {
+        format!("{v:.1} {}", units[u])
+    } else {
+        format!("{v:.0} {}", units[u])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_chunk_fills_the_768k_bucket() {
+        let s = Secret32::random();
+        let (_, full) = seal_chunk(&s, 0, &vec![7u8; CHUNK_LEN]).unwrap();
+        assert_eq!(full.len(), 1 + seal::NONCE_LEN + 3 * 262144 + seal::TAG_LEN);
+        assert!(full.len() <= seal::MAX_SEALED_LEN);
+        assert!(seal_chunk(&s, 0, &vec![7u8; CHUNK_LEN + 1]).is_err());
+    }
+
+    #[test]
+    fn chunks_roundtrip_and_are_bound_to_index_and_file() {
+        let s = Secret32::random();
+        let size = CHUNK_LEN as u64 + 10;
+        assert_eq!(chunk_count(size), 2);
+        assert_eq!(chunk_count(0), 0);
+        assert_eq!(chunk_len(size, 1), 10);
+        let (id0, c0) = seal_chunk(&s, 0, &vec![1u8; CHUNK_LEN]).unwrap();
+        let (id1, c1) = seal_chunk(&s, 1, &[2u8; 10]).unwrap();
+        assert_ne!(id0, id1);
+        assert_eq!(open_chunk(&s, size, 1, &c1).unwrap(), vec![2u8; 10]);
+        assert!(open_chunk(&s, size, 0, &c1).is_err(), "moved to another index");
+        assert!(open_chunk(&Secret32::random(), size, 1, &c1).is_err(), "other file");
+        assert!(open_chunk(&s, size + 1, 1, &c1).is_err(), "truncated");
+        assert_eq!(open_chunk(&s, size, 0, &c0).unwrap().len(), CHUNK_LEN);
+    }
+
+    #[test]
+    fn names_are_sanitized() {
+        assert_eq!(sanitize_file_name("../../etc/passwd"), "_.._etc_passwd");
+        assert_eq!(sanitize_file_name(".hidden"), "hidden");
+        assert_eq!(sanitize_file_name("a\u{202E}gpj.exe"), "agpj.exe");
+        assert_eq!(sanitize_file_name("  \n "), "file");
+        let long = format!("{}.pdf", "é".repeat(300));
+        let s = sanitize_file_name(&long);
+        assert!(s.len() <= MAX_FILE_NAME_LEN && s.ends_with(".pdf"));
+        assert_eq!(sanitize_file_name(&s), s);
+    }
+
+    #[test]
+    fn mime_and_sniffing() {
+        assert_eq!(mime_for_name("IMG_1.JPG"), "image/jpeg");
+        assert_eq!(mime_for_name("noext"), "application/octet-stream");
+        assert!(valid_mime("image/png") && !valid_mime("image png") && !valid_mime("x"));
+        assert_eq!(sniff_image(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
+        assert_eq!(sniff_image(b"<svg xmlns="), None);
+        assert_eq!(human_size(999), "999 B");
+        assert_eq!(human_size(1_234_567), "1.2 MB");
+        assert_eq!(human_size(340_000), "340 KB");
+    }
+}

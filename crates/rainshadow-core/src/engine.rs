@@ -921,6 +921,12 @@ impl Engine {
                 StoredState::Failed(r) => crate::api::LineState::Failed(r.clone()),
                 StoredState::Discarded => crate::api::LineState::Failed("discarded".into()),
             },
+            file: l.file.as_ref().map(|f| crate::api::FileInfo {
+                name: f.name.clone(),
+                mime: f.mime.clone(),
+                size: f.size,
+                cached: self.file_is_cached(f),
+            }),
         }
     }
 
@@ -998,6 +1004,7 @@ impl Engine {
                 reactions: vec![],
                 mine: true, // notices never count as unread
                 state: StoredState::Sent,
+                file: None,
             },
         );
     }
@@ -1900,9 +1907,11 @@ impl Engine {
                         reactions: vec![],
                         mine,
                         state,
+                        file: None,
                     },
                 );
             }
+            AppBody::File(f) => self.apply_file(g, sender, id, ts_ms, f, mine),
             AppBody::Edit { target, text } => {
                 if text.len() > names::MAX_TEXT_LEN {
                     return;
@@ -4215,6 +4224,9 @@ pub(crate) mod outbox;
 
 #[path = "encryption.rs"]
 pub(crate) mod encryption;
+
+#[path = "files.rs"]
+pub(crate) mod files;
 
 #[cfg(test)]
 #[path = "adversarial_tests.rs"]
