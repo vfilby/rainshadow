@@ -1066,6 +1066,13 @@ impl Client {
         Ok(bytes)
     }
 
+    /// The file on line `id` (name, type, size, cached), without fetching anything.
+    pub async fn file_info(&self, buffer: &BufferId, id: MsgId) -> Result<FileInfo> {
+        let mut e = self.inner.engine.lock().await;
+        let f = e.file_share(buffer, id)?;
+        Ok(FileInfo { cached: e.file_is_cached(&f), name: f.name, mime: f.mime, size: f.size })
+    }
+
     /// `/save <msgid-prefix> [path]`: fetch the file on line `id` and write it to `dest`.
     /// If `dest` is a directory, the file's own name is used there, with ` (1)`, ` (2)`...
     /// added rather than overwriting anything. Returns the path written.
@@ -1085,6 +1092,7 @@ impl Client {
         tokio::fs::write(&path, &bytes)
             .await
             .map_err(|e| ClientError::Invalid(format!("{}: {e}", path.display())))?;
+        crate::engine::files::mark_downloaded(&path).await;
         Ok(path)
     }
 

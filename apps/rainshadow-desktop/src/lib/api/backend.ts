@@ -135,6 +135,16 @@ export interface Backend {
   edit(buffer: BufferRef, target: string, text: string): Promise<void>;
   react(buffer: BufferRef, target: string, emoji: string, remove: boolean): Promise<void>;
 
+  // files (SPEC §8.8): the webview hands over bytes, never paths
+  /** Encrypt + upload, then post. Needs the server (rejects `offline`). Resolves to the msgid. */
+  sendFile(buffer: BufferRef, name: string, bytes: Uint8Array, caption: string, replyTo: string | null): Promise<string>;
+  /** Bytes of an inline-showable image (sniffed PNG/JPEG/GIF/WebP, ≤ 16 MB); rejects `not_image`. */
+  filePreview(buffer: BufferRef, id: string): Promise<ArrayBuffer>;
+  /** Save to the Downloads folder (never overwriting); resolves to the path written. */
+  saveFile(buffer: BufferRef, id: string): Promise<string>;
+  /** Show a path `saveFile` returned in Finder. */
+  revealFile(path: string): Promise<void>;
+
   // local state
   buffers(): Promise<BufferDto[]>;
   markRead(buffer: BufferRef): Promise<void>;
@@ -177,6 +187,22 @@ export function sameBuffer(a: BufferRef, b: BufferRef): boolean {
 /** The network a buffer belongs to, if any. */
 export function bufferNetwork(b: BufferRef): string | null {
   return b.kind === "status" ? null : b.network;
+}
+
+/** Largest file that can be shared (rainshadow_proto::files::MAX_FILE_SIZE). */
+export const MAX_FILE_SIZE = 64_000_000;
+
+/** `1.2 MB`, `340 KB`, `12 B` (decimal, like Finder; same as the TUI). */
+export function humanSize(n: number): string {
+  if (n < 1000) return `${n} B`;
+  const units = ["KB", "MB", "GB"];
+  let v = n / 1000;
+  let u = 0;
+  while (v >= 1000 && u < units.length - 1) {
+    v /= 1000;
+    u++;
+  }
+  return `${v < 10 ? v.toFixed(1) : v.toFixed(0)} ${units[u]}`;
 }
 
 /** Short msgid prefix as shown in the UI (6 hex, like the TUI). */

@@ -136,6 +136,27 @@ impl Engine {
     }
 }
 
+/// macOS: tag a saved file as downloaded (`com.apple.quarantine`), so Gatekeeper checks it
+/// before it runs, as it would a browser download. Best effort; elsewhere a no-op.
+pub(crate) async fn mark_downloaded(path: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = tokio::process::Command::new("/usr/bin/xattr")
+            .arg("-w")
+            .arg("com.apple.quarantine")
+            .arg(format!("0081;{secs:08x};rainshadow;"))
+            .arg(path)
+            .status()
+            .await;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
+}
+
 /// A name for `name` in `dir` that doesn't exist yet: `a.pdf`, `a (1).pdf`, ...
 pub(crate) fn unique_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     let p = dir.join(name);

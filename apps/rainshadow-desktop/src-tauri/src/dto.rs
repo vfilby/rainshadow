@@ -325,6 +325,39 @@ pub struct ChatLineDto {
     pub state: LineStateDto,
     /// Why delivery failed (display-ready); set only when `state` is `failed`.
     pub failure: Option<String>,
+    /// A shared file; `text` is then its caption (may be empty).
+    pub file: Option<FileDto>,
+}
+
+/// A file shared on a line (SPEC §8.8). Bytes: `file_preview` (images) or `save_file`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct FileDto {
+    /// Sanitized (no path separators, control or bidi characters).
+    pub name: String,
+    /// The sender's claim; never render by it.
+    pub mime: String,
+    pub size: u64,
+    /// The bytes are on this machine (sent or opened before): no server needed.
+    pub cached: bool,
+    /// Claimed to be a PNG/JPEG/GIF/WebP small enough to show inline. `file_preview` checks
+    /// the real bytes and refuses anything else.
+    pub previewable: bool,
+}
+
+/// Largest image shown inline (fetched automatically when its line is shown).
+pub const PREVIEW_MAX: u64 = 16 * 1024 * 1024;
+
+impl From<&rainshadow_core::FileInfo> for FileDto {
+    fn from(f: &rainshadow_core::FileInfo) -> Self {
+        FileDto {
+            name: clean(&f.name),
+            mime: f.mime.clone(),
+            size: f.size,
+            cached: f.cached,
+            previewable: matches!(f.mime.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+                && f.size <= PREVIEW_MAX,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -361,6 +394,7 @@ impl From<&ChatLine> for ChatLineDto {
                 LineState::Failed(why) => Some(clean(why)),
                 _ => None,
             },
+            file: l.file.as_ref().map(Into::into),
         }
     }
 }
@@ -897,6 +931,7 @@ pub fn bindings() -> String {
         LineKindDto::decl(&cfg),
         ReactionDto::decl(&cfg),
         LineStateDto::decl(&cfg),
+        FileDto::decl(&cfg),
         ChatLineDto::decl(&cfg),
         HistoryPageDto::decl(&cfg),
         PendingJoinDto::decl(&cfg),
@@ -1010,6 +1045,7 @@ mod tests {
             mentions_me: true,
             seq: 42,
             state: Default::default(),
+            file: None,
         }
     }
 
@@ -1039,6 +1075,9 @@ mod tests {
         "/frobnicate", "/QUERY Muninn", "/rename #lobby", "/rename Lobby", "/rename",
         "/rename #a #b", "/mode", "/mode invite", "/mode Invite-Only", "/mode open", "/mode +i",
         "/group", "/group  Side projects ", "/ungroup", "/dev", "/dev on", "/dev OFF", "/dev maybe",
+        "/attach ~/a.png", "/attach ~/a.png look at this", "/attach \"My Report.pdf\" q3",
+        "/attach /Users/v/My\\ Report.pdf", "/upload a.txt", "/attach", "/save a64a",
+        "/save a64a ~/x.pdf", "/save a64a two words", "/save xyz", "/save",
     ];
 
     fn parse_fixture() -> String {

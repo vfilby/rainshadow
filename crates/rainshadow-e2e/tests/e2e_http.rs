@@ -528,6 +528,55 @@ fn scan_db(path: &Path, needles: &[(String, Vec<u8>)]) -> Vec<String> {
     hits
 }
 
+/// Shared files (SPEC §8.8) over real HTTP: a three-chunk file (full chunks are the largest
+/// envelope the server takes) reaches bob intact, and the server DB holds no name, caption
+/// or content.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_over_http_leak_nothing() {
+    use rainshadow_core::files::CHUNK_LEN;
+    const NAME: &str = "rookery-ledger.pdf";
+    const CAPTION: &str = "the ledger of every cached acorn";
+    let server = start_server().await;
+    let dirs: Vec<tempfile::TempDir> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+    let alice = client(dirs[0].path()).await;
+    let bob = client(dirs[1].path()).await;
+    let net = alice.create_network(&server.create_link, NETWORK, ALICE).await.unwrap();
+    let link = alice.create_invite(net).await.unwrap();
+    bob.join_network(&link, BOB).await.unwrap();
+    alice.poll_once().await.unwrap();
+    bob.poll_once().await.unwrap();
+    poll(&[&alice, &bob]).await;
+    alice.create_channel(net, OPEN_CHAN, false).await.unwrap();
+    poll(&[&alice, &bob]).await;
+    bob.join_channel(net, OPEN_CHAN).await.unwrap();
+    poll(&[&alice, &bob]).await;
+    let ch = chan(&alice, net, OPEN_CHAN).await;
+
+    // Distinctive, non-repeating content.
+    let data: Vec<u8> = (0..2 * CHUNK_LEN + 4321)
+        .map(|i| (i as u32).wrapping_mul(2_654_435_761).to_be_bytes()[(i % 4) as usize])
+        .collect();
+    let id = alice.send_file_bytes(&ch, NAME, data.clone(), CAPTION, None).await.unwrap();
+    poll(&[&alice, &bob]).await;
+    let bch = chan(&bob, net, OPEN_CHAN).await;
+    let line = bob.history(&bch, 50).await.unwrap().into_iter().find(|l| l.id == Some(id)).unwrap();
+    assert_eq!(line.text, CAPTION);
+    assert_eq!(line.file.as_ref().unwrap().name, NAME);
+    assert_eq!(bob.fetch_file(&bch, id).await.unwrap(), data);
+
+    for c in [&alice, &bob] {
+        c.shutdown().await.unwrap();
+    }
+    let mut needles: Vec<(String, Vec<u8>)> =
+        [NAME, "rookery-ledger", CAPTION].iter().map(|s| (s.to_string(), s.as_bytes().to_vec())).collect();
+    for at in [0, 1000, CHUNK_LEN - 16, CHUNK_LEN + 7, 2 * CHUNK_LEN + 100] {
+        needles.push((format!("file bytes at {at}"), data[at..at + 24].to_vec()));
+    }
+    let hits = scan_db(&server.db_path, &needles);
+    assert!(hits.is_empty(), "file plaintext found in server DB:\n{}", hits.join("\n"));
+    server.task.abort();
+}
+
 /// The scanner must actually find planted plaintext in the encodings it claims to cover.
 #[test]
 fn scanner_detects_planted_plaintext() {

@@ -76,6 +76,25 @@ export type ReactionDto = { emoji: string, nicks: Array<string>, };
 
 export type LineStateDto = "sent" | "pending" | "failed";
 
+export type FileDto = { 
+/**
+ * Sanitized (no path separators, control or bidi characters).
+ */
+name: string, 
+/**
+ * The sender's claim; never render by it.
+ */
+mime: string, size: number, 
+/**
+ * The bytes are on this machine (sent or opened before): no server needed.
+ */
+cached: boolean, 
+/**
+ * Claimed to be a PNG/JPEG/GIF/WebP small enough to show inline. `file_preview` checks
+ * the real bytes and refuses anything else.
+ */
+previewable: boolean, };
+
 export type ChatLineDto = { 
 /**
  * 64 hex chars; None for notices.
@@ -109,7 +128,11 @@ state: LineStateDto,
 /**
  * Why delivery failed (display-ready); set only when `state` is `failed`.
  */
-failure: string | null, };
+failure: string | null, 
+/**
+ * A shared file; `text` is then its caption (may be empty).
+ */
+file: FileDto | null, };
 
 export type HistoryPageDto = { lines: Array<ChatLineDto>, 
 /**
@@ -349,4 +372,4 @@ dev_mode: boolean,
  */
 data_dir?: string, };
 
-export type Command = { "kind": "say", "args": string } | { "kind": "server_list" } | { "kind": "network_create", "args": { link: string | null, name: string, nick: string | null, } } | { "kind": "network_invite" } | { "kind": "network_join", "args": { link: string | null, nick: string, } } | { "kind": "network_list" } | { "kind": "network_leave" } | { "kind": "network_pending" } | { "kind": "network_cancel", "args": string } | { "kind": "network_invites" } | { "kind": "network_revoke", "args": string } | { "kind": "network_kick", "args": { nick: string, reason: string | null, } } | { "kind": "nick", "args": string } | { "kind": "join", "args": { channel: string, closed: boolean, } } | { "kind": "invite", "args": { nick: string, channel: string | null, } } | { "kind": "part", "args": string | null } | { "kind": "topic", "args": string | null } | { "kind": "rename", "args": string } | { "kind": "mode", "args": boolean | null } | { "kind": "group", "args": string | null } | { "kind": "ungroup" } | { "kind": "list" } | { "kind": "names" } | { "kind": "whois", "args": string } | { "kind": "query", "args": string } | { "kind": "msg", "args": { target: string, text: string, } } | { "kind": "me", "args": string } | { "kind": "reply", "args": { prefix: string, text: string, } } | { "kind": "thread", "args": string } | { "kind": "edit", "args": { prefix: string, text: string, } } | { "kind": "react", "args": { prefix: string, emoji: string, } } | { "kind": "op", "args": string } | { "kind": "deop", "args": string } | { "kind": "kick", "args": { nick: string, channel: string | null, reason: string | null, } } | { "kind": "search", "args": string } | { "kind": "mark_unread", "args": string } | { "kind": "buffer", "args": number } | { "kind": "close" } | { "kind": "poll" } | { "kind": "ids" } | { "kind": "dev", "args": boolean | null } | { "kind": "help", "args": string | null } | { "kind": "quit" };
+export type Command = { "kind": "say", "args": string } | { "kind": "server_list" } | { "kind": "network_create", "args": { link: string | null, name: string, nick: string | null, } } | { "kind": "network_invite" } | { "kind": "network_join", "args": { link: string | null, nick: string, } } | { "kind": "network_list" } | { "kind": "network_leave" } | { "kind": "network_pending" } | { "kind": "network_cancel", "args": string } | { "kind": "network_invites" } | { "kind": "network_revoke", "args": string } | { "kind": "network_kick", "args": { nick: string, reason: string | null, } } | { "kind": "nick", "args": string } | { "kind": "join", "args": { channel: string, closed: boolean, } } | { "kind": "invite", "args": { nick: string, channel: string | null, } } | { "kind": "part", "args": string | null } | { "kind": "topic", "args": string | null } | { "kind": "rename", "args": string } | { "kind": "mode", "args": boolean | null } | { "kind": "group", "args": string | null } | { "kind": "ungroup" } | { "kind": "list" } | { "kind": "names" } | { "kind": "whois", "args": string } | { "kind": "query", "args": string } | { "kind": "msg", "args": { target: string, text: string, } } | { "kind": "me", "args": string } | { "kind": "reply", "args": { prefix: string, text: string, } } | { "kind": "thread", "args": string } | { "kind": "edit", "args": { prefix: string, text: string, } } | { "kind": "react", "args": { prefix: string, emoji: string, } } | { "kind": "attach", "args": { path: string, caption: string | null, } } | { "kind": "save", "args": { prefix: string, path: string | null, } } | { "kind": "op", "args": string } | { "kind": "deop", "args": string } | { "kind": "kick", "args": { nick: string, channel: string | null, reason: string | null, } } | { "kind": "search", "args": string } | { "kind": "mark_unread", "args": string } | { "kind": "buffer", "args": number } | { "kind": "close" } | { "kind": "poll" } | { "kind": "ids" } | { "kind": "dev", "args": boolean | null } | { "kind": "help", "args": string | null } | { "kind": "quit" };

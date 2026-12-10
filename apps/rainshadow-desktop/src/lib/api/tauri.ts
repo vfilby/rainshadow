@@ -113,6 +113,16 @@ export class TauriBackend implements Backend {
   react = (buffer: BufferRef, target: string, emoji: string, remove: boolean) =>
     invoke<void>("react", { buffer, target, emoji, remove });
 
+  // The bytes travel as the raw IPC body; the rest as one percent-encoded JSON header
+  // (bridge.rs `send_file`).
+  sendFile = (buffer: BufferRef, name: string, bytes: Uint8Array, caption: string, replyTo: string | null) =>
+    invoke<string>("send_file", bytes, {
+      headers: { "x-rainshadow-file": encodeURIComponent(JSON.stringify({ buffer, name, caption, replyTo })) },
+    });
+  filePreview = (buffer: BufferRef, id: string) => invoke<ArrayBuffer>("file_preview", { buffer, id });
+  saveFile = (buffer: BufferRef, id: string) => invoke<string>("save_file", { buffer, id });
+  revealFile = (path: string) => invoke<void>("reveal_file", { path });
+
   buffers = () => invoke<BufferDto[]>("buffers");
   markRead = (buffer: BufferRef) => invoke<void>("mark_read", { buffer });
   markUnread = (buffer: BufferRef, from: string) => invoke<void>("mark_unread", { buffer, from });

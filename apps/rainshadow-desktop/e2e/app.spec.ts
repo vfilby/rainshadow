@@ -619,4 +619,62 @@ test.describe("rainshadow desktop", () => {
     expect(marks).toBeGreaterThan(0);
     expect(n).toBeLessThan(n + marks);
   });
+
+  // A 1×1 PNG.
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64",
+  );
+
+  test("share files: pick, caption, inline image, save and show in Finder @webkit", async ({ page }) => {
+    await open(page);
+    await page.getByTestId("file-input").setInputFiles([
+      { name: "crow.png", mimeType: "image/png", buffer: PNG },
+      { name: "field notes.txt", mimeType: "text/plain", buffer: Buffer.from("caw caw") },
+    ]);
+    const staged = page.getByTestId("staged-files");
+    await expect(staged).toContainText("crow.png");
+    await expect(staged).toContainText("field notes.txt");
+    await send(page, "two things from the roost");
+    await expect(staged).toHaveCount(0);
+
+    const img = lines(page).filter({ hasText: "two things from the roost" });
+    await expect(img.getByTestId("file-image").locator("img")).toBeVisible();
+    expect(await img.locator("img").evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
+    // The second file has no caption and no preview: a card.
+    const doc = lines(page).filter({ hasText: "field notes.txt" });
+    await expect(doc.getByTestId("file-image")).toHaveCount(0);
+    await doc.getByTestId("file-save").click();
+    await expect(page.getByTestId("toast").filter({ hasText: "saved to" })).toContainText("field notes.txt");
+    await expect(doc.getByTestId("file-reveal")).toBeVisible();
+
+    // Full size on click; Esc closes.
+    await img.getByTestId("file-image").click();
+    await expect(page.getByRole("dialog", { name: "crow.png" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "crow.png" })).toHaveCount(0);
+  });
+
+  test("drop a file anywhere to stage it; /attach opens the picker", async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(["hello"], "dropped.txt", { type: "text/plain" }));
+      window.dispatchEvent(new DragEvent("dragenter", { dataTransfer: dt, cancelable: true }));
+    });
+    await expect(page.getByTestId("drop-overlay")).toContainText("Drop to share here");
+    await page.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(["hello"], "dropped.txt", { type: "text/plain" }));
+      window.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, cancelable: true }));
+    });
+    await expect(page.getByTestId("drop-overlay")).toHaveCount(0);
+    await expect(page.getByTestId("staged-files")).toContainText("dropped.txt");
+    await composer(page).press("Enter");
+    await expect(lines(page).filter({ hasText: "dropped.txt" })).toHaveCount(1);
+
+    const chooser = page.waitForEvent("filechooser");
+    await send(page, "/attach ~/anything.png");
+    await chooser;
+  });
 });

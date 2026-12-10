@@ -68,9 +68,11 @@ pub fn notification_for(
     let body = (s.notification_detail == NotificationDetail::NameAndText).then(|| {
         // Notifications are plain text: drop the markdown markup.
         let plain = rainshadow_commands::markdown::plain(&line.text);
-        let text = match line.kind {
-            LineKind::Action => format!("* {} {plain}", line.nick),
-            _ => plain,
+        let text = match (&line.file, line.kind) {
+            (Some(f), _) if plain.is_empty() => format!("📎 {}", f.name),
+            (Some(f), _) => format!("📎 {} · {plain}", f.name),
+            (None, LineKind::Action) => format!("* {} {plain}", line.nick),
+            (None, _) => plain,
         };
         if text.chars().count() > BODY_MAX {
             format!("{}…", text.chars().take(BODY_MAX).collect::<String>())
@@ -145,6 +147,7 @@ mod tests {
             mentions_me,
             seq: 0,
             state: Default::default(),
+            file: None,
         }
     }
 

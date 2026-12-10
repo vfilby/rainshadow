@@ -5141,6 +5141,7 @@ dependencies = [
  "rainshadow-core",
  "ratatui",
  "rpassword",
+ "tempfile",
  "tokio",
  "unicode-width",
  "zeroize",

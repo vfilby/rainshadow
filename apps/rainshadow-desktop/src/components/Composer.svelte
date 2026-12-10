@@ -3,10 +3,15 @@
   nicks (and #channels after `#`); ↑ in an empty composer edits my last message; ↑/↓ walk
   input history otherwise. Pasting an invite link into a channel shows a join hint and is
   never sent by accident. Usage errors show inline under the composer.
+
+  Files (SPEC §8.8): 📎 picks, pasting an image or dropping files (anywhere in the window,
+  for the main composer) stages them as chips; ↩ uploads them in order, the typed text
+  going with the first as its caption. The webview reads the bytes; no paths cross over.
 -->
 <script lang="ts">
-  import { bufferKey, type BufferRef } from "../lib/api";
+  import { bufferKey, humanSize, MAX_FILE_SIZE, type BufferRef } from "../lib/api";
   import { submit } from "../lib/dispatch";
+  import { pastedName } from "../lib/files";
   import { cleanLink, hasInviteLink, isCreationLink } from "../lib/format";
   import { errText } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
@@ -31,6 +36,15 @@
   let histPos = -1;
   let stash = "";
   let ta: HTMLTextAreaElement | undefined = $state();
+
+  /** Files waiting for ↩ (picked, pasted, dropped). */
+  let staged = $state<Array<{ key: number; file: File; name: string }>>([]);
+  let stageSeq = 0;
+  /** While uploading: "report.pdf (2 of 3)". */
+  let uploading = $state<string | null>(null);
+  let dragging = $state(false);
+  let picker: HTMLInputElement | undefined = $state();
+  const canAttach = $derived(buffer.kind === "channel" || buffer.kind === "query");
 
   let help = $state<Array<[string, string]>>([]);
   let acIndex = $state(0);
@@ -69,6 +83,7 @@
     } else if (r.text !== undefined) {
       text = r.text;
     }
+    if (r.pick) picker?.click();
     queueMicrotask(() => {
       ta?.focus();
       ta?.setSelectionRange(text.length, text.length);
@@ -95,9 +110,57 @@
     queueMicrotask(autosize);
   }
 
+  /** Stage files for sending; too-large ones are refused right here. */
+  function stage(files: Iterable<File>) {
+    if (!canAttach) {
+      error = "files can be shared in channels and queries";
+      return;
+    }
+    error = null;
+    for (const f of files) {
+      // A pasted screenshot arrives as "image.png": give it a findable name.
+      const name = f.name && f.name !== "image.png" ? f.name : pastedName(f.type);
+      if (f.size > MAX_FILE_SIZE) {
+        error = `${name} is too large (${humanSize(f.size)}; the limit is ${humanSize(MAX_FILE_SIZE)})`;
+        continue;
+      }
+      staged.push({ key: ++stageSeq, file: f, name });
+    }
+    queueMicrotask(() => ta?.focus());
+  }
+
+  async function sendFiles(caption: string) {
+    busy = true;
+    const total = staged.length;
+    try {
+      let i = 0;
+      while (staged.length > 0) {
+        const s = staged[0]!;
+        i++;
+        uploading = total > 1 ? `${s.name} (${i} of ${total})` : s.name;
+        const bytes = new Uint8Array(await s.file.arrayBuffer());
+        await app.backend.sendFile(buffer, s.name, bytes, i === 1 ? caption : "", threadRoot);
+        staged.shift();
+        if (i === 1) text = "";
+      }
+      reset();
+    } catch (e) {
+      error = `${staged[0]?.name ?? "file"} not sent: ${errText(e)}`;
+    } finally {
+      busy = false;
+      uploading = null;
+    }
+  }
+
   async function send(force = false) {
     const input = text.trim();
-    if (!input || busy) return;
+    if (busy) return;
+    if (staged.length > 0 && !editing) {
+      error = null;
+      await sendFiles(input);
+      return;
+    }
+    if (!input) return;
     error = null;
     if (editing) {
       busy = true;
@@ -240,11 +303,68 @@
   }
 
   function onpaste(e: ClipboardEvent) {
+    const files = [...(e.clipboardData?.files ?? [])];
+    if (files.length > 0) {
+      e.preventDefault();
+      stage(files);
+      return;
+    }
     const t = e.clipboardData?.getData("text") ?? "";
     if (hasInviteLink(t) && buffer.kind !== "status") {
       linkHint = true;
     }
   }
+
+  // Drag and drop (main composer): the whole window is the drop target. Tauri's own
+  // file-drop handling is off (tauri.conf.json `dragDropEnabled`), so these are DOM events.
+  const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes("Files");
+  let dragDepth = 0;
+  $effect(() => {
+    if (!main) return;
+    const enter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth++;
+      dragging = true;
+    };
+    const over = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = canAttach ? "copy" : "none";
+    };
+    const leave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dragging = false;
+    };
+    const drop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      dragging = false;
+      if (!app.dialog) stage(e.dataTransfer?.files ?? []);
+    };
+    window.addEventListener("dragenter", enter);
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragenter", enter);
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+    };
+  });
+  // Staged files belong to the buffer they were added in (by key: the `buffer` object is
+  // replaced on every update of the same buffer).
+  const bufKey = $derived(bufferKey(buffer));
+  let stagedFor = "";
+  $effect(() => {
+    if (bufKey !== stagedFor) {
+      stagedFor = bufKey;
+      staged = [];
+    }
+  });
 
   function joinFromHint() {
     const link = cleanLink(text);
@@ -295,8 +415,51 @@
     </div>
   {/if}
 
+  {#if staged.length > 0}
+    <ul class="staged" aria-label="Files to send" data-testid="staged-files">
+      {#each staged as s (s.key)}
+        <li class="chip">
+          <span class="fname" title={s.name}>📎 {s.name}</span>
+          <span class="dim">{humanSize(s.file.size)}</span>
+          <button
+            class="x"
+            aria-label={`Remove ${s.name}`}
+            disabled={busy}
+            onclick={() => (staged = staged.filter((x) => x.key !== s.key))}>✕</button
+          >
+        </li>
+      {/each}
+      <li class="dim hint-line">
+        {#if uploading}Encrypting and uploading {uploading}…{:else}<kbd>↩</kbd> sends{text.trim() ? " with your text as the caption" : ""}{/if}
+      </li>
+    </ul>
+  {/if}
+
+  <input
+    bind:this={picker}
+    type="file"
+    multiple
+    hidden
+    data-testid="file-input"
+    onchange={(e) => {
+      const el = e.currentTarget;
+      stage(el.files ?? []);
+      el.value = "";
+    }}
+  />
+
   <div class="box" class:err={!!error}>
     {#if nick && main}<span class="prompt mono" aria-hidden="true">[{nick}]</span>{/if}
+    {#if canAttach}
+      <button
+        class="attach"
+        title="Share a file (or drop one here, or paste an image)"
+        aria-label="Attach a file"
+        data-testid="attach"
+        disabled={busy}
+        onclick={() => picker?.click()}>📎</button
+      >
+    {/if}
     <textarea
       bind:this={ta}
       bind:value={text}
@@ -319,6 +482,19 @@
     <div class="error-text err-line" id="composer-error" role="alert" data-testid="composer-error">{error}</div>
   {/if}
 </div>
+
+{#if main && dragging}
+  <div class="drop" data-testid="drop-overlay" aria-hidden="true">
+    <div class="drop-box">
+      {#if canAttach}
+        Drop to share here
+        <span class="dim">end-to-end encrypted · up to {humanSize(MAX_FILE_SIZE)}</span>
+      {:else}
+        Files can be shared in channels and queries
+      {/if}
+    </div>
+  </div>
+{/if}
 
 <style>
   .composer {
@@ -416,5 +592,89 @@
     margin: 0 0 4px 4px;
     font-size: 11.5px;
     color: var(--accent);
+  }
+  .attach {
+    padding: 0 2px;
+    border: 0;
+    background: transparent;
+    font-size: 14px;
+    line-height: 20px;
+    opacity: 0.7;
+    cursor: pointer;
+  }
+  .attach:hover:not(:disabled) {
+    opacity: 1;
+  }
+  .staged {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 6px;
+    padding: 0;
+    list-style: none;
+  }
+  .staged .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 320px;
+    padding: 3px 4px 3px 9px;
+    border-radius: 12px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-raised);
+    font-size: 12px;
+  }
+  .fname {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    unicode-bidi: isolate;
+  }
+  .dim {
+    color: var(--fg-faint);
+  }
+  .x {
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--fg-dim);
+    font-size: 10px;
+  }
+  .x:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+  .hint-line {
+    font-size: 11.5px;
+  }
+  .drop {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.35);
+    pointer-events: none;
+  }
+  .drop-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 28px 40px;
+    border: 2px dashed var(--accent);
+    border-radius: var(--radius-lg);
+    background: var(--bg-raised);
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .drop-box .dim {
+    font-size: 12px;
+    font-weight: 400;
   }
 </style>

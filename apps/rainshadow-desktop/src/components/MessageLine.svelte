@@ -10,6 +10,7 @@
   import { mdPlain } from "../lib/markdown";
   import { errText, type UiLine } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
+  import FileCard from "./FileCard.svelte";
   import Markdown from "./Markdown.svelte";
   import ReactionPicker from "./ReactionPicker.svelte";
 
@@ -112,6 +113,7 @@
   class:pending={line.state === "pending"}
   class:failed={line.state === "failed"}
   class:editing
+  class:has-file={!!line.file}
   id={line.id ? `msg-${line.id}` : undefined}
   data-testid="line"
   data-kind={line.kind}
@@ -160,14 +162,14 @@
         </form>
       {:else}
         <div class="text"
-          ><Markdown text={line.text}
+          >{#if !line.file || line.text}<Markdown text={line.text}
             >{#snippet lead()}{#if line.reply_to && !inThread && !quote}<button
                   class="reply-mark"
                   title="reply in the same thread"
                   aria-label="reply, jump to the original message"
                   onclick={() => line.reply_to && onjump?.(line.reply_to)}>↳</button
                 >{/if}{/snippet}{#snippet tail()}{#if line.edited}<span class="edited"> (edited)</span>{/if}{@render queued()}{/snippet}</Markdown
-          ></div
+          >{/if}{#if line.file && line.id}<FileCard file={line.file} id={line.id} {buffer} />{#if !line.text}{@render queued()}{/if}{/if}</div
         >
       {/if}
     {/if}
@@ -285,6 +287,13 @@
   .ts {
     font-size: 11px;
     color: var(--fg-faint);
+  }
+  /* A file line is taller than one row: time and nick sit at its top, not its baseline. */
+  .has-file .main {
+    align-items: start;
+  }
+  .has-file .ts {
+    padding-top: 3px;
   }
   /* Remote strings are isolated so bidi controls (already stripped by the bridge) or RTL
      text can't reorder the surrounding line. */

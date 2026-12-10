@@ -126,6 +126,18 @@
     "args": "required"
   },
   {
+    "name": "attach",
+    "usage": "/attach <path> [caption]",
+    "what": "share a file (up to 64 MB)",
+    "args": "required"
+  },
+  {
+    "name": "save",
+    "usage": "/save <msgid> [path]",
+    "what": "save a shared file (default ~/Downloads)",
+    "args": "required"
+  },
+  {
     "name": "unread",
     "usage": "/unread <msgid>",
     "what": "mark unread from that message on",

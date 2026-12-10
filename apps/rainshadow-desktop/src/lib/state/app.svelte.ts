@@ -213,8 +213,10 @@ export class AppState {
   awaitingJoin = $state(false);
   /** Bumped on every `directory_changed`: open directory/channel dialogs re-query. */
   directoryRev = $state(0);
-  /** Composer requests (prefill, edit), consumed by the main Composer. */
-  composerRequest = $state<{ text?: string; edit?: { id: string; text: string }; n: number } | null>(null);
+  /** Composer requests (prefill, edit, open the file picker), consumed by the main Composer. */
+  composerRequest = $state<{ text?: string; edit?: { id: string; text: string }; pick?: boolean; n: number } | null>(null);
+  /** Inline image previews: msgid → blob URL (or the failure), fetched once per session. */
+  private previews = new Map<string, Promise<string>>();
 
   private pendingSwitch: string | null = null;
   private offs: Array<() => void> = [];
@@ -735,6 +737,7 @@ export class AppState {
       seq: -1,
       state: "sent",
       failure: null,
+      file: null,
       _k: lk,
       local: true,
     });
@@ -1033,8 +1036,34 @@ export class AppState {
 
   // ----- composer -----
 
-  requestComposer(req: { text?: string; edit?: { id: string; text: string } }): void {
+  requestComposer(req: { text?: string; edit?: { id: string; text: string }; pick?: boolean }): void {
     this.composerRequest = { ...req, n: (this.composerRequest?.n ?? 0) + 1 };
+  }
+
+  // ----- files -----
+
+  /** Blob URL of an inline image (downloads it once; the core keeps it locally after). */
+  previewUrl(buffer: BufferRef, id: string): Promise<string> {
+    let p = this.previews.get(id);
+    if (!p) {
+      p = this.backend.filePreview(buffer, id).then((bytes) => URL.createObjectURL(new Blob([bytes])));
+      // A failure (offline, expired) may pass: let the next render try again.
+      p.catch(() => this.previews.delete(id));
+      this.previews.set(id, p);
+    }
+    return p;
+  }
+
+  /** Save a shared file to Downloads; resolves to the path (toasts the error and rethrows). */
+  async saveFile(buffer: BufferRef, id: string): Promise<string> {
+    try {
+      const path = await this.backend.saveFile(buffer, id);
+      this.toast(`saved to ${path.replace(/^\/Users\/[^/]+/, "~")}`);
+      return path;
+    } catch (e) {
+      this.toast(errText(e));
+      throw e;
+    }
   }
 
   /** My last editable line in a buffer (↑ in an empty composer). */

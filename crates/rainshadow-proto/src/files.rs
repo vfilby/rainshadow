@@ -24,8 +24,9 @@ use crate::{ProtoError, Result};
 
 /// Plaintext bytes per chunk: a sealed full chunk is exactly 3 × 256 KiB of padded plaintext.
 pub const CHUNK_LEN: usize = 768 * 1024 - 64;
-/// Largest file a client sends or accepts.
-pub const MAX_FILE_SIZE: u64 = 64 * 1024 * 1024;
+/// Largest file a client sends or accepts: 64 MB (decimal, so it reads "64 MB" everywhere
+/// [`human_size`] shows it).
+pub const MAX_FILE_SIZE: u64 = 64_000_000;
 /// File name, in bytes.
 pub const MAX_FILE_NAME_LEN: usize = 255;
 /// Media type, in bytes.

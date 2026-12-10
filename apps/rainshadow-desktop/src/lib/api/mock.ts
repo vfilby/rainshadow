@@ -28,8 +28,9 @@
 // The slash-command parser here approximates rainshadow-commands; the real one runs in Rust.
 
 import type { Backend, Unsubscribe } from "./backend";
-import { bufferKey } from "./backend";
+import { bufferKey, MAX_FILE_SIZE } from "./backend";
 import * as chantag from "../chantag";
+import { mimeFor, sniffImage } from "../files";
 import type {
   AppEventDto,
   AppInfoDto,
@@ -44,6 +45,7 @@ import type {
   EncryptionDto,
   ErrorDto,
   EventDto,
+  FileDto,
   HistoryPageDto,
   InviteDto,
   KeyStatusDto,
@@ -410,7 +412,15 @@ export class MockBackend implements Backend {
     this.emit({ type: "buffer_updated", buffer: { ...b } });
   }
 
-  private push(buffer: BufferRef, from: MemberDto | null, nick: string, kind: LineKindDto, text: string, replyTo: string | null): ChatLineDto {
+  private push(
+    buffer: BufferRef,
+    from: MemberDto | null,
+    nick: string,
+    kind: LineKindDto,
+    text: string,
+    replyTo: string | null,
+    file: FileDto | null = null,
+  ): ChatLineDto {
     this.now += 37_000;
     const mine = from?.is_me ?? false;
     const myNick = buffer.kind === "status" ? null : this.nets.get(buffer.network)?.dto.my_nick ?? null;
@@ -435,6 +445,7 @@ export class MockBackend implements Backend {
       seq: ls.length,
       state: mine && !this.online ? "pending" : "sent",
       failure: null,
+      file,
     };
     ls.push(line);
     if (line.state === "pending") {
@@ -1252,6 +1263,59 @@ export class MockBackend implements Backend {
     this.emit({ type: "line_updated", line: { ...l, reactions: l.reactions.map((x) => ({ ...x, nicks: [...x.nicks] })) } });
   }
 
+  // ----- files -----
+
+  /** Shared files' bytes, by msgid. */
+  private files = new Map<string, Uint8Array>();
+  /** What saveFile "wrote" (tests read it). */
+  saved: string[] = [];
+
+  async sendFile(buffer: BufferRef, name: string, bytes: Uint8Array, caption: string, replyTo: string | null) {
+    if (buffer.kind === "status") throw err("invalid", "invalid input: can't send to status");
+    this.buf(buffer);
+    if (bytes.length > MAX_FILE_SIZE) throw err("invalid", "invalid input: file too large");
+    this.needOnline("sending a file");
+    const n = this.net(buffer.network);
+    const clean = name.replace(/[/\\:]/g, "_").replace(/^\.+/, "").trim() || "file";
+    const mime = mimeFor(clean);
+    const file: FileDto = {
+      name: clean,
+      mime,
+      size: bytes.length,
+      cached: true,
+      previewable: /^image\/(png|jpeg|gif|webp)$/.test(mime) && bytes.length <= 16 * 1024 * 1024,
+    };
+    const line = this.push(buffer, this.me(n), n.dto.my_nick, "privmsg", caption, replyTo, file);
+    this.files.set(line.id!, bytes.slice());
+    return line.id!;
+  }
+
+  private fileOf(buffer: BufferRef, id: string): Uint8Array {
+    const l = this.lines.get(bufferKey(buffer))?.find((x) => x.id === id);
+    const b = l?.file ? this.files.get(id) : undefined;
+    if (!b) throw err("invalid", "invalid input: that message has no file");
+    return b;
+  }
+
+  async filePreview(buffer: BufferRef, id: string) {
+    const b = this.fileOf(buffer, id);
+    if (!sniffImage(b)) throw err("not_image", "not an image that can be shown inline");
+    return b.slice().buffer as ArrayBuffer;
+  }
+
+  async saveFile(buffer: BufferRef, id: string) {
+    this.fileOf(buffer, id);
+    const name = this.lines.get(bufferKey(buffer))!.find((x) => x.id === id)!.file!.name;
+    let path = `/Users/mock/Downloads/${name}`;
+    for (let i = 1; this.saved.includes(path); i++) path = `/Users/mock/Downloads/${name.replace(/(\.[^.]*)?$/, ` (${i})$1`)}`;
+    this.saved.push(path);
+    return path;
+  }
+
+  async revealFile(path: string) {
+    if (!this.saved.includes(path)) throw err("invalid", "invalid input: only files saved from rainshadow can be shown");
+  }
+
   // ----- local state -----
 
   async buffers() {
@@ -1437,6 +1501,8 @@ const MOCK_HELP: Array<[string, string]> = [
   ["thread", "/thread <msgid-prefix>"],
   ["edit", "/edit <msgid-prefix> <text>"],
   ["react", "/react <msgid-prefix> <emoji>"],
+  ["attach", "/attach <path> [caption]   (share a file, up to 64 MB)"],
+  ["save", "/save <msgid-prefix> [path]   (save a shared file; default ~/Downloads)"],
   ["unread", "/unread <msgid-prefix>"],
   ["search", "/search <text>"],
   ["op", "/op <nick>"],
@@ -1453,6 +1519,27 @@ const MOCK_HELP: Array<[string, string]> = [
 function chan(s: string): string {
   const t = s.trim().toLowerCase();
   return t.startsWith("#") ? t : `#${t}`;
+}
+
+/** Port of rainshadow-commands `path_word`: quoted, or `\x` escapes; null if none/unclosed. */
+function pathWord(s: string): [string, string] | null {
+  s = s.trimStart();
+  if (!s) return null;
+  const q = s[0]!;
+  if (q === '"' || q === "'") {
+    const end = s.indexOf(q, 1);
+    if (end < 0 || end === 1) return null;
+    return [s.slice(1, end), s.slice(end + 1).trimStart()];
+  }
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]!;
+    if (c === "\\" && i + 1 < s.length) out += s[++i];
+    else if (c === "\\") continue;
+    else if (/\s/.test(c)) return [out, s.slice(i).trimStart()];
+    else out += c;
+  }
+  return [out, ""];
 }
 
 export function parseMock(input: string): Command {
@@ -1541,6 +1628,23 @@ export function parseMock(input: string): Command {
     case "react": {
       const [prefix, emoji] = two();
       return { kind: "react", args: { prefix, emoji } };
+    }
+    case "attach":
+    case "upload": {
+      const p = pathWord(args);
+      if (!p) throw usage();
+      return { kind: "attach", args: { path: p[0], caption: p[1].trim() || null } };
+    }
+    case "save": {
+      const m = /^(\S+)\s*(.*)$/.exec(args);
+      if (!m || m[1]!.length < 4 || !/^[0-9a-f]+$/i.test(m[1]!)) throw usage();
+      let path: string | null = null;
+      if (m[2]!.trim()) {
+        const p = pathWord(m[2]!);
+        if (!p || p[1]) throw usage();
+        path = p[0];
+      }
+      return { kind: "save", args: { prefix: m[1]!.toLowerCase(), path } };
     }
     case "invite": {
       const [nick, c] = args.split(/\s+/);

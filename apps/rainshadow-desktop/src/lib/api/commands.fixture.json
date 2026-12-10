@@ -697,5 +697,91 @@
   {
     "error": "usage",
     "input": "/dev maybe"
+  },
+  {
+    "input": "/attach ~/a.png",
+    "ok": {
+      "args": {
+        "caption": null,
+        "path": "~/a.png"
+      },
+      "kind": "attach"
+    }
+  },
+  {
+    "input": "/attach ~/a.png look at this",
+    "ok": {
+      "args": {
+        "caption": "look at this",
+        "path": "~/a.png"
+      },
+      "kind": "attach"
+    }
+  },
+  {
+    "input": "/attach \"My Report.pdf\" q3",
+    "ok": {
+      "args": {
+        "caption": "q3",
+        "path": "My Report.pdf"
+      },
+      "kind": "attach"
+    }
+  },
+  {
+    "input": "/attach /Users/v/My\\ Report.pdf",
+    "ok": {
+      "args": {
+        "caption": null,
+        "path": "/Users/v/My Report.pdf"
+      },
+      "kind": "attach"
+    }
+  },
+  {
+    "input": "/upload a.txt",
+    "ok": {
+      "args": {
+        "caption": null,
+        "path": "a.txt"
+      },
+      "kind": "attach"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/attach"
+  },
+  {
+    "input": "/save a64a",
+    "ok": {
+      "args": {
+        "path": null,
+        "prefix": "a64a"
+      },
+      "kind": "save"
+    }
+  },
+  {
+    "input": "/save a64a ~/x.pdf",
+    "ok": {
+      "args": {
+        "path": "~/x.pdf",
+        "prefix": "a64a"
+      },
+      "kind": "save"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/save a64a two words"
+  },
+  {
+    "error": "usage",
+    "input": "/save xyz"
+  },
+  {
+    "error": "usage",
+    "input": "/save"
   }
 ]

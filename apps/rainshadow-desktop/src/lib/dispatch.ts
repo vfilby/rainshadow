@@ -297,6 +297,19 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       await toggleReaction(app, b, id, cmd.args.emoji);
       return;
     }
+    case "attach": {
+      // The app never reads files by path (no fs access from the webview): open the picker.
+      needChat(t);
+      app.requestComposer({ pick: true, text: cmd.args.caption ?? "" });
+      return;
+    }
+    case "save": {
+      const b = needChat(t);
+      const id = await resolve(app, b, cmd.args.prefix);
+      if (cmd.args.path) app.info("the app saves to your Downloads folder");
+      await app.saveFile(b, id);
+      return;
+    }
     case "mark_unread": {
       const b = needChat(t);
       const id = await resolve(app, b, cmd.args);

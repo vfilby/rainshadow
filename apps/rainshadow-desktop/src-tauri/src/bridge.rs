@@ -58,6 +58,8 @@ pub struct AppState {
     /// The data dir is encrypted and waiting for `unlock` (SPEC §9.1); inside: the Keychain
     /// account of its Touch ID unlock, if it has one.
     locked: Mutex<Option<Option<String>>>,
+    /// Files `save_file` wrote this session: the only paths `reveal_file` will show.
+    saved_files: Mutex<std::collections::HashSet<PathBuf>>,
 }
 
 impl AppState {
@@ -78,6 +80,7 @@ impl AppState {
             attention: Mutex::new(Attention::default()),
             badge_buffers: Mutex::new(HashMap::new()),
             locked: Mutex::new(None),
+            saved_files: Mutex::new(Default::default()),
         }
     }
 
@@ -707,6 +710,118 @@ pub async fn send(
     Ok(state.client().await?.send(&buf(&buffer)?, &text, reply_to).await?.to_hex())
 }
 
+// ----- files (SPEC §8.8) -----
+
+/// What `send_file` takes besides the bytes: sent as the `x-rainshadow-file` header,
+/// percent-encoded JSON (headers are ASCII; names and captions aren't).
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendFileMeta {
+    buffer: BufferRef,
+    name: String,
+    caption: String,
+    reply_to: Option<String>,
+}
+
+pub const FILE_META_HEADER: &str = "x-rainshadow-file";
+
+/// Share a file. The webview reads it (picker, drop, paste) and sends the bytes as the raw
+/// request body: JS never names a path, so it can't make the app read files on its own.
+#[tauri::command]
+pub async fn send_file(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> R<String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(ErrorDto::invalid("send_file wants the file as a raw body"));
+    };
+    let meta = request
+        .headers()
+        .get(FILE_META_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(percent_decode)
+        .and_then(|s| serde_json::from_str::<SendFileMeta>(&s).ok())
+        .ok_or_else(|| ErrorDto::invalid("send_file: missing or bad file metadata"))?;
+    let reply_to = meta.reply_to.as_deref().map(msgid_from_str).transpose()?;
+    let id = state
+        .client()
+        .await?
+        .send_file_bytes(&buf(&meta.buffer)?, &meta.name, bytes.clone(), &meta.caption, reply_to)
+        .await?;
+    Ok(id.to_hex())
+}
+
+/// The bytes of an image on a line, for showing it inline: only if they really are a
+/// PNG/JPEG/GIF/WebP (sniffed, whatever the sender claimed) of at most `PREVIEW_MAX`.
+/// Downloads it (and keeps it locally) if needed. Errors with kind `not_image` otherwise.
+#[tauri::command]
+pub async fn file_preview(
+    state: State<'_, AppState>,
+    buffer: BufferRef,
+    id: String,
+) -> R<tauri::ipc::Response> {
+    let b = buf(&buffer)?;
+    let id = msgid_from_str(&id)?;
+    let client = state.client().await?;
+    let info = client.file_info(&b, id).await?;
+    let not_image = || ErrorDto { kind: "not_image".into(), message: "not an image that can be shown inline".into() };
+    if info.size > PREVIEW_MAX {
+        return Err(not_image());
+    }
+    let bytes = client.fetch_file(&b, id).await?;
+    if rainshadow_core::files::sniff_image(&bytes).is_none() {
+        return Err(not_image());
+    }
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Save the file on a line to the Downloads folder under its own name (never overwriting:
+/// `name (1).ext`…). Returns the path written; `reveal_file` can show it in Finder.
+#[tauri::command]
+pub async fn save_file(app: AppHandle, state: State<'_, AppState>, buffer: BufferRef, id: String) -> R<String> {
+    let dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| ErrorDto { kind: "io".into(), message: format!("no Downloads folder: {e}") })?;
+    let path = state
+        .client()
+        .await?
+        .save_file(&buf(&buffer)?, msgid_from_str(&id)?, &dir)
+        .await?;
+    state.saved_files.lock().expect("saved files lock").insert(path.clone());
+    Ok(path.display().to_string())
+}
+
+/// Show a file `save_file` wrote in Finder (selected). Other paths are refused.
+#[tauri::command]
+pub async fn reveal_file(state: State<'_, AppState>, path: String) -> R<()> {
+    let p = PathBuf::from(&path);
+    if !state.saved_files.lock().expect("saved files lock").contains(&p) {
+        return Err(ErrorDto::invalid("only files saved from rainshadow can be shown"));
+    }
+    std::process::Command::new("open")
+        .arg("-R")
+        .arg(&p)
+        .status()
+        .map_err(|e| ErrorDto { kind: "io".into(), message: format!("showing {path}: {e}") })
+        .map(|_| ())
+}
+
+/// `%XX` decoding (UTF-8), for the file metadata header.
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 #[tauri::command]
 pub async fn send_action(
     state: State<'_, AppState>,
@@ -932,6 +1047,10 @@ macro_rules! bridge_handlers {
             $crate::bridge::open_query,
             $crate::bridge::send,
             $crate::bridge::send_action,
+            $crate::bridge::send_file,
+            $crate::bridge::file_preview,
+            $crate::bridge::save_file,
+            $crate::bridge::reveal_file,
             $crate::bridge::edit,
             $crate::bridge::react,
             $crate::bridge::buffers,

@@ -151,3 +151,45 @@ describe("helpers", () => {
     expect(() => parseMock("/nick")).toThrow();
   });
 });
+
+describe("MockBackend files", () => {
+  const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+
+  it("shares a file, previews only real images, saves without overwriting", async () => {
+    const be = new MockBackend({ botDelayMs: 0 });
+    const general = (await be.buffers()).find((b) => b.title === "#general")!.id;
+    const img = await be.sendFile(general, "../crow.png", PNG, "look", null);
+    const doc = await be.sendFile(general, "notes.png", new TextEncoder().encode("not a png"), "", null);
+    const h = await be.history(general, 100);
+    const line = h.find((l) => l.id === img)!;
+    expect(line.text).toBe("look");
+    expect(line.file).toMatchObject({ name: "_crow.png", mime: "image/png", size: PNG.length, cached: true, previewable: true });
+    expect(new Uint8Array(await be.filePreview(general, img))).toEqual(PNG);
+    // Claims to be a PNG, isn't: no inline preview.
+    await expect(be.filePreview(general, doc)).rejects.toMatchObject({ kind: "not_image" });
+    const p1 = await be.saveFile(general, img);
+    const p2 = await be.saveFile(general, img);
+    expect(p1).toBe("/Users/mock/Downloads/_crow.png");
+    expect(p2).toBe("/Users/mock/Downloads/_crow (1).png");
+    await be.revealFile(p2);
+    await expect(be.revealFile("/etc/passwd")).rejects.toMatchObject({ kind: "invalid" });
+  });
+
+  it("needs the server and a channel or query", async () => {
+    const be = new MockBackend({ botDelayMs: 0, offline: true });
+    const bufs = await be.buffers();
+    const general = bufs.find((b) => b.title === "#general")!.id;
+    await expect(be.sendFile(general, "a.txt", new Uint8Array(3), "", null)).rejects.toMatchObject({ kind: "offline" });
+    await expect(be.sendFile({ kind: "status" }, "a.txt", new Uint8Array(3), "", null)).rejects.toMatchObject({ kind: "invalid" });
+  });
+});
+
+describe("files helpers", () => {
+  it("sniffs images by bytes and names pastes", async () => {
+    const { sniffImage, pastedName, mimeFor } = await import("../files");
+    expect(sniffImage(Uint8Array.from([0xff, 0xd8, 0xff, 0]))).toBe("image/jpeg");
+    expect(sniffImage(new TextEncoder().encode("<svg xmlns="))).toBeNull();
+    expect(mimeFor("A.JPEG")).toBe("image/jpeg");
+    expect(pastedName("image/png", new Date(2026, 0, 1, 9, 5, 7))).toBe("Pasted image 09.05.07.png");
+  });
+});
