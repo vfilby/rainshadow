@@ -29,6 +29,10 @@ them (§8.5): they keep showing a renamed channel under its old name and can't `
 keep republishing JoinInfo for invite-only channels (so the mode isn't enforced while such a
 client is in the channel), and show no groups. Update every client of a network before using
 these.
+**Channel identity** (no wire or protocol change): a channel is its MLS group. Clients key
+channels by group ID (buffers, history files, the outbox), any number of channels may share a
+name, and closed channels always show a tag derived from the group ID, `#name~k3f9qa` (§8.2a).
+Data dirs keyed by name are migrated when opened (§9).
 
 ---
 
@@ -54,7 +58,7 @@ these.
 | **server** | A `rainshadow-server` instance: a dumb dead-drop relay. Self-hosted or central; same binary. |
 | **network** | An encrypted community, implemented as one MLS group (the "workspace"). Holds the nick table, ops, channel directory, network secret. |
 | **nick** | Your name inside one network. Backed by a per-network pseudonymous **member ID** and signature key; nothing links your nicks across networks. |
-| **channel** | `#name`, its own MLS group. **Open** = announced in the network directory, self-joinable by any network member (MLS external commit). **Closed** (IRC `+i`) = never announced, its name and existence hidden from everyone outside it (other network members, ex-members, the server); any member can add others via Welcome (§8.2). |
+| **channel** | `#name`, its own MLS group. **Open** = announced in the network directory, self-joinable by any network member (MLS external commit). **Closed** (IRC `+i`) = never announced, its name and existence hidden from everyone outside it (other network members, ex-members, the server); any member can add others via Welcome (§8.2). The group is the channel; the name is a label several channels may share, and closed ones are shown as `#name~tag` (§8.2a). |
 | **query** | A DM: a 2-member MLS group inside a network. |
 | **op (`@`)** | Network operator. The founder is the first op. Ops can invite to the network and grant/revoke op. |
 | **reply / thread** | IRCv3 `+reply`: a message may name a parent msgid. A thread is a root plus its transitive replies. |
@@ -298,7 +302,8 @@ KP stores: keep at least 4 KPs. After processing any epoch, if `kp_count < 4`, t
   `join_secret`. Publish `JoinInfo{group_info, epoch, epoch_mailbox, epoch_seal}` to the join
   slot, then send `ChannelAnnounce{name, topic:"", join_secret, created_by, group_id}` in the
   network group.
-* **Join** (`/join #existing`): read the join slot. Every network member can overwrite it, so
+* **Join** (`/join #existing`; a bare `#name` always means the open channel, even while I'm in
+  closed channels of that name, §8.2a): read the join slot. Every network member can overwrite it, so
   refuse unless the GroupInfo's group ID equals the directory's `group_id`, its
   ciphersuite is 0x004D, its group label (§8.2) is `Channel{closed: false, ..}`, and every
   leaf of the group is bound (§3.1). The label's name is not compared: a renamed channel
@@ -331,11 +336,11 @@ spaces). Everyone thus ends up with the same directory.
 * **Rename** changes the entry's name. Nothing in MLS changes: the group label keeps the
   channel's first name and is never compared to the directory name; listed channels are
   bound to their entry by `group_id` everywhere (join §8.1, Welcome §8.2, kick rights §8.4a,
-  topic). Members move the channel locally (record, history file, unread counts, queued
-  messages) and the UI gets `Event::BufferRenamed`. If the new name is already taken locally
-  by one of my closed channels, the listed one keeps its old local name and the network
-  buffer says why. The old name is free for a new channel. Closed channels can't be renamed
-  (they have no entry; their label is their only name).
+  topic). A channel is its group (§8.2a), so nothing moves locally: the buffer, its history
+  and queued messages stay where they are and only the displayed name changes; the UI gets
+  `Event::BufferRenamed{from, to}` with `from == to.id`. A closed channel of mine with the new
+  name is no clash: it keeps showing its tag. The old name is free for a new channel. Closed
+  channels can't be renamed (they have no entry; their label is their only name).
 * **Invite-only** (`/mode invite`; `/mode open` undoes it) keeps the channel listed but
   stops self-joins: `/join` refuses it, and **nobody publishes its GroupInfo** while it is
   invite-only (the republish rule of §8.1 is suspended). Right after the update the toggler
@@ -379,11 +384,15 @@ different (fake) group, subject to all the checks below.
 The invitee reads the label from the staged Welcome and accepts only if: the sender and every
 leaf are bound (§3.1), no member ID appears twice, the ciphersuite is 0x004D, the label
 decodes, and then
-* `Channel{name, closed}`: `name` is a valid, normalized channel name. With `closed: false`,
-  the group ID must be a directory entry's, and the channel takes that entry's (current)
-  name; with `closed: true`, neither the group ID nor `name` may be in the directory. Anything
-  else is ignored (it would be a fake channel). Either way I must not already be in a channel
-  of the resulting name.
+* `Channel{name, closed}`: `name` is a valid, normalized channel name and the group ID is 16
+  bytes. With `closed: false`, the group ID must be a directory entry's (review H4), and the
+  channel takes that entry's (current) name, since a renamed channel keeps the label of its
+  first name (§8.1a); an open label for a group not in the directory is ignored (it would be a
+  fake channel). With `closed: true`, the group ID must not be a directory entry's; the name
+  needs nothing from the directory: it may be a listed name or one of my channels' names,
+  because a closed channel is shown with its tag and so can't pass for either (§8.2a).
+  **A Welcome is never refused because I'm already in a channel of that name**: a refusal
+  would tell the inviter so (§8.2a).
 * `Query`: §8.3.
 * no label, or garbage: ignored.
 
@@ -399,24 +408,92 @@ but keep it an unauthenticated per-invite claim, and needs the KP private key lo
 used before OpenMLS deletes it. The cost: every leaf must advertise the extension type, so v1
 KeyPackages and groups don't mix with v2 (hence the version bump).
 
-**Name clashes.** Closed names are invisible, so they can't reserve anything in the network:
-* creating a closed channel whose name is in the directory is refused (`/join` it instead);
-* creating an open channel needs the name to be free in the directory, and refuses a name I
-  already use locally;
-* someone else (who can't know) may later announce an open channel with the name of my
-  closed one. The directory accepts it (all members must agree on the directory). My closed
-  channel keeps its members and its local name, but nobody new can join it: invitees would
-  reject it under the rule above, so `/invite` to it fails up front with a clear error, and
-  the network buffer says so when the announcement arrives. `/list` shows both (the open one
-  as not joined), `/join #name` explains instead of switching to the closed one, and a topic
-  set in the closed channel never updates the directory entry (that requires the entry's
-  group ID to be the channel's own).
+**Name clashes** don't exist as such: channels are groups, and names only labels (§8.2a).
+* Creating an open channel needs the name to be free in the directory (and refuses it if I'm
+  already in an open channel of that name, e.g. one an op retired from the directory).
+* Creating a closed channel always makes a new one, whatever its name: in the directory, or
+  shared with closed channels I'm in.
+* Someone (who can't know) may announce an open channel with the name of my closed one, or
+  rename a listed channel to it (§8.1a). The directory accepts it, and nothing happens to
+  mine: it keeps its members and can still be invited to, `/list` shows both (the closed one
+  with its tag), `/join #name` joins the listed one next to it, and a topic set in the closed
+  channel never updates the directory entry (that requires the entry's group ID to be the
+  channel's own).
 * A closed channel can't be renamed: the way out is a new closed channel with another name.
   (Listed channels can, §8.1a.)
+
+*Why the directory rule for closed labels was dropped.* Up to now a Welcome with a closed
+label for a directory name was refused, so that a fake closed `#general` couldn't pass for the
+listed one. With tags it can't: it shows as `#general~x7c2mq`, not `#general`. Keeping the
+rule had costs and no remaining benefit: a later open channel (or a rename) to the same name
+cut my closed channel off from new members, and creating a closed channel with a listed name
+was refused. (The rule was never an oracle, since it depends only on the directory, which the
+inviter knows; the "already in a channel with that name" refusal was, and is gone too.)
 
 Who may add: any current member (§8.4a: a channel Add only needs a bound invitee, and only
 members can commit to the group). Non-members can't, since they hold no epoch secrets and
 closed channels publish no GroupInfo to join externally.
+
+### 8.2a Channel identity and display names
+
+A channel **is** its MLS group. The group ID is the identity everywhere on the client: buffers
+(`BufferId::Channel{network, id}`), `state.json` records, history files (§9), outbox entries
+and every lookup. Any number of channels may share a name: an open one and closed ones, or
+several closed ones. The name is the group label's (§8.2), the same for every member.
+
+**Display names.** Open channels show the bare `#name`: the directory keeps open names unique.
+Closed channels always show `#name~<tag>`:
+
+```
+tag = lowercase base32 (RFC 4648 alphabet, no padding) of SHA-256("rainshadow/v2/chan-tag" || group_id)
+display = name || "~" || tag[..6]          e.g. #closed~k3f9qa
+```
+
+(`rainshadow_proto::chantag`; 52 characters, 6 shown, `~` is never part of a channel name.)
+Derived from the group ID alone, so every member shows the same name, and **a closed
+channel's displayed name never depends on which other channels you are in**: no
+"suffix only on collision", which would leak through screenshots, pastes and mentions that I
+have (or had) another channel of that name.
+
+**Silent local extension.** If two of *my* closed channels share the name *and* the shown
+characters of their tags, both show a longer prefix of their own tags, git-style: one
+character more than the longest prefix they share (`chantag::tag_lens`). This changes only
+my display of those two channels; nothing is refused or announced. By chance it needs a
+30-bit collision; an inviter can grind one on purpose (about 2^15 group IDs for some pair, 2^30
+to hit a given channel of mine), which makes my display of my channel one or two characters
+longer. That is visible only on my screen and tells the inviter nothing.
+
+**Closed vs listed + invite-only.** Both are joined only by invitation; they differ in what the
+network knows and in how they are named:
+
+| | Closed (`/join #x closed`, §8.2) | Listed, invite-only (`/mode invite`, §8.1a) |
+|---|---|---|
+| In the directory | no: name, topic, existence hidden from non-members | yes: name, topic, mode and group visible to every network member |
+| Group label | `Channel{closed: true}` | `Channel{closed: false}` (a listed channel whose mode says invite-only) |
+| Shown as | `#x~tag`, always | `#x` (directory names are unique) |
+| Name unique on the network | no, any number may share it | yes |
+| Rename, regroup, reopen | no | creator or a network op |
+| Join slot | none, ever | exists; its GroupInfo is left stale while invite-only |
+| An invitee checks | the group ID is not a directory entry's | the group ID is the directory entry's; name taken from the entry |
+| Kick rights | network ops | network ops and the entry's creator |
+
+The kind is fixed for a group's lifetime (the label can't change, §8.4a): a closed channel
+can't be listed later, nor a listed one closed; making a listed channel invite-only hides
+nothing it had already published.
+
+**Input** never changes what is shown. Commands that name a channel (`/msg`, `/invite`,
+`/kick`, `/join`, buffer switching) accept, among my channels in the network
+(`Client::resolve_channel`):
+* `#name~tag` with any prefix of the tag of at least 6 characters, matched against the full
+  tag; it must match exactly one of my closed channels named `#name`;
+* a bare `#name` when it is unambiguous: my open channel of that name, or else my only closed
+  one.
+
+Ambiguous input is an error listing the candidates by their display names
+(`ClientError::AmbiguousChannel`). `/join #name` (bare) always means the open channel `#name`
+(joined, or created if it's not in the directory), even when I'm in closed channels of that
+name; `/join #name~tag` switches to one of mine; `/join #name closed` always creates a new
+closed channel.
 
 **Never leaves the channel group:** the closed channel's name, label, topic, member list and
 messages. Not in the directory, the `StateSnapshot`, any network-group app message, the
@@ -454,7 +531,7 @@ come from the shared logs, so honest clients agree.
 | | Network | Channel | Query |
 |---|---|---|---|
 | Add | ops only; new member ID (never a second leaf for an existing ID) | added leaf must be bound (§3.1); no duplicate IDs | only the creating commit (lone creator adds one bound peer) |
-| Remove someone else | ops only | network ops or the channel's creator (from the directory entry bound to this group) | never |
+| Remove someone else | ops only | network ops or, in an open channel, its creator (from the directory entry with this group ID; closed channels have no creator here) | never |
 | Remove yourself (`/part`, by-reference proposal) | anyone may commit it | same | same |
 | External commit | never | joiner bound; only ExternalInit + its own resync Remove | never |
 | Update path | must keep the committer's credential **and** signature key | same | same |
@@ -522,8 +599,9 @@ group state. Others commit the proposal. Closing a query is local only in the PO
 rainshadow/
   openmls.json        # MemoryStorage snapshot (all MLS state + signature keys)
   state.json          # servers (+tokens), networks, groups, cursors, nick/op/dir tables, invites,
-                      # outbox; "protocol": 2 (other versions holding networks are refused at open)
-  history/<buffer>.jsonl   # chat lines (buffer key = stable hash of BufferId)
+                      # outbox; "protocol": 2 (other versions holding networks are refused at open);
+                      # "layout": 1 (channels keyed by group ID; see below)
+  history/<buffer>.jsonl   # chat lines (buffer key = stable hash of BufferId; channels by group ID)
   tui-state           # TUI: last open buffer
   tui.conf            # TUI display settings (never private; stays plaintext)
   vault.json          # only when encrypted (§9.1)
@@ -536,6 +614,17 @@ and every file is created **0600** before anything is written to it. A custom pr
 `openmls_libcrux_crypto::CryptoProvider` (crypto + rand) with
 `openmls_memory_storage::MemoryStorage`; the store is serialized in memory and written like
 any other private file. Without §9.1 the files are plaintext (owner-only).
+
+**Storage layout.** `state.json` records `"layout"` (`store::STATE_LAYOUT`, now 1: channels
+keyed by group ID; a history file is `SHA-256("channel:<network hex>:<group hex>")[..16]` in
+hex). A dir without it (layout 0, channels keyed by name, `"chan:<network hex>:<#name>"`) is
+migrated at open, plaintext or encrypted: each channel's history is copied to its new name
+(re-encrypted in an encrypted dir, since the name is in the AAD), the old files are deleted, and
+outbox entries addressed by name are readdressed by group; only then is `state.json` saved with
+the new layout. Until that save nothing writes new-named files, so a crash anywhere just reruns
+the copy from whatever old files are left. History kept from a channel I had left follows the
+directory entry of that name, as it did before. A newer layout is refused with an error, like
+a newer protocol.
 
 ### 9.1 Encryption at rest (optional)
 
@@ -553,7 +642,8 @@ Off by default; turned on per data dir (TUI `--encrypt`, app Settings → Encryp
   Every write is a whole new file: tmp (already ciphertext) + rename. In an encrypted dir a
   plaintext file is an error, not a fallback.
 * **History file names** are `SHA-256(buffer id)[..16]`, recomputable by anyone who knows the
-  network group ID and a channel name or peer member ID, i.e. any network member. Encrypted,
+  network group ID and a channel's group ID or a peer member ID: any network member for open
+  channels (group IDs are in the directory) and queries, only the members for closed channels. Encrypted,
   the name is `AES-256(history-name key, those 16 bytes)` in hex: deterministic (a buffer keeps
   its file), reversible with the key (decrypting renames them back), meaningless without it.
   The number of history files (buffers) and their sizes and mtimes stay visible.
@@ -641,9 +731,9 @@ thread root shows `[n replies]`.
 | `/network invite` | print an invite link for the current network |
 | `/network join <link> <nick>` | join via link |
 | `/nick <nick>` | set nick in current network |
-| `/join #chan` | join open channel, or create it (open) if it doesn't exist |
-| `/join #chan closed` (or `+i`) | create a closed channel |
-| `/invite <nick> [#chan]` | add member to channel |
+| `/join #chan` | join open channel, or create it (open) if it doesn't exist; `#chan~tag` switches to one of my closed channels |
+| `/join #chan closed` (or `+i`) | create a closed channel (always a new one, shown as `#chan~tag`) |
+| `/invite <nick> [#chan]` | add member to channel (`#chan` or `#chan~tag`, §8.2a) |
 | `/part [reason]` | leave current channel / close query |
 | `/topic [text]` | show/set topic |
 | `/rename #new` | rename a listed channel (creator or op, §8.1a) |
@@ -726,6 +816,10 @@ envelopes. Since v2 they learn:
   this names *X*'s KP, which they knew from the inbox anyway;
 * via the unauthenticated `/kp/{id}/count`, that one of *X*'s KPs was just claimed (M2).
 
+The **inviter** learns nothing from my client about my other channels: a Welcome is accepted
+the same way whether or not I'm already in a channel of that name (§8.2a; test
+`inviter_cannot_tell_whether_the_name_was_taken`).
+
 They do **not** learn the channel's name, whether it is a channel or a query, open or closed,
 who sent the invitation, who else is in it, its topic or anything said in it: none of that is
 outside MLS, and the Welcome itself is readable only with *X*'s KeyPackage private key. The
@@ -752,6 +846,14 @@ per-member invitation counts, and the group-size bucket of the Welcome. Rotating
 and KP-store IDs per network epoch (part of M2) would also cut ex-members off from those; not
 done yet.
 
+Fixed alongside (no protocol change): channels are keyed by group ID (§8.2a). Before, a
+Welcome to a second channel with a name I already used was refused ("already in a channel with
+that name"), which told the inviter so and kept me out of the channel, and a closed channel
+blocked joining the open channel of the same name. Not fixed by refusing name collisions
+(refusals are an oracle for private names), and closed channels' tags don't depend on my other
+channels (a collision-only suffix would leak them). Tests:
+`rainshadow-core/src/channel_id_tests.rs`.
+
 Still open, by design or because the fix is a redesign:
 
 | ID | Limitation | Intended fix |
@@ -766,4 +868,5 @@ Still open, by design or because the fix is a redesign:
 | H2-residual | First-valid-commit-wins stops a *single* junk commit, but anyone holding the write token and an epoch mailbox ID (any member of the group; any network member for open channels) can fill the 16-commit cap with junk and block membership changes for that epoch. They can also block **external joins**: a joiner can't decrypt other commits, so a plausible-looking junk commit (right group ID and epoch in the clear header) makes it back off. Members can still invite via Welcome. | Server-verifiable commits: mailbox ID = H(epoch-derived verification key); the server accepts only commits signed by the matching key (insiders can still spam, but outsiders and ex-members can't), plus rate-limited anonymous tokens. |
 | Invite-only race | Invite-only (§8.1a) works by not publishing GroupInfo. A member who commits before its client has seen the `ChannelUpdate` still republishes JoinInfo for the new epoch, reopening the channel to self-joins until the next commit by an up-to-date member; old clients always do. | A channel-group app message or GroupContext extension for the mode, so it is ordered with the channel's own commits, plus rotating `join_secret` when a channel turns invite-only. |
 | Ghost member | If a joiner backs off because of a plausible junk commit but members accepted its join, members see a leaf the joiner doesn't have. The joiner's next join resyncs (replaces its old leaf), but until then the ghost holds a leaf. | Same as H2-residual; or peer confirmation of external joins. |
+| Tag grinding | An inviter can choose a group ID whose tag collides with one of my closed channels of the same name on the shown characters (§8.2a), so both show longer tags on my screen. Cosmetic and local; it reveals nothing to the inviter. | None needed; tags could be longer by default at the cost of noise. |
 | At rest | Encryption at rest (§9.1) is optional; when on, an attacker who can *write* the data dir can roll a file back to an older encrypted version, or remove the vault and plant a plaintext dir; plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. | Remember "this dir is encrypted" outside the dir (Keychain) and refuse plaintext; a monotonic counter in the vault, bound into each file's AAD; encryption on from first run. |

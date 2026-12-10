@@ -19,6 +19,12 @@ Client protocol **v2** (closed channels): data dirs and invite links from v1 cli
 work with this version, and say so. Move the old data dir aside, recreate the network and
 hand out new links. The server is unchanged (an old server keeps working).
 
+Channels are their MLS groups, not their names: any number of channels may share a name, and
+a closed channel always shows a tag derived from its group, like `#nest~n7edv4`, the same for
+every member and never depending on which other channels you're in (SPEC §8.2a). Commands take
+`#chan` when that's unambiguous among your channels, or `#chan~tag` (any 6+ characters of the
+tag). Data dirs from before this change are migrated when opened.
+
 ## Layout
 
 | Path | What |
@@ -127,13 +133,13 @@ Both clients take the same slash commands (the app's composer uses the shared pa
 | `/network pending` · `cancel <id>` | joins waiting for an inviter · cancel one |
 | `/network list` · `/network leave` | networks you're on · leave the current one |
 | `/nick <nick>` | change your nick on the current network |
-| `/list` | channel directory (listed channels with their mode and group, plus closed channels you're in) |
-| `/join #chan` | join an open channel, or create it if it doesn't exist |
-| `/join #chan closed` | create a closed channel: never listed, its name hidden from everyone outside it; members `/invite` others (`+i` works too) |
-| `/invite <nick> [#chan]` | add a network member to a channel you're in |
+| `/list` | channel directory (listed channels with their mode and group, plus closed channels you're in, with their tags) |
+| `/join #chan` | join an open channel, or create it if it doesn't exist (even while you're in closed channels of that name); `/join #chan~tag` switches to one of yours |
+| `/join #chan closed` | create a closed channel: never listed, its name hidden from everyone outside it, shown as `#chan~tag`; members `/invite` others (`+i` works too) |
+| `/invite <nick> [#chan]` | add a network member to a channel you're in (`#chan~tag` for a closed one if the name is ambiguous) |
 | `/part [reason]` · `/close` | leave a channel / close a query |
 | `/topic [text]` | show or set the channel topic |
-| `/rename #new` | rename a listed channel (its creator or an op); history and unread counts move with it |
+| `/rename #new` | rename a listed channel (its creator or an op); same buffer, history and unread counts, new name |
 | `/mode [invite\|open]` | show or set who can join a listed channel: open = anyone on the network, invite = still listed, but only members can add people (`/invite`) |
 | `/group [name]` · `/ungroup` | file a listed channel under a sidebar group everyone sees (creator or op) · take it out |
 | `/names` · `/whois <nick>` | member panel (TUI: also F3 or click `[N users ▸]`; `@` = op) · nick details incl. key fingerprint |

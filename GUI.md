@@ -67,9 +67,10 @@ channel you're in and sums its badges on the header (folds are kept in the GUI s
 changes). Markers:
 - `@` after the network name if I'm an op;
 - closed channels get a small lock glyph (it means "not listed, invitation only", not "more
-  encrypted"; the TUI writes `(closed)`);
+  encrypted") and, like everywhere, their tag: `#nest~n7edv4` (SPEC §8.2a; the TUI shows
+  just the tagged name);
 - invite-only channels (listed, but `/join` is refused; members `/invite`) get a faint `✉︎`
-  after the name, also in the title bar;
+  after the name, also in the title bar (the TUI writes `(invite)`);
 - unread count badge (dim), mention count badge (accent `--mention`), bold title if unread.
 
 Hovering a network shows `+` (new channel) and `⋯` (invite, nick, list channels, leave).
@@ -148,19 +149,20 @@ its footer ("or type `/network join <link> <nick>`").
 6. **New channel**: name (auto `#`), then **Open** (listed in the directory, anyone on the
    network can join; the default) or **Closed** 🔒 (not listed, its name hidden from everyone
    outside it; members add people with /invite), then create. The footer shows the command
-   (`/join #name` / `/join #name closed`). If an open channel with that name exists → offer
-   "Join it instead"; if I'm already in a closed one → "Open it".
+   (`/join #name` / `/join #name closed`). Open: if an open channel with that name exists →
+   offer "Join it instead". Closed: always a new channel (it gets its own tag); if I'm already
+   in closed ones of that name the dialog says so and offers "Open it" too.
 7. **Channel directory** (`/list`): a sheet listing open channels with topic, member
-   count and group, plus Join buttons, and the closed channels I'm in (🔒, "closed"; only I
-   see them). Invite-only channels I'm not in say "invite-only" instead of Join (core refuses
-   the join; the ⌘K palette leaves them out too).
+   count and group, plus Join buttons, and the closed channels I'm in (🔒, "closed", shown
+   with their tags; only I see them). Invite-only channels I'm not in say "invite-only"
+   instead of Join (core refuses the join; the ⌘K palette leaves them out too).
 8. **Invite to channel**: nick picker (network members not in the channel).
 12. **Channel settings** (title bar ⚙): name, **Open** / **Invite-only** and a free-text
    group with suggestions from the network's other groups. Editable when `list_channels`
    says `can_manage` (I'm in it and created it or I'm an op); otherwise read-only with "Only
    the channel's creator or a network op can change these". Closed channels can't be changed
    yet (the sheet says so). Save runs `set_channel_group`, `set_channel_invite_only`, then
-   `rename_channel` (renaming changes the buffer id); the footer shows the slash forms
+   `rename_channel` (a rename keeps the buffer, only its title changes); the footer shows the slash forms
    (`/rename #new`, `/mode invite|open`, `/group <name>`, `/ungroup`; `/mode` and `/group`
    alone print the current state).
 9. **Settings** (⌘,): theme (system/light/dark), message font (proportional/monospace),
@@ -181,7 +183,7 @@ its footer ("or type `/network join <link> <nick>`").
 
 - **Notifications** (tauri-plugin-notification): on `line` events that mention me or
   arrive in a query, when the window is unfocused or another buffer is current. Title
-  `nick in #chan` / `nick (query)`, body = text (setting to hide body). Click → focus the window,
+  `nick in #chan` (`#chan~tag` for a closed channel) / `nick (query)`, body = text (setting to hide body). Click → focus the window,
   switch buffer. Mention detection moves to core (gap C3) so the TUI's highlight and the
   GUI's notifications agree.
 - **Dock badge**: total mentions + query unreads (not all unreads, IRC channels are noisy).
@@ -229,11 +231,12 @@ generated `src/lib/api/bindings.ts`, and `src/lib/api/backend.ts` (the `Backend`
   edit, react, buffers, mark_read, names, whois, history, thread, resolve_msgid`.
 - **Events**: one channel, `rainshadow://event`, payload `EventDto` (tagged by `type`),
   mirroring `rainshadow_core::Event`, plus `resync` when the forwarder lagged.
-  `buffer_renamed { from, to }`: the channel `from` is gone and `to` is the same buffer under
-  its new name; the UI moves its view (lines, paging, members, thread panel, selection, any
-  dialog about it) instead of closing and reopening.
+  `buffer_renamed { from, to }`: a channel got a new name. A channel is its group, so
+  `from == to.id` and the UI just retitles the view (it could also move a view to another id:
+  lines, paging, members, thread panel, selection, any dialog about it).
 - **IDs**: network = 32 hex (local handle), member = base64url, msgid = 64 hex. Buffers
-  are `BufferRef` (tagged by `kind`); `bufferKey()` gives a stable string.
+  are `BufferRef` (tagged by `kind`; a channel by its group ID, 32 hex, never its name: typed
+  `#chan` / `#chan~tag` goes through `resolve_channel`); `bufferKey()` gives a stable string.
 - **Errors**: `ErrorDto { kind, message }` with stable kinds (`no_such_channel`,
   `not_permitted`, `invalid`, `usage`, `empty`, `transport`, …).
 - **Backends**: `TauriBackend` (invoke/listen) and `MockBackend` (canned world, bots);
