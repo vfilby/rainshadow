@@ -26,6 +26,8 @@ Shorthand: `calm P1` = proposal calm, item P1. Core gaps continue GUI.md §8's n
 | Padlock | None. Closed channels are marked by their faint mono tag (`nest~n7edv4`) and, where there's room, the word *closed*. Invite-only: faint word *invite*. |
 | Presence | Nothing that looks like presence. DMs: no glyph (nick colour) in the sidebar; "last spoke" from local history in the nick card. Green only for server reachability, written out. |
 | Leaks | Admit them plainly (trust P6), versioned with SPEC §13. |
+| Composer (owner feedback 2026-12-10) | A roomy rounded box with space around it. **No `nick@network` chip** (the sidebar band says who you are). **No standing hints** (placeholder says "/ for commands"; keys in ⌘/). The audience line shows **only when the audience changed** since you last wrote there; sending acknowledges it. Offline and transient hints still show under the box. |
+| Sidebar sections (owner feedback 2026-12-10) | Each network keeps **"channels" and "direct messages" headings** (lowercase labels, + on hover), with groups as dividers inside channels. Numbers continue across both. |
 | Deferred (not this phase) | keys P6 ⌘Z undo, keys P7 split panes, nav "open thread as buffer", calm Cozy density. Echo toasts ("same as typing `/group projects`") are in. |
 
 ## 1. Look (identity)

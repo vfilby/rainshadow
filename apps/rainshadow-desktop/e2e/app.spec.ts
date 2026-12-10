@@ -32,8 +32,8 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("shell")).toBeVisible();
     await expect(page.getByTestId("buffer-title")).toHaveText("ravenmoot");
     await expect(page.getByTestId("messages")).toContainText("created network ravenmoot");
-    // the prompt shows my nick
-    await expect(page.locator(".prompt")).toHaveText("alice@ravenmoot");
+    // the network band says who I am there (the composer carries no nick chip)
+    await expect(page.getByRole("region", { name: "Network ravenmoot" })).toContainText("as alice");
   });
 
   test("first run: inline errors for a bad or used creation link", async ({ page }) => {
@@ -372,13 +372,14 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("buffer-title")).toHaveText("corvus");
   });
 
-  test("sidebar lists DMs after channels, without headings", async ({ page }) => {
+  test("sidebar lists channels, then direct messages, under their headings", async ({ page }) => {
     await open(page);
     const net = page.getByRole("region", { name: "Network corvidae" });
     const order = await net.locator(".row").evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
     expect(order.indexOf("buf-#general")).toBeLessThan(order.indexOf("buf-muninn"));
     expect(order.indexOf("buf-#roost")).toBeLessThan(order.indexOf("buf-muninn"));
-    await expect(net).not.toContainText("Direct messages");
+    await expect(net.getByTestId("sub-channels-corvidae")).toHaveText("channels");
+    await expect(net.getByTestId("sub-direct-corvidae")).toHaveText("direct messages");
   });
 
   test("messages render markdown", async ({ page }) => {

@@ -171,14 +171,22 @@ test.describe("conversation", () => {
     await expect(panel).toContainText("replies stay here · #general sees the count");
   });
 
-  test("composer: audience line, nick@network chip, hints", async ({ page }) => {
-    await open(page);
-    await expect(page.getByTestId("audience-line")).toContainText("Sealed for corvus, lenore, muninn, poe and you");
-    await expect(page.getByTestId("audience-line")).toContainText("anyone on corvidae can join and read from then on");
-    await expect(page.locator(".prompt").first()).toHaveText("huginn@corvidae");
-    await expect(page.getByTestId("composer-hints")).toContainText("send · ⇧↩ new line · / commands");
+  test("composer stays clear: no chip or standing hints; audience line only when it changed", async ({ page }) => {
     await open(page, "#nest~n7edv4");
-    await expect(page.getByTestId("audience-line")).toContainText("nobody else on corvidae knows #nest exists");
+    await expect(composer(page)).toHaveAttribute("placeholder", /Write to #nest~n7edv4 · \/ for commands/);
+    await expect(page.locator(".prompt")).toHaveCount(0);
+    await expect(page.getByTestId("composer-hints")).toHaveText("");
+    await expect(page.getByTestId("audience-line")).toHaveCount(0);
+    // someone is added: say so once, above the box
+    await composer(page).fill("/invite corvus");
+    await composer(page).press("Enter");
+    const line = page.getByTestId("audience-line");
+    await expect(line).toContainText("corvus joined");
+    await expect(line).toContainText("now sealed for corvus, muninn, poe and you");
+    // writing to the new audience acknowledges it
+    await composer(page).fill("welcome, corvus");
+    await composer(page).press("Enter");
+    await expect(line).toHaveCount(0);
   });
 
   test("command receipt: pills, ready, catalog rows; signature only without catalog text", async ({ page }) => {
@@ -202,7 +210,7 @@ test.describe("conversation", () => {
     // Esc clears
     await composer(page).press("Escape");
     await expect(composer(page)).toHaveValue("");
-    await expect(page.getByTestId("audience-line")).toBeVisible();
+    await expect(page.getByTestId("audience-line")).toHaveCount(0);
   });
 
   test("combobox ARIA for command autocomplete; Tab completes only after a word", async ({ page }) => {

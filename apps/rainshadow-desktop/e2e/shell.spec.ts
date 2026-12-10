@@ -16,10 +16,10 @@ test("sidebar: Catch-up row, For you with reasons, numbered buffers, network ban
   await expect(fy).toContainText("for you");
   await expect(fy.getByTestId("for-you-row").filter({ hasText: "muninn" })).toContainText("direct");
   await expect(fy).toContainText("in a thread you follow");
-  // numbers follow the sidebar order; no "Channels" / "Direct messages" headings
+  // numbers follow the sidebar order, across the channels / direct messages headings
   await expect(page.getByTestId("buf-#general")).toContainText("1");
   await expect(page.getByTestId("buf-muninn")).toContainText("4");
-  await expect(page.getByText("Direct messages")).toHaveCount(0);
+  await expect(page.getByTestId("sub-direct-corvidae")).toBeVisible();
   // closed channels show their tag and the word, no padlock
   await expect(page.getByTestId("buf-#nest~n7edv4")).toContainText("~n7edv4");
   // bands say who you are there

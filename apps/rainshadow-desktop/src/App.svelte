@@ -55,7 +55,7 @@
     const id = cur?.dto.id;
     if (!id || id.kind === "status") return "/help for commands · ⌘K to jump";
     if (id.kind === "network") return `${cur?.dto.title}: commands here (/join #chan, /nick, /network invite)`;
-    return `Write to ${cur?.dto.title}`;
+    return `Write to ${cur?.dto.title} · / for commands`;
   }
 
   function invite() {

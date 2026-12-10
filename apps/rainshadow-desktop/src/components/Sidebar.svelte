@@ -233,6 +233,10 @@
           {/if}
         </div>
 
+        <h3 class="label sub" data-testid="sub-channels-{s.net.name}">
+          <span>channels</span>
+          <button class="sub-add" aria-label="New channel in {s.net.name}" title="New channel" onclick={() => app.open({ kind: "new_channel", network: s.net.id })}><Icon name="plus" size={11} /></button>
+        </h3>
         {#each s.groups as g (g.key ?? "")}
           {@const foldable = g.key !== null && g.channels.length > 5}
           {@const folded = foldable && app.groupCollapsed(g.key)}
@@ -253,6 +257,10 @@
             {/if}
           {/each}
         {/each}
+        <h3 class="label sub" data-testid="sub-direct-{s.net.name}">
+          <span>direct messages</span>
+          <button class="sub-add" aria-label="Message someone on {s.net.name}" title="Message someone" onclick={() => app.open({ kind: "switcher", value: "@" })}><Icon name="plus" size={11} /></button>
+        </h3>
         {#each s.queries as b (bufferKey(b.dto.id))}
           {@render row(b)}
         {/each}
@@ -682,6 +690,40 @@
   .row.someone {
     color: var(--fg-muted);
     gap: 6px;
+  }
+  /* channels / direct messages within a network */
+  .sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 24px;
+    margin: 10px 0 2px;
+    padding: 0 6px 0 12px;
+    font-size: var(--text-xs, 11px);
+    font-weight: 600;
+    color: var(--fg-muted);
+  }
+  .sub-add {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm, 5px);
+    background: transparent;
+    color: var(--fg-muted);
+    opacity: 0;
+    transition: opacity var(--dur-quick) var(--ease-settle);
+  }
+  .net:hover .sub-add,
+  .sub-add:focus-visible {
+    opacity: 1;
+  }
+  .sub-add:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
   }
   /* Section labels are lowercase (REDESIGN §1); the group keeps its name. */
   .divider {

@@ -1,8 +1,9 @@
 <!--
-  Composer (REDESIGN §4; calm P7, trust P1, keys P4, nav P5). A line to write on, not a box:
-  a hairline that brightens on focus, the `nick@network` prompt chip in the network's colour,
-  and hints underneath. Above it, one slot: the audience line normally, the command receipt
-  while the input starts with `/`.
+  Composer (REDESIGN §4; owner feedback 2026-12-10). A roomy rounded box with space around it
+  that brightens on focus. No nick@network chip: who you are is in the sidebar's network band.
+  Underneath, only what matters now (offline, transient hints); keys live in ⌘/. Above it,
+  one slot: the command receipt while the input starts with `/`, else the audience line, which
+  appears only when the people who can read the buffer changed since you last wrote there.
 
   Keys: ↩ sends, ⇧↩ newline. ↑/↓ walk input history (TUI semantics; edit your last message
   with ⌥↑ then `e`). ⌥↑/⌥↓ select a line in the list. Tab completes only when the caret follows
@@ -22,7 +23,7 @@
   import { cleanLink, hasInviteLink, hhmm, isCreationLink, nickColorVar } from "../lib/format";
   import { errText } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
-  import AudienceLine from "./AudienceLine.svelte";
+  import AudienceLine, { acknowledgeAudience } from "./AudienceLine.svelte";
   import CommandReceipt from "./CommandReceipt.svelte";
   import Icon from "./Icon.svelte";
 
@@ -72,8 +73,6 @@
 
   const nick = $derived(buffer.kind === "status" ? null : app.myNick(buffer.network));
   const net = $derived(buffer.kind === "status" ? null : buffer.network);
-  const netName = $derived(net ? (app.net(net)?.name ?? "") : "");
-  const netColor = $derived(net ? app.shell.netColor(net) : "var(--accent)");
   const offline = $derived(app.networkOffline(net));
   const where = $derived(app.view(bufferKey(buffer))?.dto.title ?? "");
   const density = $derived(app.densityOf(bufferKey(buffer)));
@@ -221,6 +220,7 @@
       error = err;
       return;
     }
+    if (main) acknowledgeAudience(bufferKey(buffer));
     if (history[history.length - 1] !== input) history.push(input);
     if (history.length > 200) history.shift();
     reset();
@@ -527,9 +527,6 @@
     />
 
     <div class="box" class:err={!!error} class:selecting={!!sel}>
-      {#if nick}
-        <span class="prompt mono" style:--chip={netColor} aria-hidden="true" title={netName ? `you are ${nick} on ${netName}` : undefined}>{nick}{#if netName && main}<span class="at">@{netName}</span>{/if}</span>
-      {/if}
       <textarea
         bind:this={ta}
         bind:value={text}
@@ -580,15 +577,13 @@
     {#if error}
       <div class="error-text err-line" id="composer-error-{uid}" role="alert" data-testid="composer-error">{error}</div>
     {/if}
+    <!-- Only what's worth saying right now: offline, or a transient hint. Keys live in ⌘/. -->
     <div class="hints" id="composer-hints-{uid}" data-testid="composer-hints">
       {#if offline && main}
         <span class="offline"><Icon name="rain" size={12} /> offline · sends when the server is back</span>
       {:else if hint}
         <span>{hint}</span>
-      {:else}
-        <span><kbd>↩</kbd> send · <kbd>⇧↩</kbd> new line · <kbd>/</kbd> commands</span>
       {/if}
-      {#if !main}<span class="mono dim">/reply</span>{/if}
     </div>
   </div>
 </div>
@@ -609,11 +604,11 @@
 <style>
   .composer {
     position: relative;
-    padding: 4px 24px 10px;
+    padding: 10px 28px 20px;
     background: var(--bg-chat);
     font-size: 13px;
   }
-  /* Letter: the composer sits on the reading column */
+  /* Letter: the composer sits under the reading column */
   .composer.letter:not(.thread) .wrap {
     font-size: 14.5px;
     max-width: calc(66ch + 64px + 32px);
@@ -624,40 +619,32 @@
     font-size: 13px;
   }
   .composer.thread {
-    padding: 4px 24px 10px;
+    padding: 10px 20px 18px;
   }
   .wrap {
     position: relative;
   }
-  /* calm P7: a hairline, not a box; focus brightens it (and stays visible) */
+  /* A box with room to breathe; focus brightens its edge (and stays visible). */
   .box {
     position: relative;
     display: flex;
     align-items: flex-start;
     gap: 10px;
-    padding: 10px 2px 8px;
-    border-top: 1px solid var(--border-strong);
-    transition: border-color var(--dur-quick, 110ms) var(--ease-settle, ease);
+    padding: 11px 10px 11px 14px;
+    border: 1px solid var(--border-input, var(--border-strong));
+    border-radius: var(--radius-lg, 11px);
+    background: var(--bg-raised);
+    box-shadow: var(--elev-1, none);
+    transition:
+      border-color var(--dur-quick, 110ms) var(--ease-settle, ease),
+      box-shadow var(--dur-quick, 110ms) var(--ease-settle, ease);
   }
   .box:focus-within {
-    border-top-color: var(--accent);
-    box-shadow: 0 -1px 0 var(--accent);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
   }
   .box.err {
-    border-top-color: var(--danger);
-  }
-  .prompt {
-    flex: none;
-    padding: 1px 7px;
-    border-radius: var(--radius-sm, 5px);
-    background: color-mix(in srgb, var(--chip, var(--accent)) 14%, transparent);
-    color: var(--chip, var(--accent));
-    font-size: 12px;
-    line-height: 18px;
-    white-space: nowrap;
-  }
-  .prompt .at {
-    opacity: 0.75;
+    border-color: var(--danger);
   }
   textarea {
     flex: 1;
@@ -697,9 +684,12 @@
     display: flex;
     justify-content: space-between;
     gap: 12px;
-    padding: 0 2px;
+    padding: 0 4px;
     font-size: 11.5px;
     color: var(--fg-muted);
+  }
+  .hints:not(:empty) {
+    margin-top: 6px;
   }
   .hints kbd {
     font-size: 10.5px;
@@ -818,20 +808,21 @@
   /* select mode (keys P3): the mode line covers the input while a line is selected */
   .mode {
     position: absolute;
-    inset: 1px 0 0;
+    inset: 0;
+    border-radius: inherit;
     display: flex;
     align-items: center;
     flex-wrap: nowrap;
     overflow: hidden;
     white-space: nowrap;
     gap: 8px;
-    padding: 0 2px;
-    background: var(--bg-chat);
+    padding: 0 12px;
+    background: var(--bg-raised);
     font-size: 12px;
     color: var(--fg-dim);
   }
   .box.selecting {
-    border-top-color: var(--accent);
+    border-color: var(--accent);
   }
   .badge-select {
     padding: 1px 6px;
