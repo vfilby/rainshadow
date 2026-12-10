@@ -127,12 +127,15 @@ Both clients take the same slash commands (the app's composer uses the shared pa
 | `/network pending` · `cancel <id>` | joins waiting for an inviter · cancel one |
 | `/network list` · `/network leave` | networks you're on · leave the current one |
 | `/nick <nick>` | change your nick on the current network |
-| `/list` | channel directory (open channels + closed channels you're in) |
+| `/list` | channel directory (listed channels with their mode and group, plus closed channels you're in) |
 | `/join #chan` | join an open channel, or create it if it doesn't exist |
 | `/join #chan closed` | create a closed channel: never listed, its name hidden from everyone outside it; members `/invite` others (`+i` works too) |
 | `/invite <nick> [#chan]` | add a network member to a channel you're in |
 | `/part [reason]` · `/close` | leave a channel / close a query |
 | `/topic [text]` | show or set the channel topic |
+| `/rename #new` | rename a listed channel (its creator or an op); history and unread counts move with it |
+| `/mode [invite\|open]` | show or set who can join a listed channel: open = anyone on the network, invite = still listed, but only members can add people (`/invite`) |
+| `/group [name]` · `/ungroup` | file a listed channel under a sidebar group everyone sees (creator or op) · take it out |
 | `/names` · `/whois <nick>` | member panel (TUI: also F3 or click `[N users ▸]`; `@` = op) · nick details incl. key fingerprint |
 | `/query <nick>` · `/msg <nick\|#chan> <text>` | DM (its own 2-member MLS group) · one-off message |
 | `/me <text>` | action |

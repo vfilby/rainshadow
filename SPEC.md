@@ -22,6 +22,14 @@ cover changed: the server and its `/v1` API (it never sees the difference), and 
 `rainshadow/v1/…` derivation labels (§4, §5). "Invite-only (`+i`)" channels are now called
 **closed** channels; `/join #x +i` still works.
 
+**Later v2 additions** (no version bump): managing listed channels (§8.1a) added two network
+app messages, `ChannelUpdate` and `ChannelMetaSnapshot`, appended to `AppBody` so every
+existing variant keeps its postcard index. Clients from before them can't decode them and skip
+them (§8.5): they keep showing a renamed channel under its old name and can't `/join` it,
+keep republishing JoinInfo for invite-only channels (so the mode isn't enforced while such a
+client is in the channel), and show no groups. Update every client of a network before using
+these.
+
 ---
 
 ## 0. Properties (do not trade these away)
@@ -272,7 +280,9 @@ from the `StateSnapshot`:
 * op set: the founder, plus `Op{member, grant}` messages from current ops (others ignored);
 * channel directory: `ChannelAnnounce` / `ChannelRetire` (POC: any member may announce;
   `created_by` must equal the sender and `group_id` must be 16 bytes; only the creator may
-  update an entry, and only its topic; retire is ops-only);
+  re-announce an entry, and only to change its topic; retire is ops-only). Entries are
+  matched by `group_id`, not name: a re-announce carrying an older name still updates its
+  entry. `ChannelUpdate` (§8.1a) renames an entry and sets its mode and group;
 * `network_secret` (never rotated in the POC).
 
 Members are the leaves of the network MLS group. A member removed from the network loses
@@ -290,8 +300,11 @@ KP stores: keep at least 4 KPs. After processing any epoch, if `kp_count < 4`, t
   network group.
 * **Join** (`/join #existing`): read the join slot. Every network member can overwrite it, so
   refuse unless the GroupInfo's group ID equals the directory's `group_id`, its
-  ciphersuite is 0x004D, its group label (§8.2) is `Channel{name: <this name>, closed: false}`,
-  and every leaf of the group is bound (§3.1). Build the external
+  ciphersuite is 0x004D, its group label (§8.2) is `Channel{closed: false, ..}`, and every
+  leaf of the group is bound (§3.1). The label's name is not compared: a renamed channel
+  keeps the label of its first name (§8.1a), and the check never added anything, since
+  whoever can forge a group with the directory's group ID also chooses its label. Refuse
+  up front if the entry is invite-only. Build the external
   commit (OpenMLS adds a Remove of my own old leaf if I was already in, "resync"), seal it
   with `epoch_seal`, append it to `epoch_mailbox` with `commit=true`.
   * Earlier commits in the mailbox (`first_commit_seq` < mine): the joiner can't decrypt
@@ -304,6 +317,45 @@ KP stores: keep at least 4 KPs. After processing any epoch, if `kp_count < 4`, t
 * **Membership check:** members validate an external join *before* merging it (§8.4a): the
   joiner must be a bound network member, and the commit may contain nothing but ExternalInit
   and the joiner's own resync Remove. A rejected join is simply skipped; nothing to evict.
+
+### 8.1a Managing listed channels (`/rename`, `/mode`, `/group`)
+
+The entry's creator (`created_by`) or a network op, while in the channel, can change a
+directory entry with `ChannelUpdate{group_id, name?, invite_only?, group?}` in the network
+group (absent fields stay as they are; `group: ""` clears it). Receivers apply it in log
+order, whole or not at all, only if: the entry with that `group_id` exists, the sender is its
+creator or a current op, a new `name` is valid, normalized and not the name of another entry,
+and a new `group` is valid (1–32 bytes, no control or bidi/format characters, no outer
+spaces). Everyone thus ends up with the same directory.
+
+* **Rename** changes the entry's name. Nothing in MLS changes: the group label keeps the
+  channel's first name and is never compared to the directory name; listed channels are
+  bound to their entry by `group_id` everywhere (join §8.1, Welcome §8.2, kick rights §8.4a,
+  topic). Members move the channel locally (record, history file, unread counts, queued
+  messages) and the UI gets `Event::BufferRenamed`. If the new name is already taken locally
+  by one of my closed channels, the listed one keeps its old local name and the network
+  buffer says why. The old name is free for a new channel. Closed channels can't be renamed
+  (they have no entry; their label is their only name).
+* **Invite-only** (`/mode invite`; `/mode open` undoes it) keeps the channel listed but
+  stops self-joins: `/join` refuses it, and **nobody publishes its GroupInfo** while it is
+  invite-only (the republish rule of §8.1 is suspended). Right after the update the toggler
+  commits an update-path-only commit to the channel, so the GroupInfo left in the join slot
+  is for a dead epoch: an external commit built from it lands in a mailbox whose first valid
+  commit is already merged, and is ignored. Members add people with `/invite` (§8.2's
+  procedure). Turning it open again republishes JoinInfo at once. There is deliberately no
+  commit-policy rule rejecting external joins of invite-only channels: the mode lives in the
+  network log and the join in the channel log, so members could disagree on the order and
+  fork. The residual race (a member who hasn't seen the update yet republishes after the
+  rotation) is in §14.
+* **Group** is a free-text sidebar section shared by every member (Discord-style categories);
+  clients list ungrouped channels first, then each group.
+
+Newcomers start from the `StateSnapshot`, whose `ChannelAnnouncement`s can't carry mode or
+group, so the adder sends `ChannelMetaSnapshot([{group_id, invite_only, group}])` right
+after it (only if any entry has metadata). A joiner accepts one, only from `snapshot_from`,
+only after applying the snapshot, and keeps only entries for group IDs in its directory.
+
+`ChannelRetire` drops an entry's metadata with it.
 
 ### 8.2 Closed channels (`/join #name closed`, alias `+i`) and the group label
 
@@ -327,10 +379,11 @@ different (fake) group, subject to all the checks below.
 The invitee reads the label from the staged Welcome and accepts only if: the sender and every
 leaf are bound (§3.1), no member ID appears twice, the ciphersuite is 0x004D, the label
 decodes, and then
-* `Channel{name, closed}`: `name` is a valid, normalized channel name I'm not already in.
-  If `name` is in the directory, the label must say `closed: false` and the group ID must be
-  that entry's; an open label for a name not in the directory, or a closed label for a
-  directory name, is ignored (it would be a fake channel).
+* `Channel{name, closed}`: `name` is a valid, normalized channel name. With `closed: false`,
+  the group ID must be a directory entry's, and the channel takes that entry's (current)
+  name; with `closed: true`, neither the group ID nor `name` may be in the directory. Anything
+  else is ignored (it would be a fake channel). Either way I must not already be in a channel
+  of the resulting name.
 * `Query`: §8.3.
 * no label, or garbage: ignored.
 
@@ -358,7 +411,8 @@ KeyPackages and groups don't mix with v2 (hence the version bump).
   as not joined), `/join #name` explains instead of switching to the closed one, and a topic
   set in the closed channel never updates the directory entry (that requires the entry's
   group ID to be the channel's own).
-* There is no rename: the way out is a new closed channel with another name.
+* A closed channel can't be renamed: the way out is a new closed channel with another name.
+  (Listed channels can, §8.1a.)
 
 Who may add: any current member (§8.4a: a channel Add only needs a bound invitee, and only
 members can commit to the group). Non-members can't, since they hold no epoch secrets and
@@ -441,7 +495,8 @@ joining) the invite mailbox I posted to.
 * `Reaction{target, emoji, remove}`.
 * `Topic{topic}`: POC, any channel member.
 * `Part{reason}`: sent before leaving.
-* Network-only: `Nick`, `ChannelAnnounce`, `ChannelRetire`, `Op`, `StateSnapshot`.
+* Network-only: `Nick`, `ChannelAnnounce`, `ChannelRetire`, `Op`, `StateSnapshot`,
+  `ChannelUpdate`, `ChannelMetaSnapshot` (§8.1a).
 
 Sender = the member ID from the authenticated MLS credential of the message, accepted in
 channels and queries only if the sender's leaf is bound (§3.1). Message ID per §4.
@@ -591,6 +646,9 @@ thread root shows `[n replies]`.
 | `/invite <nick> [#chan]` | add member to channel |
 | `/part [reason]` | leave current channel / close query |
 | `/topic [text]` | show/set topic |
+| `/rename #new` | rename a listed channel (creator or op, §8.1a) |
+| `/mode [invite\|open]` | show or set whether a listed channel is invite-only |
+| `/group [name]`, `/ungroup` | file a listed channel under a sidebar group, or none |
 | `/list` | channel directory |
 | `/names` | members of current buffer |
 | `/whois <nick>` | member ID, fingerprint, op status |
@@ -629,7 +687,7 @@ loses those entries. If its epoch mailbox has expired it cannot catch up. The PO
 | Removing a member from the network doesn't remove them from its channels | Cascade removes |
 | Encryption at rest is optional and off by default (§9.1); plaintext dirs are owner-only files. File sizes, counts and mtimes show; no rollback protection; whole-file rewrites | On by default with Touch ID; per-record encryption (e.g. SQLCipher) instead of rewriting whole files; a monotonic counter against rollback |
 | Single device per identity | Per-device leaves + device linking |
-| Topics settable by any channel member, any member may announce channels | Channel ops / modes (`+t`, `+o`) |
+| Topics settable by any channel member, any member may announce channels; only a listed channel's creator or a network op manages it (§8.1a) | Channel ops / modes (`+t`, `+o`) |
 | Query creation race resolved by member-ID order (§8.3) | Deterministic query group ID derived from both member IDs |
 | Authorization uses the *current* network state (ops, binding) | Evaluate each channel commit against the network state as of its epoch (needs cross-group ordering) |
 | No history for new joiners, no resync from peers | Optional encrypted history bundles; peer resync |
@@ -706,5 +764,6 @@ Still open, by design or because the fix is a redesign:
 | L6 | Mailbox IDs are in URL paths, so reverse-proxy access logs record them next to client IPs, against the intent of §6.5. | Move IDs into request bodies/headers, or document that proxies must not log paths. |
 | L7 | The `commit` flag plus size buckets let the server tell KPs, Welcomes, GroupInfo, commits and chat apart. | Uniform bucket for control traffic; drop the plaintext flag (needs server-verifiable commits). |
 | H2-residual | First-valid-commit-wins stops a *single* junk commit, but anyone holding the write token and an epoch mailbox ID (any member of the group; any network member for open channels) can fill the 16-commit cap with junk and block membership changes for that epoch. They can also block **external joins**: a joiner can't decrypt other commits, so a plausible-looking junk commit (right group ID and epoch in the clear header) makes it back off. Members can still invite via Welcome. | Server-verifiable commits: mailbox ID = H(epoch-derived verification key); the server accepts only commits signed by the matching key (insiders can still spam, but outsiders and ex-members can't), plus rate-limited anonymous tokens. |
+| Invite-only race | Invite-only (§8.1a) works by not publishing GroupInfo. A member who commits before its client has seen the `ChannelUpdate` still republishes JoinInfo for the new epoch, reopening the channel to self-joins until the next commit by an up-to-date member; old clients always do. | A channel-group app message or GroupContext extension for the mode, so it is ordered with the channel's own commits, plus rotating `join_secret` when a channel turns invite-only. |
 | Ghost member | If a joiner backs off because of a plausible junk commit but members accepted its join, members see a leaf the joiner doesn't have. The joiner's next join resyncs (replaces its old leaf), but until then the ghost holds a leaf. | Same as H2-residual; or peer confirmation of external joins. |
 | At rest | Encryption at rest (§9.1) is optional; when on, an attacker who can *write* the data dir can roll a file back to an older encrypted version, or remove the vault and plant a plaintext dir; plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. | Remember "this dir is encrypted" outside the dir (Keychain) and refuse plaintext; a monotonic counter in the vault, bound into each file's AAD; encryption on from first run. |
