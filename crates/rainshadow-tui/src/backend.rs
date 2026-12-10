@@ -55,6 +55,11 @@ pub trait Backend: Send + Sync {
     async fn edit(&self, buffer: &BufferId, target: MsgId, text: &str) -> Result<()>;
     async fn react(&self, buffer: &BufferId, target: MsgId, emoji: &str, remove: bool)
     -> Result<()>;
+    /// Share a file (upload, then the message). Slow for big files: run it in a task.
+    async fn send_file(&self, buffer: &BufferId, path: &std::path::Path, caption: &str, reply_to: Option<MsgId>)
+    -> Result<MsgId>;
+    /// Save the file on a line to `dest` (a directory: under its own name, never overwriting).
+    async fn save_file(&self, buffer: &BufferId, id: MsgId, dest: &std::path::Path) -> Result<std::path::PathBuf>;
 
     async fn buffers(&self) -> Vec<BufferInfo>;
     /// The user is looking at `buffer`: reset its unread counter.
@@ -199,6 +204,18 @@ impl Backend for Client {
         remove: bool,
     ) -> Result<()> {
         Client::react(self, buffer, target, emoji, remove).await
+    }
+    async fn send_file(
+        &self,
+        buffer: &BufferId,
+        path: &std::path::Path,
+        caption: &str,
+        reply_to: Option<MsgId>,
+    ) -> Result<MsgId> {
+        Client::send_file(self, buffer, path, caption, reply_to).await
+    }
+    async fn save_file(&self, buffer: &BufferId, id: MsgId, dest: &std::path::Path) -> Result<std::path::PathBuf> {
+        Client::save_file(self, buffer, id, dest).await
     }
     async fn buffers(&self) -> Vec<BufferInfo> {
         Client::buffers(self).await

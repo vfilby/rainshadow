@@ -857,6 +857,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn attach_and_save_files() {
+        let (mut app, mut term, mut rx, _fake) = setup().await;
+        app.switch_to(pos(&app, "#general"));
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("field notes.txt");
+        std::fs::write(&src, b"crows count").unwrap();
+        let mut jobs = app.jobs_rx.take().unwrap();
+
+        app.submit(&format!("/attach \"{}\" the notes", src.display())).await;
+        let r = jobs.recv().await.unwrap();
+        app.on_job(r);
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "sending field notes.txt (11 B)…"), "{all}");
+        // (📎 is two cells wide; the scraped screen pads it with a blank cell.)
+        assert!(find(&s, "huginn │ 📎"), "{all}");
+        assert!(find(&s, "field notes.txt · 11 B  /save "), "{all}");
+        assert!(find(&s, "the notes"), "{all}");
+
+        let id = app.current().lines.iter().rev().find_map(|e| e.line.file.as_ref().and(e.line.id)).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        app.submit(&format!("/save {} {}", &id.to_hex()[..6], out.path().display())).await;
+        let r = jobs.recv().await.unwrap();
+        assert!(r.as_ref().is_ok_and(|t| t.contains("field notes.txt")), "{r:?}");
+        assert_eq!(std::fs::read(out.path().join("field notes.txt")).unwrap(), b"crows count");
+
+        app.submit("/attach /no/such/file.png").await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "/no/such/file.png: "), "{}", s.join("\n"));
+    }
+
+    #[tokio::test]
     async fn send_reply_thread_and_unread() {
         let (mut app, mut term, mut rx, fake) = setup().await;
         app.switch_to(pos(&app, "#general"));

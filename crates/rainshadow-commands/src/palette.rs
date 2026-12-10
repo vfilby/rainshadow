@@ -54,6 +54,8 @@ pub const CATALOG: &[CmdInfo] = &[
     c("thread", "/thread <msgid>", "open a thread", Args::Required),
     c("edit", "/edit <msgid> <text>", "edit your own message", Args::Required),
     c("react", "/react <msgid> <emoji>", "toggle a reaction", Args::Required),
+    c("attach", "/attach <path> [caption]", "share a file (up to 64 MB)", Args::Required),
+    c("save", "/save <msgid> [path]", "save a shared file (default ~/Downloads)", Args::Required),
     c("unread", "/unread <msgid>", "mark unread from that message on", Args::Required),
     c("op", "/op <nick>", "grant network op", Args::Required),
     c("deop", "/deop <nick>", "drop network op", Args::Required),

@@ -280,6 +280,21 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
         }
     };
 
+    // A shared file: `📎 name · size` before the caption, and how to get it.
+    if let Some(f) = &l.file {
+        let mut spans = vec![Span::styled(
+            format!("📎 {} · {}", clean(&f.name), rainshadow_core::files::human_size(f.size)),
+            Style::default().fg(Color::LightCyan).add_modifier(Modifier::BOLD),
+        )];
+        if let Some(id) = l.id {
+            spans.push(Span::styled(format!("  /save {}", &id.to_hex()[..ID_CHARS]), dim));
+        }
+        if !text.is_empty() {
+            spans.push(Span::raw("  "));
+        }
+        let b = &mut blocks[0].2;
+        b.splice(0..0, spans);
+    }
     if let Some(tag) = ctx.tag {
         blocks[0].2.insert(0, Span::styled(format!("[{}] ", clean(tag)), Style::default().fg(Color::Cyan)));
     }
@@ -546,6 +561,7 @@ mod tests {
             mentions_me: false,
             seq: 0,
             state: Default::default(),
+            file: None,
         }
     }
 

@@ -216,6 +216,10 @@ pub struct App {
     pub queued: BTreeMap<String, usize>,
     /// "Back online" banner: (since ms, text).
     pub online_flash: Option<(u64, String)>,
+    /// File transfers run as tasks (an upload can take a while) and report here: `Ok` text
+    /// (if any) is shown as info, `Err` as an error. The main loop reads [`App::jobs_rx`].
+    jobs_tx: tokio::sync::mpsc::UnboundedSender<Result<String, String>>,
+    pub jobs_rx: Option<tokio::sync::mpsc::UnboundedReceiver<Result<String, String>>>,
     /// Open this thread on the next `sync` (clicks and keys can't await).
     need_thread: Option<(BufferId, MsgId)>,
     /// The command palette, while open (Ctrl-K).
@@ -259,11 +263,28 @@ fn local_line(buffer: BufferId, marker: &str, text: &str) -> ChatLine {
         mentions_me: false,
         seq: 0,
         state: Default::default(),
+        file: None,
     }
 }
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// `~` and `~/…` → under `$HOME`.
+fn expand_home(p: &str) -> std::path::PathBuf {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    match (p, home) {
+        ("~", Some(h)) => h,
+        (p, Some(h)) if p.starts_with("~/") => h.join(&p[2..]),
+        (p, _) => std::path::PathBuf::from(p),
+    }
+}
+
+/// Where `/save` puts files by default: `~/Downloads` if it exists, else the current dir.
+fn downloads_dir() -> std::path::PathBuf {
+    let d = expand_home("~/Downloads");
+    if d.is_dir() { d } else { std::path::PathBuf::from(".") }
 }
 
 /// Stable on-disk name of a buffer (for "reopen where I left off").
@@ -361,7 +382,10 @@ impl App {
     pub async fn new(backend: Arc<dyn Backend>, tz_offset_secs: i32, store: Store) -> App {
         let default_nick = std::env::var("USER").unwrap_or_else(|_| "raven".into());
         let (cfg, warnings) = store.load();
+        let (jobs_tx, jobs_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App {
+            jobs_tx,
+            jobs_rx: Some(jobs_rx),
             backend,
             bufs: vec![],
             cur: 0,
@@ -771,6 +795,15 @@ impl App {
 
     pub fn error(&mut self, text: &str) {
         self.push_local(None, "!!", text, true);
+    }
+
+    /// A file transfer task finished (see `jobs_tx`).
+    pub fn on_job(&mut self, r: Result<String, String>) {
+        match r {
+            Ok(t) if t.is_empty() => {}
+            Ok(t) => self.info(&t),
+            Err(e) => self.error(&e),
+        }
     }
 
     // ------------------------------------------------------------------ events
@@ -2381,6 +2414,35 @@ impl App {
                     .and_then(|i| self.bufs[i].lines.iter().find(|e| e.line.id == Some(id)))
                     .is_some_and(|e| e.line.reactions.iter().any(|r| r.emoji == emoji && r.nicks.contains(&me)));
                 be.react(&b, id, &emoji, already).await?;
+            }
+            Command::Attach { path, caption } => {
+                let b = self.need_chat()?;
+                let path = expand_home(&path);
+                let meta = std::fs::metadata(&path)
+                    .map_err(|e| ClientError::Invalid(format!("{}: {e}", path.display())))?;
+                if !meta.is_file() {
+                    return Err(ClientError::Invalid(format!("{} is not a file", path.display())));
+                }
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.info(&format!("sending {name} ({})…", rainshadow_core::files::human_size(meta.len())));
+                let tx = self.jobs_tx.clone();
+                tokio::spawn(async move {
+                    let r = be.send_file(&b, &path, caption.as_deref().unwrap_or(""), None).await;
+                    let _ = tx.send(r.map(|_| String::new()).map_err(|e| format!("{name} not sent: {e}")));
+                });
+            }
+            Command::Save { prefix, path } => {
+                let b = self.need_chat()?;
+                let id = be.resolve_msgid(&b, &prefix).await?;
+                let dest = match path {
+                    Some(p) => expand_home(&p),
+                    None => downloads_dir(),
+                };
+                let tx = self.jobs_tx.clone();
+                tokio::spawn(async move {
+                    let r = be.save_file(&b, id, &dest).await;
+                    let _ = tx.send(r.map(|p| format!("saved {}", p.display())).map_err(|e| e.to_string()));
+                });
             }
             Command::Search(q) => {
                 let (scope, q) = match q.strip_prefix("-here") {

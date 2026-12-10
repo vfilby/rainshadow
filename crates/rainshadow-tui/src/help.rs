@@ -43,6 +43,8 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
             e("thread", "/thread <msgid>", "open a thread in its panel (or click [N replies ▸]; Tab switches the input; Esc closes)", "/thread 3fa9"),
             e("edit", "/edit <msgid> <text>", "edit your own message", "/edit 77b0 fixed typo"),
             e("react", "/react <msgid> <emoji>", "toggle a reaction", "/react 3fa9 🪶"),
+            e("attach", "/attach <path> [caption]", "share a file, up to 64 MB (drag a file into the terminal to type its path); end-to-end encrypted", "/attach ~/Desktop/map.png the route"),
+            e("save", "/save <msgid> [path]", "save a shared file (default ~/Downloads; never overwrites). The server keeps files 14 days; ones you open stay with you", "/save 3fa9"),
             e("search", "/search <text> · /search -here <text>", "search local history (all buffers, or this one)", "/search groupinfo"),
             e("retry", "/retry [msgid]", "send failed messages again (same message, same place); try offline servers now", "/retry"),
             e("discard", "/discard [all | <msgid>]", "drop failed messages for good (all: queued ones too; or one msgid)", "/discard all"),

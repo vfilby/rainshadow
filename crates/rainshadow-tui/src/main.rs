@@ -180,6 +180,7 @@ async fn run(
     let mut keys = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut rx_open = true;
+    let mut jobs = app.jobs_rx.take().expect("jobs receiver");
     loop {
         app.sync().await;
         term.draw(|f| ui::draw(f, app))?;
@@ -219,6 +220,7 @@ async fn run(
                 Err(RecvError::Lagged(_)) => app.reload().await,
                 Err(RecvError::Closed) => rx_open = false,
             },
+            Some(r) = jobs.recv() => app.on_job(r),
             _ = tick.tick() => {}
         }
         if app.quit {

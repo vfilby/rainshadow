@@ -62,6 +62,12 @@ pub enum Command {
     Thread(String),
     Edit { prefix: String, text: String },
     React { prefix: String, emoji: String },
+    /// `/attach <path> [caption]`: share a file. The path may be quoted or have
+    /// backslash-escaped spaces (as a file dragged into a terminal gives); `~` is the
+    /// client's to expand.
+    Attach { path: String, caption: Option<String> },
+    /// `/save <msgid-prefix> [path]`: save a shared file (default: the Downloads folder).
+    Save { prefix: String, path: Option<String> },
     Op(String),
     Deop(String),
     /// `/kick <nick> [#chan] [reason]`.
@@ -104,6 +110,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("thread", "/thread <msgid-prefix>   (Esc closes the thread view)"),
     ("edit", "/edit <msgid-prefix> <text>"),
     ("react", "/react <msgid-prefix> <emoji>   (again to remove)"),
+    ("attach", "/attach <path> [caption]   (share a file, up to 64 MB)"),
+    ("save", "/save <msgid-prefix> [path]   (save a shared file; default ~/Downloads)"),
     ("op", "/op <nick>"),
     ("deop", "/deop <nick>"),
     ("kick", "/kick <nick> [#chan] [reason]"),
@@ -300,6 +308,23 @@ pub fn parse(input: &str) -> Result<Command, String> {
             }
             _ => return bad(),
         },
+        "attach" | "upload" => match path_word(args) {
+            Some((path, caption)) => Command::Attach { path, caption: opt(caption) },
+            None => return bad(),
+        },
+        "save" => match word(args) {
+            (p, rest) if p.len() >= 4 && is_hex(p) => {
+                let path = match rest.trim() {
+                    "" => None,
+                    r => match path_word(r) {
+                        Some((path, "")) => Some(path),
+                        _ => return bad(),
+                    },
+                };
+                Command::Save { prefix: p.to_lowercase(), path }
+            }
+            _ => return bad(),
+        },
         "op" => match word(args) {
             (n, "") if !n.is_empty() => Command::Op(n.into()),
             _ => return bad(),
@@ -348,6 +373,38 @@ pub fn parse(input: &str) -> Result<Command, String> {
 
 fn is_hex(s: &str) -> bool {
     s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Split off a file path: `"quoted path"`, `'quoted path'`, or a word where `\ ` (or any
+/// `\x`) stands for that character. `None` if there is no path or a quote isn't closed.
+fn path_word(s: &str) -> Option<(String, &str)> {
+    let s = s.trim_start();
+    let mut chars = s.char_indices();
+    let (_, first) = chars.next()?;
+    let mut out = String::new();
+    if first == '"' || first == '\'' {
+        for (i, c) in chars {
+            if c == first {
+                return (!out.is_empty()).then(|| (out, s[i + 1..].trim_start()));
+            }
+            out.push(c);
+        }
+        return None;
+    }
+    let mut escaped = false;
+    for (i, c) in s.char_indices() {
+        if escaped {
+            out.push(c);
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c.is_whitespace() {
+            return Some((out, s[i..].trim_start()));
+        } else {
+            out.push(c);
+        }
+    }
+    Some((out, ""))
 }
 
 #[cfg(test)]
@@ -466,6 +523,28 @@ mod tests {
             parse("/react a1b2 🐦‍⬛"),
             Ok(Command::React { prefix: "a1b2".into(), emoji: "🐦‍⬛".into() })
         );
+    }
+
+    #[test]
+    fn files() {
+        let attach = |p: &str, c: Option<&str>| {
+            Ok(Command::Attach { path: p.into(), caption: c.map(Into::into) })
+        };
+        assert_eq!(parse("/attach ~/a.png"), attach("~/a.png", None));
+        assert_eq!(parse("/attach ~/a.png look at this"), attach("~/a.png", Some("look at this")));
+        // Dragged into a terminal: spaces escaped. Quoted works too.
+        assert_eq!(parse(r"/attach /Users/v/My\ Report.pdf  "), attach("/Users/v/My Report.pdf", None));
+        assert_eq!(parse(r#"/attach "My Report.pdf" q3"#), attach("My Report.pdf", Some("q3")));
+        assert_eq!(parse("/upload 'a b.txt'"), attach("a b.txt", None));
+        assert!(parse("/attach").is_err());
+        assert!(parse(r#"/attach "unclosed"#).is_err());
+        assert_eq!(parse("/save A1B2"), Ok(Command::Save { prefix: "a1b2".into(), path: None }));
+        assert_eq!(
+            parse(r"/save a1b2 ~/Desktop/x\ y.pdf"),
+            Ok(Command::Save { prefix: "a1b2".into(), path: Some("~/Desktop/x y.pdf".into()) })
+        );
+        assert!(parse("/save a1b2 two words").is_err());
+        assert!(parse("/save xyz").is_err());
     }
 
     #[test]

@@ -200,6 +200,8 @@ struct State {
     offline: bool,
     /// Queued messages (pending line ids), oldest first.
     outbox: Vec<(MsgId, BufferId)>,
+    /// Shared files' bytes, by line.
+    files: BTreeMap<MsgId, Vec<u8>>,
 }
 
 /// Canned backend. Cheap to clone.
@@ -412,6 +414,7 @@ impl State {
             mentions_me: false,
             seq: 0,
             state: Default::default(),
+            file: None,
         })
     }
 
@@ -443,6 +446,7 @@ impl State {
             mentions_me,
             seq: 0,
             state: Default::default(),
+            file: None,
         });
         let mut updated = Vec::new();
         let mut cur = reply_to;
@@ -486,6 +490,7 @@ impl FakeBackend {
             live: false,
             offline: false,
             outbox: vec![],
+            files: BTreeMap::new(),
         };
         st.open_buffer(BufferId::Status, None, false);
 
@@ -633,6 +638,7 @@ impl FakeBackend {
             live: bots,
             offline: false,
             outbox: vec![],
+            files: BTreeMap::new(),
         };
         st.open_buffer(BufferId::Status, None, false);
         FakeBackend { st: Arc::new(Mutex::new(st)), tx, bots }
@@ -1359,6 +1365,61 @@ impl Backend for FakeBackend {
 
     async fn send_action(&self, buffer: &BufferId, text: &str, reply_to: Option<MsgId>) -> Result<MsgId> {
         self.post(buffer, text, reply_to, LineKind::Action)
+    }
+
+    async fn send_file(
+        &self,
+        buffer: &BufferId,
+        path: &std::path::Path,
+        caption: &str,
+        reply_to: Option<MsgId>,
+    ) -> Result<MsgId> {
+        let bytes = std::fs::read(path).map_err(|e| ClientError::Invalid(format!("{}: {e}", path.display())))?;
+        let name = rainshadow_core::files::sanitize_file_name(
+            &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        );
+        let net = buffer.network().ok_or_else(|| ClientError::Invalid("can't send to status".into()))?;
+        let (line, ups) = {
+            let mut st = self.lock();
+            if st.offline {
+                return Err(ClientError::Offline("the server is offline; sending a file needs it".into()));
+            }
+            let me = st.me(net)?;
+            let (mut line, ups) = st.message(buffer, &me, LineKind::Privmsg, caption, reply_to);
+            let id = line.id.expect("id");
+            let info = rainshadow_core::FileInfo {
+                mime: rainshadow_core::files::mime_for_name(&name).into(),
+                name,
+                size: bytes.len() as u64,
+                cached: true,
+            };
+            line.file = Some(info.clone());
+            st.find_line_mut(buffer, id)?.file = Some(info);
+            st.files.insert(id, bytes);
+            (line, ups)
+        };
+        let id = line.id.expect("id");
+        self.emit(Event::Line(line));
+        for u in ups {
+            self.emit(Event::LineUpdated(u));
+        }
+        Ok(id)
+    }
+
+    async fn save_file(&self, buffer: &BufferId, id: MsgId, dest: &std::path::Path) -> Result<std::path::PathBuf> {
+        let (name, bytes) = {
+            let mut st = self.lock();
+            let name = st
+                .find_line_mut(buffer, id)?
+                .file
+                .as_ref()
+                .map(|f| f.name.clone())
+                .ok_or_else(|| ClientError::Invalid("that message has no file".into()))?;
+            (name, st.files.get(&id).cloned().unwrap_or_default())
+        };
+        let path = if dest.is_dir() { dest.join(name) } else { dest.to_path_buf() };
+        std::fs::write(&path, bytes).map_err(|e| ClientError::Invalid(format!("{}: {e}", path.display())))?;
+        Ok(path)
     }
 
     async fn edit(&self, buffer: &BufferId, target: MsgId, text: &str) -> Result<()> {
