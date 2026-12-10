@@ -5,6 +5,19 @@ Releases are tagged `vX.Y.Z`; container images are tagged `X.Y.Z`, `X.Y` and `la
 
 ## Unreleased
 
+### Notifications
+
+- iOS notifications, off until turned on in Settings: mentions and direct messages (or every
+  message), and invitations. Other members' apps wake your iPhone through a push relay with a
+  cap only the relay can open; the rainshadow server isn't involved and learns nothing new
+  (SPEC §8.9, §13.2). The lock screen says "New activity" unless you choose to see the
+  network, channel and sender, or the message, which the sender seals to a key on your phone.
+- `rainshadow-push`, the push relay: container image (`docker/push.Dockerfile`,
+  `docker/push.compose.yaml`) and Homebrew formula (`rainshadow-push`, `--HEAD` until this
+  release). `scripts/publish-image.sh` builds both images.
+- The TUI and desktop app wake people only through relays in `RAINSHADOW_PUSH_RELAYS`.
+- CI: `.forgejo/workflows/images.yml` tests and builds both images.
+
 ## 0.1.0 (2026-12-10)
 
 First release meant for running a server for other people.

@@ -107,13 +107,45 @@ what the server holds expires after the retention period anyway; what matters fo
 is the networks table (which networks exist and their keys). Without it, everyone has to
 recreate their networks.
 
+## Push relay
+
+`git.l.filby.co/vfilby/rainshadow-push` (`docker/push.Dockerfile`) runs the push relay for the
+iOS app's notifications (SPEC §8.9). It is separate from any rainshadow server: one relay per
+app build, because it needs that app's APNs key, serving users on every server. Same shape as
+the server image: static binary on distroless, UID 65532, read-only root, a health check
+(`rainshadow-push health`). Its only state is the relay key in `/data/relay-keys.json`.
+
+```sh
+cp ~/Downloads/AuthKey_XXXXXXXXXX.p8 docker/apns.p8 && chmod 0644 docker/apns.p8
+export RAINSHADOW_PUSH_APNS_KEY_ID=XXXXXXXXXX RAINSHADOW_PUSH_APNS_TEAM_ID=XXXXXXXXXX
+docker compose -f docker/push.compose.yaml run --rm push key new    # once; prints the public key
+docker compose -f docker/push.compose.yaml up -d
+```
+
+* The `.p8` is mounted as a compose secret with its host permissions; the container's user
+  (65532) has to be able to read it (`chmod 0644`, or `chown 65532`), and nothing else needs to.
+* `key new` prints the key ID and public key the iOS app is built with
+  (`RS_PUSH_RELAY_KEY_ID`, `RS_PUSH_RELAY_KEY`; `apps/rainshadow-ios/README.md`). `key list`
+  prints them again. Keep `/data` backed up: a new key means a new app build.
+* It listens on `127.0.0.1:7979`. Phones reach it from anywhere, so it needs **public** HTTPS:
+  a reverse proxy, or Tailscale Funnel. Its URL is `RS_PUSH_RELAY_URL` in the app build.
+  Don't keep its access log: request timing per IP is exactly what it shouldn't remember.
+* Rotating the key: `key new` adds one (the app seals to the newest it was built with); retire
+  the old one with `key retire <id>` once no build uses it and 30 days have passed.
+* For development without Apple: `docker run --rm -p 127.0.0.1:7979:7979 -v push-data:/data
+  git.l.filby.co/vfilby/rainshadow-push` logs pushes instead of sending them.
+
 ## Building and publishing
 
 ```sh
 docker build -f docker/Dockerfile -t rainshadow-server .        # local, this machine's arch
+docker build -f docker/push.Dockerfile -t rainshadow-push .     # the push relay
 docker compose -f docker/compose.yaml up -d --build             # build and run from source
 scripts/publish-image.sh 0.1.0                                  # release: amd64 + arm64, pushed
 ```
 
-`publish-image.sh` builds from the release tag (not your checkout) and needs
-`docker login git.l.filby.co` once.
+`publish-image.sh` builds both images from the release tag (not your checkout) and needs
+`docker login git.l.filby.co` once. CI (`.forgejo/workflows/images.yml`) runs the server-side
+tests (`docker/test.Dockerfile`) and builds both images on every push to main (tags `main`,
+`sha-…`) and on release tags (`X.Y.Z`, `X.Y`, `latest`), once a Forgejo runner labelled
+`docker` and a `REGISTRY_TOKEN` secret exist.

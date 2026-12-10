@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Build and push the rainshadow-server image for a release tag, for amd64 and arm64:
+# Build and push the container images for a release tag, for amd64 and arm64:
 #
 #   docker login git.l.filby.co          # once
 #   scripts/publish-image.sh 0.2.0
 #
-# Pushes IMAGE:X.Y.Z, IMAGE:X.Y and IMAGE:latest. Builds from the tag's tree (a clean
-# worktree), never from whatever is checked out. IMAGE defaults to the Forgejo registry.
+# Images: rainshadow-server (docker/Dockerfile) and rainshadow-push (docker/push.Dockerfile,
+# skipped for tags from before it existed). Each gets NAME:X.Y.Z, NAME:X.Y and NAME:latest.
+# Builds from the tag's tree (a clean worktree), never from whatever is checked out.
+# REGISTRY defaults to the Forgejo registry; IMAGES="server" (or "push") builds just one.
 set -euo pipefail
 
 VERSION="${1:-}"
@@ -15,7 +17,8 @@ if [[ ! "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]]; then
 fi
 MINOR="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
 TAG="v$VERSION"
-IMAGE="${IMAGE:-git.l.filby.co/vfilby/rainshadow-server}"
+REGISTRY="${REGISTRY:-git.l.filby.co/vfilby}"
+IMAGES="${IMAGES:-server push}"
 PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -27,17 +30,28 @@ git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG" >/dev/null || {
 SRC="$(mktemp -d)"
 trap 'git -C "$ROOT" worktree remove --force "$SRC" >/dev/null 2>&1 || true; rm -rf "$SRC"' EXIT
 git -C "$ROOT" worktree add --detach "$SRC" "$TAG" >/dev/null
+REV="$(git -C "$ROOT" rev-parse "$TAG^{commit}")"
 
 # Multi-platform builds need a docker-container builder.
 docker buildx inspect rainshadow >/dev/null 2>&1 || docker buildx create --name rainshadow --driver docker-container >/dev/null
 
-docker buildx build --builder rainshadow \
-  --platform "$PLATFORMS" \
-  --file "$SRC/docker/Dockerfile" \
-  --build-arg "VERSION=$VERSION" \
-  --label "org.opencontainers.image.revision=$(git -C "$ROOT" rev-parse "$TAG^{commit}")" \
-  --provenance=true --sbom=true \
-  --tag "$IMAGE:$VERSION" --tag "$IMAGE:$MINOR" --tag "$IMAGE:latest" \
-  --push "$SRC"
-
-echo "pushed $IMAGE:$VERSION ($MINOR, latest) for $PLATFORMS"
+for which in $IMAGES; do
+  case "$which" in
+    server) dockerfile=docker/Dockerfile; image="$REGISTRY/rainshadow-server" ;;
+    push) dockerfile=docker/push.Dockerfile; image="$REGISTRY/rainshadow-push" ;;
+    *) echo "publish-image: unknown image $which" >&2; exit 2 ;;
+  esac
+  if [[ ! -f "$SRC/$dockerfile" ]]; then
+    echo "publish-image: $TAG has no $dockerfile; skipping $which"
+    continue
+  fi
+  docker buildx build --builder rainshadow \
+    --platform "$PLATFORMS" \
+    --file "$SRC/$dockerfile" \
+    --build-arg "VERSION=$VERSION" \
+    --label "org.opencontainers.image.revision=$REV" \
+    --provenance=true --sbom=true \
+    --tag "$image:$VERSION" --tag "$image:$MINOR" --tag "$image:latest" \
+    --push "$SRC"
+  echo "pushed $image:$VERSION ($MINOR, latest) for $PLATFORMS"
+done

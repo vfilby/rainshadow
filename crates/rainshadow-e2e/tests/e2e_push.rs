@@ -51,11 +51,7 @@ async fn start_server(dir: &Path) -> String {
     let ticket = rainshadow_server::mint_ticket(&db, SystemClock.now()).unwrap();
     let state = AppState::new(
         db,
-        ServerConfig {
-            ttl_secs: rainshadow_server::DEFAULT_TTL_SECS,
-            network_idle_days: rainshadow_server::DEFAULT_NETWORK_IDLE_DAYS,
-            debug_log_ids: false,
-        },
+        ServerConfig::default(),
         SystemClock,
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

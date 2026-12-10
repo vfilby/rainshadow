@@ -49,28 +49,38 @@ pub trait WakeSink: Send + Sync {
     async fn wake(&self, relay_url: &str, req: WakeRequest);
 }
 
-/// Posts to `<relay>/v1/wake` over HTTP(S).
+/// Posts to `<relay>/v1/wake` with the same rules as server connections (SPEC §6.6): TLS 1.3
+/// preferring X25519MLKEM768, plain HTTP only to this machine (or with
+/// `RAINSHADOW_ALLOW_INSECURE_HTTP=1`), no redirects.
 pub struct HttpWakeSink {
-    http: reqwest::Client,
+    http: Option<reqwest::Client>,
 }
 
 impl Default for HttpWakeSink {
     fn default() -> Self {
-        Self {
-            http: reqwest::Client::builder()
+        let http = crate::transport::tls_config().ok().and_then(|tls| {
+            reqwest::Client::builder()
+                .use_preconfigured_tls(tls)
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(15))
                 .connect_timeout(Duration::from_secs(5))
                 .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
-        }
+                .ok()
+        });
+        Self { http }
     }
 }
 
 #[async_trait]
 impl WakeSink for HttpWakeSink {
     async fn wake(&self, relay_url: &str, req: WakeRequest) {
+        let Some(http) = &self.http else { return };
+        if let Err(e) = crate::transport::check_server_url(relay_url) {
+            tracing::debug!("wake not sent: {e}");
+            return;
+        }
         let url = format!("{}{}", relay_url.trim_end_matches('/'), relay_wake_path());
-        if let Err(e) = self.http.post(url).json(&req).send().await {
+        if let Err(e) = http.post(url).json(&req).send().await {
             tracing::debug!("wake not delivered: {e}");
         }
     }

@@ -1,0 +1,47 @@
+# rainshadow-push (the push relay for notifications) with Docker Compose. See docker/README.md,
+# "Push relay". One relay per app build: it needs that app's APNs key.
+#
+#   docker compose -f docker/push.compose.yaml run --rm push key new    # once: the relay's key
+#   docker compose -f docker/push.compose.yaml up -d
+#
+# Needs the APNs auth key next to this file as apns.p8 (or RAINSHADOW_PUSH_APNS_KEY_FILE) and
+# RAINSHADOW_PUSH_APNS_KEY_ID / _TEAM_ID in the environment or a .env file. (For development
+# without Apple, `docker run` the image with no APNs settings: it logs pushes instead.) Phones
+# reach the relay from anywhere, so it needs public HTTPS in front of 127.0.0.1:7979 (a reverse
+# proxy, or Tailscale Funnel).
+
+name: rainshadow-push
+
+services:
+  push:
+    image: ${RAINSHADOW_PUSH_IMAGE:-git.l.filby.co/vfilby/rainshadow-push}:${RAINSHADOW_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: docker/push.Dockerfile
+    restart: unless-stopped
+    environment:
+      RAINSHADOW_PUSH_APNS_KEY: /run/secrets/apns_key
+      RAINSHADOW_PUSH_APNS_KEY_ID: ${RAINSHADOW_PUSH_APNS_KEY_ID:?set RAINSHADOW_PUSH_APNS_KEY_ID (Apple developer portal, Keys)}
+      RAINSHADOW_PUSH_APNS_TEAM_ID: ${RAINSHADOW_PUSH_APNS_TEAM_ID:?set RAINSHADOW_PUSH_APNS_TEAM_ID}
+      RAINSHADOW_PUSH_APNS_TOPIC: ${RAINSHADOW_PUSH_APNS_TOPIC:-com.eff3.rainshadow.ios}
+      RUST_LOG: ${RUST_LOG:-info}
+    secrets:
+      - apns_key
+    volumes:
+      - data:/data
+    ports:
+      - "127.0.0.1:${RAINSHADOW_PUSH_HOST_PORT:-7979}:7979"
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 128m
+    stop_grace_period: 10s
+
+secrets:
+  apns_key:
+    file: ${RAINSHADOW_PUSH_APNS_KEY_FILE:-./apns.p8}
+
+volumes:
+  data:

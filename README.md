@@ -50,8 +50,8 @@ your machine.
 | `apps/rainshadow-ios` | iOS app (SwiftUI, no web view), see its README |
 | `crates/rainshadow-e2e` | end-to-end tests: real server over HTTP + clients + server-DB plaintext scan |
 | `scripts/demo.sh` | demo: starts a LAN-reachable server, prints client commands |
-| `docker/` | server container image and compose file (optional Tailscale), see its README |
-| `HomebrewFormula/` | Homebrew formula: this repo is its own tap |
+| `docker/` | container images and compose files: server (optional Tailscale) and push relay; see its README |
+| `HomebrewFormula/` | Homebrew formulas (`rainshadow`, `rainshadow-push`): this repo is its own tap |
 | `scripts/release.sh`, `scripts/publish-image.sh` | cut a release; build and push the image |
 | `.forgejo/workflows/images.yml` | CI: server-side tests, then the server and push relay images |
 
@@ -125,49 +125,27 @@ involved. There is one relay per app build (it needs that app's APNs key), which
 its users are on.
 
 ```sh
-rainshadow-push --keys relay-keys.json key new     # once: makes the relay's key, prints ID + public key
+rainshadow-push --keys relay-keys.json key new     # once: the relay's key; prints ID + public key
 rainshadow-push --keys relay-keys.json key list    # what the app is built with (RS_PUSH_RELAY_KEY_ID / _KEY)
-rainshadow-push --keys relay-keys.json --listen 0.0.0.0:7979 \
+rainshadow-push --keys relay-keys.json --listen 127.0.0.1:7979 \
   --apns-key AuthKey_XXXXXXXXXX.p8 --apns-key-id XXXXXXXXXX --apns-team-id XXXXXXXXXX \
   --apns-topic com.eff3.rainshadow.ios
 ```
 
-Without `--apns-key` it runs and logs instead of pushing (development). Every setting can
-also be an environment variable (`RAINSHADOW_PUSH_LISTEN`, `RAINSHADOW_PUSH_KEYS`,
+Without `--apns-key` it runs and logs instead of pushing (development). Every setting can also
+be an environment variable (`RAINSHADOW_PUSH_LISTEN`, `RAINSHADOW_PUSH_KEYS`,
 `RAINSHADOW_PUSH_APNS_KEY`, `…_KEY_ID`, `…_TEAM_ID`, `…_TOPIC`) or a line in a TOML file given
-with `--config` (`listen = "…"`, `keys = "…"`, `apns_key = "…"`, …). Put it behind TLS.
+with `--config` (`listen = "…"`, `keys = "…"`, `apns_key = "…"`, …). Phones reach it from
+anywhere, so it needs public HTTPS in front of it. Running it in Docker (the image
+`git.l.filby.co/vfilby/rainshadow-push`, `docker/push.compose.yaml`): `docker/README.md`,
+"Push relay". With Homebrew: `brew install --HEAD rainshadow-push` from this tap (a plain
+`brew install` once a release contains it), then `brew services start rainshadow-push`.
 
-**Docker.** The image keeps its key file in `/data`:
-
-```sh
-docker build --target push -t rainshadow-push .          # or: --target server
-docker run --rm -v push-data:/data rainshadow-push key new
-docker run -d -p 7979:7979 -v push-data:/data -v ./AuthKey.p8:/apns.p8:ro \
-  -e RAINSHADOW_PUSH_APNS_KEY=/apns.p8 -e RAINSHADOW_PUSH_APNS_KEY_ID=… \
-  -e RAINSHADOW_PUSH_APNS_TEAM_ID=… -e RAINSHADOW_PUSH_APNS_TOPIC=com.eff3.rainshadow.ios rainshadow-push
-```
-
-CI (`.forgejo/workflows/images.yml`) runs the server-side tests in the Dockerfile's `test`
-stage, then builds both images and pushes them to `git.l.filby.co/vfilby/rainshadow-push` and
-`…/rainshadow-server` (tags: commit SHA, `main`/`latest`, `vX.Y.Z`). It needs a Forgejo
-Actions runner labelled `docker` and a `REGISTRY_TOKEN` secret with package write access.
-
-**Homebrew** (macOS; builds from source with Homebrew's Rust):
-
-```sh
-brew tap vfilby/rainshadow https://git.l.filby.co/vfilby/rainshadow.git
-brew install vfilby/rainshadow/rainshadow-push     # makes a key in $(brew --prefix)/var/rainshadow-push
-$EDITOR $(brew --prefix)/etc/rainshadow-push/config.toml   # APNs key, team, topic
-brew services start rainshadow-push
-```
-
-The version follows the workspace version in `Cargo.toml`; between bumps,
-`brew update && brew reinstall rainshadow-push` builds the current `main`.
-
-**Who may be woken through which relay.** Clients post wakes only to relays on their
-allowlist, so a member can't aim everyone's client at a server of theirs: the TUI and desktop
-app read `RAINSHADOW_PUSH_RELAYS` (comma-separated URLs; unset = they wake nobody), the iOS app
-uses the relay it was built with.
+**Which relays a client wakes people through.** Only relays on its allowlist, so a member
+can't aim everyone's client at a server of theirs: the TUI and desktop app read
+`RAINSHADOW_PUSH_RELAYS` (comma-separated URLs; unset = they wake nobody), the iOS app uses the
+relay it was built with. Wakes follow the same rules as server connections: HTTPS, or plain
+HTTP to this machine only.
 
 ### Terminal client
 

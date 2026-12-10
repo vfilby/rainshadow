@@ -71,6 +71,9 @@ enum Cmd {
     /// Manage the relay's HPKE keys.
     #[command(subcommand)]
     Key(KeyCmd),
+    /// Check that the relay at --listen answers, for container health checks. Exits 0 if
+    /// `/healthz` says ok.
+    Health,
 }
 
 #[derive(Subcommand, Debug)]
@@ -89,6 +92,32 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Connects to the listen address (an unspecified address means this host) and checks that
+/// `/healthz` answers 200.
+fn health(mut addr: SocketAddr) -> anyhow::Result<()> {
+    use std::io::{Read, Write};
+    if addr.ip().is_unspecified() {
+        addr.set_ip(match addr {
+            SocketAddr::V4(_) => [127, 0, 0, 1].into(),
+            SocketAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
+        });
+    }
+    let t = Duration::from_secs(3);
+    let mut s = std::net::TcpStream::connect_timeout(&addr, t)
+        .with_context(|| format!("connecting to {addr}"))?;
+    s.set_read_timeout(Some(t))?;
+    s.set_write_timeout(Some(t))?;
+    s.write_all(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
+    let mut head = [0u8; 12];
+    s.read_exact(&mut head)?;
+    anyhow::ensure!(
+        head.starts_with(b"HTTP/1.") && &head[9..12] == b"200",
+        "unexpected answer: {}",
+        String::from_utf8_lossy(&head)
+    );
+    Ok(())
 }
 
 fn list_keys(path: &Path) -> anyhow::Result<()> {
@@ -134,7 +163,7 @@ async fn main() -> anyhow::Result<()> {
             eprintln!("retired key {key_id}");
             return Ok(());
         }
-        Some(Cmd::Serve) | None => {}
+        Some(Cmd::Serve) | Some(Cmd::Health) | None => {}
     }
 
     let s = cli.serve;
@@ -143,6 +172,9 @@ async fn main() -> anyhow::Result<()> {
         .listen
         .or(f.listen)
         .unwrap_or_else(|| DEFAULT_LISTEN.parse().expect("default listen"));
+    if matches!(cli.cmd, Some(Cmd::Health)) {
+        return health(listen);
+    }
     let keys = RelayKeys::load(&keys_path)?;
     let pusher: Arc<dyn Pusher> = match s.apns_key.or(f.apns_key) {
         Some(p8) => {

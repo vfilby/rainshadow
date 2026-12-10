@@ -228,7 +228,7 @@ pub fn check_server_url(base_url: &str) -> Result<(), TransportError> {
 
 /// TLS for server connections: TLS 1.3 only, preferring the post-quantum hybrid key
 /// exchange (X25519MLKEM768), against Mozilla's root store.
-fn tls_config() -> Result<rustls::ClientConfig, TransportError> {
+pub(crate) fn tls_config() -> Result<rustls::ClientConfig, TransportError> {
     use rustls::crypto::aws_lc_rs::{self as provider, kx_group};
     let mut p = provider::default_provider();
     p.kx_groups = vec![kx_group::X25519MLKEM768, kx_group::X25519, kx_group::SECP256R1];

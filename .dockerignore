@@ -1,4 +1,5 @@
-# The image only builds rainshadow-server. Cargo still needs every workspace member's
+# The images build rainshadow-server and rainshadow-push (docker/test.Dockerfile runs their
+# tests). Cargo still needs every workspace member's
 # manifest and sources to resolve the workspace, but not the apps' UI or build output.
 *
 !Cargo.toml

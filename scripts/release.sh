@@ -57,15 +57,22 @@ perl -0pi -e 's/^## Unreleased\n/## Unreleased\n\n## '"$VERSION"' ('"$(date -u +
 "$GIT" tag -a "$TAG" -m "rainshadow $VERSION"
 REV="$(git rev-parse "$TAG^{commit}")"
 
-# 5. Homebrew formula → the tag
-perl -pi -e 's/(tag:\s+")[^"]*(")/${1}'"$TAG"'${2}/; s/(revision:\s+")[^"]*(")/${1}'"$REV"'${2}/' \
-  HomebrewFormula/rainshadow.rb
-"$GIT" add HomebrewFormula/rainshadow.rb
-"$GIT" commit -q -m "Homebrew formula: $TAG"
+# 5. Homebrew formulas → the tag. A formula with no stable release yet (HEAD only, like
+# rainshadow-push.rb before its first release) gets one, right after its `homepage` line.
+for f in HomebrewFormula/*.rb; do
+  if grep -qE 'tag:[[:space:]]+"' "$f"; then
+    perl -pi -e 's/(tag:\s+")[^"]*(")/${1}'"$TAG"'${2}/; s/(revision:\s+")[^"]*(")/${1}'"$REV"'${2}/' "$f"
+  else
+    perl -0pi -e 's/(\n\s*homepage [^\n]*\n)/$1  url "https:\/\/git.l.filby.co\/vfilby\/rainshadow.git",\n      tag:      "'"$TAG"'",\n      revision: "'"$REV"'"\n/' "$f"
+  fi
+  grep -q "tag:      \"$TAG\"" "$f" || die "couldn't point $f at $TAG"
+  "$GIT" add "$f"
+done
+"$GIT" commit -q -m "Homebrew formulas: $TAG"
 
 cat <<EOF
 
-Tagged $TAG ($REV) and updated the Homebrew formula. Next:
+Tagged $TAG ($REV) and updated the Homebrew formulas. Next:
 
   git push origin main $TAG                     # publish the commits and the tag
   scripts/publish-image.sh $VERSION             # build and push the container image

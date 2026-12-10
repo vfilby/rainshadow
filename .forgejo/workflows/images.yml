@@ -1,10 +1,14 @@
-# Tests the server-side crates, then builds and pushes the two images to Forgejo's container registry:
-#   git.l.filby.co/vfilby/rainshadow-push    git.l.filby.co/vfilby/rainshadow-server
-# Tags: the commit SHA on every run; `main` and `latest` from main; `vX.Y.Z` from a vX.Y.Z tag. Pull requests build
-# without pushing.
+# Server-side tests, then the two container images, pushed to Forgejo's registry:
+#   git.l.filby.co/vfilby/rainshadow-server   (docker/Dockerfile)
+#   git.l.filby.co/vfilby/rainshadow-push     (docker/push.Dockerfile)
 #
-# Needs a Forgejo Actions runner with the `docker` label that can run Docker (socket or DinD), and a repository
-# secret REGISTRY_TOKEN: a Forgejo access token with package write scope (the built-in token can't push packages).
+# Tags follow scripts/publish-image.sh: a vX.Y.Z tag pushes X.Y.Z, X.Y and latest (latest is
+# always the newest release). Pushes to main publish `main` and `sha-<short>` for testing;
+# pull requests build without pushing. Images are amd64 + arm64 (arm64 under QEMU on an amd64
+# runner: slow, but the same as a release).
+#
+# Needs a Forgejo Actions runner with the `docker` label that can run Docker (socket or DinD),
+# and a repository secret REGISTRY_TOKEN: a Forgejo access token with package write scope.
 name: images
 
 on:
@@ -15,7 +19,8 @@ on:
       - "crates/**"
       - "Cargo.toml"
       - "Cargo.lock"
-      - "Dockerfile"
+      - "rust-toolchain.toml"
+      - "docker/**"
       - ".dockerignore"
       - ".forgejo/workflows/images.yml"
   pull_request:
@@ -23,14 +28,15 @@ on:
       - "crates/**"
       - "Cargo.toml"
       - "Cargo.lock"
-      - "Dockerfile"
+      - "docker/**"
   workflow_dispatch:
 
 env:
   REGISTRY: git.l.filby.co
+  PLATFORMS: linux/amd64,linux/arm64
 
 jobs:
-  # Tests run in the Dockerfile's `test` stage, so the runner needs Docker and nothing else.
+  # In docker/test.Dockerfile, so the runner needs Docker and nothing else.
   test:
     runs-on: docker
     steps:
@@ -40,7 +46,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          target: test
+          file: docker/test.Dockerfile
           push: false
 
   image:
@@ -48,9 +54,14 @@ jobs:
     runs-on: docker
     strategy:
       matrix:
-        target: [push, server]
+        include:
+          - name: rainshadow-server
+            file: docker/Dockerfile
+          - name: rainshadow-push
+            file: docker/push.Dockerfile
     steps:
       - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         if: github.event_name != 'pull_request'
@@ -61,18 +72,22 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/rainshadow-${{ matrix.target }}
+          images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.name }}
+          flavor: latest=false
           tags: |
-            type=sha,format=long,prefix=
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=ref,event=branch
-            type=semver,pattern=v{{version}}
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-
       - uses: docker/build-push-action@v6
         with:
           context: .
-          target: ${{ matrix.target }}
+          file: ${{ matrix.file }}
+          platforms: ${{ env.PLATFORMS }}
+          build-args: VERSION=${{ steps.meta.outputs.version }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ github.repository_owner }}/rainshadow-${{ matrix.target }}:buildcache
-          cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0}/{1}/rainshadow-{2}:buildcache,mode=max', env.REGISTRY, github.repository_owner, matrix.target) || '' }}
+          provenance: true
+          sbom: true
