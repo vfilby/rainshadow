@@ -11,6 +11,7 @@
 //! * [`chantag`]: closed-channel tags and display names, channel input resolution (SPEC.md §8.2a).
 //! * [`files`]: shared files: chunking, chunk slots and keys (SPEC.md §8.8).
 //! * [`names`]: nick / channel name validation.
+//! * [`wake`]: notifications: wake capabilities, sealed previews, push relay API (SPEC.md §8.9).
 
 pub mod api;
 pub mod app;
@@ -23,6 +24,7 @@ pub mod kdf;
 pub mod label;
 pub mod names;
 pub mod seal;
+pub mod wake;
 pub mod wire;
 
 /// Server API version: the `/v2/...` paths and `ServerInfo::protocol`. v2 (with client

@@ -62,6 +62,9 @@ pub enum AppBody {
     /// A shared file (channels and queries): where to find it and how to read it
     /// (SPEC §8.8). Older clients skip it.
     File(FileShare),
+    /// Any group: wake me for this group through the push relay, or stop (SPEC §8.9).
+    /// The latest valid one per (group, member) counts. Older clients skip it.
+    WakeCap(crate::wake::WakeCap),
 }
 
 /// A file shared in a channel or query. The chunks live in server slots derived from

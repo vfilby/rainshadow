@@ -5181,6 +5181,8 @@ dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
  "hkdf 0.12.4",
+ "hpke-rs",
+ "hpke-rs-libcrux",
  "postcard",
  "rand 0.8.8",
  "serde",
