@@ -42,8 +42,11 @@ export function errInfo(e: unknown): ErrInfo {
     else text += " Check the server and your network.";
     return { text, detail: m, offline: true };
   }
-  if (/unauthorized|bad write token/i.test(m)) {
-    return { text: "The server rejected this client's write token. Re-add the server with the current token.", detail: m, offline: false };
+  if (/creation ticket/i.test(m)) {
+    return { text: "The server refused this creation link: it's unknown, already used or expired. Ask the server's owner for a new one.", detail: m, offline: false };
+  }
+  if (/unauthorized/i.test(m)) {
+    return { text: "The server refused this network's write key. rainshadow rekeys on its own after a rotation; if it keeps failing, you may have been removed from the network.", detail: m, offline: false };
   }
   if (/^transport: /i.test(m)) {
     return { text: "The server returned an error.", detail: m, offline: false };

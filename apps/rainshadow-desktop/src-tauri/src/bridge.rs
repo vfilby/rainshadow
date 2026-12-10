@@ -494,11 +494,6 @@ pub async fn servers(state: State<'_, AppState>) -> R<Vec<ServerDto>> {
     Ok(state.client().await?.servers().await.iter().map(Into::into).collect())
 }
 
-#[tauri::command]
-pub async fn add_server(state: State<'_, AppState>, url: String, token: String) -> R<ServerDto> {
-    Ok((&state.client().await?.add_server(url.trim(), token.trim()).await?).into())
-}
-
 // ----- networks -----
 
 #[tauri::command]
@@ -506,18 +501,13 @@ pub async fn networks(state: State<'_, AppState>) -> R<Vec<NetworkDto>> {
     Ok(state.client().await?.networks().await.iter().map(Into::into).collect())
 }
 
+/// `link`: a creation link from the server's owner (`rainshadow-server ticket`); it names
+/// the server. Tolerant of pasted, wrapped links like `join_network`. A refused ticket fails
+/// with kind `transport` (unknown, already used or expired).
 #[tauri::command]
-pub async fn create_network(
-    state: State<'_, AppState>,
-    server_url: Option<String>,
-    name: String,
-    nick: String,
-) -> R<String> {
-    let id = state
-        .client()
-        .await?
-        .create_network(server_url.as_deref(), &name, &nick)
-        .await?;
+pub async fn create_network(state: State<'_, AppState>, link: String, name: String, nick: String) -> R<String> {
+    let link = rainshadow_commands::clean_link(&link);
+    let id = state.client().await?.create_network(&link, name.trim(), nick.trim()).await?;
     Ok(network_to_str(&id))
 }
 
@@ -573,6 +563,22 @@ pub async fn invites(state: State<'_, AppState>, network: String) -> R<Vec<Invit
 #[tauri::command]
 pub async fn revoke_invite(state: State<'_, AppState>, network: String, id: String) -> R<()> {
     state.client().await?.revoke_invite(network_from_str(&network)?, &id).await?;
+    Ok(())
+}
+
+/// `/network kick <nick> [reason]`: remove someone from the whole network (ops only).
+#[tauri::command]
+pub async fn kick_from_network(
+    state: State<'_, AppState>,
+    network: String,
+    nick: String,
+    reason: Option<String>,
+) -> R<()> {
+    state
+        .client()
+        .await?
+        .kick_from_network(network_from_str(&network)?, &nick, reason.as_deref())
+        .await?;
     Ok(())
 }
 
@@ -861,6 +867,20 @@ pub async fn resolve_msgid(state: State<'_, AppState>, buffer: BufferRef, prefix
     Ok(state.client().await?.resolve_msgid(&buf(&buffer)?, &prefix).await?.to_hex())
 }
 
+// ----- dev mode (SPEC §10.1) -----
+
+/// IDs, generations, epochs, mailboxes and fingerprints of one network. No secrets.
+#[tauri::command]
+pub async fn dev_info(state: State<'_, AppState>, network: String) -> R<DevNetworkDto> {
+    Ok((&state.client().await?.dev_info(network_from_str(&network)?).await?).into())
+}
+
+/// Ask the server whether the network's current write key may still write.
+#[tauri::command]
+pub async fn dev_check_key(state: State<'_, AppState>, network: String) -> R<KeyStatusDto> {
+    Ok((&state.client().await?.dev_check_key(network_from_str(&network)?).await?).into())
+}
+
 /// Every command, for `tauri::Builder::invoke_handler`.
 #[macro_export]
 macro_rules! bridge_handlers {
@@ -886,7 +906,6 @@ macro_rules! bridge_handlers {
             $crate::e2e::e2e_report,
             $crate::bridge::use_data_dir,
             $crate::bridge::servers,
-            $crate::bridge::add_server,
             $crate::bridge::networks,
             $crate::bridge::create_network,
             $crate::bridge::create_invite,
@@ -896,6 +915,7 @@ macro_rules! bridge_handlers {
             $crate::bridge::cancel_join,
             $crate::bridge::invites,
             $crate::bridge::revoke_invite,
+            $crate::bridge::kick_from_network,
             $crate::bridge::set_nick,
             $crate::bridge::set_op,
             $crate::bridge::list_channels,
@@ -929,6 +949,8 @@ macro_rules! bridge_handlers {
             $crate::bridge::search,
             $crate::bridge::thread,
             $crate::bridge::resolve_msgid,
+            $crate::bridge::dev_info,
+            $crate::bridge::dev_check_key,
         ]
     };
 }

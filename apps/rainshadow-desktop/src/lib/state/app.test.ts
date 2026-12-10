@@ -141,7 +141,7 @@ describe("AppState", () => {
 
   it("switches to a joined network after /network join", async () => {
     const { be, app } = await boot();
-    await be.joinNetwork("rainshadow://127.0.0.1:7878/join?v=2&tls=0&tok=ab&s=cd&fp=AAAAAAAAAAAAAAAAAAAAAA", "bob");
+    await be.joinNetwork("rainshadow://127.0.0.1:7878/join?v=3&tls=0&s=cd&fp=AAAAAAAAAAAAAAAAAAAAAA", "bob");
     app.awaitingJoin = true;
     await app.refreshPending();
     expect(app.pending.length).toBe(1);

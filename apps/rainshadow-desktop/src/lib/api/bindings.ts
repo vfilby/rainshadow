@@ -145,6 +145,82 @@ created_ms: number,
  */
 used: boolean, };
 
+export type DevMailboxDto = { inner: string, stored: string, cursor: number, };
+
+export type DevMemberDto = { 
+/**
+ * Member ID, hex.
+ */
+member: string, nick: string, 
+/**
+ * Grouped hex.
+ */
+fingerprint: string, op: boolean, me: boolean, };
+
+export type DevGroupDto = { buffer: BufferRef, title: string, 
+/**
+ * `channel`, `closed channel` or `query`.
+ */
+kind: string, 
+/**
+ * MLS group ID, hex.
+ */
+group_id: string, epoch: number, members: number, mailbox: DevMailboxDto, 
+/**
+ * The previous epoch's mailbox while it is still polled.
+ */
+prev_mailbox: DevMailboxDto | null, 
+/**
+ * Open channels: the join slot at the current generation.
+ */
+join_slot: DevMailboxDto | null, };
+
+export type DevInviteDto = { id: string, mailbox: string, created_ms: number, expires_ms: number, };
+
+export type DevNetworkDto = { 
+/**
+ * Local network ID (the network's MLS group ID), hex.
+ */
+network_id: string, name: string, server_url: string, 
+/**
+ * The network's ID on the server, base64url (empty while joining).
+ */
+server_network: string, 
+/**
+ * Generation of the network secret and write key (rotated by every removal).
+ */
+generation: number, 
+/**
+ * The network group's MLS epoch.
+ */
+epoch: number, my_member: string, my_fingerprint: string, 
+/**
+ * First 8 bytes of the write key's hash, hex (empty while joining). Never the key.
+ */
+write_key_id: string, 
+/**
+ * The current key's registration on the server is confirmed.
+ */
+key_registered: boolean, network_mailbox: DevMailboxDto, prev_network_mailbox: DevMailboxDto | null, welcome_inbox: DevMailboxDto | null, 
+/**
+ * The previous generation's Welcome inbox, while it is still polled.
+ */
+prev_welcome_inbox: DevMailboxDto | null, kp_store: DevMailboxDto | null, 
+/**
+ * Unused invites.
+ */
+invites: Array<DevInviteDto>, members: Array<DevMemberDto>, groups: Array<DevGroupDto>, };
+
+export type KeyStatusDto = { 
+/**
+ * May write now.
+ */
+valid: boolean, 
+/**
+ * Seconds until it stops writing, if it has a successor (0 = already can't).
+ */
+expires_in: number | null, };
+
 export type PendingDto = { 
 /**
  * Message id (64 hex). For a say/action, the pending line's id: pass to `discard_pending`.
@@ -263,9 +339,14 @@ poll_ms: number,
  */
 collapsed_groups: Array<string>, 
 /**
+ * Developer mode (SPEC §10.1): a Dev panel with IDs, epochs and mailboxes, and
+ * fingerprints in the nick list. Display only.
+ */
+dev_mode: boolean, 
+/**
  * Core data dir chosen in the app (None = the default shared with the TUI).
  * `RAINSHADOW_DATA_DIR` overrides it.
  */
 data_dir?: string, };
 
-export type Command = { "kind": "say", "args": string } | { "kind": "server_add", "args": { url: string, token: string, } } | { "kind": "server_list" } | { "kind": "network_create", "args": { name: string, nick: string | null, } } | { "kind": "network_invite" } | { "kind": "network_join", "args": { link: string | null, nick: string, } } | { "kind": "network_list" } | { "kind": "network_leave" } | { "kind": "network_pending" } | { "kind": "network_cancel", "args": string } | { "kind": "network_invites" } | { "kind": "network_revoke", "args": string } | { "kind": "nick", "args": string } | { "kind": "join", "args": { channel: string, closed: boolean, } } | { "kind": "invite", "args": { nick: string, channel: string | null, } } | { "kind": "part", "args": string | null } | { "kind": "topic", "args": string | null } | { "kind": "rename", "args": string } | { "kind": "mode", "args": boolean | null } | { "kind": "group", "args": string | null } | { "kind": "ungroup" } | { "kind": "list" } | { "kind": "names" } | { "kind": "whois", "args": string } | { "kind": "query", "args": string } | { "kind": "msg", "args": { target: string, text: string, } } | { "kind": "me", "args": string } | { "kind": "reply", "args": { prefix: string, text: string, } } | { "kind": "thread", "args": string } | { "kind": "edit", "args": { prefix: string, text: string, } } | { "kind": "react", "args": { prefix: string, emoji: string, } } | { "kind": "op", "args": string } | { "kind": "deop", "args": string } | { "kind": "kick", "args": { nick: string, channel: string | null, reason: string | null, } } | { "kind": "search", "args": string } | { "kind": "mark_unread", "args": string } | { "kind": "buffer", "args": number } | { "kind": "close" } | { "kind": "poll" } | { "kind": "ids" } | { "kind": "help", "args": string | null } | { "kind": "quit" };
+export type Command = { "kind": "say", "args": string } | { "kind": "server_list" } | { "kind": "network_create", "args": { link: string | null, name: string, nick: string | null, } } | { "kind": "network_invite" } | { "kind": "network_join", "args": { link: string | null, nick: string, } } | { "kind": "network_list" } | { "kind": "network_leave" } | { "kind": "network_pending" } | { "kind": "network_cancel", "args": string } | { "kind": "network_invites" } | { "kind": "network_revoke", "args": string } | { "kind": "network_kick", "args": { nick: string, reason: string | null, } } | { "kind": "nick", "args": string } | { "kind": "join", "args": { channel: string, closed: boolean, } } | { "kind": "invite", "args": { nick: string, channel: string | null, } } | { "kind": "part", "args": string | null } | { "kind": "topic", "args": string | null } | { "kind": "rename", "args": string } | { "kind": "mode", "args": boolean | null } | { "kind": "group", "args": string | null } | { "kind": "ungroup" } | { "kind": "list" } | { "kind": "names" } | { "kind": "whois", "args": string } | { "kind": "query", "args": string } | { "kind": "msg", "args": { target: string, text: string, } } | { "kind": "me", "args": string } | { "kind": "reply", "args": { prefix: string, text: string, } } | { "kind": "thread", "args": string } | { "kind": "edit", "args": { prefix: string, text: string, } } | { "kind": "react", "args": { prefix: string, emoji: string, } } | { "kind": "op", "args": string } | { "kind": "deop", "args": string } | { "kind": "kick", "args": { nick: string, channel: string | null, reason: string | null, } } | { "kind": "search", "args": string } | { "kind": "mark_unread", "args": string } | { "kind": "buffer", "args": number } | { "kind": "close" } | { "kind": "poll" } | { "kind": "ids" } | { "kind": "dev", "args": boolean | null } | { "kind": "help", "args": string | null } | { "kind": "quit" };

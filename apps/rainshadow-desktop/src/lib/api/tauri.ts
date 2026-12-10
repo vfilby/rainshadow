@@ -13,10 +13,12 @@ import type {
   ChatLineDto,
   Command,
   ConnectivityDto,
+  DevNetworkDto,
   EncryptionDto,
   EventDto,
   HistoryPageDto,
   InviteDto,
+  KeyStatusDto,
   MemberDto,
   NetworkDto,
   PendingDto,
@@ -63,12 +65,10 @@ export class TauriBackend implements Backend {
   setViewState = (focusedBuffer: BufferRef | null) => invoke<void>("set_view_state", { focusedBuffer });
 
   servers = () => invoke<ServerDto[]>("servers");
-  addServer = (url: string, token: string) =>
-    invoke<ServerDto>("add_server", { url, token });
 
   networks = () => invoke<NetworkDto[]>("networks");
-  createNetwork = (serverUrl: string | null, name: string, nick: string) =>
-    invoke<string>("create_network", { serverUrl, name, nick });
+  createNetwork = (link: string, name: string, nick: string) =>
+    invoke<string>("create_network", { link, name, nick });
   createInvite = (network: string) => invoke<string>("create_invite", { network });
   joinNetwork = (link: string, nick: string) => invoke<void>("join_network", { link, nick });
   leaveNetwork = (network: string) => invoke<void>("leave_network", { network });
@@ -79,6 +79,8 @@ export class TauriBackend implements Backend {
   setNick = (network: string, nick: string) => invoke<void>("set_nick", { network, nick });
   setOp = (network: string, nick: string, grant: boolean) =>
     invoke<void>("set_op", { network, nick, grant });
+  kickFromNetwork = (network: string, nick: string, reason: string | null) =>
+    invoke<void>("kick_from_network", { network, nick, reason });
 
   listChannels = (network: string) =>
     invoke<ChannelDto[]>("list_channels", { network });
@@ -127,4 +129,7 @@ export class TauriBackend implements Backend {
     invoke<ChatLineDto[]>("thread", { buffer, root });
   resolveMsgid = (buffer: BufferRef, prefix: string) =>
     invoke<string>("resolve_msgid", { buffer, prefix });
+
+  devInfo = (network: string) => invoke<DevNetworkDto>("dev_info", { network });
+  devCheckKey = (network: string) => invoke<KeyStatusDto>("dev_check_key", { network });
 }

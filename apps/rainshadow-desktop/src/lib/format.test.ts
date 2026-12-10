@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   chanName,
   cleanLink,
+  creationTicket,
   fuzzyScore,
   groupHex,
   hhmm,
   inviteFingerprint,
   inviteServer,
+  isCreationLink,
   lineMentionsMe,
   linkParts,
   mentions,
@@ -59,11 +61,11 @@ describe("mentions", () => {
 });
 
 describe("invite links", () => {
-  const link = "rainshadow://127.0.0.1:7878/join?v=2&tls=0&tok=37c1&s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oHXKp4LPeECH2HAqDA";
+  const link = "rainshadow://127.0.0.1:7878/join?v=3&tls=0&s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oHXKp4LPeECH2HAqDA";
 
   it("cleans a wrapped terminal copy", () => {
     const mangled =
-      "rainshadow://127.0.0.1:7878/join?v=2&tls=0&tok=37c1       │\n                     │      │ &s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oH       │\n   │ XKp4LPeECH2HAqDA";
+      "rainshadow://127.0.0.1:7878/join?v=3&tls=0       │\n                     │      │ &s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oH       │\n   │ XKp4LPeECH2HAqDA";
     expect(cleanLink(mangled)).toBe(link);
     expect(cleanLink(`junk before ${link}`)).toBe(link);
   });
@@ -72,7 +74,18 @@ describe("invite links", () => {
     const fp = inviteFingerprint(link)!;
     expect(fp).toMatch(/^([0-9a-f]{4} ){7}[0-9a-f]{4}$/);
     expect(inviteServer(link)).toBe("127.0.0.1:7878");
-    expect(inviteFingerprint("rainshadow://x/join?v=2")).toBeNull();
+    expect(inviteFingerprint("rainshadow://x/join?v=3")).toBeNull();
+    expect(isCreationLink(link)).toBe(false);
+  });
+
+  it("recognises creation links and their server and ticket", () => {
+    const c = "rainshadow://chat.example:8443/create?v=3&tls=1&t=Tk_9-a";
+    expect(isCreationLink(c)).toBe(true);
+    expect(isCreationLink(`  ${c.slice(0, 30)} │\n │ ${c.slice(30)}`)).toBe(true);
+    expect(creationTicket(c)).toBe("Tk_9-a");
+    expect(inviteServer(c)).toBe("chat.example:8443");
+    expect(creationTicket("rainshadow://h/create?v=3&tls=0")).toBeNull();
+    expect(creationTicket(link)).toBeNull();
   });
 });
 

@@ -22,7 +22,7 @@
       <div class="choices">
         <button class="choice" onclick={() => (mode = "create")} data-testid="choose-create">
           <span class="big">Create a network</span>
-          <span class="dim">Start a new flock on a rainshadow server and invite people.</span>
+          <span class="dim">Start a new flock with a creation link from a server's owner, then invite people.</span>
         </button>
         <button class="choice" onclick={() => (mode = "join")} data-testid="choose-join">
           <span class="big">Join with an invite link</span>

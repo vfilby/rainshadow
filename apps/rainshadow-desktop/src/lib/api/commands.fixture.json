@@ -33,14 +33,8 @@
     "input": "/me"
   },
   {
-    "input": "/server add http://h:7878 tok",
-    "ok": {
-      "args": {
-        "token": "tok",
-        "url": "http://h:7878"
-      },
-      "kind": "server_add"
-    }
+    "error": "usage",
+    "input": "/server add http://h:7878 tok"
   },
   {
     "error": "usage",
@@ -62,6 +56,7 @@
     "input": "/network create ravenmoot",
     "ok": {
       "args": {
+        "link": null,
         "name": "ravenmoot",
         "nick": null
       },
@@ -72,11 +67,38 @@
     "input": "/network create ravenmoot alice",
     "ok": {
       "args": {
+        "link": null,
         "name": "ravenmoot",
         "nick": "alice"
       },
       "kind": "network_create"
     }
+  },
+  {
+    "input": "/network create rainshadow://h:7878/create?v=3&tls=0&t=abc ravenmoot",
+    "ok": {
+      "args": {
+        "link": "rainshadow://h:7878/create?v=3&tls=0&t=abc",
+        "name": "ravenmoot",
+        "nick": null
+      },
+      "kind": "network_create"
+    }
+  },
+  {
+    "input": "/network create rainshadow://h:7878/create?v=3&tls=0&t=abc ravenmoot alice",
+    "ok": {
+      "args": {
+        "link": "rainshadow://h:7878/create?v=3&tls=0&t=abc",
+        "name": "ravenmoot",
+        "nick": "alice"
+      },
+      "kind": "network_create"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/network create rainshadow://h:7878/create?v=3&tls=0&t=abc"
   },
   {
     "input": "/network invite",
@@ -85,10 +107,34 @@
     }
   },
   {
-    "input": "/network join rainshadow://h/join?v=2 bob",
+    "input": "/network kick carol",
     "ok": {
       "args": {
-        "link": "rainshadow://h/join?v=2",
+        "nick": "carol",
+        "reason": null
+      },
+      "kind": "network_kick"
+    }
+  },
+  {
+    "input": "/network kick carol too noisy",
+    "ok": {
+      "args": {
+        "nick": "carol",
+        "reason": "too noisy"
+      },
+      "kind": "network_kick"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/network kick"
+  },
+  {
+    "input": "/network join rainshadow://h/join?v=3 bob",
+    "ok": {
+      "args": {
+        "link": "rainshadow://h/join?v=3",
         "nick": "bob"
       },
       "kind": "network_join"
@@ -626,5 +672,30 @@
     "ok": {
       "kind": "ungroup"
     }
+  },
+  {
+    "input": "/dev",
+    "ok": {
+      "args": null,
+      "kind": "dev"
+    }
+  },
+  {
+    "input": "/dev on",
+    "ok": {
+      "args": true,
+      "kind": "dev"
+    }
+  },
+  {
+    "input": "/dev OFF",
+    "ok": {
+      "args": false,
+      "kind": "dev"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/dev maybe"
   }
 ]

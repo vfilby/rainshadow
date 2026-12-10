@@ -53,7 +53,7 @@ export interface ThreadView {
 }
 
 export type DialogKind =
-  | "add_server"
+  | "dev"
   | "create_network"
   | "join_network"
   | "invite"
@@ -74,9 +74,11 @@ export interface DialogState {
   network?: string;
   /** Channel for invite_to_channel and channel_settings. */
   channel?: BufferRef;
-  /** Prefill (join link, channel name, search query, …). */
+  /** Prefill (join link, channel or network name, search query, …). */
   value?: string;
   nick?: string;
+  /** Prefill for create_network: a creation link. */
+  link?: string;
 }
 
 export interface ServerStatus {

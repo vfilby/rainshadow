@@ -6,7 +6,7 @@
 
 import type { BufferRef } from "./api";
 import { bufferKey, type Command } from "./api";
-import { chanName, cleanLink, hasInviteLink } from "./format";
+import { chanName, cleanLink, hasInviteLink, isCreationLink } from "./format";
 import { type AppState, errKind, errText } from "./state/app.svelte";
 
 export interface Target {
@@ -23,7 +23,7 @@ const fail = (m: string): never => {
 
 function needNet(t: Target): string {
   if (t.buffer.kind === "status") {
-    return fail("no network here; pick one in the sidebar, or /network create <name> / /network join <link> <nick>");
+    return fail("no network here; pick one in the sidebar, or /network create <creation link> <name> / /network join <link> <nick>");
   }
   return t.buffer.network;
 }
@@ -78,6 +78,7 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
   switch (cmd.kind) {
     case "say": {
       if (t.buffer.kind === "status" && hasInviteLink(cmd.args)) {
+        if (isCreationLink(cmd.args)) return fail("that looks like a creation link; create a network with /network create <link> <name> (or ⌘N)");
         return fail("that looks like an invite link; join with /network join <link> <nick> (or ⌘J)");
       }
       await be.send(needChat(t), cmd.args, t.threadRoot);
@@ -86,22 +87,22 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
     case "me":
       await be.sendAction(needChat(t), cmd.args, t.threadRoot);
       return;
-    case "server_add": {
-      const s = await be.addServer(cmd.args.url, cmd.args.token);
-      await app.refreshServers();
-      app.info(`server ${s.url} added (messages kept ${Math.round(s.ttl_secs / 86400)} days)`);
-      return;
-    }
     case "server_list": {
       const ss = await be.servers();
-      if (ss.length === 0) app.info("no servers; /server add <url> <token>");
+      if (ss.length === 0) app.info("no servers yet; they come with creation links (/network create) and invite links (/network join)");
       for (const s of ss) app.info(`server ${s.url}  ttl ${Math.round(s.ttl_secs / 86400)}d`);
       return;
     }
     case "network_create": {
       const nick = cmd.args.nick ?? app.myNick(t.buffer.kind === "status" ? null : t.buffer.network) ?? "raven";
-      const id = await be.createNetwork(null, cmd.args.name, nick);
+      if (!cmd.args.link) {
+        // No link typed: the dialog takes it (paste from the clipboard there), like /network join.
+        app.open({ kind: "create_network", value: cmd.args.name, nick });
+        return;
+      }
+      const id = await be.createNetwork(cleanLink(cmd.args.link), cmd.args.name, nick);
       await app.refreshNetworks();
+      await app.refreshServers();
       app.goTo({ kind: "network", network: id });
       app.info(`network ${cmd.args.name} created; /network invite (⌘I) to bring in the flock`, bufferKey({ kind: "network", network: id }));
       return;
@@ -145,6 +146,12 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       const inv = await be.invites(net);
       if (inv.length === 0) app.info("no invites; /network invite makes one");
       for (const i of inv) app.info(`${i.id}  ${new Date(i.created_ms).toLocaleString()}  ${i.used ? "used" : "unused (/network revoke " + i.id + ")"}`);
+      return;
+    }
+    case "network_kick": {
+      const net = needNet(t);
+      await be.kickFromNetwork(net, cmd.args.nick, cmd.args.reason);
+      app.info(`${cmd.args.nick} removed from ${app.net(net)?.name ?? "the network"}; the network key rotates and they leave every channel`);
       return;
     }
     case "network_revoke":
@@ -321,6 +328,16 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
     case "ids":
       await app.updateSettings({ show_msgids: !app.settings.show_msgids });
       return;
+    case "dev": {
+      if (cmd.args !== null) {
+        await app.updateSettings({ dev_mode: cmd.args });
+        app.info(cmd.args ? "dev mode on: /dev (or the Dev button) shows this network's IDs" : "dev mode off");
+        return;
+      }
+      if (!app.settings.dev_mode) return fail("dev mode is off; /dev on (or Settings → Developer mode) turns it on");
+      app.open({ kind: "dev", network: needNet(t) });
+      return;
+    }
     case "help": {
       if (cmd.args === null) {
         app.open({ kind: "help" });

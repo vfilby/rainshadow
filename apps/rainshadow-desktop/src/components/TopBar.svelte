@@ -104,6 +104,15 @@
       {#if net?.i_am_op}
         <button class="icon-btn" aria-label="Invite to network (⌘I)" title="Invite to {net.name} (⌘I)" onclick={() => app.open({ kind: "invite", network: net.id })}>✉</button>
       {/if}
+      {#if app.settings.dev_mode}
+        <button
+          class="dev mono"
+          aria-label="Dev panel"
+          title="Dev panel: IDs, epochs, mailboxes (/dev)"
+          onclick={() => app.open({ kind: "dev", network: id.network })}
+          data-testid="open-dev">dev</button
+        >
+      {/if}
       <button
         class="members"
         class:on={app.showNicklist}
@@ -199,6 +208,19 @@
     display: flex;
     align-items: center;
     gap: 4px;
+  }
+  .dev {
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 5px;
+    border: 1px solid var(--border-strong);
+    background: transparent;
+    color: var(--fg-dim);
+    font-size: 11px;
+  }
+  .dev:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
   }
   .members {
     display: inline-flex;

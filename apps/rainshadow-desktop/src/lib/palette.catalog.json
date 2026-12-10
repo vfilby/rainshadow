@@ -157,8 +157,8 @@
   },
   {
     "name": "network create",
-    "usage": "/network create <name> [nick]",
-    "what": "start a new network (you become its op)",
+    "usage": "/network create <creation link> <name> [nick]",
+    "what": "start a new network with a creation link from a server's owner",
     "args": "required"
   },
   {
@@ -198,21 +198,21 @@
     "args": "required"
   },
   {
+    "name": "network kick",
+    "usage": "/network kick <nick> [reason]",
+    "what": "remove someone from the whole network (ops)",
+    "args": "required"
+  },
+  {
     "name": "network leave",
     "usage": "/network leave",
     "what": "leave this network (asks to confirm)",
     "args": "none"
   },
   {
-    "name": "server add",
-    "usage": "/server add <url> <token>",
-    "what": "register a dead-drop server",
-    "args": "required"
-  },
-  {
     "name": "server list",
     "usage": "/server list",
-    "what": "servers you've added",
+    "what": "servers you use",
     "args": "none"
   },
   {
@@ -220,6 +220,12 @@
     "usage": "/ids",
     "what": "toggle the message-id column",
     "args": "none"
+  },
+  {
+    "name": "dev",
+    "usage": "/dev [on|off]",
+    "what": "dev mode: IDs, epochs, generations, fingerprints",
+    "args": "optional"
   },
   {
     "name": "poll",

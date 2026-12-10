@@ -62,6 +62,57 @@ describe("MockBackend channel management", () => {
   });
 });
 
+describe("MockBackend v3 networks", () => {
+  it("creates networks only with an unused creation link; servers come with links", async () => {
+    const be = new MockBackend({ botDelayMs: 0, empty: true });
+    expect(await be.servers()).toEqual([]);
+    const link = "rainshadow://chat.example:8443/create?v=3&tls=1&t=Tk_9-a";
+    await expect(be.createNetwork("https://chat.example", "flock", "alice")).rejects.toMatchObject({ kind: "protocol" });
+    await expect(be.createNetwork(link.replace("v=3", "v=2"), "flock", "alice")).rejects.toMatchObject({ kind: "protocol" });
+    const id = await be.createNetwork(link, "flock", "alice");
+    expect((await be.networks())[0]).toMatchObject({ id, server_url: "https://chat.example:8443", i_am_op: true });
+    expect((await be.servers()).map((s) => s.url)).toEqual(["https://chat.example:8443"]);
+    await expect(be.createNetwork(link, "again", "alice")).rejects.toMatchObject({
+      kind: "transport",
+      message: expect.stringMatching(/refused the creation ticket/),
+    });
+  });
+
+  it("makes v3 invite links without a token", async () => {
+    const be = new MockBackend({ botDelayMs: 0 });
+    const net = (await be.networks())[0]!.id;
+    const link = await be.createInvite(net);
+    expect(link).toMatch(/^rainshadow:\/\/127\.0\.0\.1:7878\/join\?v=3&tls=0&s=[A-Za-z0-9_-]{43}&fp=[A-Za-z0-9_-]{22}$/);
+    expect(link).not.toContain("tok=");
+    await expect(be.joinNetwork("rainshadow://h/create?v=3&tls=0&t=abc", "bob")).rejects.toMatchObject({ kind: "protocol" });
+  });
+
+  it("network kick drops their query; dev info has stable IDs and no secrets", async () => {
+    const be = new MockBackend({ botDelayMs: 0 });
+    const net = (await be.networks()).find((n) => n.name === "corvidae")!.id;
+    const a = await be.devInfo(net);
+    expect(a).toMatchObject({ network_id: net, generation: 0, key_registered: true });
+    expect(a.write_key_id).toMatch(/^[0-9a-f]{16}$/);
+    expect(await be.devInfo(net)).toEqual(a);
+    const general = a.groups.find((g) => g.title === "#general")!;
+    expect(general).toMatchObject({ kind: "channel", members: 5 });
+    expect(general.join_slot).not.toBeNull();
+    expect(a.groups.find((g) => g.title === "#nest~n7edv4")).toMatchObject({ kind: "closed channel", group_id: "00".repeat(16), join_slot: null });
+    expect(JSON.stringify(a)).not.toMatch(/secret|tok=/i);
+    expect(await be.devCheckKey(net)).toEqual({ valid: true, expires_in: null });
+    const seen: EventDto[] = [];
+    await be.onEvent((e) => seen.push(e));
+    await be.kickFromNetwork(net, "muninn", null);
+    expect(seen.some((e) => e.type === "buffer_closed" && e.buffer.kind === "query")).toBe(true);
+    const b = await be.devInfo(net);
+    expect(b.generation).toBe(1);
+    expect(b.prev_welcome_inbox).toMatchObject({ inner: a.welcome_inbox!.inner, stored: a.welcome_inbox!.stored });
+    expect(b.groups.some((g) => g.title === "muninn")).toBe(false);
+    be.setReachable(false);
+    await expect(be.devCheckKey(net)).rejects.toMatchObject({ kind: "offline" });
+  });
+});
+
 describe("MockBackend encryption at rest", () => {
   it("is locked until the right passcode; core calls fail meanwhile", async () => {
     const be = new MockBackend({ botDelayMs: 0, encrypted: true });

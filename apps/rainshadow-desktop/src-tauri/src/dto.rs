@@ -2,6 +2,8 @@
 //!
 //! Rules (GUI.md §7):
 //! * Display data only. Never secrets, keys, epoch state, mailbox IDs or write tokens.
+//!   The one exception is dev mode (SPEC §10.1, `Dev*Dto`): mailbox IDs, epochs and a short
+//!   ID of the write key's hash, for watching the protocol. Still never a secret.
 //! * IDs are strings: network and channel = 32 hex chars (local handles; a channel is its
 //!   group, never its name), member = base64url, msgid = 64 hex chars (the UI shows/uses
 //!   prefixes like the TUI does).
@@ -10,9 +12,9 @@
 //!   fails if the committed file is stale.
 
 use rainshadow_core::{
-    BufferId, BufferInfo, ChannelId, ChannelInfo, ChatLine, ClientError, Event, HistoryPage, InviteInfo,
-    LineKind, LineState, Member, NetworkId, NetworkInfo, PendingInfo, PendingJoinInfo, Reaction,
-    ServerConnectivity, ServerEntry,
+    BufferId, BufferInfo, ChannelId, ChannelInfo, ChatLine, ClientError, DevGroup, DevInvite, DevMailbox,
+    DevMember, DevNetworkInfo, Event, HistoryPage, InviteInfo, KeyStatus, LineKind, LineState, Member, NetworkId,
+    NetworkInfo, PendingInfo, PendingJoinInfo, Reaction, ServerConnectivity, ServerEntry,
 };
 use rainshadow_proto::ids::{MemberId, MsgId};
 use serde::{Deserialize, Serialize};
@@ -482,6 +484,169 @@ impl From<&InviteInfo> for InviteDto {
 }
 
 // ---------------------------------------------------------------------------------------
+// Dev mode (SPEC §10.1): display only, never secrets
+// ---------------------------------------------------------------------------------------
+
+/// A mailbox: the inner ID clients derive, the ID the server stores it under (both
+/// base64url), and my cursor in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DevMailboxDto {
+    pub inner: String,
+    pub stored: String,
+    pub cursor: u64,
+}
+
+impl From<&DevMailbox> for DevMailboxDto {
+    fn from(m: &DevMailbox) -> Self {
+        DevMailboxDto { inner: m.inner.clone(), stored: m.stored.clone(), cursor: m.cursor }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DevMemberDto {
+    /// Member ID, hex.
+    pub member: String,
+    pub nick: String,
+    /// Grouped hex.
+    pub fingerprint: String,
+    pub op: bool,
+    pub me: bool,
+}
+
+impl From<&DevMember> for DevMemberDto {
+    fn from(m: &DevMember) -> Self {
+        DevMemberDto {
+            member: m.member.clone(),
+            nick: clean(&m.nick),
+            fingerprint: m.fingerprint.clone(),
+            op: m.op,
+            me: m.me,
+        }
+    }
+}
+
+/// A channel or query.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DevGroupDto {
+    pub buffer: BufferRef,
+    pub title: String,
+    /// `channel`, `closed channel` or `query`.
+    pub kind: String,
+    /// MLS group ID, hex.
+    pub group_id: String,
+    pub epoch: u64,
+    pub members: usize,
+    pub mailbox: DevMailboxDto,
+    /// The previous epoch's mailbox while it is still polled.
+    pub prev_mailbox: Option<DevMailboxDto>,
+    /// Open channels: the join slot at the current generation.
+    pub join_slot: Option<DevMailboxDto>,
+}
+
+impl From<&DevGroup> for DevGroupDto {
+    fn from(g: &DevGroup) -> Self {
+        DevGroupDto {
+            buffer: (&g.buffer).into(),
+            title: clean(&g.title),
+            kind: g.kind.clone(),
+            group_id: g.group_id.clone(),
+            epoch: g.epoch,
+            members: g.members,
+            mailbox: (&g.mailbox).into(),
+            prev_mailbox: g.prev_mailbox.as_ref().map(Into::into),
+            join_slot: g.join_slot.as_ref().map(Into::into),
+        }
+    }
+}
+
+/// An unused invite: its mailbox, never its secret.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DevInviteDto {
+    pub id: String,
+    pub mailbox: String,
+    pub created_ms: u64,
+    pub expires_ms: u64,
+}
+
+impl From<&DevInvite> for DevInviteDto {
+    fn from(i: &DevInvite) -> Self {
+        DevInviteDto { id: i.id.clone(), mailbox: i.mailbox.clone(), created_ms: i.created_ms, expires_ms: i.expires_ms }
+    }
+}
+
+/// Everything the Dev panel shows about one network (`dev_info`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DevNetworkDto {
+    /// Local network ID (the network's MLS group ID), hex.
+    pub network_id: String,
+    pub name: String,
+    pub server_url: String,
+    /// The network's ID on the server, base64url (empty while joining).
+    pub server_network: String,
+    /// Generation of the network secret and write key (rotated by every removal).
+    pub generation: u32,
+    /// The network group's MLS epoch.
+    pub epoch: u64,
+    pub my_member: String,
+    pub my_fingerprint: String,
+    /// First 8 bytes of the write key's hash, hex (empty while joining). Never the key.
+    pub write_key_id: String,
+    /// The current key's registration on the server is confirmed.
+    pub key_registered: bool,
+    pub network_mailbox: DevMailboxDto,
+    pub prev_network_mailbox: Option<DevMailboxDto>,
+    pub welcome_inbox: Option<DevMailboxDto>,
+    /// The previous generation's Welcome inbox, while it is still polled.
+    pub prev_welcome_inbox: Option<DevMailboxDto>,
+    pub kp_store: Option<DevMailboxDto>,
+    /// Unused invites.
+    pub invites: Vec<DevInviteDto>,
+    pub members: Vec<DevMemberDto>,
+    pub groups: Vec<DevGroupDto>,
+}
+
+impl From<&DevNetworkInfo> for DevNetworkDto {
+    fn from(d: &DevNetworkInfo) -> Self {
+        let mb = |m: &Option<DevMailbox>| m.as_ref().map(DevMailboxDto::from);
+        DevNetworkDto {
+            network_id: d.network_id.clone(),
+            name: clean(&d.name),
+            server_url: d.server_url.clone(),
+            server_network: d.server_network.clone(),
+            generation: d.generation,
+            epoch: d.epoch,
+            my_member: d.my_member.clone(),
+            my_fingerprint: d.my_fingerprint.clone(),
+            write_key_id: d.write_key_id.clone(),
+            key_registered: d.key_registered,
+            network_mailbox: (&d.network_mailbox).into(),
+            prev_network_mailbox: mb(&d.prev_network_mailbox),
+            welcome_inbox: mb(&d.welcome_inbox),
+            prev_welcome_inbox: mb(&d.prev_welcome_inbox),
+            kp_store: mb(&d.kp_store),
+            invites: d.invites.iter().map(Into::into).collect(),
+            members: d.members.iter().map(Into::into).collect(),
+            groups: d.groups.iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// The server's view of the network's current write key (`dev_check_key`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct KeyStatusDto {
+    /// May write now.
+    pub valid: bool,
+    /// Seconds until it stops writing, if it has a successor (0 = already can't).
+    pub expires_in: Option<u64>,
+}
+
+impl From<&KeyStatus> for KeyStatusDto {
+    fn from(k: &KeyStatus) -> Self {
+        KeyStatusDto { valid: k.valid, expires_in: k.expires_in }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
 // Events (forwarded on the `rainshadow://event` channel)
 // ---------------------------------------------------------------------------------------
 
@@ -736,6 +901,12 @@ pub fn bindings() -> String {
         HistoryPageDto::decl(&cfg),
         PendingJoinDto::decl(&cfg),
         InviteDto::decl(&cfg),
+        DevMailboxDto::decl(&cfg),
+        DevMemberDto::decl(&cfg),
+        DevGroupDto::decl(&cfg),
+        DevInviteDto::decl(&cfg),
+        DevNetworkDto::decl(&cfg),
+        KeyStatusDto::decl(&cfg),
         PendingDto::decl(&cfg),
         ConnectivityDto::decl(&cfg),
         EventDto::decl(&cfg),
@@ -848,8 +1019,12 @@ mod tests {
     const PARSE_CASES: &[&str] = &[
         "", "   ", "hello flock", "//not a command", "/me caws", "/me",
         "/server add http://h:7878 tok", "/server add http://h:7878", "/server list", "/server",
-        "/network create ravenmoot", "/network create ravenmoot alice", "/network invite",
-        "/network join rainshadow://h/join?v=2 bob", "/network join bob", "/network join",
+        "/network create ravenmoot", "/network create ravenmoot alice",
+        "/network create rainshadow://h:7878/create?v=3&tls=0&t=abc ravenmoot",
+        "/network create rainshadow://h:7878/create?v=3&tls=0&t=abc ravenmoot alice",
+        "/network create rainshadow://h:7878/create?v=3&tls=0&t=abc", "/network invite",
+        "/network kick carol", "/network kick carol too noisy", "/network kick",
+        "/network join rainshadow://h/join?v=3 bob", "/network join bob", "/network join",
         "/network list", "/network", "/network leave", "/network part", "/network pending",
         "/network cancel 0123456789abcdef", "/network invites", "/network revoke 0123456789abcdef",
         "/network bogus", "/nick huginn", "/nick", "/join #general", "/join general",
@@ -863,7 +1038,7 @@ mod tests {
         "/buffer 3", "/buffer", "/close", "/poll", "/ids", "/help", "/help kick", "/quit",
         "/frobnicate", "/QUERY Muninn", "/rename #lobby", "/rename Lobby", "/rename",
         "/rename #a #b", "/mode", "/mode invite", "/mode Invite-Only", "/mode open", "/mode +i",
-        "/group", "/group  Side projects ", "/ungroup",
+        "/group", "/group  Side projects ", "/ungroup", "/dev", "/dev on", "/dev OFF", "/dev maybe",
     ];
 
     fn parse_fixture() -> String {
@@ -1109,6 +1284,54 @@ mod tests {
 
         let i = InviteDto::from(&InviteInfo { id: "ffeeddccbbaa9988".into(), created_ms: 3, used: true });
         assert_eq!(i, InviteDto { id: "ffeeddccbbaa9988".into(), created_ms: 3, used: true });
+    }
+
+    #[test]
+    fn dev_info_maps_without_secrets() {
+        let mb = |s: &str| DevMailbox { inner: format!("{s}-in"), stored: format!("{s}-st"), cursor: 3 };
+        let d = DevNetworkDto::from(&DevNetworkInfo {
+            network_id: "07".repeat(16),
+            name: "corv\u{202e}idae".into(),
+            server_url: "http://x".into(),
+            server_network: "c2VydmVy".into(),
+            generation: 2,
+            epoch: 9,
+            my_member: "01".repeat(16),
+            my_fingerprint: "abab abab".into(),
+            write_key_id: "0011223344556677".into(),
+            key_registered: true,
+            network_mailbox: mb("net"),
+            prev_network_mailbox: None,
+            welcome_inbox: Some(mb("wel")),
+            prev_welcome_inbox: None,
+            kp_store: Some(mb("kp")),
+            invites: vec![DevInvite { id: "aa".into(), mailbox: "inv".into(), created_ms: 1, expires_ms: 2 }],
+            members: vec![DevMember {
+                member: "01".repeat(16),
+                nick: "al\u{200b}ice".into(),
+                fingerprint: "abab".into(),
+                op: true,
+                me: true,
+            }],
+            groups: vec![DevGroup {
+                buffer: chan(),
+                title: "#general".into(),
+                kind: "channel".into(),
+                group_id: "03".repeat(16),
+                epoch: 4,
+                members: 2,
+                mailbox: mb("g"),
+                prev_mailbox: None,
+                join_slot: Some(mb("slot")),
+            }],
+        });
+        assert_eq!((d.name.as_str(), d.members[0].nick.as_str()), ("corvidae", "alice"));
+        assert_eq!((d.generation, d.epoch, d.write_key_id.as_str()), (2, 9, "0011223344556677"));
+        assert_eq!(d.kp_store.as_ref().map(|m| m.stored.as_str()), Some("kp-st"));
+        assert_eq!(d.groups[0].buffer, BufferRef::Channel { network: "07".repeat(16), id: "03".repeat(16) });
+        assert_eq!(d.groups[0].join_slot.as_ref().map(|m| m.cursor), Some(3));
+        let k = KeyStatusDto::from(&KeyStatus { valid: true, expires_in: Some(300) });
+        assert_eq!(serde_json::to_string(&k).unwrap(), r#"{"valid":true,"expires_in":300}"#);
     }
 
     #[test]

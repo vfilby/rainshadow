@@ -117,7 +117,7 @@ export function b64urlToHex(s: string): string | null {
 }
 
 /**
- * Strip whitespace and box-drawing characters from a pasted invite link (same idea as
+ * Strip whitespace and box-drawing characters from a pasted invite or creation link (same idea as
  * `rainshadow_commands::clean_link`; the bridge cleans again in Rust).
  */
 export function cleanLink(s: string): string {
@@ -133,15 +133,26 @@ export function inviteFingerprint(link: string): string | null {
   return hex ? groupHex(hex) : null;
 }
 
-/** The server host[:port] an invite link points at, or null. */
+/** The server host[:port] an invite or creation link points at, or null. */
 export function inviteServer(link: string): string | null {
   const m = /^rainshadow:\/\/([^/?#]+)/.exec(cleanLink(link));
   return m ? m[1]! : null;
 }
 
-/** Does pasted/typed text contain an invite link? */
+/** Does pasted/typed text contain a `rainshadow://` link (invite or creation)? */
 export function hasInviteLink(text: string): boolean {
   return text.includes("rainshadow://");
+}
+
+/** Is this a network creation link (`rainshadow://host/create?v=3&tls=0&t=<ticket>`, SPEC §7.1)? */
+export function isCreationLink(link: string): boolean {
+  return /^rainshadow:\/\/[^/?#]+\/create\?/.test(cleanLink(link));
+}
+
+/** The ticket of a creation link, or null when it's not one or has none. */
+export function creationTicket(link: string): string | null {
+  if (!isCreationLink(link)) return null;
+  return /[?&]t=([A-Za-z0-9_-]+)/.exec(cleanLink(link))?.[1] ?? null;
 }
 
 /** Normalize a channel name: trim, lowercase, leading `#`. */

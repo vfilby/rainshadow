@@ -17,10 +17,12 @@ import type {
   ChatLineDto,
   Command,
   ConnectivityDto,
+  DevNetworkDto,
   EncryptionDto,
   EventDto,
   HistoryPageDto,
   InviteDto,
+  KeyStatusDto,
   MemberDto,
   NetworkDto,
   PendingDto,
@@ -84,13 +86,15 @@ export interface Backend {
   /** Put a failed message back in the outbox: same id and place, pending again. */
   retryPending(id: string): Promise<void>;
 
-  // servers
+  // servers: implicit, named by creation and invite links
   servers(): Promise<ServerDto[]>;
-  addServer(url: string, token: string): Promise<ServerDto>;
 
   // networks
   networks(): Promise<NetworkDto[]>;
-  createNetwork(serverUrl: string | null, name: string, nick: string): Promise<string>;
+  /** `link`: a single-use creation link from the server's owner (`rainshadow-server ticket`).
+   *  A refused ticket rejects with kind "transport". Returns the new network's id. */
+  createNetwork(link: string, name: string, nick: string): Promise<string>;
+  /** Talks to the server (registers the invite key): can fail "offline". */
   createInvite(network: string): Promise<string>;
   joinNetwork(link: string, nick: string): Promise<void>;
   leaveNetwork(network: string): Promise<void>;
@@ -100,6 +104,8 @@ export interface Backend {
   revokeInvite(network: string, id: string): Promise<void>;
   setNick(network: string, nick: string): Promise<void>;
   setOp(network: string, nick: string, grant: boolean): Promise<void>;
+  /** `/network kick`: remove someone from the whole network (ops only). */
+  kickFromNetwork(network: string, nick: string, reason: string | null): Promise<void>;
 
   // channels
   listChannels(network: string): Promise<ChannelDto[]>;
@@ -143,6 +149,11 @@ export interface Backend {
   search(query: string, buffer: BufferRef | null, limit: number): Promise<ChatLineDto[]>;
   thread(buffer: BufferRef, root: string): Promise<ChatLineDto[]>;
   resolveMsgid(buffer: BufferRef, prefix: string): Promise<string>;
+
+  // dev mode (SPEC §10.1): IDs, epochs and mailboxes; never secrets
+  devInfo(network: string): Promise<DevNetworkDto>;
+  /** Ask the server whether the network's write key may still write. */
+  devCheckKey(network: string): Promise<KeyStatusDto>;
 }
 
 /** Stable string key for a buffer (Map keys, DOM ids, routing). */

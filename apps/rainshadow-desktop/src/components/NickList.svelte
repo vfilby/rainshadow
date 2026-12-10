@@ -1,4 +1,7 @@
-<!-- Nicklist (GUI.md §3): ops first (@nick), then A–Z; my nick bold; click → whois popover. -->
+<!--
+  Nicklist (GUI.md §3): ops first (@nick), then A–Z; my nick bold; click → whois popover.
+  Dev mode adds a short fingerprint after each nick (SPEC §10.1).
+-->
 <script lang="ts">
   import { bufferKey, sameBuffer, type BufferRef, type MemberDto } from "../lib/api";
   import { nickColorVar } from "../lib/format";
@@ -15,8 +18,10 @@
   );
   const net = $derived(buffer.kind === "status" ? undefined : app.net(buffer.network));
   let open = $state<string | null>(null);
-  /** Member whose kick is being confirmed, and the optional reason. */
+  /** Member whose kick is being confirmed, from the channel or the whole network, and the
+   *  optional reason. */
   let kicking = $state<string | null>(null);
+  let kickScope = $state<"channel" | "network">("channel");
   let reason = $state("");
   /** I created this channel: core lets the creator kick even without op. */
   let iCreated = $state(false);
@@ -36,10 +41,11 @@
   const canKick = $derived(buffer.kind === "channel" && (!!net?.i_am_op || iCreated));
 
   async function kick(m: MemberDto) {
-    if (buffer.kind !== "channel") return;
-    const chan = buffer;
+    if (buffer.kind === "status") return;
+    const b = buffer;
     const r = reason.trim() || null;
-    await act(() => app.backend.kick(chan, m.nick, r));
+    if (kickScope === "network") await act(() => app.backend.kickFromNetwork(b.network, m.nick, r));
+    else if (b.kind === "channel") await act(() => app.backend.kick(b, m.nick, r));
     kicking = null;
     reason = "";
   }
@@ -51,6 +57,11 @@
     } catch (e) {
       app.toast(errText(e));
     }
+  }
+
+  /** First 8 hex digits of a grouped fingerprint (`5ac6 f8a0 …` → `5ac6f8a0`). */
+  function shortFp(fp: string): string {
+    return fp.replace(/\s+/g, "").slice(0, 8);
   }
 
   async function query(m: MemberDto) {
@@ -76,6 +87,7 @@
           data-testid="nick-{m.nick}"
         >
           <span class="op">{m.op ? "@" : ""}</span><span style:color={nickColorVar(m.nick)}>{m.nick}</span>
+          {#if app.settings.dev_mode}<span class="dfp mono" title={m.fingerprint} data-testid="nick-fp">{shortFp(m.fingerprint)}</span>{/if}
         </button>
         {#if open === m.id}
           <div class="pop" role="dialog" aria-label="About {m.nick}">
@@ -96,10 +108,34 @@
                 <button class="btn" onclick={() => act(() => app.backend.setOp(network, m.nick, !m.op))}>{m.op ? "Deop" : "Op"}</button>
               {/if}
               {#if canKick && !m.is_me && kicking !== m.id}
-                <button class="btn danger" onclick={() => (kicking = m.id)} data-testid="kick-{m.nick}">Kick…</button>
+                <button class="btn danger" onclick={() => ((kicking = m.id), (kickScope = "channel"))} data-testid="kick-{m.nick}">Kick…</button>
+              {/if}
+              {#if net?.i_am_op && !m.is_me && kicking !== m.id}
+                <button class="btn danger" onclick={() => ((kicking = m.id), (kickScope = "network"))} data-testid="network-kick-{m.nick}"
+                  >Remove from {net.name}…</button
+                >
               {/if}
             </div>
-            {#if kicking === m.id && buffer.kind === "channel"}
+            {#if kicking === m.id && kickScope === "network"}
+              <form
+                class="confirm"
+                onsubmit={(e) => {
+                  e.preventDefault();
+                  void kick(m);
+                }}
+                data-testid="network-kick-confirm"
+              >
+                <p class="small">
+                  Remove <b>{m.nick}</b> from the whole network <b>{net?.name}</b>? They leave every channel and
+                  query in it, and the network's keys rotate so they can't read or write anything new.
+                </p>
+                <input class="input" bind:value={reason} placeholder="reason (optional, shown to the network)" aria-label="Removal reason" maxlength="390" />
+                <div class="row">
+                  <button type="button" class="btn ghost" onclick={() => (kicking = null)}>Cancel</button>
+                  <button type="submit" class="btn danger" data-testid="network-kick-go">Remove {m.nick}</button>
+                </div>
+              </form>
+            {:else if kicking === m.id && buffer.kind === "channel"}
               <form
                 class="confirm"
                 onsubmit={(e) => {
@@ -176,6 +212,13 @@
   }
   .nick.me {
     font-weight: 700;
+  }
+  .dfp {
+    margin-left: auto;
+    padding-left: 6px;
+    font-size: 10.5px;
+    font-weight: 400;
+    color: var(--fg-faint);
   }
   .op {
     width: 12px;

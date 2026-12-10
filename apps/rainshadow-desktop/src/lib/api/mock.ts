@@ -15,6 +15,10 @@
 //   under a group; closed channels can't be changed. A notice in the channel, then
 //   DirectoryChanged.
 // * ServerStatus only on change (servers start assumed reachable).
+// * Servers are implicit (v3): a creation link (single-use ticket) or an invite link names
+//   the server. Invite links carry no token. A reused ticket fails like core's BadTicket.
+// * /network kick: ops only; removes the member from the network and its channels, drops a
+//   query with them, starts a new generation (dev info shows it), reason as chat after.
 // * Channels are groups (random 16-byte IDs), not names: several may share a name, and
 //   closed ones are titled `#name~tag` exactly as the core does (lib/chantag.ts).
 // * startup_error (data dir locked): every core call fails with kind "startup" until
@@ -35,11 +39,14 @@ import type {
   ChatLineDto,
   Command,
   ConnectivityDto,
+  DevMailboxDto,
+  DevNetworkDto,
   EncryptionDto,
   ErrorDto,
   EventDto,
   HistoryPageDto,
   InviteDto,
+  KeyStatusDto,
   LineKindDto,
   MemberDto,
   NetworkDto,
@@ -76,6 +83,7 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   threads_inline: false,
   poll_ms: 2000,
   collapsed_groups: [],
+  dev_mode: false,
 };
 
 const SETTINGS_KEY = "rainshadow.mock.settings.v1";
@@ -143,6 +151,9 @@ interface Net {
   members: MemberDto[];
   channels: MockChan[];
   invites: Array<InviteDto & { link: string }>;
+  /** Dev mode (SPEC §10.1): network key generation and the network group's epoch. */
+  generation: number;
+  epoch: number;
 }
 
 export interface MockOptions {
@@ -198,6 +209,10 @@ export class MockBackend implements Backend {
   private lines = new Map<string, ChatLineDto[]>();
   private pending: PendingJoinDto[] = [];
   private usedLinks = new Map<string, string>();
+  /** Creation tickets already spent (single-use, like the server's). */
+  private usedTickets = new Set<string>();
+  /** Stable fake IDs for dev mode, by what they name. */
+  private devIds = new Map<string, string>();
   private botDelay: number;
   private joinDelay: number;
   private settings: SettingsDto;
@@ -353,6 +368,8 @@ export class MockBackend implements Backend {
       members: [me, ...others],
       channels: [],
       invites: [],
+      generation: 0,
+      epoch: others.length + 1,
     };
     this.nets.set(id, net);
     this.openBuffer({ kind: "network", network: id }, name, null, false);
@@ -790,13 +807,9 @@ export class MockBackend implements Backend {
     return [...this.servers_];
   }
 
-  async addServer(url: string, token: string): Promise<ServerDto> {
-    if (!/^https?:\/\/[^\s/]+/.test(url)) throw err("invalid", "invalid input: server url must start with http:// or https://");
-    if (!token.trim()) throw err("invalid", "invalid input: write token required");
-    const s = { url: url.replace(/\/$/, ""), ttl_secs: 14 * 86400 };
-    if (!this.servers_.some((x) => x.url === s.url)) this.servers_.push(s);
-    this.emit({ type: "status", buffer: { kind: "status" }, text: `server ${s.url} added` });
-    return s;
+  /** Servers come with links: remember one the first time a link names it. */
+  private useServer(url: string) {
+    if (!this.servers_.some((x) => x.url === url)) this.servers_.push({ url, ttl_secs: 14 * 86400 });
   }
 
   // ----- networks -----
@@ -805,12 +818,29 @@ export class MockBackend implements Backend {
     return [...this.nets.values()].map((n) => this.netDto(n));
   }
 
-  async createNetwork(_serverUrl: string | null, name: string, nick: string): Promise<string> {
-    this.needOnline("creating a network");
-    if (this.servers_.length === 0) throw err("no_server", "no server configured; use /server add <url> <token>");
+  async createNetwork(link: string, name: string, nick: string): Promise<string> {
+    const at = link.indexOf("rainshadow://");
+    const clean = (at >= 0 ? link.slice(at) : link).replace(/[\s─-╿]/g, "");
+    if (/^rainshadow:\/\/[^/?#]+\/join\?/.test(clean)) {
+      throw err("protocol", "protocol: invite link: that is an invite link (use it to join a network); creating a network needs a creation link from the server's owner");
+    }
+    const m = /^rainshadow:\/\/([A-Za-z0-9.:[\]-]+)\/create\?(.*)$/.exec(clean);
+    if (!m) throw err("protocol", "protocol: invite link: not a rainshadow:// creation link");
+    const q = new URLSearchParams(m[2]);
+    if (q.get("v") !== "3") throw err("protocol", "protocol: invite link: this link is from an older/newer rainshadow");
+    const ticket = q.get("t") ?? "";
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(ticket)) throw err("protocol", "protocol: invite link: bad ticket");
     if (!name.trim()) throw err("invalid", "invalid input: network name required");
     if (!nick.trim()) throw err("invalid", "invalid input: nick required");
+    this.needOnline("creating a network");
+    if (this.usedTickets.has(ticket)) {
+      throw err("transport", "transport: the server refused the creation ticket (unknown, already used or expired)");
+    }
+    this.usedTickets.add(ticket);
+    const url = `${q.get("tls") === "1" ? "https" : "http"}://${m[1]}`;
+    this.useServer(url);
     const n = this.addNet(name, nick, true, []);
+    n.dto.server_url = url;
     this.notice({ kind: "network", network: n.dto.id }, "--", `created network ${name}; you are ${nick} (@)`);
     return n.dto.id;
   }
@@ -819,7 +849,7 @@ export class MockBackend implements Backend {
     this.needOnline("creating an invite");
     const n = this.net(network);
     if (!n.dto.i_am_op) throw err("not_permitted", "not permitted: only ops can invite to the network");
-    const link = `rainshadow://127.0.0.1:7878/join?v=2&tls=0&tok=${hex(32)}&s=${b64(43)}&fp=${b64(22)}`;
+    const link = `rainshadow://${n.dto.server_url.replace(/^https?:\/\//, "")}/join?v=3&tls=${n.dto.server_url.startsWith("https") ? 1 : 0}&s=${b64(43)}&fp=${b64(22)}`;
     n.invites.push({ id: hex(16), created_ms: Date.now(), used: false, link });
     return link;
   }
@@ -829,6 +859,9 @@ export class MockBackend implements Backend {
     const at = link.indexOf("rainshadow://");
     const clean = (at >= 0 ? link.slice(at) : link).replace(/[\s─-╿]/g, "");
     if (!clean.startsWith("rainshadow://")) throw err("protocol", "protocol: not rainshadow://");
+    if (/^rainshadow:\/\/[^/?#]+\/create\?/.test(clean)) {
+      throw err("protocol", "protocol: invite link: that is a creation link (use it to create a network); joining needs an invite link from someone on the network");
+    }
     if (!/[?&]fp=[A-Za-z0-9_-]{22}/.test(clean)) throw err("protocol", "protocol: invite link is missing its fingerprint");
     if (!nick.trim()) throw err("invalid", "invalid input: nick required");
     const already = this.usedLinks.get(clean);
@@ -843,9 +876,11 @@ export class MockBackend implements Backend {
     }
     this.usedLinks.set(`pending:${clean}`, "");
     const host = /^rainshadow:\/\/([^/?#]+)/.exec(clean)?.[1] ?? "?";
+    const serverUrl = `${/[?&]tls=1/.test(clean) ? "https" : "http"}://${host}`;
+    this.useServer(serverUrl);
     const pj: PendingJoinDto = {
       id: hex(16),
-      server_url: `${/[?&]tls=1/.test(clean) ? "https" : "http"}://${host}`,
+      server_url: serverUrl,
       inviter_fingerprint: fp(),
       nick,
       since_ms: Date.now(),
@@ -857,6 +892,7 @@ export class MockBackend implements Backend {
       this.pending = this.pending.filter((p) => p.id !== pj.id);
       this.usedLinks.delete(`pending:${clean}`);
       const n = this.addNet(`flock-${hex(3)}`, nick, false, [this.member("inviter", true, false)]);
+      n.dto.server_url = serverUrl;
       this.usedLinks.set(clean, n.dto.name);
       this.notice({ kind: "network", network: n.dto.id }, "-->", `${nick} joined ${n.dto.name}`);
       this.emit({ type: "network_joined", network: this.netDto(n) });
@@ -921,6 +957,34 @@ export class MockBackend implements Backend {
     m.op = grant;
     this.notice({ kind: "network", network }, "--", `mode ${grant ? "+o" : "-o"} ${nick} by ${n.dto.my_nick}`);
     this.emit({ type: "members_changed", buffer: { kind: "network", network } });
+    this.networkUpdated(n);
+  }
+
+  async kickFromNetwork(network: string, nick: string, reason: string | null): Promise<void> {
+    this.needOnline("/network kick");
+    const n = this.net(network);
+    if (!n.dto.i_am_op) throw err("not_permitted", "not permitted: only ops can remove someone from the network");
+    const m = n.members.find((x) => x.nick === nick);
+    if (!m) throw err("no_such_nick", `no such nick ${nick}`);
+    if (m.is_me) throw err("invalid", "invalid input: you can't kick yourself; use /network leave");
+    n.members = n.members.filter((x) => x !== m);
+    // A removal starts a new generation (network secret and write key, SPEC §7.4).
+    n.generation++;
+    n.epoch++;
+    const nb: BufferRef = { kind: "network", network };
+    this.notice(nb, "<--", `${nick} was removed from ${n.dto.name} by ${n.dto.my_nick}`);
+    if (reason) this.push(nb, this.me(n), n.dto.my_nick, "privmsg", reason, null);
+    this.emit({ type: "members_changed", buffer: nb });
+    // The cascade takes them out of channels; a query with them is dropped.
+    for (const c of n.channels.filter((c) => c.joined && c.member_count !== null)) {
+      c.member_count = Math.max(1, Math.min(c.member_count!, n.members.length));
+      this.emit({ type: "members_changed", buffer: this.chanRef(network, c) });
+    }
+    const q: BufferRef = { kind: "query", network, peer: m.id };
+    if (this.bufs.delete(bufferKey(q))) {
+      this.lines.delete(bufferKey(q));
+      this.emit({ type: "buffer_closed", buffer: q });
+    }
     this.networkUpdated(n);
   }
 
@@ -1280,13 +1344,79 @@ export class MockBackend implements Backend {
     if (hits.length > 1) throw err("ambiguous_msgid", `message id prefix "${prefix}" is ambiguous`);
     return hits[0]!.id!;
   }
+
+  // ----- dev mode (SPEC §10.1) -----
+
+  /** A fake ID that stays the same for the same `key` (so the panel doesn't flicker). */
+  private devId(key: string, make: () => string): string {
+    let v = this.devIds.get(key);
+    if (!v) this.devIds.set(key, (v = make()));
+    return v;
+  }
+
+  private devMailbox(key: string, cursor: number): DevMailboxDto {
+    return { inner: this.devId(`${key}/in`, () => b64(43)), stored: this.devId(`${key}/st`, () => b64(43)), cursor };
+  }
+
+  async devInfo(network: string): Promise<DevNetworkDto> {
+    const n = this.net(network);
+    const me = this.me(n);
+    const g = n.generation;
+    const memberHex = (m: MemberDto) => this.devId(`member/${m.id}`, () => hex(32));
+    const groups = [...this.bufs.values()]
+      .filter((b) => (b.id.kind === "channel" || b.id.kind === "query") && b.id.network === network)
+      .map((b) => {
+        const k = bufferKey(b.id);
+        const c = this.chan(b.id);
+        const epoch = (c?.member_count ?? 2) + n.generation;
+        return {
+          buffer: b.id,
+          title: b.title,
+          kind: b.id.kind === "query" ? "query" : c?.closed ? "closed channel" : "channel",
+          group_id: c?.gid ?? this.devId(`gid/${k}`, () => hex(32)),
+          epoch,
+          members: b.id.kind === "query" ? 2 : (c?.member_count ?? 1),
+          mailbox: this.devMailbox(`${k}/e${epoch}`, (this.lines.get(k)?.length ?? 0) + 1),
+          prev_mailbox: epoch > 1 ? this.devMailbox(`${k}/e${epoch - 1}`, 2) : null,
+          join_slot: b.id.kind === "channel" && c && !c.closed && !c.invite_only ? this.devMailbox(`${k}/slot/g${g}`, 1) : null,
+        };
+      });
+    return {
+      network_id: network,
+      name: n.dto.name,
+      server_url: n.dto.server_url,
+      server_network: this.devId(`srvnet/${network}`, () => b64(22)),
+      generation: g,
+      epoch: n.epoch,
+      my_member: memberHex(me),
+      my_fingerprint: me.fingerprint,
+      write_key_id: this.devId(`wk/${network}/g${g}`, () => hex(16)),
+      key_registered: true,
+      network_mailbox: this.devMailbox(`net/${network}/e${n.epoch}`, 3),
+      prev_network_mailbox: n.epoch > 1 ? this.devMailbox(`net/${network}/e${n.epoch - 1}`, 5) : null,
+      welcome_inbox: this.devMailbox(`welcome/${network}/g${g}`, 0),
+      prev_welcome_inbox: g > 0 ? this.devMailbox(`welcome/${network}/g${g - 1}`, 1) : null,
+      kp_store: this.devMailbox(`kp/${network}/g${g}`, 0),
+      invites: n.invites
+        .filter((i) => !i.used)
+        .map((i) => ({ id: i.id, mailbox: this.devId(`inv/${i.id}`, () => b64(43)), created_ms: i.created_ms, expires_ms: i.created_ms + 7 * 86_400_000 })),
+      members: n.members.map((m) => ({ member: memberHex(m), nick: m.nick, fingerprint: m.fingerprint, op: m.op, me: m.is_me })),
+      groups,
+    };
+  }
+
+  async devCheckKey(network: string): Promise<KeyStatusDto> {
+    this.net(network);
+    this.needOnline("checking the write key");
+    return { valid: true, expires_in: null };
+  }
 }
 
 // ----- approximate slash-command parser (the real one is rainshadow-commands, in Rust) -----
 
 const MOCK_HELP: Array<[string, string]> = [
-  ["server", "/server add <url> <token> | /server list"],
-  ["network", "/network create <name> [nick] | invite | join [<link>] <nick> | list | leave | pending | cancel <id> | invites | revoke <id>"],
+  ["server", "/server list   (servers come with creation and invite links)"],
+  ["network", "/network create [<creation link>] <name> [nick] | invite | join [<link>] <nick> | kick <nick> [reason] | list | leave | pending | cancel <id> | invites | revoke <id>"],
   ["nick", "/nick <nick>"],
   ["join", "/join #chan [closed]   (closed: not listed; members invite others; +i works too)"],
   ["invite", "/invite <nick> [#chan]"],
@@ -1315,6 +1445,7 @@ const MOCK_HELP: Array<[string, string]> = [
   ["close", "/close"],
   ["poll", "/poll"],
   ["ids", "/ids"],
+  ["dev", "/dev [on|off]   dev mode: IDs, epochs, generations, fingerprints"],
   ["help", "/help [command]"],
   ["quit", "/quit"],
 ];
@@ -1424,6 +1555,12 @@ export function parseMock(input: string): Command {
       return { kind: "poll" };
     case "ids":
       return { kind: "ids" };
+    case "dev": {
+      const a = args.toLowerCase();
+      if (a === "") return { kind: "dev", args: null };
+      if (a === "on" || a === "off") return { kind: "dev", args: a === "on" };
+      throw usage();
+    }
     case "quit":
       return { kind: "quit" };
     case "buffer": {
@@ -1440,7 +1577,15 @@ export function parseMock(input: string): Command {
       if (sub === "invites" && r.length === 0) return { kind: "network_invites" };
       if (sub === "cancel" && r.length === 1) return { kind: "network_cancel", args: r[0]! };
       if (sub === "revoke" && r.length === 1) return { kind: "network_revoke", args: r[0]! };
-      if (sub === "create" && r[0]) return { kind: "network_create", args: { name: r[0], nick: r[1] ?? null } };
+      if (sub === "create" && r[0]) {
+        const link = r[0].startsWith("rainshadow://") ? r.shift()! : null;
+        if (!r[0] || r[0].includes("rainshadow://")) throw usage();
+        return { kind: "network_create", args: { link, name: r[0], nick: r[1] ?? null } };
+      }
+      if (sub === "kick" && r[0]) {
+        const m = /^\S+\s+(\S+)(?:\s+(.+))?$/.exec(args);
+        return { kind: "network_kick", args: { nick: m![1]!, reason: m![2] ?? null } };
+      }
       if (sub === "join" && r.length >= 1) {
         const nick = r[r.length - 1]!;
         const link = r.slice(0, -1).join(" ");
@@ -1451,9 +1596,11 @@ export function parseMock(input: string): Command {
       throw usage();
     }
     case "server": {
-      const [sub = "", url, token] = args.split(/\s+/);
-      if (sub === "list" || sub === "") return { kind: "server_list" };
-      if (sub === "add" && url && token) return { kind: "server_add", args: { url, token } };
+      const [sub = "", ...r] = args.split(/\s+/);
+      if (sub === "add") {
+        throw err("usage", "servers aren't added by hand anymore: create a network with a creation link from the server's owner (/network create <link> <name>), or join one with an invite link (/network join <link> <nick>)");
+      }
+      if ((sub === "list" || sub === "") && r.length === 0) return { kind: "server_list" };
       throw usage();
     }
     default:

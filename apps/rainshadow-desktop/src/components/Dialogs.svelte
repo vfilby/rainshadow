@@ -2,6 +2,7 @@
 <script lang="ts">
   import { useApp } from "../lib/state/context";
   import ChannelSettingsDialog from "./dialogs/ChannelSettingsDialog.svelte";
+  import DevDialog from "./dialogs/DevDialog.svelte";
   import DirectoryDialog from "./dialogs/DirectoryDialog.svelte";
   import InviteDialog from "./dialogs/InviteDialog.svelte";
   import InviteToChannelDialog from "./dialogs/InviteToChannelDialog.svelte";
@@ -27,6 +28,8 @@
       <InviteToChannelDialog channel={d.channel} />
     {:else if d.kind === "channel_settings" && d.channel?.kind === "channel"}
       <ChannelSettingsDialog channel={d.channel} />
+    {:else if d.kind === "dev" && d.network}
+      <DevDialog network={d.network} />
     {:else if d.kind === "settings"}
       <SettingsDialog />
     {:else if d.kind === "switcher"}

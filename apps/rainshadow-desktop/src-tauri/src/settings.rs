@@ -1,4 +1,5 @@
-//! GUI-only settings (GUI.md §8 "Not core"): theme, font, notifications, msgids, nicklist.
+//! GUI-only settings (GUI.md §8 "Not core"): theme, font, notifications, msgids, nicklist,
+//! dev mode.
 //! Stored as JSON in the app config dir (`~/Library/Application Support/com.eff3.rainshadow/`),
 //! separate from the core data dir. Unknown or missing fields fall back to defaults, so
 //! older and newer files both load.
@@ -56,6 +57,9 @@ pub struct SettingsDto {
     pub poll_ms: u64,
     /// Sidebar channel groups the user folded, as `<network id>/<group>`.
     pub collapsed_groups: Vec<String>,
+    /// Developer mode (SPEC §10.1): a Dev panel with IDs, epochs and mailboxes, and
+    /// fingerprints in the nick list. Display only.
+    pub dev_mode: bool,
     /// Core data dir chosen in the app (None = the default shared with the TUI).
     /// `RAINSHADOW_DATA_DIR` overrides it.
     #[ts(optional)]
@@ -80,6 +84,7 @@ impl Default for SettingsDto {
             threads_inline: false,
             poll_ms: 2000,
             collapsed_groups: Vec::new(),
+            dev_mode: false,
             data_dir: None,
         }
     }
@@ -189,6 +194,7 @@ mod tests {
             font_size: 15,
             show_msgids: true,
             collapsed_groups: vec!["0a0b/Projects".into()],
+            dev_mode: true,
             ..Default::default()
         };
         save(dir.path(), &s).unwrap();

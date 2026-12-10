@@ -24,8 +24,10 @@ in Rust.
 ## 2. Principles
 
 1. **Keys never touch JS.** The webview gets display DTOs only (`dto.rs`): no secrets,
-   key material, epoch state, mailbox IDs or write tokens. The server write token goes *in*
-   (`add_server`) and never comes back out.
+   key material, epoch state, mailbox IDs or write keys. A creation link goes *in*
+   (`create_network`) and never comes back out. Dev mode (SPEC §10.1) is the one exception
+   to "no IDs": it shows epochs, mailbox IDs and a short ID of the write key's hash, never a
+   secret.
 2. **IRC-flavored, Mac-friendly.** IRC vocabulary and density (nicks, `#channels`,
    queries, `/commands`, compact lines), with Mac affordances on top (dialogs, menus, ⌘
    shortcuts, notifications, drag-select-copy that works).
@@ -104,13 +106,14 @@ and ⌘0, not from the sidebar. It holds global notices and errors.
 
 **Right panel.** Nicklist by default: ops first (`@nick`), then others, alphabetically,
 with my own nick bold. Click a nick to open a popover with whois (fingerprint, op, "Open query",
-op/deop if I'm op). The panel switches to the **thread panel** when a thread is open: root on
+op/deop and "Remove from network…" (`/network kick`, with a confirmation and reason) if I'm
+op). In dev mode each nick has its short fingerprint (8 hex) after it. The panel switches to the **thread panel** when a thread is open: root on
 top, replies below, its own composer (replies go to the root). Esc closes the thread and
 the nicklist comes back. Collapsible (⌘⇧L).
 
 **Title bar.** Buffer title, topic (click to edit if permitted → `set_topic`), member
 count, and for channels a ⚙ that opens Channel settings (§4). Network buffers show the
-network name plus my nick and fingerprint.
+network name plus my nick and fingerprint. In dev mode a `dev` button opens the Dev panel (§4).
 
 **Composer (bottom).** Single line that grows to multi-line with ⇧↩; ↩ sends.
 - Prompt shows `[nick]` like the TUI.
@@ -130,11 +133,20 @@ All dialogs are in-window sheets (not OS windows). Each one names the equivalent
 its footer ("or type `/network join <link> <nick>`").
 
 1. **First run** (no servers): a full-window welcome with the mountain mark, then two choices:
-   *Create a network* / *Join with an invite link*. Create asks for server URL + write token
-   (`add_server`, verified by `GET /v1/info`; errors inline), network name, nick. Join
-   needs only the link + nick (the link carries server and token).
-2. **Add server**: URL + write token. Shows TTL from the server on success.
-3. **Create network**: server (dropdown of servers, or "add server…"), name, nick.
+   *Create a network* / *Join with an invite link*. Both start from a link, which names the
+   server (there is no "add server"): Create takes a creation link, Join an invite link + nick.
+2. **Dev panel** (dev mode: Settings → Developer mode or `/dev on`; `/dev` or the title bar's
+   `dev` button opens it): for the current network, from `dev_info`: **Network** (local and
+   server network IDs, server, generation, epoch, write key ID + registered, my member ID and
+   fingerprint, **Check key** → `dev_check_key`: valid / expires in), **This buffer** (the open
+   channel or query: kind, group ID, epoch, members, mailbox inner → stored + cursor, previous
+   mailbox, join slot), **Mailboxes** (network, Welcome inbox and the previous one, KP store,
+   open invites) and **Members** (nick, member ID, fingerprint, op/me). Monospace values,
+   click to copy. Display only; never secrets.
+3. **Create network**: a **creation link** from the server's owner (they mint single-use
+   ones with `rainshadow-server ticket`; the sheet says so), name, nick. A used or expired
+   ticket shows "ask the server's owner for a new one" inline. `/network create <name>`
+   without a link opens this sheet prefilled.
 4. **Invite** (ops): calls `create_invite`, shows
    - a big **Copy invite link** button (clipboard plugin; works over SSH too since the app
      is local),
@@ -166,7 +178,7 @@ its footer ("or type `/network join <link> <nick>`").
    (`/rename #new`, `/mode invite|open`, `/group <name>`, `/ungroup`; `/mode` and `/group`
    alone print the current state).
 9. **Settings** (⌘,): theme (system/light/dark), message font (proportional/monospace),
-   show msgids always, notifications (mentions+queries / all / none), poll interval
+   show msgids always, notifications (mentions+queries / all / none), developer mode, poll interval
    (restart required until core supports changing it live), data directory (read-only
    display + "Reveal in Finder"), **Encryption** (SPEC §9.1: encrypt with a passcode, change
    it, "Unlock with Touch ID", decrypt; password fields with `new-password` /
@@ -224,11 +236,12 @@ Source of truth: `src-tauri/src/bridge.rs` (commands), `src-tauri/src/dto.rs` (t
 generated `src/lib/api/bindings.ts`, and `src/lib/api/backend.ts` (the `Backend` interface).
 
 - **Commands** mirror `rainshadow_core::Client` 1:1 (snake_case in Rust, camelCase args in JS):
-  `app_info, parse_command, command_help, poll_now, servers, add_server, networks,
-  create_network, create_invite, join_network, set_nick, set_op, list_channels,
+  `app_info, parse_command, command_help, poll_now, servers, networks,
+  create_network, create_invite, join_network, kick_from_network, set_nick, set_op, list_channels,
   create_channel, join_channel, invite, part, set_topic, rename_channel,
   set_channel_invite_only, set_channel_group, open_query, send, send_action,
-  edit, react, buffers, mark_read, names, whois, history, thread, resolve_msgid`.
+  edit, react, buffers, mark_read, names, whois, history, thread, resolve_msgid,
+  dev_info, dev_check_key`.
 - **Events**: one channel, `rainshadow://event`, payload `EventDto` (tagged by `type`),
   mirroring `rainshadow_core::Event`, plus `resync` when the forwarder lagged.
   `buffer_renamed { from, to }`: a channel got a new name. A channel is its group, so

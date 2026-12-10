@@ -17,12 +17,13 @@ async function send(page: Page, text: string) {
 }
 
 test.describe("rainshadow desktop", () => {
-  test("first run: create a network on a new server @webkit", async ({ page }) => {
+  test("first run: create a network with a creation link @webkit", async ({ page }) => {
     await page.goto("/?fresh&empty");
     await expect(page.getByTestId("first-run")).toBeVisible();
     await page.getByTestId("choose-create").click();
-    await page.getByTestId("server-url").fill("http://127.0.0.1:7878");
-    await page.getByTestId("server-token").fill("s3cret-token");
+    await expect(page.getByTestId("server-explainer")).toContainText("rainshadow-server --db rainshadow.db ticket");
+    await page.getByTestId("creation-link").fill("rainshadow://127.0.0.1:7878/create?v=3&tls=0&t=Tk_9-a");
+    await expect(page.getByTestId("create-network-form")).toContainText("server 127.0.0.1:7878");
     await page.getByTestId("network-name").fill("ravenmoot");
     await page.getByTestId("network-nick").fill("alice");
     await page.getByTestId("create-network-submit").click();
@@ -33,16 +34,32 @@ test.describe("rainshadow desktop", () => {
     await expect(page.locator(".prompt")).toHaveText("[alice]");
   });
 
-  test("first run: inline errors for a bad server", async ({ page }) => {
+  test("first run: inline errors for a bad or used creation link", async ({ page }) => {
     await page.goto("/?fresh&empty");
     await page.getByTestId("choose-create").click();
-    await page.getByTestId("server-url").fill("not-a-url");
-    await page.getByTestId("server-token").fill("t");
+    await page.getByTestId("creation-link").fill("http://127.0.0.1:7878");
     await page.getByTestId("network-name").fill("x");
     await page.getByTestId("network-nick").fill("y");
     await page.getByTestId("create-network-submit").click();
-    await expect(page.getByRole("alert")).toContainText("server url must start with");
+    await expect(page.getByRole("alert")).toContainText("paste the rainshadow:// creation link");
+    await page.getByTestId("creation-link").fill("rainshadow://127.0.0.1:7878/join?v=3&tls=0&s=cd&fp=Wsb4oHXKp4LPeECH2HAqDA");
+    await page.getByTestId("create-network-submit").click();
+    await expect(page.getByRole("alert")).toContainText("that's an invite link");
     await expect(page.getByTestId("first-run")).toBeVisible();
+  });
+
+  test("a creation link works once; the second use explains why it failed", async ({ page }) => {
+    await open(page);
+    const link = "rainshadow://relay.example:7878/create?v=3&tls=0&t=once";
+    await send(page, `/network create ${link} ravenmoot`);
+    await expect(page.getByTestId("buffer-title")).toHaveText("ravenmoot");
+    await page.getByTestId("add-network").click();
+    const dlg = page.getByTestId("create-network-dialog");
+    await expect(dlg).toContainText("/network create <link> <name> [nick]");
+    await dlg.getByTestId("creation-link").fill(link);
+    await dlg.getByTestId("network-name").fill("again");
+    await dlg.getByTestId("create-network-submit").click();
+    await expect(dlg.getByTestId("create-error")).toContainText("unknown, already used or expired. Ask the server's owner for a new one.");
   });
 
   test("send a message and get a threaded bot reply @webkit", async ({ page }) => {
@@ -128,7 +145,8 @@ test.describe("rainshadow desktop", () => {
     const dlg = page.getByTestId("invite-dialog");
     await expect(dlg).toBeVisible();
     const link = await page.getByTestId("invite-link").inputValue();
-    expect(link).toMatch(/^rainshadow:\/\/127\.0\.0\.1:7878\/join\?v=2&/);
+    expect(link).toMatch(/^rainshadow:\/\/127\.0\.0\.1:7878\/join\?v=3&/);
+    expect(link).not.toContain("tok=");
     await expect(page.getByTestId("invite-fp")).toHaveText(/^([0-9a-f]{4} ){7}[0-9a-f]{4}$/);
     await page.getByTestId("copy-invite").click();
     await expect(page.getByTestId("copy-invite")).toHaveText(/Copied/);
@@ -144,7 +162,7 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("join-network-dialog")).toBeVisible();
     // what a terminal copy of a wrapped link looks like
     const mangled =
-      "rainshadow://127.0.0.1:7878/join?v=2&tls=0&tok=37c17752       │\n          │   │ 942e75d8&s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oH   │\n   │ XKp4LPeECH2HAqDA";
+      "rainshadow://127.0.0.1:7878/join?v=3&tls=0       │\n          │   │ &s=rK91ninlvZe0LrKJZ4HImUTBPRZkbS5F-qkVoEvSFsY&fp=Wsb4oH   │\n   │ XKp4LPeECH2HAqDA";
     await page.getByTestId("join-link").fill(mangled);
     await expect(page.getByTestId("join-network-dialog")).toContainText("127.0.0.1:7878");
     await page.getByTestId("join-nick").fill("bob");
@@ -423,12 +441,21 @@ test.describe("rainshadow desktop", () => {
 
   test("pasting an invite link into a channel offers to join instead of sending", async ({ page }) => {
     await open(page);
-    await composer(page).fill("rainshadow://127.0.0.1:7878/join?v=2&tls=0&tok=ab&s=cd&fp=Wsb4oHXKp4LPeECH2HAqDA");
+    await composer(page).fill("rainshadow://127.0.0.1:7878/join?v=3&tls=0&s=cd&fp=Wsb4oHXKp4LPeECH2HAqDA");
     await composer(page).press("Enter");
     await expect(page.getByTestId("invite-hint")).toBeVisible();
     await expect(lines(page).filter({ hasText: "rainshadow://" })).toHaveCount(0);
     await page.getByRole("button", { name: "Join network…" }).click();
     await expect(page.getByTestId("join-link")).toHaveValue(/^rainshadow:\/\//);
+  });
+
+  test("pasting a creation link into a channel offers to create a network", async ({ page }) => {
+    await open(page);
+    await composer(page).fill("rainshadow://127.0.0.1:7878/create?v=3&tls=0&t=Tk_9-a");
+    await composer(page).press("Enter");
+    await expect(page.getByTestId("invite-hint")).toContainText("This is a creation link");
+    await page.getByRole("button", { name: "Create network…" }).click();
+    await expect(page.getByTestId("creation-link")).toHaveValue("rainshadow://127.0.0.1:7878/create?v=3&tls=0&t=Tk_9-a");
   });
 
   test("data dir locked by another client: blocking screen, then retry", async ({ page }) => {
@@ -471,6 +498,51 @@ test.describe("rainshadow desktop", () => {
   });
 
   // ----- G3 review follow-ups -----
+
+  test("dev mode: Settings toggle, Dev panel with the mock's IDs, fingerprints in the nick list", async ({ page }) => {
+    await open(page);
+    await expect(page.getByTestId("open-dev")).toHaveCount(0);
+    await expect(page.getByTestId("nick-fp")).toHaveCount(0);
+    await page.getByTestId("open-settings").click();
+    await page.getByTestId("set-dev-mode").check();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("nick-fp").first()).toHaveText(/^[0-9a-f]{8}$/);
+    await page.getByTestId("open-dev").click();
+    const dev = page.getByTestId("dev-dialog");
+    await expect(dev).toContainText("Dev · corvidae");
+    await expect(dev.getByTestId("dev-generation")).toHaveText("0");
+    await expect(dev.getByTestId("dev-network-id")).toHaveText(/^[0-9a-f]{32}$/);
+    await expect(dev.getByTestId("dev-write-key")).toHaveText(/^[0-9a-f]{16}$/);
+    await expect(dev.getByTestId("dev-buffer")).toContainText("#general");
+    await expect(dev.getByTestId("dev-group-id")).toHaveText(/^[0-9a-f]{32}$/);
+    await expect(dev.getByTestId("dev-members")).toContainText("muninn");
+    await dev.getByTestId("dev-check-key").click();
+    await expect(dev.getByTestId("dev-key-status")).toHaveText("valid");
+    await page.keyboard.press("Escape");
+    // /dev off hides it again; bare /dev then says how to turn it on
+    await send(page, "/dev off");
+    await expect(page.getByTestId("open-dev")).toHaveCount(0);
+    await send(page, "/dev");
+    await expect(page.getByTestId("composer-error")).toContainText("/dev on");
+    await send(page, "/dev on");
+    await send(page, "/dev");
+    await expect(page.getByTestId("dev-dialog")).toBeVisible();
+  });
+
+  test("network kick from the nick list: confirm, rotate, cascade", async ({ page }) => {
+    await open(page);
+    await send(page, "/dev on");
+    await page.getByTestId("nick-lenore").click();
+    await page.getByTestId("network-kick-lenore").click();
+    const confirm = page.getByTestId("network-kick-confirm");
+    await expect(confirm).toContainText("Remove lenore from the whole network corvidae?");
+    await confirm.getByRole("textbox", { name: "Removal reason" }).fill("bye");
+    await page.getByTestId("network-kick-go").click();
+    await expect(page.getByTestId("nick-lenore")).toHaveCount(0);
+    await page.getByTestId("open-dev").click();
+    await expect(page.getByTestId("dev-generation")).toHaveText("1");
+    await expect(page.getByTestId("dev-members")).not.toContainText("lenore");
+  });
 
   test("kick asks for confirmation and an optional reason", async ({ page }) => {
     await open(page);

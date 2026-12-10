@@ -28,8 +28,13 @@ describe("friendly errors", () => {
     expect(errText({ kind: "transport", message: RAW })).toBe(i.text);
   });
 
-  it("phrases bad write tokens and core Offline errors", () => {
-    expect(errText("transport: unauthorized (bad write token)")).toMatch(/rejected this client's write token/);
+  it("phrases refused write keys, refused creation tickets and core Offline errors", () => {
+    expect(errText("transport: unauthorized (the server refused this network's write key)")).toMatch(
+      /refused this network's write key.*removed from the network/,
+    );
+    const t = errInfo({ kind: "transport", message: "transport: the server refused the creation ticket (unknown, already used or expired)" });
+    expect(t.text).toMatch(/refused this creation link.*Ask the server's owner for a new one/);
+    expect(t.offline).toBe(false);
     const o = errInfo({ kind: "offline", message: "mini:7878 is offline; /join needs the server, try again when it's back" });
     expect(o.text).toBe("mini:7878 is offline; /join needs the server, try again when it's back");
     expect(errInfo({ kind: "offline", message: "server unreachable" }).text).toBe("You're offline: server unreachable");
@@ -69,9 +74,9 @@ describe("AppState offline", () => {
     const status = app.view("status")!;
     const before = status.lines.length;
     const ev = (text: string): EventDto => ({ type: "error", buffer: null, text });
-    for (let i = 0; i < 5; i++) app.onEvent(ev("transport: unauthorized (bad write token)"));
+    for (let i = 0; i < 5; i++) app.onEvent(ev("transport: unauthorized (the server refused this network's write key)"));
     expect(status.lines.length).toBe(before + 1);
-    expect(status.banner).toMatch(/write token/);
+    expect(status.banner).toMatch(/write key/);
     for (let i = 0; i < 5; i++) app.onEvent(ev(RAW));
     expect(status.lines.length).toBe(before + 1);
     expect(app.lastNetworkError).toBe(RAW);

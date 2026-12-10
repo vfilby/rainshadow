@@ -14,7 +14,9 @@ pnpm tauri dev           # the real app, hot-reloading the UI
 ```
 
 `pnpm dev` opens `http://localhost:1420`; add `?empty` to start at first run. Inside the app
-`createBackend()` picks the Tauri backend automatically.
+`createBackend()` picks the Tauri backend automatically. The mock takes any well-formed
+creation link (`rainshadow://127.0.0.1:7878/create?v=3&tls=0&t=<anything>`), once per ticket;
+against a real server, mint one with `rainshadow-server --db <db> ticket --url <public url>`.
 
 Environment for the real app:
 
@@ -28,7 +30,8 @@ have it open: the second one gets a "locked" startup error. The app shows it wit
 Retry button instead of quitting; use `RAINSHADOW_DATA_DIR` to run both side by side as two
 different identities.
 
-GUI-only settings (theme, font, notifications, msgids, nicklist, poll interval) are in
+GUI-only settings (theme, font, notifications, msgids, nicklist, poll interval, developer
+mode) are in
 `~/Library/Application Support/com.eff3.rainshadow/settings.json`; window size and position
 are restored by the window-state plugin.
 

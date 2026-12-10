@@ -7,7 +7,7 @@
 <script lang="ts">
   import { bufferKey, type BufferRef } from "../lib/api";
   import { submit } from "../lib/dispatch";
-  import { cleanLink, hasInviteLink } from "../lib/format";
+  import { cleanLink, hasInviteLink, isCreationLink } from "../lib/format";
   import { errText } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
 
@@ -250,7 +250,8 @@
     const link = cleanLink(text);
     linkHint = false;
     text = "";
-    app.open({ kind: "join_network", value: link });
+    if (isCreationLink(link)) app.open({ kind: "create_network", link });
+    else app.open({ kind: "join_network", value: link });
   }
 </script>
 
@@ -276,9 +277,13 @@
 
   {#if linkHint}
     <div class="hint" role="alert" data-testid="invite-hint">
-      <span>This is an invite link. Join that network instead of posting it here?</span>
+      {#if isCreationLink(text)}
+        <span>This is a creation link. Create a network with it instead of posting it here?</span>
+      {:else}
+        <span>This is an invite link. Join that network instead of posting it here?</span>
+      {/if}
       <span class="hint-actions">
-        <button class="btn primary" onclick={joinFromHint}>Join network…</button>
+        <button class="btn primary" onclick={joinFromHint}>{isCreationLink(text) ? "Create network…" : "Join network…"}</button>
         <button class="btn ghost" onclick={() => { linkHint = false; void send(true); }}>Send anyway</button>
       </span>
     </div>

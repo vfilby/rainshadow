@@ -142,6 +142,15 @@
 
   <EncryptionSettings />
 
+  <section>
+    <h3>Developer</h3>
+    <label class="check">
+      <input type="checkbox" checked={app.settings.dev_mode} onchange={(e) => app.updateSettings({ dev_mode: e.currentTarget.checked })} data-testid="set-dev-mode" />
+      Developer mode
+    </label>
+    <small class="note">A Dev button in the title bar shows the network's IDs, generation, epochs and mailboxes, and the member list shows fingerprints. Display only; never secrets. Same as <code>/dev on</code>.</small>
+  </section>
+
   <section class="about" data-testid="about">
     <Mountains size={64} />
     <div>

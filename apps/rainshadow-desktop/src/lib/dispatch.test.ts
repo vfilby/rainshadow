@@ -129,11 +129,62 @@ describe("dispatch", () => {
     expect(app.current!.dto.unread).toBeGreaterThan(0);
   });
 
-  it("refuses to post an invite link from the status buffer", async () => {
+  it("refuses to post an invite or creation link from the status buffer", async () => {
     const { app } = await boot();
     await app.switchTo("status");
-    const err = await submit(app, "rainshadow://x/join?v=2", { buffer: { kind: "status" }, threadRoot: null });
+    const err = await submit(app, "rainshadow://x/join?v=3", { buffer: { kind: "status" }, threadRoot: null });
     expect(err).toMatch(/looks like an invite link/);
+    const c = await submit(app, "rainshadow://x/create?v=3&tls=0&t=abc", { buffer: { kind: "status" }, threadRoot: null });
+    expect(c).toMatch(/looks like a creation link/);
+  });
+
+  it("/network create takes a creation link (single use), or opens the dialog without one", async () => {
+    const { app, here } = await boot();
+    const link = "rainshadow://relay.example:7878/create?v=3&tls=0&t=tk1";
+    expect(await submit(app, `/network create ${link} ravenmoot alice`, here())).toBeNull();
+    await tick();
+    const net = app.networks.find((n) => n.name === "ravenmoot")!;
+    expect(net).toMatchObject({ my_nick: "alice", i_am_op: true, server_url: "http://relay.example:7878" });
+    expect(app.current!.dto.id).toEqual({ kind: "network", network: net.id });
+    expect(app.servers.map((s) => s.url)).toContain("http://relay.example:7878");
+    expect(await submit(app, `/network create ${link} again`, here())).toMatch(/refused this creation link/);
+    expect(await submit(app, "/network create rainshadow://h/join?v=3&tls=0&s=x&fp=y flock", here())).toMatch(/that is an invite link/);
+    expect(await submit(app, "/network create flock bob", here())).toBeNull();
+    expect(app.dialog).toMatchObject({ kind: "create_network", value: "flock", nick: "bob" });
+    expect(await submit(app, "/server add http://h:7878 tok", here())).toMatch(/servers aren't added by hand anymore/);
+  });
+
+  it("/network kick removes someone from the whole network and starts a generation", async () => {
+    const { be, app, here } = await boot();
+    const net = app.networks.find((n) => n.name === "corvidae")!.id;
+    const before = await be.devInfo(net);
+    expect(await submit(app, "/network kick lenore too noisy", here())).toBeNull();
+    await tick();
+    const after = await be.devInfo(net);
+    expect(after.members.map((m) => m.nick)).not.toContain("lenore");
+    expect(after.generation).toBe(before.generation + 1);
+    expect(after.write_key_id).not.toBe(before.write_key_id);
+    const lines = (await be.history({ kind: "network", network: net }, 10)).map((l) => l.text);
+    expect(lines).toEqual(expect.arrayContaining(["lenore was removed from corvidae by huginn", "too noisy"]));
+    expect(await submit(app, "/network kick huginn", here())).toMatch(/can't kick yourself/);
+    expect(await submit(app, "/network kick nobody", here())).toMatch(/no such nick/);
+    await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "#watch")!.dto.id));
+    expect(await submit(app, "/network kick sentinel", here())).toMatch(/only ops/);
+  });
+
+  it("/dev on|off sets dev mode; bare /dev opens the panel only when on", async () => {
+    const { app, here } = await boot();
+    expect(app.settings.dev_mode).toBe(false);
+    expect(await submit(app, "/dev", here())).toMatch(/dev mode is off.*\/dev on/);
+    expect(app.dialog).toBeNull();
+    expect(await submit(app, "/dev on", here())).toBeNull();
+    expect(app.settings.dev_mode).toBe(true);
+    expect(await submit(app, "/dev", here())).toBeNull();
+    expect(app.dialog).toMatchObject({ kind: "dev", network: app.networks[0]!.id });
+    app.close();
+    expect(await submit(app, "/dev off", here())).toBeNull();
+    expect(app.settings.dev_mode).toBe(false);
+    expect(await submit(app, "/dev maybe", here())).toMatch(/^usage: \/dev/);
   });
 
   it("/rename, /mode, /group and /ungroup manage the current channel", async () => {
