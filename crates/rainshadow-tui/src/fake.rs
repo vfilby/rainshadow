@@ -165,11 +165,67 @@ impl State {
         }
     }
 
+    fn chan(&self, b: &BufferId) -> Option<&Chan> {
+        let BufferId::Channel { network, name } = b else { return None };
+        self.net(*network).ok()?.chans.iter().find(|c| &c.info.name == name)
+    }
+
+    fn chan_mut(&mut self, b: &BufferId) -> Result<&mut Chan> {
+        let BufferId::Channel { network, name } = b else {
+            return Err(ClientError::Invalid("that works in channels".into()));
+        };
+        self.net_mut(*network)?
+            .chans
+            .iter_mut()
+            .find(|c| &c.info.name == name)
+            .ok_or_else(|| ClientError::NoSuchChannel(name.clone()))
+    }
+
+    /// Like the core: a listed channel I'm in, and I created it or I'm an op.
+    fn check_manage(&self, b: &BufferId, what: &str) -> Result<()> {
+        let c = self.chan(b).ok_or(ClientError::NoSuchBuffer)?;
+        if c.info.closed {
+            return Err(ClientError::NotPermitted(format!(
+                "{} is closed (not listed): closed channels can't be renamed, regrouped or opened yet",
+                c.info.name
+            )));
+        }
+        let me = self.me(b.network().expect("channel"))?;
+        if !me.op && c.creator != Some(me.id) {
+            return Err(ClientError::NotPermitted(format!(
+                "only {}'s creator or a network op can {what}",
+                c.info.name
+            )));
+        }
+        Ok(())
+    }
+
+    /// Copy a channel's mode and group into its buffer.
+    fn sync_buffer_meta(&mut self, b: &BufferId) -> Option<BufferInfo> {
+        let (io, g) = self.chan(b).map(|c| (c.info.invite_only, c.info.group.clone()))?;
+        let info = self.buffers.iter_mut().find(|x| &x.id == b)?;
+        info.invite_only = io;
+        info.group = g;
+        Some(info.clone())
+    }
+
     fn open_buffer(&mut self, id: BufferId, topic: Option<String>, closed: bool) -> BufferInfo {
         if let Some(b) = self.buffers.iter().find(|b| b.id == id) {
             return b.clone();
         }
-        let info = BufferInfo { title: self.title_of(&id), id: id.clone(), topic, unread: 0, closed, mentions: 0, last_activity_ms: 0 };
+        let (invite_only, group) =
+            self.chan(&id).map(|c| (c.info.invite_only, c.info.group.clone())).unwrap_or_default();
+        let info = BufferInfo {
+            title: self.title_of(&id),
+            id: id.clone(),
+            topic,
+            unread: 0,
+            closed,
+            invite_only,
+            group,
+            mentions: 0,
+            last_activity_ms: 0,
+        };
         self.buffers.push(info.clone());
         self.lines.entry(id).or_default();
         info
@@ -335,6 +391,9 @@ impl FakeBackend {
                         joined: true,
                         member_count: Some(5),
                         i_created: false,
+                        invite_only: false,
+                        group: None,
+                        can_manage: false,
                     },
                     members: ids(&[&me, &mun, &corvus, &poe, &lenore]),
                     creator: Some(mun.id),
@@ -347,9 +406,27 @@ impl FakeBackend {
                         joined: false,
                         member_count: None,
                         i_created: false,
+                        invite_only: false,
+                        group: None,
+                        can_manage: false,
                     },
                     members: ids(&[&mun, &poe]),
                     creator: Some(mun.id),
+                },
+                Chan {
+                    info: ChannelInfo {
+                        name: "#roost".into(),
+                        topic: "fledglings".into(),
+                        closed: false,
+                        joined: false,
+                        member_count: None,
+                        i_created: false,
+                        invite_only: true,
+                        group: Some("flock".into()),
+                        can_manage: false,
+                    },
+                    members: ids(&[&mun, &lenore]),
+                    creator: Some(lenore.id),
                 },
                 Chan {
                     info: ChannelInfo {
@@ -359,6 +436,9 @@ impl FakeBackend {
                         joined: true,
                         member_count: Some(2),
                         i_created: false,
+                        invite_only: false,
+                        group: None,
+                        can_manage: false,
                     },
                     members: ids(&[&me, &mun]),
                     creator: Some(me.id),
@@ -420,6 +500,9 @@ impl FakeBackend {
                     joined: true,
                     member_count: Some(2),
                     i_created: false,
+                    invite_only: false,
+                    group: Some("the wall".into()),
+                    can_manage: false,
                 },
                 members: vec![me2.id, sent.id],
                 creator: Some(sent.id),
@@ -846,6 +929,9 @@ impl Backend for FakeBackend {
                     joined: true,
                     member_count: Some(1),
                     i_created: false,
+                    invite_only: false,
+                    group: None,
+                    can_manage: false,
                 },
                 members: vec![me.id],
                 creator: Some(me.id),
@@ -875,6 +961,11 @@ impl Backend for FakeBackend {
                 .iter_mut()
                 .find(|c| c.info.name == name && (!c.info.closed || c.info.joined))
                 .ok_or_else(|| ClientError::NoSuchChannel(name.into()))?;
+            if c.info.invite_only && !c.info.joined {
+                return Err(ClientError::NotPermitted(format!(
+                    "{name} is invite-only: ask someone in it to /invite you"
+                )));
+            }
             c.info.joined = true;
             if !c.members.contains(&me.id) {
                 c.members.push(me.id);
@@ -939,6 +1030,90 @@ impl Backend for FakeBackend {
             st.lines.remove(buffer);
         }
         self.emit(Event::BufferClosed(buffer.clone()));
+        Ok(())
+    }
+
+    async fn rename_channel(&self, channel: &BufferId, new_name: &str) -> Result<BufferId> {
+        self.need_server("/rename")?;
+        let BufferId::Channel { network, name: old } = channel else {
+            return Err(ClientError::Invalid("/rename works in channels".into()));
+        };
+        let new = rainshadow_commands::chan_name(new_name);
+        let to = BufferId::Channel { network: *network, name: new.clone() };
+        let (info, note) = {
+            let mut st = self.lock();
+            st.check_manage(channel, "rename it")?;
+            if st.net(*network)?.chans.iter().any(|c| c.info.name == new) {
+                return Err(ClientError::Invalid(format!("{new} is already listed")));
+            }
+            let me = st.me(*network)?;
+            st.chan_mut(channel)?.info.name = new.clone();
+            let title = st.title_of(&to);
+            let b = st.buffers.iter_mut().find(|b| &b.id == channel).ok_or(ClientError::NoSuchBuffer)?;
+            b.id = to.clone();
+            b.title = title;
+            let info = b.clone();
+            let mut lines = st.lines.remove(channel).unwrap_or_default();
+            for l in &mut lines {
+                l.buffer = to.clone();
+            }
+            st.lines.insert(to.clone(), lines);
+            let note = st.notice(&to, "--", &format!("{} renamed {old} to {new}", me.nick));
+            (info, note)
+        };
+        self.emit(Event::BufferRenamed { from: channel.clone(), to: info });
+        self.emit(Event::Line(note));
+        self.emit(Event::DirectoryChanged(*network));
+        Ok(to)
+    }
+
+    async fn set_channel_invite_only(&self, channel: &BufferId, invite_only: bool) -> Result<()> {
+        self.need_server("/mode")?;
+        let (info, note) = {
+            let mut st = self.lock();
+            st.check_manage(channel, if invite_only { "make it invite-only" } else { "open it" })?;
+            let me = st.me(channel.network().expect("channel"))?;
+            let c = st.chan_mut(channel)?;
+            c.info.invite_only = invite_only;
+            let name = c.info.name.clone();
+            let text = if invite_only {
+                format!("{} made {name} invite-only (members /invite others)", me.nick)
+            } else {
+                format!("{} opened {name}: anyone on the network can /join it", me.nick)
+            };
+            let note = st.notice(channel, "--", &text);
+            (st.sync_buffer_meta(channel), note)
+        };
+        if let Some(i) = info {
+            self.emit(Event::BufferUpdated(i));
+        }
+        self.emit(Event::Line(note));
+        self.emit(Event::DirectoryChanged(channel.network().expect("channel")));
+        Ok(())
+    }
+
+    async fn set_channel_group(&self, channel: &BufferId, group: Option<&str>) -> Result<()> {
+        self.need_server("/group")?;
+        let group = group.map(str::trim).filter(|g| !g.is_empty()).map(String::from);
+        let (info, note) = {
+            let mut st = self.lock();
+            st.check_manage(channel, "change its group")?;
+            let me = st.me(channel.network().expect("channel"))?;
+            let c = st.chan_mut(channel)?;
+            c.info.group = group.clone();
+            let name = c.info.name.clone();
+            let text = match &group {
+                Some(g) => format!("{} filed {name} under {g}", me.nick),
+                None => format!("{} took {name} out of its group", me.nick),
+            };
+            let note = st.notice(channel, "--", &text);
+            (st.sync_buffer_meta(channel), note)
+        };
+        if let Some(i) = info {
+            self.emit(Event::BufferUpdated(i));
+        }
+        self.emit(Event::Line(note));
+        self.emit(Event::DirectoryChanged(channel.network().expect("channel")));
         Ok(())
     }
 

@@ -230,6 +230,11 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Sort key of a channel's sidebar group: "" (ungrouped) sorts first.
+pub fn group_key(info: &BufferInfo) -> String {
+    info.group.as_deref().map(str::to_lowercase).unwrap_or_default()
+}
+
 fn local_line(buffer: BufferId, marker: &str, text: &str) -> ChatLine {
     ChatLine {
         id: None,
@@ -435,6 +440,8 @@ impl App {
                 topic: None,
                 unread: 0,
                 closed: false,
+                invite_only: false,
+                group: None,
                 mentions: 0,
                 last_activity_ms: 0,
             }));
@@ -577,13 +584,16 @@ impl App {
 
     fn sort_bufs(&mut self) {
         let cur_id = self.bufs.get(self.cur).map(|b| b.info.id.clone());
-        let key = |app: &App, b: &BufView| -> (u8, usize, u8, String) {
+        // Within a network: ungrouped channels, then each group's channels, then DMs.
+        let key = |app: &App, b: &BufView| -> (u8, usize, u8, String, String) {
             match &b.info.id {
-                BufferId::Status => (0, 0, 0, String::new()),
-                BufferId::Network(n) => (1, app.net_pos(*n), 0, String::new()),
-                BufferId::Channel { network, name } => (1, app.net_pos(*network), 1, name.clone()),
+                BufferId::Status => (0, 0, 0, String::new(), String::new()),
+                BufferId::Network(n) => (1, app.net_pos(*n), 0, String::new(), String::new()),
+                BufferId::Channel { network, name } => {
+                    (1, app.net_pos(*network), 1, group_key(&b.info), name.clone())
+                }
                 BufferId::Query { network, .. } => {
-                    (1, app.net_pos(*network), 2, b.info.title.to_lowercase())
+                    (1, app.net_pos(*network), 2, String::new(), b.info.title.to_lowercase())
                 }
             }
         };
@@ -595,6 +605,46 @@ impl App {
         {
             self.cur = i;
         }
+    }
+
+    /// A channel was renamed: the same view (lines, scroll, unread, thread, search) carries
+    /// on under the new id.
+    fn rename_view(&mut self, from: &BufferId, to: BufferInfo) {
+        let id = to.id.clone();
+        let fix = |b: &mut BufferId| {
+            if b == from {
+                *b = id.clone();
+            }
+        };
+        match self.idx_of(from) {
+            Some(i) => {
+                let v = &mut self.bufs[i];
+                for e in v.lines.iter_mut() {
+                    fix(&mut e.line.buffer);
+                }
+                v.info = BufferInfo { unread: v.info.unread, mentions: v.info.mentions, ..to };
+            }
+            None => {
+                self.bufs.push(Self::empty_view(to));
+                self.need_history.push(id.clone());
+            }
+        }
+        if let Some(t) = self.thread.as_mut() {
+            fix(&mut t.buffer);
+            t.lines.iter_mut().for_each(|l| fix(&mut l.buffer));
+        }
+        if let Some(s) = self.search.as_mut() {
+            if let Some(b) = s.scope.as_mut() {
+                fix(b);
+            }
+            s.results.iter_mut().for_each(|l| fix(&mut l.buffer));
+        }
+        for b in self.need_history.iter_mut().chain(self.unread_hold.iter_mut()).chain(self.pending_switch.iter_mut()) {
+            fix(b);
+        }
+        self.sort_bufs();
+        self.nick_dirty = true;
+        self.state_dirty = true;
     }
 
     fn idx_of(&self, id: &BufferId) -> Option<usize> {
@@ -618,6 +668,8 @@ impl App {
             topic: None,
             unread: 0,
             closed: false,
+            invite_only: false,
+            group: None,
             mentions: 0,
             last_activity_ms: 0,
         });
@@ -708,6 +760,7 @@ impl App {
                 }
             }
             Event::BufferClosed(id) => self.close_view(&id),
+            Event::BufferRenamed { from, to } => self.rename_view(&from, to),
             Event::Topic { buffer, topic, .. } => {
                 let i = self.view_for(&buffer);
                 self.bufs[i].info.topic = Some(topic);
@@ -740,6 +793,9 @@ impl App {
                 b.info.title = info.title.clone();
                 b.info.topic = info.topic.clone();
                 b.info.closed = info.closed;
+                b.info.invite_only = info.invite_only;
+                let regrouped = b.info.group != info.group;
+                b.info.group = info.group.clone();
                 b.info.last_activity_ms = info.last_activity_ms;
                 if i != self.cur || held {
                     b.unread = info.unread;
@@ -748,6 +804,9 @@ impl App {
                 } else if info.unread > 0 {
                     // Counted while I'm looking at it: clear it in the backend too.
                     self.read_dirty = true;
+                }
+                if regrouped {
+                    self.sort_bufs();
                 }
             }
             Event::NetworkUpdated(info) => {
@@ -1766,6 +1825,14 @@ impl App {
         if self.thread_focused() { self.thread.as_ref().map(|t| t.root) } else { None }
     }
 
+    /// The current buffer, if it's a channel.
+    fn need_channel(&self, cmd: &str) -> Result<BufferId, ClientError> {
+        match self.current_id() {
+            b @ BufferId::Channel { .. } => Ok(b),
+            _ => Err(ClientError::Invalid(format!("{cmd} works in channels"))),
+        }
+    }
+
     fn need_chat(&self) -> Result<BufferId, ClientError> {
         match self.target_buffer() {
             BufferId::Status => Err(ClientError::Invalid(
@@ -2015,6 +2082,44 @@ impl App {
                 }
                 be.set_topic(&b, &t).await?;
             }
+            Command::Rename(new) => {
+                let b = self.need_channel("/rename")?;
+                be.rename_channel(&b, &new).await?;
+            }
+            Command::Mode(None) => {
+                let b = self.need_channel("/mode")?;
+                let info = &self.bufs[self.idx_of(&b).expect("current")].info;
+                let mode = if info.closed {
+                    "closed: not listed; members /invite others"
+                } else if info.invite_only {
+                    "invite-only: listed, but only members can add people (/invite)"
+                } else {
+                    "open: anyone on the network can /join"
+                };
+                let name = info.title.clone();
+                self.info(&format!("{name} is {mode}"));
+            }
+            Command::Mode(Some(invite_only)) => {
+                let b = self.need_channel("/mode")?;
+                be.set_channel_invite_only(&b, invite_only).await?;
+            }
+            Command::Group(None) => {
+                let b = self.need_channel("/group")?;
+                let info = &self.bufs[self.idx_of(&b).expect("current")].info;
+                let text = match &info.group {
+                    Some(g) => format!("{} is filed under {g}", info.title),
+                    None => format!("{} isn't in a group (/group <name> files it)", info.title),
+                };
+                self.info(&text);
+            }
+            Command::Group(Some(g)) => {
+                let b = self.need_channel("/group")?;
+                be.set_channel_group(&b, Some(&g)).await?;
+            }
+            Command::Ungroup => {
+                let b = self.need_channel("/ungroup")?;
+                be.set_channel_group(&b, None).await?;
+            }
             Command::List => {
                 let net = self.need_net()?;
                 let name = self.net_info(net).map(|n| n.name.clone()).unwrap_or_default();
@@ -2028,13 +2133,21 @@ impl App {
                     self.info(&format!("    {:<w$}  kind   users  topic", "channel"));
                     for c in chans {
                         let joined = if c.joined { "*" } else { " " };
-                        let kind = if c.closed { "closed" } else { "open" };
+                        let kind = if c.closed {
+                            "closed"
+                        } else if c.invite_only {
+                            "invite"
+                        } else {
+                            "open"
+                        };
                         let n = c.member_count.map(|n| n.to_string()).unwrap_or_else(|| "-".into());
-                        let topic = crate::format::truncate(&crate::format::clean(&c.topic), 40);
+                        let group = c.group.map(|g| format!("[{}] ", crate::format::clean(&g))).unwrap_or_default();
+                        let topic = crate::format::truncate(&format!("{group}{}", crate::format::clean(&c.topic)), 40);
                         self.info(&format!("  {joined} {:<w$}  {kind:<6} {n:>5}  {topic}", c.name));
                     }
                     self.info(
                         "* = joined · /join #name joins (or creates) an open channel · \
+                         invite = listed, but members /invite others · \
                          /join #name closed creates a closed one: never listed to non-members, \
                          members /invite others",
                     );

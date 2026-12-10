@@ -236,6 +236,8 @@ mod tests {
                 topic: None,
                 unread,
                 closed: false,
+                invite_only: false,
+                group: None,
                 mentions,
                 last_activity_ms: 0,
             },

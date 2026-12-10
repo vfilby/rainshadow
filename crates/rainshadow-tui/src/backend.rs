@@ -34,6 +34,11 @@ pub trait Backend: Send + Sync {
     async fn invite(&self, channel: &BufferId, nick: &str) -> Result<()>;
     async fn part(&self, buffer: &BufferId, reason: Option<&str>) -> Result<()>;
     async fn set_topic(&self, channel: &BufferId, topic: &str) -> Result<()>;
+    /// Rename a listed channel (creator or op); the view moves on `Event::BufferRenamed`.
+    async fn rename_channel(&self, channel: &BufferId, new_name: &str) -> Result<BufferId>;
+    async fn set_channel_invite_only(&self, channel: &BufferId, invite_only: bool) -> Result<()>;
+    /// `None` = no group.
+    async fn set_channel_group(&self, channel: &BufferId, group: Option<&str>) -> Result<()>;
     async fn open_query(&self, network: NetworkId, nick: &str) -> Result<BufferId>;
 
     async fn send(&self, buffer: &BufferId, text: &str, reply_to: Option<MsgId>) -> Result<MsgId>;
@@ -147,6 +152,15 @@ impl Backend for Client {
     }
     async fn set_topic(&self, channel: &BufferId, topic: &str) -> Result<()> {
         Client::set_topic(self, channel, topic).await
+    }
+    async fn rename_channel(&self, channel: &BufferId, new_name: &str) -> Result<BufferId> {
+        Client::rename_channel(self, channel, new_name).await
+    }
+    async fn set_channel_invite_only(&self, channel: &BufferId, invite_only: bool) -> Result<()> {
+        Client::set_channel_invite_only(self, channel, invite_only).await
+    }
+    async fn set_channel_group(&self, channel: &BufferId, group: Option<&str>) -> Result<()> {
+        Client::set_channel_group(self, channel, group).await
     }
     async fn open_query(&self, network: NetworkId, nick: &str) -> Result<BufferId> {
         Client::open_query(self, network, nick).await

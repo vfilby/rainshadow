@@ -41,6 +41,14 @@ pub enum Command {
     Invite { nick: String, channel: Option<String> },
     Part(Option<String>),
     Topic(Option<String>),
+    /// `/rename #new`: rename this (listed) channel.
+    Rename(String),
+    /// `/mode`: show this channel's mode; `/mode invite` / `/mode open` set it.
+    Mode(Option<bool>),
+    /// `/group`: show this channel's sidebar group; `/group <name>` files it there.
+    Group(Option<String>),
+    /// `/ungroup`: take this channel out of its sidebar group.
+    Ungroup,
     List,
     Names,
     Whois(String),
@@ -77,6 +85,10 @@ pub const HELP: &[(&str, &str)] = &[
     ("invite", "/invite <nick> [#chan]"),
     ("part", "/part [reason]"),
     ("topic", "/topic [text]"),
+    ("rename", "/rename #newname   (listed channels; creator or op)"),
+    ("mode", "/mode [invite|open]   (invite: listed, but only members can add people)"),
+    ("group", "/group [name]   (file this channel under a sidebar group; creator or op)"),
+    ("ungroup", "/ungroup"),
     ("list", "/list"),
     ("names", "/names"),
     ("whois", "/whois <nick>"),
@@ -213,6 +225,18 @@ pub fn parse(input: &str) -> Result<Command, String> {
         },
         "part" | "leave" => Command::Part(opt(args)),
         "topic" => Command::Topic(opt(args)),
+        "rename" => match word(args) {
+            (c, "") if !c.is_empty() => Command::Rename(chan_name(c)),
+            _ => return bad(),
+        },
+        "mode" => match args.trim().to_lowercase().as_str() {
+            "" => Command::Mode(None),
+            "invite" | "invite-only" => Command::Mode(Some(true)),
+            "open" => Command::Mode(Some(false)),
+            _ => return bad(),
+        },
+        "group" => Command::Group(opt(args)),
+        "ungroup" => Command::Ungroup,
         "list" => Command::List,
         "names" => Command::Names,
         "whois" => match word(args) {
@@ -357,6 +381,22 @@ mod tests {
         assert_eq!(parse("/part bye all"), Ok(Command::Part(Some("bye all".into()))));
         assert_eq!(parse("/topic"), Ok(Command::Topic(None)));
         assert_eq!(parse("/topic nevermore"), Ok(Command::Topic(Some("nevermore".into()))));
+    }
+
+    #[test]
+    fn channel_management() {
+        assert_eq!(parse("/rename Lobby"), Ok(Command::Rename("#lobby".into())));
+        assert_eq!(parse("/rename #lobby"), Ok(Command::Rename("#lobby".into())));
+        assert!(parse("/rename").is_err());
+        assert!(parse("/rename #a #b").is_err());
+        assert_eq!(parse("/mode"), Ok(Command::Mode(None)));
+        assert_eq!(parse("/mode invite"), Ok(Command::Mode(Some(true))));
+        assert_eq!(parse("/mode Invite-Only"), Ok(Command::Mode(Some(true))));
+        assert_eq!(parse("/mode open"), Ok(Command::Mode(Some(false))));
+        assert!(parse("/mode +i").is_err(), "+i means closed elsewhere; not a mode here");
+        assert_eq!(parse("/group"), Ok(Command::Group(None)));
+        assert_eq!(parse("/group  Side projects "), Ok(Command::Group(Some("Side projects".into()))));
+        assert_eq!(parse("/ungroup"), Ok(Command::Ungroup));
     }
 
     #[test]

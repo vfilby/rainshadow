@@ -176,6 +176,14 @@ fn draw_buflist(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
                 None,
             ));
         }
+        // A header above the first channel of each sidebar group.
+        if let (BufferId::Channel { .. }, Some(g)) = (&b.info.id, &b.info.group) {
+            let prev = app.bufs.get(i.wrapping_sub(1)).map(|p| crate::app::group_key(&p.info));
+            if prev.as_deref() != Some(crate::app::group_key(&b.info).as_str()) {
+                let text = format!("     {}", format::clean(g));
+                rows.push((Line::styled(format::truncate(&text, inner_w), Style::default().fg(Color::DarkGray)), None));
+            }
+        }
         let indent = match b.info.id {
             BufferId::Status | BufferId::Network(_) => "",
             _ => "  ",
@@ -183,6 +191,8 @@ fn draw_buflist(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
         let mut name = format::clean(&b.info.title);
         if b.info.closed {
             name.push_str(" (closed)");
+        } else if b.info.invite_only {
+            name.push_str(" (invite)");
         }
         let num = format!("{:>2}.", i + 1);
         let mut name_style = match b.info.id {
@@ -1085,16 +1095,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rename_mode_and_group_a_channel() {
+        let (mut app, mut term, mut rx, _f) = setup().await;
+        app.switch_to(pos(&app, "#general"));
+        app.submit("/group").await;
+        app.submit("/group flock").await;
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "#general isn't in a group"), "{all}");
+        assert!(find(&s, "huginn filed #general under flock"), "{all}");
+        // The header sits right above the grouped channel, after the ungrouped ones.
+        let h = row_of(&s, "     flock").expect("group header");
+        assert!(s[h as usize + 1].contains("#general"), "{all}");
+        assert!(row_of(&s, "#nest (closed)").unwrap() < h, "{all}");
+
+        app.submit("/rename Lobby").await;
+        app.drain(&mut rx);
+        assert_eq!(app.current().info.title, "#lobby", "the renamed buffer stays current");
+        assert!(app.bufs.iter().all(|b| b.info.title != "#general"));
+        app.submit("/mode invite").await;
+        app.drain(&mut rx);
+        app.submit("/mode").await;
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "huginn renamed #general to #lobby"), "{all}");
+        assert!(find(&s, "has anyone seen a stale join slot"), "history came along: {all}");
+        assert!(find(&s, "#lobby (invite)"), "{all}");
+        assert!(find(&s, "#lobby is invite-only"), "{all}");
+
+        app.submit("/ungroup").await;
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        assert!(row_of(&s, "     flock").is_none(), "{}", s.join("\n"));
+
+        // Closed channels can't be managed.
+        app.switch_to(pos(&app, "#nest"));
+        app.submit("/rename #den").await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "#nest is closed (not listed)"), "{}", s.join("\n"));
+    }
+
+    #[tokio::test]
     async fn list_kick_leave_pending_invites() {
         let (mut app, mut term, mut rx, _f) = setup().await;
         app.switch_to(pos(&app, "#general"));
         app.submit("/list").await;
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        assert!(find(&s, "channels on corvidae (3):"), "{all}");
+        assert!(find(&s, "channels on corvidae (4):"), "{all}");
         assert!(find(&s, "    channel   kind   users  topic"), "{all}");
         assert!(find(&s, "* #nest     closed     2  ops only"), "{all}");
         assert!(find(&s, "* #general  open       5"), "{all}");
+        assert!(find(&s, "  #roost    invite     -  [flock] fledglings"), "{all}");
+        app.submit("/join #roost").await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "#roost is invite-only: ask someone in it to /invite you"), "{}", s.join("\n"));
 
         app.submit("/kick poe flapping").await;
         app.drain(&mut rx);
