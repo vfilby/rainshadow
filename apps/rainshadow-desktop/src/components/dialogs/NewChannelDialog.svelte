@@ -1,4 +1,5 @@
-<!-- New channel (GUI.md §4.6): name (auto #), open or closed; if an open channel exists, offer to join it. -->
+<!-- New channel (GUI.md §4.6): name (auto #), open or closed; if an open channel exists, offer to join it.
+     A closed channel is always a new one, even if I'm in closed channels of that name: each shows its tag. -->
 <script lang="ts">
   import { onMount } from "svelte";
   import type { ChannelDto } from "../../lib/api";
@@ -27,7 +28,7 @@
   });
 
   const full = $derived(chanName(name || ""));
-  // An open channel of that name (in the directory), or a closed one I'm already in.
+  // An open channel of that name (in the directory), or closed ones I'm already in.
   const clash = $derived(name.trim() ? existing.find((c) => c.name === full && !c.closed) : undefined);
   const mine = $derived(name.trim() ? existing.find((c) => c.name === full && c.closed) : undefined);
 
@@ -49,7 +50,7 @@
 
   async function joinInstead() {
     try {
-      const b = clash?.joined ? ({ kind: "channel", network, name: full } as const) : await app.backend.joinChannel(network, full);
+      const b = clash?.buffer ?? (await app.backend.joinChannel(network, full));
       app.close();
       app.goTo(b);
     } catch (err) {
@@ -87,12 +88,13 @@
         </span>
       </label>
     </fieldset>
-    {#if mine}
-      <div class="clash" role="status">
-        You're already in a closed {full}.
-        <button type="button" class="btn" onclick={() => (app.close(), app.goTo({ kind: "channel", network, name: full }))}>Open it</button>
+    {#if closed && mine?.buffer}
+      {@const b = mine.buffer}
+      <div class="clash" role="status" data-testid="closed-exists">
+        You're already in {mine.display}. Creating makes another closed {full}, shown with its own tag.
+        <button type="button" class="btn" onclick={() => (app.close(), app.goTo(b))}>Open {mine.display}</button>
       </div>
-    {:else if clash}
+    {:else if !closed && clash}
       <div class="clash" role="status">
         {full} already exists{clash.joined ? " and you're in it" : ""}.
         <button type="button" class="btn" onclick={joinInstead} data-testid="join-instead">{clash.joined ? "Open it" : "Join it instead"}</button>

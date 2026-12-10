@@ -6,7 +6,7 @@ describe("MockBackend", () => {
   it("seeds the canned world", async () => {
     const be = new MockBackend({ botDelayMs: 0 });
     const titles = (await be.buffers()).map((b) => b.title);
-    expect(titles).toEqual(expect.arrayContaining(["status", "corvidae", "#general", "#nest", "muninn", "#watch"]));
+    expect(titles).toEqual(expect.arrayContaining(["status", "corvidae", "#general", "#nest~n7edv4", "muninn", "#watch"]));
   });
 
   it("echoes my message and a bot threads a reply to a question", async () => {
@@ -44,20 +44,21 @@ describe("MockBackend channel management", () => {
     await expect(be.joinChannel(corv!.id, "#council")).rejects.toMatchObject({ kind: "not_permitted" });
   });
 
-  it("rename moves the buffer and its history, then says so in it", async () => {
+  it("rename keeps the buffer and its history (a channel is its group), then says so in it", async () => {
     const be = new MockBackend({ botDelayMs: 0 });
     const general = (await be.buffers()).find((b) => b.title === "#general")!.id;
     const n = (await be.history(general, 500)).length;
     const seen: EventDto[] = [];
     await be.onEvent((e) => seen.push(e));
     const to = await be.renameChannel(general, "#Lobby");
-    expect(to).toMatchObject({ kind: "channel", name: "#lobby" });
-    expect(seen[0]).toMatchObject({ type: "buffer_renamed", from: general, to: { id: to, title: "#lobby" } });
+    expect(to).toEqual(general);
+    expect(seen[0]).toMatchObject({ type: "buffer_renamed", from: general, to: { id: general, title: "#lobby" } });
     expect(seen.map((e) => e.type)).toContain("directory_changed");
-    await expect(be.history(general, 5)).rejects.toMatchObject({ kind: "no_such_buffer" });
-    const moved = await be.history(to, 500);
-    expect(moved.length).toBe(n + 1);
-    expect(moved.every((l) => l.buffer.kind === "channel" && l.buffer.name === "#lobby")).toBe(true);
+    const h = await be.history(general, 500);
+    expect(h.length).toBe(n + 1);
+    expect(h.at(-1)!.text).toContain("renamed #general to #lobby");
+    const net = (await be.networks()).find((x) => x.name === "corvidae")!.id;
+    expect(await be.resolveChannel(net, "#lobby")).toEqual(general);
   });
 });
 
@@ -87,7 +88,8 @@ describe("MockBackend encryption at rest", () => {
 describe("helpers", () => {
   it("bufferKey is stable per kind", () => {
     expect(bufferKey({ kind: "status" })).toBe("status");
-    expect(bufferKey({ kind: "channel", network: "ab", name: "#x" })).toBe("chan:ab:#x");
+    // A channel is its group, never its name.
+    expect(bufferKey({ kind: "channel", network: "ab", id: "cd".repeat(16) })).toBe(`chan:ab:${"cd".repeat(16)}`);
   });
 
   it("parseMock mirrors the common rainshadow-commands forms", () => {

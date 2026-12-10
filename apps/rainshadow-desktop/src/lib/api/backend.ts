@@ -104,13 +104,16 @@ export interface Backend {
   // channels
   listChannels(network: string): Promise<ChannelDto[]>;
   createChannel(network: string, name: string, closed: boolean): Promise<BufferRef>;
+  /** Bare `#name`: join (or switch to) the open channel. `#name~tag`: switch to mine. */
   joinChannel(network: string, name: string): Promise<BufferRef>;
+  /** Typed `#name` / `#name~tag` → one of my channels; `ambiguous_channel` lists candidates. */
+  resolveChannel(network: string, input: string): Promise<BufferRef>;
   invite(channel: BufferRef, nick: string): Promise<void>;
   kick(channel: BufferRef, nick: string, reason: string | null): Promise<void>;
   part(buffer: BufferRef, reason: string | null): Promise<void>;
   setTopic(channel: BufferRef, topic: string): Promise<void>;
   /** Listed channels only, by their creator or a network op (`can_manage` in listChannels).
-   *  Returns the new buffer; a `buffer_renamed` event moves the old one. */
+   *  Returns the same buffer (a channel is its group); a `buffer_renamed` event brings the new title. */
   renameChannel(channel: BufferRef, newName: string): Promise<BufferRef>;
   /** Invite-only: still listed, but `/join` is refused; members `/invite` people. */
   setChannelInviteOnly(channel: BufferRef, inviteOnly: boolean): Promise<void>;
@@ -150,7 +153,7 @@ export function bufferKey(b: BufferRef): string {
     case "network":
       return `net:${b.network}`;
     case "channel":
-      return `chan:${b.network}:${b.name}`;
+      return `chan:${b.network}:${b.id}`;
     case "query":
       return `query:${b.network}:${b.peer}`;
   }

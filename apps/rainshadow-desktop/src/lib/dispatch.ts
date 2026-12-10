@@ -34,8 +34,12 @@ function needChat(t: Target): BufferRef {
   return t.buffer;
 }
 
-function needChannel(t: Target, name: string | null): BufferRef {
-  if (name) return { kind: "channel", network: needNet(t), name: chanName(name) };
+/**
+ * The channel a command names (`#chan` or `#chan~tag`, resolved among mine by the core: a
+ * channel is its group, never its name), or the current one.
+ */
+async function needChannel(app: AppState, t: Target, name: string | null): Promise<BufferRef> {
+  if (name) return app.backend.resolveChannel(needNet(t), chanName(name));
   if (t.buffer.kind === "channel") return t.buffer;
   return fail("run it in a channel, or name one: #chan");
 }
@@ -160,7 +164,8 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
         try {
           b = await be.joinChannel(net, cmd.args.channel);
         } catch (e) {
-          if (errKind(e) !== "no_such_channel") throw e;
+          // `#chan~tag` names one of my closed channels; there is nothing to create.
+          if (errKind(e) !== "no_such_channel" || cmd.args.channel.includes("~")) throw e;
           b = await be.createChannel(net, cmd.args.channel, false);
         }
       }
@@ -168,7 +173,7 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       return;
     }
     case "invite":
-      await be.invite(needChannel(t, cmd.args.channel), cmd.args.nick);
+      await be.invite(await needChannel(app, t, cmd.args.channel), cmd.args.nick);
       return;
     case "part": {
       const b = t.buffer;
@@ -197,18 +202,19 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       return;
     }
     case "rename":
-      await be.renameChannel(hereChannel(t, "/rename"), cmd.args); // buffer_renamed moves the view
+      await be.renameChannel(hereChannel(t, "/rename"), cmd.args); // same buffer, new title
       return;
     case "mode": {
       const ch = hereChannel(t, "/mode");
       if (cmd.args === null) {
         const d = app.view(bufferKey(ch))?.dto;
+        const shown = d?.title ?? "this channel";
         app.info(
           d?.closed
-            ? `${ch.name} is closed: not listed; members /invite others`
+            ? `${shown} is closed: not listed; members /invite others`
             : d?.invite_only
-              ? `${ch.name} is invite-only: listed, but only members can add people (/mode open to change)`
-              : `${ch.name} is open: anyone on the network can /join it (/mode invite to change)`,
+              ? `${shown} is invite-only: listed, but only members can add people (/mode open to change)`
+              : `${shown} is open: anyone on the network can /join it (/mode invite to change)`,
         );
         return;
       }
@@ -218,8 +224,9 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
     case "group": {
       const ch = hereChannel(t, "/group");
       if (cmd.args === null) {
-        const g = app.view(bufferKey(ch))?.dto.group;
-        app.info(g ? `${ch.name} is in the group ${g}` : `${ch.name} isn't in a group (/group <name> files it)`);
+        const d = app.view(bufferKey(ch))?.dto;
+        const shown = d?.title ?? "this channel";
+        app.info(d?.group ? `${shown} is in the group ${d.group}` : `${shown} isn't in a group (/group <name> files it)`);
         return;
       }
       await be.setChannelGroup(ch, cmd.args);
@@ -254,7 +261,7 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
     case "msg": {
       const net = needNet(t);
       const b: BufferRef = cmd.args.target.startsWith("#")
-        ? { kind: "channel", network: net, name: chanName(cmd.args.target) }
+        ? await be.resolveChannel(net, chanName(cmd.args.target))
         : await be.openQuery(net, cmd.args.target);
       await be.send(b, cmd.args.text, null);
       return;
@@ -293,7 +300,7 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       app.open({ kind: "search", value: cmd.args });
       return;
     case "kick":
-      await be.kick(needChannel(t, cmd.args.channel), cmd.args.nick, cmd.args.reason);
+      await be.kick(await needChannel(app, t, cmd.args.channel), cmd.args.nick, cmd.args.reason);
       return;
     case "op":
       await be.setOp(needNet(t), cmd.args, true);

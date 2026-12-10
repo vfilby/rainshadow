@@ -27,7 +27,7 @@ describe("AppState", () => {
     expect(app.current?.lines.length).toBeGreaterThan(3);
     expect(app.current?.dto.unread).toBe(0);
     // sidebar: networks in order, ungrouped channels A–Z, then each group, then queries
-    expect(app.order.map((b) => b.dto.title)).toEqual(["corvidae", "#general", "#nest", "#roost", "muninn", "night-watch", "#watch"]);
+    expect(app.order.map((b) => b.dto.title)).toEqual(["corvidae", "#general", "#nest~n7edv4", "#roost", "muninn", "night-watch", "#watch"]);
   });
 
   it("appends live lines to the current buffer and counts unread elsewhere", async () => {
@@ -162,7 +162,7 @@ describe("channel management", () => {
     ]);
   });
 
-  it("keeps you on a renamed channel with its lines, members and thread", async () => {
+  it("keeps you on a renamed channel (same buffer: a channel is its group) with its lines, members and thread", async () => {
     const { be, app } = await boot();
     const general = app.current!;
     const oldKey = bufferKey(general.dto.id);
@@ -172,16 +172,14 @@ describe("channel management", () => {
     const before = general.lines.length;
     const id = await be.renameChannel(general.dto.id, "lobby");
     await tick();
-    expect(id).toEqual({ kind: "channel", network: app.networks[0]!.id, name: "#lobby" });
-    expect(app.currentKey).toBe(bufferKey(id));
-    expect(app.current).toBe(general); // same view, moved
+    expect(id).toEqual(general.dto.id);
+    expect(app.currentKey).toBe(oldKey);
+    expect(app.current).toBe(general); // same view
     expect(app.current!.dto.title).toBe("#lobby");
-    expect(app.view(oldKey)).toBeUndefined();
     expect(app.current!.lines.length).toBe(before + 1); // + "renamed" notice
     expect(app.current!.lines.at(-1)!.text).toBe("huginn renamed #general to #lobby");
-    expect(app.current!.lines.every((l) => bufferKey(l.buffer) === bufferKey(id))).toBe(true);
-    expect(app.members[bufferKey(id)]?.length).toBeGreaterThan(0);
-    expect(app.members[oldKey]).toBeUndefined();
+    expect(app.current!.lines.every((l) => bufferKey(l.buffer) === oldKey)).toBe(true);
+    expect(app.members[oldKey]?.length).toBeGreaterThan(0);
     expect(app.thread?.buffer).toEqual(id);
     // live lines keep arriving in the moved view
     await be.send(id, "still here", null);
@@ -197,7 +195,7 @@ describe("channel management", () => {
     await be.renameChannel(roost.dto.id, "#workshop");
     expect(app.current!.dto.title).toBe("#general");
     expect(app.dialog).toBe(dialog); // not replaced, so it stays mounted
-    expect(app.dialog?.channel).toEqual({ kind: "channel", network: app.networks[0]!.id, name: "#workshop" });
+    expect(app.dialog?.channel).toEqual(roost.dto.id);
     expect(app.order.map((b) => b.dto.title)).toContain("#workshop");
   });
 
@@ -209,7 +207,7 @@ describe("channel management", () => {
     await tick();
     const corv = app.sidebar[0]!;
     expect(corv.groups.map((g) => [g.name, g.channels.map((b) => b.dto.title)])).toEqual([
-      [null, ["#nest"]],
+      [null, ["#nest~n7edv4"]],
       ["Projects", ["#general", "#roost"]],
     ]);
     expect(app.current!.dto.invite_only).toBe(true);
@@ -280,7 +278,8 @@ describe("line bookkeeping (review M4/M5/L6)", () => {
   it("titles a view first seen through a line from its buffer, not its internal key", async () => {
     const { be, app } = await boot();
     const net = app.networks[0]!.id;
-    const buffer = { kind: "channel" as const, network: net, name: "#surprise" };
+    const group = "5e".repeat(16);
+    const buffer = { kind: "channel" as const, network: net, id: group };
     (be as unknown as { emit(e: unknown): void }).emit({
       type: "line",
       line: {
@@ -301,7 +300,8 @@ describe("line bookkeeping (review M4/M5/L6)", () => {
       },
     });
     await tick();
-    const v = app.bufs.find((b) => b.dto.id.kind === "channel" && b.dto.id.name === "#surprise");
-    expect(v?.dto.title).toBe("#surprise");
+    // A channel ref carries no name (its title arrives with BufferOpened/Updated).
+    const v = app.bufs.find((b) => b.dto.id.kind === "channel" && b.dto.id.id === group);
+    expect(v?.dto.title).toBe("channel");
   });
 });

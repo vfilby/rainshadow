@@ -1,6 +1,6 @@
 <!-- Nicklist (GUI.md §3): ops first (@nick), then A–Z; my nick bold; click → whois popover. -->
 <script lang="ts">
-  import { bufferKey, type BufferRef, type MemberDto } from "../lib/api";
+  import { bufferKey, sameBuffer, type BufferRef, type MemberDto } from "../lib/api";
   import { nickColorVar } from "../lib/format";
   import { errText } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
@@ -28,10 +28,11 @@
     void app.backend
       .listChannels(b.network)
       .then((cs) => {
-        if (buffer === b) iCreated = cs.some((c) => c.name === b.name && c.i_created);
+        if (buffer === b) iCreated = cs.some((c) => !!c.buffer && sameBuffer(c.buffer, b) && c.i_created);
       })
       .catch(() => {});
   });
+  const title = $derived(app.view(bufferKey(buffer))?.dto.title ?? "the channel");
   const canKick = $derived(buffer.kind === "channel" && (!!net?.i_am_op || iCreated));
 
   async function kick(m: MemberDto) {
@@ -108,7 +109,7 @@
                 data-testid="kick-confirm"
               >
                 <p class="small">
-                  Remove <b>{m.nick}</b> from {buffer.name}? Everyone in the channel sees who removed them.
+                  Remove <b>{m.nick}</b> from {title}? Everyone in the channel sees who removed them.
                 </p>
                 <input class="input" bind:value={reason} placeholder="reason (optional, shown to the channel)" aria-label="Kick reason" maxlength="390" />
                 <div class="row">

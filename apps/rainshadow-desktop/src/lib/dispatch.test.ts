@@ -58,6 +58,33 @@ describe("dispatch", () => {
     expect(app.current!.dto.closed).toBe(true);
   });
 
+  it("names channels by group: closed ones by tag, ambiguity is an error", async () => {
+    const { be, app, here } = await boot();
+    const net = app.networks[0]!.id;
+    // A second closed #nest (someone else's) next to mine (#nest~n7edv4).
+    be.inviteMe(net, "#nest", true);
+    await tick();
+    const nests = app.bufs.filter((b) => b.dto.title.startsWith("#nest~"));
+    expect(nests).toHaveLength(2);
+    expect(await submit(app, "/msg #nest hi", here())).toMatch(/#nest could be any of .*#nest~n7edv4/);
+    expect(await submit(app, "/msg #nest~n7edv4 hi there", here())).toBeNull();
+    await tick();
+    const mine = app.bufs.find((b) => b.dto.title === "#nest~n7edv4")!;
+    expect((await be.history(mine.dto.id, 50)).some((l) => l.text === "hi there")).toBe(true);
+    expect(await submit(app, "/msg #nest~n7e hi", here())).toMatch(/at least 6/);
+    // A bare /join is the open #nest, created next to the closed ones.
+    expect(await submit(app, "/join #nest", here())).toBeNull();
+    await tick();
+    expect(app.current!.dto.title).toBe("#nest");
+    expect(app.current!.dto.closed).toBe(false);
+    // ...and now the bare name means it.
+    expect(await be.resolveChannel(net, "#nest")).toEqual(app.current!.dto.id);
+    // /join with a tag switches to that closed channel.
+    expect(await submit(app, "/join #nest~n7edv4", here())).toBeNull();
+    await tick();
+    expect(app.current!.dto.title).toBe("#nest~n7edv4");
+  });
+
   it("/reply, /edit and /react resolve msgid prefixes", async () => {
     const { app, here } = await boot();
     const theirs = app.current!.lines.find((l) => l.nick === "corvus" && !l.reply_to)!;
@@ -132,7 +159,7 @@ describe("dispatch", () => {
 
   it("channel management is refused where core refuses it", async () => {
     const { app, here } = await boot();
-    await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "#nest")!.dto.id));
+    await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "#nest~n7edv4")!.dto.id));
     expect(await submit(app, "/rename hideout", here())).toMatch(/closed channels can't be renamed/);
     await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "#watch")!.dto.id));
     expect(await submit(app, "/group Night", here())).toMatch(/only #watch's creator or a network op/);

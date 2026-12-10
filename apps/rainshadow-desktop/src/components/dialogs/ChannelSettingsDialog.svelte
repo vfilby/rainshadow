@@ -22,7 +22,9 @@
   let group = $state("");
   let filled = false;
 
-  const info = $derived(all?.find((c) => c.name === channel.name && c.joined));
+  // By buffer (its group), never by name: names change and a closed channel may share one.
+  const info = $derived(all?.find((c) => c.buffer !== null && bufferKey(c.buffer) === bufferKey(channel)));
+  const shown = $derived(dto?.title ?? info?.display ?? "channel");
   const canManage = $derived(!!info?.can_manage);
   const closed = $derived(info?.closed ?? dto?.closed ?? false);
   /** Group names already in use on this network, for the suggestions list. */
@@ -52,7 +54,7 @@
     void load();
   });
 
-  const newName = $derived(chanName(name.trim() || channel.name));
+  const newName = $derived(chanName(name.trim() || (info?.name ?? "")));
   const changes = $derived({
     rename: !!info && name.trim() !== "" && newName !== info.name,
     mode: !!info && inviteOnly !== info.invite_only,
@@ -75,7 +77,7 @@
     error = null;
     busy = true;
     try {
-      // Rename last: it changes the channel's id (buffer_renamed moves the view).
+      // Rename last (a rename keeps the buffer; only its title changes).
       if (changes.group) await app.backend.setChannelGroup(channel, group.trim() || null);
       if (changes.mode) await app.backend.setChannelInviteOnly(channel, inviteOnly);
       if (changes.rename) await app.backend.renameChannel(channel, newName);
@@ -89,7 +91,7 @@
   }
 </script>
 
-<Dialog title="{dto?.title ?? channel.name} settings" onclose={() => app.close()} {command} testid="channel-settings-dialog" width={480}>
+<Dialog title="{shown} settings" onclose={() => app.close()} {command} testid="channel-settings-dialog" width={480}>
   {#if all === null}
     <p class="dim">loading…</p>
   {:else if closed}
@@ -149,7 +151,7 @@
       {#if error}<p class="error-text" role="alert">{error}</p>{/if}
     </form>
   {:else}
-    <p class="dim">{channel.name} isn't in this network's directory.</p>
+    <p class="dim">{shown} isn't in this network's directory.</p>
     {#if error}<p class="error-text" role="alert">{error}</p>{/if}
   {/if}
   {#snippet actions()}

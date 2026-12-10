@@ -38,7 +38,7 @@
       try {
         for (const c of await app.backend.listChannels(n.id)) {
           // invite-only ones can't be joined from here (core refuses /join)
-          if (!c.closed && (c.joined || !c.invite_only)) ls.push({ network: n.id, netName: n.name, name: c.name, topic: c.topic });
+          if (!c.closed && (c.joined || !c.invite_only)) ls.push({ network: n.id, netName: n.name, name: c.name, topic: c.topic, joined: c.joined });
         }
       } catch {
         // same

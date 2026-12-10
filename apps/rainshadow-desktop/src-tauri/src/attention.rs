@@ -44,7 +44,13 @@ const BODY_MAX: usize = 200;
 
 /// Decide whether `line` gets a native notification: it mentions me or is in a query
 /// (core's `mentions_me`), notifications are on, and the user isn't already looking at it.
-pub fn notification_for(line: &ChatLine, view: &ViewState, s: &SettingsDto) -> Option<Notice> {
+/// `place` is the buffer's title (a channel's display name, `#name~tag` if closed).
+pub fn notification_for(
+    line: &ChatLine,
+    place: Option<&str>,
+    view: &ViewState,
+    s: &SettingsDto,
+) -> Option<Notice> {
     if !s.notifications || !line.mentions_me || line.mine || line.kind == LineKind::Notice {
         return None;
     }
@@ -56,7 +62,7 @@ pub fn notification_for(line: &ChatLine, view: &ViewState, s: &SettingsDto) -> O
     }
     let title = match &line.buffer {
         BufferId::Query { .. } => format!("{} (query)", line.nick),
-        BufferId::Channel { name, .. } => format!("{} in {name}", line.nick),
+        BufferId::Channel { .. } => format!("{} in {}", line.nick, place.unwrap_or("a channel")),
         _ => line.nick.clone(),
     };
     let body = (s.notification_detail == NotificationDetail::NameAndText).then(|| {
@@ -117,7 +123,7 @@ mod tests {
     const NET: NetworkId = NetworkId([1; 16]);
 
     fn chan() -> BufferId {
-        BufferId::Channel { network: NET, name: "#general".into() }
+        BufferId::Channel { network: NET, id: rainshadow_core::ChannelId([3; 16]) }
     }
     fn query() -> BufferId {
         BufferId::Query { network: NET, peer: MemberId([2; 16]) }
@@ -150,14 +156,14 @@ mod tests {
         let s = SettingsDto::default();
         let l = line(chan(), "alice: ping", true);
         let mut v = ViewState { focused: Some(chan()), window_focused: true };
-        assert_eq!(notification_for(&l, &v, &s), None, "looking at it");
+        assert_eq!(notification_for(&l, Some("#general"), &v, &s), None, "looking at it");
         v.focused = None; // a dialog opened over the pane
-        assert!(notification_for(&l, &v, &s).is_some(), "dialog covers the buffer");
+        assert!(notification_for(&l, Some("#general"), &v, &s).is_some(), "dialog covers the buffer");
         v.focused = Some(chan());
         v.window_focused = false; // switched to another app
-        assert!(notification_for(&l, &v, &s).is_some(), "window in the background");
+        assert!(notification_for(&l, Some("#general"), &v, &s).is_some(), "window in the background");
         v.window_focused = true;
-        assert_eq!(notification_for(&l, &v, &s), None, "back to it");
+        assert_eq!(notification_for(&l, Some("#general"), &v, &s), None, "back to it");
     }
 
     #[test]
@@ -168,45 +174,45 @@ mod tests {
         let elsewhere = ViewState { focused: Some(query()), window_focused: true };
         let l = line(chan(), "alice: ping", true);
 
-        assert_eq!(notification_for(&line(chan(), "hi all", false), &away, &s), None);
-        assert_eq!(notification_for(&l, &watching, &s), None);
-        let n = notification_for(&l, &away, &s).unwrap();
+        assert_eq!(notification_for(&line(chan(), "hi all", false), Some("#general"), &away, &s), None);
+        assert_eq!(notification_for(&l, Some("#general"), &watching, &s), None);
+        let n = notification_for(&l, Some("#general"), &away, &s).unwrap();
         assert_eq!(n.title, "muninn in #general");
         assert_eq!(n.body.as_deref(), Some("alice: ping"));
-        assert!(notification_for(&l, &elsewhere, &s).is_some());
+        assert!(notification_for(&l, Some("#general"), &elsewhere, &s).is_some());
 
-        let q = notification_for(&line(query(), "psst", true), &away, &s).unwrap();
+        let q = notification_for(&line(query(), "psst", true), None, &away, &s).unwrap();
         assert_eq!(q.title, "muninn (query)");
 
         let mut act = line(query(), "waves", true);
         act.kind = LineKind::Action;
-        assert_eq!(notification_for(&act, &away, &s).unwrap().body.as_deref(), Some("* muninn waves"));
+        assert_eq!(notification_for(&act, Some("#general"), &away, &s).unwrap().body.as_deref(), Some("* muninn waves"));
 
         let mut mine = l.clone();
         mine.mine = true;
-        assert_eq!(notification_for(&mine, &away, &s), None);
+        assert_eq!(notification_for(&mine, Some("#general"), &away, &s), None);
         let mut notice = l.clone();
         notice.kind = LineKind::Notice;
-        assert_eq!(notification_for(&notice, &away, &s), None);
+        assert_eq!(notification_for(&notice, Some("#general"), &away, &s), None);
 
         let quiet = SettingsDto { notification_detail: NotificationDetail::NameOnly, ..s.clone() };
-        let named = notification_for(&l, &away, &quiet).unwrap();
+        let named = notification_for(&l, Some("#general"), &away, &quiet).unwrap();
         assert_eq!((named.title.as_str(), named.body), ("muninn in #general", None));
         let hidden = SettingsDto { notification_detail: NotificationDetail::Hidden, ..s.clone() };
         assert_eq!(
-            notification_for(&l, &away, &hidden),
+            notification_for(&l, Some("#general"), &away, &hidden),
             Some(Notice { title: "rainshadow".into(), body: Some("new message".into()) })
         );
         assert_eq!(SettingsDto::default().notification_detail, NotificationDetail::NameOnly);
         let off = SettingsDto { notifications: false, ..s.clone() };
-        assert_eq!(notification_for(&l, &away, &off), None);
+        assert_eq!(notification_for(&l, Some("#general"), &away, &off), None);
 
         let long = line(chan(), &format!("alice {}", "x".repeat(500)), true);
-        assert!(notification_for(&long, &away, &s).unwrap().body.unwrap().chars().count() <= BODY_MAX + 1);
+        assert!(notification_for(&long, Some("#general"), &away, &s).unwrap().body.unwrap().chars().count() <= BODY_MAX + 1);
 
         // markdown is shown as plain text
         let md = line(chan(), "alice: **look** at `this`", true);
-        assert_eq!(notification_for(&md, &away, &s).unwrap().body.as_deref(), Some("alice: look at this"));
+        assert_eq!(notification_for(&md, Some("#general"), &away, &s).unwrap().body.as_deref(), Some("alice: look at this"));
     }
 
     #[test]
@@ -235,7 +241,7 @@ mod tests {
         };
         let n = "01".repeat(16);
         let bufs = vec![
-            mk(BufferRef::Channel { network: n.clone(), name: "#a".into() }, 40, 2),
+            mk(BufferRef::Channel { network: n.clone(), id: "03".repeat(16) }, 40, 2),
             mk(BufferRef::Query { network: n.clone(), peer: "x".into() }, 3, 0),
             mk(BufferRef::Status, 9, 0),
         ];

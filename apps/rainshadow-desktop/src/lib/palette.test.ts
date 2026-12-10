@@ -16,12 +16,12 @@ function src(): Sources {
     buffers: [
       buf({ kind: "status" }, "status"),
       buf({ kind: "network", network: n }, "corvidae"),
-      buf({ kind: "channel", network: n, name: "#general" }, "#general", 3),
-      buf({ kind: "channel", network: n, name: "#lore" }, "#lore"),
+      buf({ kind: "channel", network: n, id: "0a".repeat(16) }, "#general", 3),
+      buf({ kind: "channel", network: n, id: "0b".repeat(16) }, "#lore"),
       buf({ kind: "query", network: n, peer: "02".repeat(16) }, "muninn", 1, 1),
     ],
     people: ["muninn", "corvus", "lenore"].map((nick) => ({ network: n, netName: "corvidae", nick })),
-    listed: ["#general", "#lore", "#rooftop"].map((name) => ({ network: n, netName: "corvidae", name, topic: "" })),
+    listed: ["#general", "#lore", "#rooftop"].map((name) => ({ network: n, netName: "corvidae", name, topic: "", joined: name !== "#rooftop" })),
     actions: [],
   };
 }

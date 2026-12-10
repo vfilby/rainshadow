@@ -153,7 +153,8 @@ pub fn maybe_notify(app: &AppHandle, line: &rainshadow_core::ChatLine) {
     let notice = {
         let settings = state.settings.lock().expect("settings lock");
         let att = state.attention.lock().expect("attention lock");
-        notification_for(line, &att.view, &settings)
+        let place = state.badge_buffers.lock().expect("badge lock").get(&line.buffer).map(|b| b.title.clone());
+        notification_for(line, place.as_deref(), &att.view, &settings)
     };
     let Some(n) = notice else { return };
     let mut b = app.notification().builder().title(&n.title);

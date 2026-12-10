@@ -19,7 +19,7 @@
   const shown = $derived(
     (chans ?? []).filter((c) => {
       const f = filter.toLowerCase();
-      return !f || c.name.includes(f) || c.topic.toLowerCase().includes(f) || !!c.group?.toLowerCase().includes(f);
+      return !f || c.display.includes(f) || c.topic.toLowerCase().includes(f) || !!c.group?.toLowerCase().includes(f);
     }),
   );
 
@@ -43,7 +43,8 @@
 
   async function join(c: ChannelDto) {
     try {
-      const b = c.joined ? ({ kind: "channel", network, name: c.name } as const) : await app.backend.joinChannel(network, c.name);
+      // A channel is its group: open mine by its buffer, join an open one by name.
+      const b = c.buffer ?? (await app.backend.joinChannel(network, c.name));
       app.close();
       app.goTo(b);
     } catch (e) {
@@ -61,11 +62,11 @@
     <p class="dim">No channels{filter ? " match" : " yet"}. Create one with “New channel”.</p>
   {:else}
     <ul class="chans">
-      {#each shown as c (`${c.closed ? "closed" : "open"}:${c.name}`)}
+      {#each shown as c (`${c.closed ? "closed" : "open"}:${c.display}`)}
         <li>
           <div class="meta">
             <div class="name">
-              {c.closed ? "🔒 " : ""}{c.name}{#if c.closed}<span class="dim kind"> · closed</span>{:else if c.invite_only}<span class="dim kind"
+              {c.closed ? "🔒 " : ""}{c.display}{#if c.closed}<span class="dim kind"> · closed</span>{:else if c.invite_only}<span class="dim kind"
                   > · invite-only</span
                 >{/if}{#if c.member_count !== null}<span class="dim count"> · {c.member_count}</span>{/if}{#if c.group}<span class="group"
                   >{c.group}</span
@@ -74,9 +75,9 @@
             <div class="topic dim">{c.topic || "no topic"}</div>
           </div>
           {#if c.invite_only && !c.joined}
-            <span class="dim inv" title="ask someone in it to /invite you" data-testid="dir-invite-only-{c.name}">✉︎ invite-only</span>
+            <span class="dim inv" title="ask someone in it to /invite you" data-testid="dir-invite-only-{c.display}">✉︎ invite-only</span>
           {:else}
-            <button class="btn" class:primary={!c.joined} onclick={() => join(c)} data-testid="dir-join-{c.name}">{c.joined ? "Open" : "Join"}</button>
+            <button class="btn" class:primary={!c.joined} onclick={() => join(c)} data-testid="dir-join-{c.display}">{c.joined ? "Open" : "Join"}</button>
           {/if}
         </li>
       {/each}

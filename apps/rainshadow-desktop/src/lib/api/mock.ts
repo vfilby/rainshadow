@@ -10,10 +10,13 @@
 // * mentions_me: whole word, case-insensitive; every incoming query line counts.
 // * seq: per-buffer position (0 = oldest); history_before's `before` is exclusive.
 // * kick: ops / channel creator only; shows as a /me from the kicker.
-// * Listed channels' creator or a network op may rename them (BufferRenamed moves the buffer
-//   and its lines), make them invite-only (/join refused) or file them under a group; closed
-//   channels can't be changed. A notice in the channel, then DirectoryChanged.
+// * Listed channels' creator or a network op may rename them (same buffer, new title; a
+//   BufferRenamed with from == to.id), make them invite-only (/join refused) or file them
+//   under a group; closed channels can't be changed. A notice in the channel, then
+//   DirectoryChanged.
 // * ServerStatus only on change (servers start assumed reachable).
+// * Channels are groups (random 16-byte IDs), not names: several may share a name, and
+//   closed ones are titled `#name~tag` exactly as the core does (lib/chantag.ts).
 // * startup_error (data dir locked): every core call fails with kind "startup" until
 //   retry_startup succeeds.
 // * `?encrypted`: app_info.locked until unlock(MOCK_PASSCODE); core calls fail with kind
@@ -22,6 +25,7 @@
 
 import type { Backend, Unsubscribe } from "./backend";
 import { bufferKey } from "./backend";
+import * as chantag from "../chantag";
 import type {
   AppEventDto,
   AppInfoDto,
@@ -104,9 +108,24 @@ function mentionRe(nick: string): RegExp {
   return new RegExp(`(^|[^\\p{L}\\p{N}_\\-\\[\\]\\\\\`^{}|~])${e}($|[^\\p{L}\\p{N}_\\-\\[\\]\\\\\`^{}|~])`, "iu");
 }
 
-/** A directory entry with defaults (listed, not joined, ungrouped). */
-function chanDto(name: string, topic: string, o: Partial<ChannelDto> = {}): ChannelDto {
+/** A channel of the mock world: identified by its group ID (32 hex), never by its name. */
+interface MockChan {
+  gid: string;
+  name: string;
+  topic: string;
+  closed: boolean;
+  joined: boolean;
+  member_count: number | null;
+  i_created: boolean;
+  invite_only: boolean;
+  /** Sidebar group (listed channels). */
+  group: string | null;
+}
+
+/** A channel with defaults (listed, not joined, ungrouped, a random group ID). */
+function mockChan(name: string, topic: string, o: Partial<MockChan> = {}): MockChan {
   return {
+    gid: hex(32),
     name,
     topic,
     closed: false,
@@ -115,7 +134,6 @@ function chanDto(name: string, topic: string, o: Partial<ChannelDto> = {}): Chan
     i_created: false,
     invite_only: false,
     group: null,
-    can_manage: false,
     ...o,
   };
 }
@@ -123,7 +141,7 @@ function chanDto(name: string, topic: string, o: Partial<ChannelDto> = {}): Chan
 interface Net {
   dto: NetworkDto;
   members: MemberDto[];
-  channels: ChannelDto[];
+  channels: MockChan[];
   invites: Array<InviteDto & { link: string }>;
 }
 
@@ -341,7 +359,7 @@ export class MockBackend implements Backend {
     return net;
   }
 
-  private openBuffer(id: BufferRef, title: string, topic: string | null, closed: boolean, chan?: ChannelDto): BufferDto {
+  private openBuffer(id: BufferRef, title: string, topic: string | null, closed: boolean, chan?: MockChan): BufferDto {
     const k = bufferKey(id);
     let b = this.bufs.get(k);
     if (!b) {
@@ -439,15 +457,16 @@ export class MockBackend implements Backend {
     const corv = this.addNet("corvidae", "huginn", true, [mun, corvus, poe, lenore]);
     const nid = corv.dto.id;
     corv.channels = [
-      chanDto("#general", "Nevermore · be kind to the flock", { joined: true, member_count: 5 }),
-      chanDto("#lore", "myths, omens, Odin's ravens", { member_count: 3 }),
-      chanDto("#nest", "ops only", { closed: true, joined: true, member_count: 2, i_created: true }),
-      chanDto("#roost", "where the flock builds things", { joined: true, member_count: 3, group: "Projects" }),
-      chanDto("#council", "elders only; ask for an invite", { member_count: 2, invite_only: true, group: "Projects" }),
+      mockChan("#general", "Nevermore · be kind to the flock", { joined: true, member_count: 5 }),
+      mockChan("#lore", "myths, omens, Odin's ravens", { member_count: 3 }),
+      // A fixed group ID, so #nest's tag (and every screenshot) is the same each run: #nest~n7edv4.
+      mockChan("#nest", "ops only", { gid: "00".repeat(16), closed: true, joined: true, member_count: 2, i_created: true }),
+      mockChan("#roost", "where the flock builds things", { joined: true, member_count: 3, group: "Projects" }),
+      mockChan("#council", "elders only; ask for an invite", { member_count: 2, invite_only: true, group: "Projects" }),
     ];
     this.notice({ kind: "network", network: nid }, "--", "network corvidae: 5 members, you are an op");
 
-    const general: BufferRef = { kind: "channel", network: nid, name: "#general" };
+    const general = this.chanRef(nid, corv.channels[0]!);
     this.openBuffer(general, "#general", "Nevermore · be kind to the flock", false);
     this.notice(general, "-->", "huginn joined #general");
     this.notice(general, "--", "topic: Nevermore · be kind to the flock (set by muninn)");
@@ -459,11 +478,12 @@ export class MockBackend implements Backend {
     this.push(general, corvus, "corvus", "privmsg", "mailboxes rotate every epoch, so the server can't link them", null);
     r2.reactions.push({ emoji: "🪶", nicks: ["huginn", "lenore"] });
 
-    const nest: BufferRef = { kind: "channel", network: nid, name: "#nest" };
-    this.openBuffer(nest, "#nest", "ops only", true);
-    this.notice(nest, "-->", "huginn created #nest (closed: not listed; members invite others)");
+    const nest = this.chanRef(nid, corv.channels[2]!);
+    const nestName = this.shown(corv, corv.channels[2]!);
+    this.openBuffer(nest, nestName, "ops only", true);
+    this.notice(nest, "-->", `you have created ${nestName} (closed: not listed; members invite others)`);
 
-    const roost: BufferRef = { kind: "channel", network: nid, name: "#roost" };
+    const roost = this.chanRef(nid, corv.channels[3]!);
     this.openBuffer(roost, "#roost", "where the flock builds things", false, corv.channels[3]);
     this.notice(roost, "-->", "huginn joined #roost");
     this.push(roost, corvus, "corvus", "privmsg", "the new nest schematics are up", null);
@@ -475,8 +495,8 @@ export class MockBackend implements Backend {
 
     const sent = this.member("sentinel", true, false);
     const nw = this.addNet("night-watch", "huginn", false, [sent]);
-    nw.channels = [chanDto("#watch", "all quiet", { joined: true, member_count: 2 })];
-    const w: BufferRef = { kind: "channel", network: nw.dto.id, name: "#watch" };
+    nw.channels = [mockChan("#watch", "all quiet", { joined: true, member_count: 2 })];
+    const w = this.chanRef(nw.dto.id, nw.channels[0]!);
     this.openBuffer(w, "#watch", "all quiet", false);
     // A long night's log, so scrollback has to page ("load older").
     const save = this.now;
@@ -489,6 +509,40 @@ export class MockBackend implements Backend {
   }
 
   // ----- helpers -----
+
+  private chanRef(network: string, c: MockChan): BufferRef {
+    return { kind: "channel", network, id: c.gid };
+  }
+  /** The channels I'm in, for display names and resolution (core: my channel records). */
+  private mine(n: Net): MockChan[] {
+    return n.channels.filter((c) => c.joined);
+  }
+  private chanList(cs: MockChan[]): chantag.Chan[] {
+    return cs.map((c) => ({ name: c.name, tag: c.closed ? chantag.channelTag(c.gid) : null }));
+  }
+  /** A channel's display name: `#name`, or `#name~tag` if closed. */
+  private shown(n: Net, c: MockChan): string {
+    const mine = this.mine(n);
+    const i = mine.indexOf(c);
+    if (i < 0) return c.name;
+    return chantag.displayNames(this.chanList(mine))[i]!;
+  }
+  /** A channel buffer → its channel. */
+  private chan(b: BufferRef): MockChan | undefined {
+    if (b.kind !== "channel") return undefined;
+    return this.nets.get(b.network)?.channels.find((c) => c.gid === b.id);
+  }
+  /** Tags can grow when a same-named closed channel arrives (or shrink when one goes). */
+  private retitle(n: Net) {
+    for (const c of this.mine(n)) {
+      const b = this.bufs.get(bufferKey(this.chanRef(n.dto.id, c)));
+      const t = this.shown(n, c);
+      if (b && b.title !== t) {
+        b.title = t;
+        this.bufferUpdated(b);
+      }
+    }
+  }
 
   private net(id: string): Net {
     const n = this.nets.get(id);
@@ -872,39 +926,97 @@ export class MockBackend implements Backend {
 
   // ----- channels -----
 
-  async listChannels(network: string) {
+  async listChannels(network: string): Promise<ChannelDto[]> {
     const n = this.net(network);
     return n.channels
       .filter((c) => !c.closed || c.joined)
-      .map((c) => ({ ...c, can_manage: c.joined && !c.closed && (n.dto.i_am_op || c.i_created) }));
+      .map((c) => ({
+        name: c.name,
+        display: this.shown(n, c),
+        buffer: c.joined ? this.chanRef(network, c) : null,
+        topic: c.topic,
+        closed: c.closed,
+        joined: c.joined,
+        member_count: c.member_count,
+        i_created: c.i_created,
+        invite_only: c.invite_only,
+        group: c.group,
+        can_manage: c.joined && !c.closed && (n.dto.i_am_op || c.i_created),
+      }))
+      .sort((a, b) => a.display.localeCompare(b.display));
   }
 
   async createChannel(network: string, name: string, closed: boolean): Promise<BufferRef> {
     this.needOnline("/join");
     const n = this.net(network);
     const chan = name.startsWith("#") ? name.toLowerCase() : `#${name.toLowerCase()}`;
-    if (!/^#[\p{L}\p{N}_-]{1,32}$/u.test(chan)) throw err("invalid", `invalid input: bad channel name ${chan}`);
-    if (n.channels.some((c) => c.name === chan)) throw err("invalid", `invalid input: ${chan} already exists`);
-    n.channels.push(chanDto(chan, "", { closed, joined: true, member_count: 1, i_created: true }));
-    const id: BufferRef = { kind: "channel", network, name: chan };
-    this.openBuffer(id, chan, null, closed);
-    this.notice(id, "-->", `${n.dto.my_nick} created ${chan}${closed ? " (closed: not listed; members invite others)" : ""}`);
+    if (!/^#[a-z0-9_-]{1,31}$/.test(chan)) throw err("invalid", `invalid input: invalid channel "${chan}"`);
+    // Open names are unique (the directory); a closed channel is always a new one.
+    if (!closed && n.channels.some((c) => c.name === chan && !c.closed && c.joined))
+      throw err("invalid", `invalid input: you are already in ${chan}`);
+    if (!closed && n.channels.some((c) => c.name === chan && !c.closed))
+      throw err("invalid", `invalid input: ${chan} already exists in the directory; use /join ${chan}`);
+    const c = mockChan(chan, "", { closed, joined: true, member_count: 1, i_created: true });
+    n.channels.push(c);
+    const id = this.chanRef(network, c);
+    const shown = this.shown(n, c);
+    this.openBuffer(id, shown, null, closed, c);
+    this.retitle(n);
+    this.notice(id, "-->", `you have created ${shown}${closed ? " (closed: not listed; members invite others)" : ""}`);
     if (!closed) this.emit({ type: "directory_changed", network });
     return id;
   }
 
   async joinChannel(network: string, name: string): Promise<BufferRef> {
-    this.needOnline("/join");
     const n = this.net(network);
     const chan = name.startsWith("#") ? name.toLowerCase() : `#${name.toLowerCase()}`;
+    // `#name~tag`: one of my closed channels; a bare name is always the open one.
+    if (chan.includes("~")) return this.resolveChannel(network, chan);
+    const mine = n.channels.find((x) => x.name === chan && !x.closed && x.joined);
+    if (mine) return this.chanRef(network, mine);
+    this.needOnline("/join");
     const c = n.channels.find((x) => x.name === chan && !x.closed);
     if (!c) throw err("no_such_channel", `no such channel ${chan}`);
     if (c.invite_only && !c.joined) throw err("not_permitted", `not permitted: ${chan} is invite-only: ask someone in it to /invite you`);
     c.joined = true;
-    const id: BufferRef = { kind: "channel", network, name: chan };
+    const id = this.chanRef(network, c);
     this.openBuffer(id, chan, c.topic || null, false, c);
-    this.notice(id, "-->", `${n.dto.my_nick} joined ${chan}`);
+    this.notice(id, "-->", `${n.dto.my_nick} has joined ${chan}`);
     if (c.topic) this.emit({ type: "topic", buffer: id, topic: c.topic, by: null });
+    return id;
+  }
+
+  async resolveChannel(network: string, input: string): Promise<BufferRef> {
+    const n = this.net(network);
+    const t = input.trim().toLowerCase();
+    const typed = t.startsWith("#") ? t : `#${t}`;
+    const mine = this.mine(n);
+    const list = this.chanList(mine);
+    const r = chantag.resolve(typed, list);
+    switch (r.kind) {
+      case "one":
+        return this.chanRef(network, mine[r.index]!);
+      case "none":
+        throw err("no_such_channel", `no such channel ${typed}`);
+      case "invalid":
+        throw err("invalid", `invalid input: ${r.message}`);
+      case "ambiguous": {
+        const shown = chantag.displayNames(list);
+        throw err("ambiguous_channel", `${typed} could be any of ${r.indices.map((i) => shown[i]).join(", ")}; type the one you mean`);
+      }
+    }
+  }
+
+  /** Test/dev hook: someone invites me to a channel (core: an accepted Welcome). */
+  inviteMe(network: string, name: string, closed: boolean, gid: string = hex(32)): BufferRef {
+    const n = this.net(network);
+    const c = mockChan(name, "", { gid, closed, joined: true, member_count: 2 });
+    n.channels.push(c);
+    const id = this.chanRef(network, c);
+    const shown = this.shown(n, c);
+    this.openBuffer(id, shown, null, closed);
+    this.retitle(n);
+    this.notice(id, "-->", `${n.members.find((m) => !m.is_me)?.nick ?? "someone"} invited you to ${shown}`);
     return id;
   }
 
@@ -913,7 +1025,7 @@ export class MockBackend implements Backend {
     if (channel.kind !== "channel") throw err("invalid", "invalid input: /invite needs a channel");
     const n = this.net(channel.network);
     if (!n.members.some((m) => m.nick === nick)) throw err("no_such_nick", `no such nick ${nick}`);
-    const c = n.channels.find((x) => x.name === channel.name);
+    const c = this.chan(channel);
     if (c && c.member_count !== null) c.member_count = Math.min(n.members.length, c.member_count + 1);
     this.notice(channel, "-->", `${nick} was invited by ${n.dto.my_nick}`);
     this.emit({ type: "members_changed", buffer: channel });
@@ -923,15 +1035,15 @@ export class MockBackend implements Backend {
     this.needOnline("/kick");
     if (channel.kind !== "channel") throw err("invalid", "invalid input: /kick works in channels");
     const n = this.net(channel.network);
-    const created = n.channels.find((x) => x.name === channel.name)?.i_created ?? false;
+    const created = this.chan(channel)?.i_created ?? false;
     if (!n.dto.i_am_op && !created) throw err("not_permitted", "not permitted: only network ops or the channel's creator can kick");
     const m = n.members.find((x) => x.nick === nick);
     if (!m) throw err("no_such_nick", `no such nick ${nick}`);
     if (m.is_me) throw err("invalid", "invalid input: use /part to leave");
-    const c = n.channels.find((x) => x.name === channel.name);
+    const c = this.chan(channel);
     if (c && c.member_count !== null) c.member_count = Math.max(1, c.member_count - 1);
     // Like core: an authenticated removal notice, then the reason as ordinary chat.
-    this.notice(channel, "<--", `${nick} was removed from ${channel.name} by ${n.dto.my_nick}`);
+    this.notice(channel, "<--", `${nick} was removed from ${c ? this.shown(n, c) : "the channel"} by ${n.dto.my_nick}`);
     if (reason) this.push(channel, this.me(n), n.dto.my_nick, "action", `removed ${nick}: ${reason}`, null);
     this.emit({ type: "members_changed", buffer: channel });
   }
@@ -940,20 +1052,19 @@ export class MockBackend implements Backend {
     this.needOnline("/part");
     if (buffer.kind !== "channel" && buffer.kind !== "query")
       throw err("invalid", "invalid input: can only /part channels and queries");
-    if (buffer.kind === "channel") {
-      const c = this.net(buffer.network).channels.find((x) => x.name === buffer.name);
-      if (c) c.joined = false;
-    }
+    const c = this.chan(buffer);
+    if (c) c.joined = false;
     void reason;
     this.bufs.delete(bufferKey(buffer));
     this.lines.delete(bufferKey(buffer));
     this.emit({ type: "buffer_closed", buffer });
+    if (buffer.kind === "channel") this.retitle(this.net(buffer.network));
   }
 
   async setTopic(channel: BufferRef, topic: string) {
     if (channel.kind !== "channel") throw err("invalid", "invalid input: /topic needs a channel");
     const n = this.net(channel.network);
-    const c = n.channels.find((x) => x.name === channel.name);
+    const c = this.chan(channel);
     if (c) c.topic = topic;
     const b = this.buf(channel);
     b.topic = topic;
@@ -963,13 +1074,13 @@ export class MockBackend implements Backend {
   }
 
   /** Core's `manageable`: a listed channel I'm in, and I created it or I'm an op. */
-  private manageable(channel: BufferRef, what: string): { n: Net; c: ChannelDto; name: string } {
+  private manageable(channel: BufferRef, what: string): { n: Net; c: MockChan; name: string } {
     if (channel.kind !== "channel") throw err("invalid", `invalid input: ${what} works in channels`);
     const n = this.net(channel.network);
-    const c = n.channels.find((x) => x.name === channel.name && x.joined);
-    if (!c) throw err("no_such_buffer", "no such buffer");
+    const c = this.chan(channel);
+    if (!c || !c.joined) throw err("no_such_buffer", "no such buffer");
     if (c.closed) {
-      throw err("not_permitted", `not permitted: ${c.name} is closed (not listed): closed channels can't be renamed, regrouped or opened yet`);
+      throw err("not_permitted", `not permitted: ${this.shown(n, c)} is closed (not listed): closed channels can't be renamed, regrouped or opened yet`);
     }
     this.needOnline(what);
     if (!n.dto.i_am_op && !c.i_created) throw err("not_permitted", `not permitted: only ${c.name}'s creator or a network op can ${what}`);
@@ -981,25 +1092,15 @@ export class MockBackend implements Backend {
     if (!/^#[\p{L}\p{N}_-]{1,32}$/u.test(to)) throw err("invalid", `invalid input: bad channel name ${to}`);
     const { n, c, name } = this.manageable(channel, "rename it");
     if (to === name) throw err("invalid", `invalid input: it is already called ${to}`);
-    if (n.channels.some((x) => x.name === to)) throw err("invalid", `invalid input: ${to} is already listed`);
+    if (n.channels.some((x) => x.name === to && !x.closed)) throw err("invalid", `invalid input: ${to} is already listed`);
     c.name = to;
-    // Move the buffer: same lines, unread and topic under the new id (core's rename_channel_local).
-    const from: BufferRef = { kind: "channel", network: n.dto.id, name };
-    const id: BufferRef = { kind: "channel", network: n.dto.id, name: to };
-    const b = this.buf(from);
-    const ls = this.lines.get(bufferKey(from)) ?? [];
-    this.bufs.delete(bufferKey(from));
-    this.lines.delete(bufferKey(from));
-    b.id = id;
-    b.title = to;
-    for (const l of ls) l.buffer = id;
-    this.bufs.set(bufferKey(id), b);
-    this.lines.set(bufferKey(id), ls);
-    for (const q of this.queue) if (bufferKey(q.buffer) === bufferKey(from)) q.buffer = id;
-    this.emit({ type: "buffer_renamed", from, to: { ...b } });
-    this.notice(id, "--", `${n.dto.my_nick} renamed ${name} to ${to}`);
+    // A channel is its group: same buffer, new title (closed ones of that name keep their tags).
+    const b = this.buf(channel);
+    b.title = this.shown(n, c);
+    this.emit({ type: "buffer_renamed", from: channel, to: { ...b } });
+    this.notice(channel, "--", `${n.dto.my_nick} renamed ${name} to ${to}`);
     this.emit({ type: "directory_changed", network: n.dto.id });
-    return id;
+    return channel;
   }
 
   async setChannelInviteOnly(channel: BufferRef, inviteOnly: boolean): Promise<void> {
@@ -1118,7 +1219,7 @@ export class MockBackend implements Backend {
     const n = this.net(buffer.network);
     if (buffer.kind === "query") return n.members.filter((m) => m.is_me || m.id === buffer.peer);
     if (buffer.kind === "channel") {
-      const c = n.channels.find((x) => x.name === buffer.name);
+      const c = this.chan(buffer);
       return n.members.slice(0, Math.max(1, c?.member_count ?? n.members.length));
     }
     return [...n.members];

@@ -2,14 +2,15 @@
 //!
 //! Rules (GUI.md §7):
 //! * Display data only. Never secrets, keys, epoch state, mailbox IDs or write tokens.
-//! * IDs are strings: network = 32 hex chars (local handle), member = base64url,
-//!   msgid = 64 hex chars (the UI shows/uses prefixes like the TUI does).
+//! * IDs are strings: network and channel = 32 hex chars (local handles; a channel is its
+//!   group, never its name), member = base64url, msgid = 64 hex chars (the UI shows/uses
+//!   prefixes like the TUI does).
 //! * Every type here derives `ts_rs::TS`; `src/lib/api/bindings.ts` is generated from them.
 //!   Regenerate with `UPDATE_BINDINGS=1 cargo test -p rainshadow-desktop bindings`; the test
 //!   fails if the committed file is stale.
 
 use rainshadow_core::{
-    BufferId, BufferInfo, ChannelInfo, ChatLine, ClientError, Event, HistoryPage, InviteInfo,
+    BufferId, BufferInfo, ChannelId, ChannelInfo, ChatLine, ClientError, Event, HistoryPage, InviteInfo,
     LineKind, LineState, Member, NetworkId, NetworkInfo, PendingInfo, PendingJoinInfo, Reaction,
     ServerConnectivity, ServerEntry,
 };
@@ -37,6 +38,10 @@ pub fn network_from_str(s: &str) -> Result<NetworkId, ErrorDto> {
     Ok(NetworkId(out))
 }
 
+pub fn channel_from_str(s: &str) -> Result<ChannelId, ErrorDto> {
+    ChannelId::from_hex(s).ok_or_else(|| ErrorDto::invalid(format!("bad channel id {s:?}")))
+}
+
 pub fn msgid_from_str(s: &str) -> Result<MsgId, ErrorDto> {
     let bad = || ErrorDto::invalid(format!("bad message id {s:?}"));
     if s.len() != 64 || !s.is_ascii() {
@@ -57,13 +62,16 @@ pub fn member_from_str(s: &str) -> Result<MemberId, ErrorDto> {
 // Buffers
 // ---------------------------------------------------------------------------------------
 
-/// A UI window. Mirrors `rainshadow_core::BufferId`.
+/// A UI window. Mirrors `rainshadow_core::BufferId`. A channel is identified by its group
+/// (32 hex chars), never by its name: show the buffer's `title`, and turn typed names into
+/// a ref with `resolve_channel`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BufferRef {
     Status,
     Network { network: String },
-    Channel { network: String, name: String },
+    /// `id`: the channel's group ID, 32 hex (a channel is its group, never its name).
+    Channel { network: String, id: String },
     Query { network: String, peer: String },
 }
 
@@ -80,9 +88,9 @@ impl From<&BufferId> for BufferRef {
         match b {
             BufferId::Status => BufferRef::Status,
             BufferId::Network(n) => BufferRef::Network { network: network_to_str(n) },
-            BufferId::Channel { network, name } => BufferRef::Channel {
+            BufferId::Channel { network, id: group } => BufferRef::Channel {
                 network: network_to_str(network),
-                name: name.clone(),
+                id: group.to_hex(),
             },
             BufferId::Query { network, peer } => BufferRef::Query {
                 network: network_to_str(network),
@@ -98,9 +106,9 @@ impl TryFrom<&BufferRef> for BufferId {
         Ok(match b {
             BufferRef::Status => BufferId::Status,
             BufferRef::Network { network } => BufferId::Network(network_from_str(network)?),
-            BufferRef::Channel { network, name } => BufferId::Channel {
+            BufferRef::Channel { network, id: group } => BufferId::Channel {
                 network: network_from_str(network)?,
-                name: name.clone(),
+                id: channel_from_str(group)?,
             },
             BufferRef::Query { network, peer } => BufferId::Query {
                 network: network_from_str(network)?,
@@ -113,7 +121,7 @@ impl TryFrom<&BufferRef> for BufferId {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BufferDto {
     pub id: BufferRef,
-    /// `status`, network name, `#chan`, or peer nick.
+    /// `status`, network name, `#chan` (`#chan~tag` if closed), or peer nick.
     pub title: String,
     pub topic: Option<String>,
     pub unread: usize,
@@ -190,8 +198,12 @@ impl From<&NetworkInfo> for NetworkDto {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ChannelDto {
-    /// With leading `#`.
+    /// The label name, with leading `#` (what `join_channel` takes for an open channel).
     pub name: String,
+    /// What to show: `name` for open channels, `#name~tag` for closed ones.
+    pub display: String,
+    /// My buffer for it, if I'm in this very channel.
+    pub buffer: Option<BufferRef>,
     pub topic: String,
     pub closed: bool,
     pub joined: bool,
@@ -211,6 +223,8 @@ impl From<&ChannelInfo> for ChannelDto {
     fn from(c: &ChannelInfo) -> Self {
         ChannelDto {
             name: clean(&c.name),
+            display: clean(&c.display),
+            buffer: c.buffer.as_ref().map(BufferRef::from),
             topic: clean(&c.topic),
             closed: c.closed,
             joined: c.joined,
@@ -575,6 +589,7 @@ impl From<ClientError> for ErrorDto {
             ClientError::NoSuchNetwork => "no_such_network",
             ClientError::NoSuchBuffer => "no_such_buffer",
             ClientError::NoSuchChannel(_) => "no_such_channel",
+            ClientError::AmbiguousChannel(_) => "ambiguous_channel",
             ClientError::NoSuchNick(_) => "no_such_nick",
             ClientError::NoServer => "no_server",
             ClientError::NotPermitted(_) => "not_permitted",
@@ -790,7 +805,7 @@ mod tests {
     const NET: NetworkId = NetworkId([7; 16]);
 
     fn chan() -> BufferId {
-        BufferId::Channel { network: NET, name: "#general".into() }
+        BufferId::Channel { network: NET, id: ChannelId([3; 16]) }
     }
 
     fn info() -> BufferInfo {
@@ -1033,7 +1048,7 @@ mod tests {
 
         let b = BufferDto::from(&info());
         assert_eq!((b.unread, b.mentions, b.last_activity_ms), (4, 2, 1_700_000_000_000));
-        assert_eq!(b.id, BufferRef::Channel { network: "07".repeat(16), name: "#general".into() });
+        assert_eq!(b.id, BufferRef::Channel { network: "07".repeat(16), id: "03".repeat(16) });
         assert!(b.invite_only);
         assert_eq!(b.group.as_deref(), Some("Projects"), "group names are stripped like topics");
 
@@ -1063,7 +1078,7 @@ mod tests {
             last_error: Some("timed out".into()),
         });
         assert_eq!((p.id, p.preview.as_str(), p.attempts), ("09".repeat(32), "hello", 2));
-        assert_eq!(p.buffer, BufferRef::Channel { network: "07".repeat(16), name: "#general".into() });
+        assert_eq!(p.buffer, BufferRef::Channel { network: "07".repeat(16), id: "03".repeat(16) });
 
         let c = ConnectivityDto::from(&ServerConnectivity {
             url: "http://mini:7878".into(),

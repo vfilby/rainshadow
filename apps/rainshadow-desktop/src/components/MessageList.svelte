@@ -15,8 +15,8 @@
   let { view }: { view: BufView } = $props();
 
   const app = useApp();
-  // Anchor on the view, not its buffer id: a renamed channel (buffer_renamed) is the same
-  // view under a new id and keeps its scroll position.
+  // Anchor on the view, not its buffer id: a view keeps its scroll position whatever
+  // buffer_renamed does to it.
   const key = $derived(view);
   const byId = $derived(new Map(view.lines.filter((l) => l.id).map((l) => [l.id!, l])));
   /** Panel mode (default): replies live in the thread panel, not the channel. */

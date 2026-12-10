@@ -1,7 +1,7 @@
 <!-- Invite to channel (GUI.md §4.8): pick network members who aren't in the channel. -->
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { BufferRef, MemberDto } from "../../lib/api";
+  import { bufferKey, type BufferRef, type MemberDto } from "../../lib/api";
   import { nickColorVar } from "../../lib/format";
   import { errText } from "../../lib/state/app.svelte";
   import { useApp } from "../../lib/state/context";
@@ -9,6 +9,8 @@
 
   let { channel }: { channel: BufferRef & { kind: "channel" } } = $props();
   const app = useApp();
+  /** Display name (`#name~tag` if closed): a channel is its group, not its name. */
+  const name = $derived(app.view(bufferKey(channel))?.dto.title ?? "channel");
 
   let candidates = $state<MemberDto[] | null>(null);
   let error = $state<string | null>(null);
@@ -30,7 +32,7 @@
   async function invite(m: MemberDto) {
     try {
       await app.backend.invite(channel, m.nick);
-      app.toast(`invited ${m.nick} to ${channel.name}`);
+      app.toast(`invited ${m.nick} to ${name}`);
       app.close();
     } catch (e) {
       error = errText(e);
@@ -38,7 +40,7 @@
   }
 </script>
 
-<Dialog title="Invite to {channel.name}" onclose={() => app.close()} command="/invite <nick> {channel.name}" testid="invite-channel-dialog">
+<Dialog title="Invite to {name}" onclose={() => app.close()} command="/invite <nick> {name}" testid="invite-channel-dialog">
   {#if error}<p class="error-text" role="alert">{error}</p>{/if}
   {#if candidates === null}
     <p class="dim">loading…</p>

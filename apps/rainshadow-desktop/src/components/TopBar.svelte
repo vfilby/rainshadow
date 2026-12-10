@@ -88,14 +88,14 @@
         {@const chan = id}
         <button
           class="icon-btn"
-          aria-label="Invite someone to {chan.name}"
-          title="Invite to {chan.name}"
+          aria-label="Invite someone to {v?.dto.title}"
+          title="Invite to {v?.dto.title}"
           onclick={() => app.open({ kind: "invite_to_channel", channel: chan })}
           data-testid="invite-to-channel">＋</button
         >
         <button
           class="icon-btn"
-          aria-label="Channel settings for {chan.name}"
+          aria-label="Channel settings for {v?.dto.title}"
           title="Channel settings: name, who can join, group"
           onclick={() => app.open({ kind: "channel_settings", channel: chan })}
           data-testid="channel-settings">⚙</button

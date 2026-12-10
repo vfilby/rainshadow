@@ -56,7 +56,8 @@ export interface Sources {
   /** Members of every network, without me. */
   people: Array<{ network: string; netName: string; nick: string }>;
   /** Open channels in every network's directory. */
-  listed: Array<{ network: string; netName: string; name: string; topic: string }>;
+  /** Open channels from the directories; `joined` ones are already among the buffers. */
+  listed: Array<{ network: string; netName: string; name: string; topic: string; joined: boolean }>;
   /** App actions that aren't slash commands (dialogs). */
   actions: Array<{ id: string; label: string; hint: string }>;
 }
@@ -99,8 +100,7 @@ export function paletteItems(src: Sources, query: string): Item[] {
 
   if (scope === "channels" || (scope === "all" && !empty)) {
     for (const c of src.listed) {
-      const joined = src.buffers.some((b) => b.dto.id.kind === "channel" && b.dto.id.network === c.network && b.dto.id.name === c.name);
-      if (joined) continue;
+      if (c.joined) continue;
       cands.push([
         {
           key: `j:${c.network}:${c.name}`,

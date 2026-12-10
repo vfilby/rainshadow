@@ -169,8 +169,9 @@ test.describe("rainshadow desktop", () => {
     await page.getByTestId("channel-closed").check();
     await expect(page.getByTestId("new-channel-dialog")).toContainText("/join #plans closed");
     await page.getByTestId("create-channel").click();
-    await expect(page.getByTestId("buffer-title")).toContainText("#plans");
-    await expect(page.getByTestId("buf-#plans")).toContainText("🔒");
+    // A closed channel always shows its tag (from its group ID).
+    await expect(page.getByTestId("buffer-title")).toContainText(/#plans~[a-z2-7]{6}$/);
+    await expect(page.locator('[data-testid^="buf-#plans~"]')).toContainText("🔒");
 
     await send(page, "/join #rainshadow");
     await expect(page.getByTestId("buffer-title")).toHaveText("#rainshadow");
@@ -179,7 +180,7 @@ test.describe("rainshadow desktop", () => {
 
   test("invite a network member to a channel", async ({ page }) => {
     await open(page);
-    await page.getByTestId("buf-#nest").click();
+    await page.getByTestId("buf-#nest~n7edv4").click();
     await expect(page.getByTestId("member-count")).toHaveText("2");
     await page.getByTestId("invite-to-channel").click();
     const dlg = page.getByTestId("invite-channel-dialog");
@@ -188,6 +189,33 @@ test.describe("rainshadow desktop", () => {
     await expect(dlg).toBeHidden();
     await expect(page.getByTestId("messages")).toContainText("corvus was invited by huginn");
     await expect(page.getByTestId("member-count")).toHaveText("3");
+  });
+
+  test("channels sharing a name: closed ones by tag, bare name is the open one", async ({ page }) => {
+    await open(page);
+    // In closed #nest~n7edv4 already: a bare /join creates the open #nest next to it.
+    await send(page, "/join #nest");
+    await expect(page.getByTestId("buffer-title")).toHaveText("#nest");
+    await expect(page.getByTestId("buf-#nest~n7edv4")).toBeVisible();
+    // A second closed #nest is another channel with its own tag.
+    await send(page, "/join #nest closed");
+    await expect(page.getByTestId("buffer-title")).toContainText(/#nest~[a-z2-7]{6}$/);
+    await expect(page.locator('[data-testid^="buf-#nest~"]')).toHaveCount(2);
+    // The bare name still means the open one; a tag prefix picks a closed one.
+    await send(page, "/msg #nest to the open one");
+    await page.getByTestId("buf-#nest").click();
+    await expect(page.getByTestId("messages")).toContainText("to the open one");
+    await send(page, "/msg #nest~n7edv4 to the first closed one");
+    await page.getByTestId("buf-#nest~n7edv4").click();
+    await expect(page.getByTestId("messages")).toContainText("to the first closed one");
+    // Leave the open one: now the bare name is ambiguous, and the error lists both.
+    await page.getByTestId("buf-#nest").click();
+    await send(page, "/part");
+    await expect(page.getByTestId("buf-#nest")).toHaveCount(0);
+    await page.getByTestId("buf-#nest~n7edv4").click();
+    await send(page, "/msg #nest hello?");
+    await expect(page.getByTestId("composer-error")).toContainText("#nest~n7edv4");
+    await expect(page.getByTestId("composer-error")).toContainText("could be any of");
   });
 
   test("channel directory joins an open channel", async ({ page }) => {
@@ -234,7 +262,7 @@ test.describe("rainshadow desktop", () => {
     await page.getByTestId("channel-settings").click();
     await expect(page.getByTestId("channel-settings-note")).toContainText("Only the channel's creator or a network op");
     await page.keyboard.press("Escape");
-    await page.getByTestId("buf-#nest").click();
+    await page.getByTestId("buf-#nest~n7edv4").click();
     await page.getByTestId("channel-settings").click();
     await expect(page.getByTestId("channel-settings-note")).toContainText("Closed channels can't be renamed");
   });

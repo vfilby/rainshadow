@@ -430,7 +430,7 @@ export class AppState {
     const b = line.buffer;
     switch (b.kind) {
       case "channel":
-        return b.name;
+        return "channel"; // a channel is its group; its name comes with BufferOpened
       case "query":
         return line.mine ? "query" : line.nick;
       case "network":
@@ -596,12 +596,17 @@ export class AppState {
     }
   }
 
-  /** A channel was renamed (core's BufferRenamed): the same view moves to the new id, with
-   *  its lines, paging state, members, thread panel, selection and any dialog about it. */
+  /** A channel was renamed (core's BufferRenamed). A channel is its group, so the core keeps
+   *  the buffer (`from` == `to.id`) and only the title changes. Moving a view to another id
+   *  (lines, paging state, members, thread panel, selection, dialogs) is kept for safety. */
   private renameView(from: BufferRef, to: BufferDto): void {
     const fk = bufferKey(from);
     const tk = bufferKey(to.id);
     const v = this.view(fk);
+    if (v && fk === tk) {
+      v.dto = { ...to };
+      return;
+    }
     if (!v) {
       // Never saw the old one: treat it as an open.
       const t = this.view(tk);

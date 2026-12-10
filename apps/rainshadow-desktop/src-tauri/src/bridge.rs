@@ -617,9 +617,17 @@ pub async fn create_channel(
     Ok((&b).into())
 }
 
+/// Bare `#name` joins (or switches to) the open channel; `#name~tag` switches to mine.
 #[tauri::command]
 pub async fn join_channel(state: State<'_, AppState>, network: String, name: String) -> R<BufferRef> {
     let b = state.client().await?.join_channel(network_from_str(&network)?, &name).await?;
+    Ok((&b).into())
+}
+
+/// Typed `#name` / `#name~tag` → one of my channels (`ambiguous_channel` lists candidates).
+#[tauri::command]
+pub async fn resolve_channel(state: State<'_, AppState>, network: String, input: String) -> R<BufferRef> {
+    let b = state.client().await?.resolve_channel(network_from_str(&network)?, &input).await?;
     Ok((&b).into())
 }
 
@@ -648,8 +656,8 @@ pub async fn set_topic(state: State<'_, AppState>, channel: BufferRef, topic: St
     Ok(())
 }
 
-/// `/rename #new`: rename a listed channel (its creator or a network op). Returns the new
-/// buffer; a `buffer_renamed` event follows.
+/// `/rename #new`: rename a listed channel (its creator or a network op). Returns the same
+/// buffer (a channel is its group); a `buffer_renamed` event with the new title follows.
 #[tauri::command]
 pub async fn rename_channel(state: State<'_, AppState>, channel: BufferRef, new_name: String) -> R<BufferRef> {
     let b = state.client().await?.rename_channel(&buf(&channel)?, &new_name).await?;
@@ -893,6 +901,7 @@ macro_rules! bridge_handlers {
             $crate::bridge::list_channels,
             $crate::bridge::create_channel,
             $crate::bridge::join_channel,
+            $crate::bridge::resolve_channel,
             $crate::bridge::invite,
             $crate::bridge::kick,
             $crate::bridge::part,
