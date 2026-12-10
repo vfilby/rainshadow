@@ -81,7 +81,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("server", "/server add <url> <token> | /server list"),
     ("network", "/network create <name> [nick] | invite | join [<link>] <nick> | list | leave | pending | cancel <id> | invites | revoke <id>"),
     ("nick", "/nick <nick>"),
-    ("join", "/join #chan [closed]   (closed: not listed; members invite others; +i works too)"),
+    ("join", "/join #chan [closed]   (closed: not listed; members invite others; shown as #chan~tag; +i works too)"),
     ("invite", "/invite <nick> [#chan]"),
     ("part", "/part [reason]"),
     ("topic", "/topic [text]"),

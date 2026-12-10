@@ -188,10 +188,9 @@ fn draw_buflist(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
             BufferId::Status | BufferId::Network(_) => "",
             _ => "  ",
         };
+        // A closed channel's title carries its tag (`#nest~n7edv4`): that marks it.
         let mut name = format::clean(&b.info.title);
-        if b.info.closed {
-            name.push_str(" (closed)");
-        } else if b.info.invite_only {
+        if b.info.invite_only {
             name.push_str(" (invite)");
         }
         let num = format!("{:>2}.", i + 1);
@@ -755,7 +754,7 @@ mod tests {
         assert!(find(&s, "⣾⣿⣿⣿⣿⣿⣿⡄"), "banner moon row: {}", s.join("\n"));
         assert!(find(&s, " 1. status"));
         assert!(find(&s, "corvidae"));
-        assert!(find(&s, "  #nest (closed)"));
+        assert!(find(&s, "  #nest~n7edv4"));
         assert!(find(&s, "  muninn"));
         assert!(find(&s, "night-watch"));
         assert!(find(&s, "[rainshadow] "));
@@ -1000,6 +999,37 @@ mod tests {
         assert!(find(&s, "no message matches"), "{}", s.join("\n"));
     }
 
+    /// Channels are groups, not names (SPEC §8.2a): a second closed #nest, an open #nest
+    /// next to them, and typed names resolved by tag.
+    #[tokio::test]
+    async fn same_name_channels_by_tag() {
+        let (mut app, mut term, mut rx, _f) = setup().await;
+        app.switch_to(pos(&app, "#general"));
+        app.submit("/join #nest closed").await;
+        app.drain(&mut rx);
+        app.sync().await;
+        let second = app.current().info.title.clone();
+        assert!(second.starts_with("#nest~") && second != "#nest~n7edv4", "{second}");
+        app.submit("/msg #nest hi").await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "could be any of"), "{}", s.join("\n"));
+        app.submit("/msg #nest~n7edv4 tagged hello").await;
+        app.drain(&mut rx);
+        // A bare /join is the open channel, even while in closed ones of that name.
+        app.submit("/join #nest").await;
+        app.drain(&mut rx);
+        app.sync().await;
+        assert_eq!(app.current().info.title, "#nest");
+        app.submit("/join #NEST~N7EDV4").await;
+        app.drain(&mut rx);
+        assert_eq!(app.current().info.title, "#nest~n7edv4");
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "tagged hello"), "{}", s.join("\n"));
+        app.submit("/join #nest~zzz").await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "at least 6 characters"), "{}", s.join("\n"));
+    }
+
     #[tokio::test]
     async fn buffer_keys_and_history() {
         let (mut app, _term, _rx, _f) = setup().await;
@@ -1108,7 +1138,7 @@ mod tests {
         // The header sits right above the grouped channel, after the ungrouped ones.
         let h = row_of(&s, "     flock").expect("group header");
         assert!(s[h as usize + 1].contains("#general"), "{all}");
-        assert!(row_of(&s, "#nest (closed)").unwrap() < h, "{all}");
+        assert!(row_of(&s, "#nest~n7edv4").unwrap() < h, "{all}");
 
         app.submit("/rename Lobby").await;
         app.drain(&mut rx);
@@ -1131,10 +1161,10 @@ mod tests {
         assert!(row_of(&s, "     flock").is_none(), "{}", s.join("\n"));
 
         // Closed channels can't be managed.
-        app.switch_to(pos(&app, "#nest"));
+        app.switch_to(pos(&app, "#nest~n7edv4"));
         app.submit("/rename #den").await;
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "#nest is closed (not listed)"), "{}", s.join("\n"));
+        assert!(find(&s, "#nest~n7edv4 is closed (not listed)"), "{}", s.join("\n"));
     }
 
     #[tokio::test]
@@ -1145,10 +1175,10 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         assert!(find(&s, "channels on corvidae (4):"), "{all}");
-        assert!(find(&s, "    channel   kind   users  topic"), "{all}");
-        assert!(find(&s, "* #nest     closed     2  ops only"), "{all}");
-        assert!(find(&s, "* #general  open       5"), "{all}");
-        assert!(find(&s, "  #roost    invite     -  [flock] fledglings"), "{all}");
+        assert!(find(&s, "    channel       kind   users  topic"), "{all}");
+        assert!(find(&s, "* #nest~n7edv4  closed     2  ops only"), "{all}");
+        assert!(find(&s, "* #general      open       5"), "{all}");
+        assert!(find(&s, "  #roost        invite     -  [flock] fledglings"), "{all}");
         app.submit("/join #roost").await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "#roost is invite-only: ask someone in it to /invite you"), "{}", s.join("\n"));

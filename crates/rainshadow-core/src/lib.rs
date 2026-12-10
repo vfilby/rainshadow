@@ -17,3 +17,5 @@ pub use rainshadow_proto::ids::{Fingerprint, MemberId, MsgId};
 /// For UIs: drop control and invisible formatting characters (bidi overrides,
 /// zero-width characters) from remote strings before display.
 pub use rainshadow_proto::names::{is_format_char, strip_unsafe};
+/// Closed-channel tags and display names (SPEC §8.2a), for UIs and test backends.
+pub use rainshadow_proto::chantag;

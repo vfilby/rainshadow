@@ -63,6 +63,8 @@ pub struct Listed {
     pub net_name: String,
     pub name: String,
     pub topic: String,
+    /// I'm in this very channel (it's among the buffers already).
+    pub joined: bool,
 }
 
 #[derive(Debug, Default)]
@@ -153,10 +155,7 @@ pub fn items(
     }
     if scope == Scope::Channels || (scope == Scope::All && !empty) {
         for c in listed {
-            let joined = bufs.iter().any(|b| {
-                matches!(&b.info.id, BufferId::Channel { network, name } if *network == c.network && *name == c.name)
-            });
-            if !joined {
+            if !c.joined {
                 let hint = if c.topic.is_empty() { format!("join · {}", c.net_name) } else { format!("join · {} · {}", c.net_name, c.topic) };
                 cands.push((
                     Item {
@@ -226,7 +225,7 @@ pub fn items(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rainshadow_core::{BufferInfo, MemberId};
+    use rainshadow_core::{BufferInfo, ChannelId, MemberId};
 
     fn view(id: BufferId, title: &str, unread: usize, mentions: usize) -> BufView {
         BufView {
@@ -255,8 +254,8 @@ mod tests {
         let bufs = vec![
             view(BufferId::Status, "status", 0, 0),
             view(BufferId::Network(n), "corvidae", 0, 0),
-            view(BufferId::Channel { network: n, name: "#general".into() }, "#general", 3, 0),
-            view(BufferId::Channel { network: n, name: "#lore".into() }, "#lore", 0, 0),
+            view(BufferId::Channel { network: n, id: ChannelId([3; 16]) }, "#general", 3, 0),
+            view(BufferId::Channel { network: n, id: ChannelId([4; 16]) }, "#lore", 0, 0),
             view(BufferId::Query { network: n, peer: MemberId([2; 16]) }, "muninn", 1, 1),
         ];
         let people = ["muninn", "corvus", "lenore"]
@@ -269,7 +268,13 @@ mod tests {
     fn listed() -> Vec<Listed> {
         ["#general", "#lore", "#rooftop"]
             .iter()
-            .map(|c| Listed { network: NetworkId([1; 16]), net_name: "corvidae".into(), name: c.to_string(), topic: String::new() })
+            .map(|c| Listed {
+                network: NetworkId([1; 16]),
+                net_name: "corvidae".into(),
+                name: c.to_string(),
+                topic: String::new(),
+                joined: *c != "#rooftop",
+            })
             .collect()
     }
 

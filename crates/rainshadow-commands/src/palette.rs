@@ -33,7 +33,7 @@ const fn c(name: &'static str, usage: &'static str, what: &'static str, args: Ar
 /// Slash commands every client supports, in the order the palette lists them.
 /// Client-only commands (the TUI's `/set`, `/retry`, …) are added by that client.
 pub const CATALOG: &[CmdInfo] = &[
-    c("join", "/join #chan [closed]", "join or create a channel (closed = not listed, invite only)", Args::Required),
+    c("join", "/join #chan [closed]", "join or create a channel (closed = not listed, invite only, shown as #chan~tag)", Args::Required),
     c("query", "/query <nick>", "open a direct message", Args::Required),
     c("msg", "/msg <nick|#chan> <text>", "send one message without switching", Args::Required),
     c("me", "/me <text>", "action line", Args::Required),

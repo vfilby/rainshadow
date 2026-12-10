@@ -31,10 +31,12 @@ pub trait Backend: Send + Sync {
     async fn create_channel(&self, network: NetworkId, name: &str, closed: bool)
     -> Result<BufferId>;
     async fn join_channel(&self, network: NetworkId, name: &str) -> Result<BufferId>;
+    /// Typed `#name` / `#name~tag` → one of my channels (SPEC §8.2a).
+    async fn resolve_channel(&self, network: NetworkId, input: &str) -> Result<BufferId>;
     async fn invite(&self, channel: &BufferId, nick: &str) -> Result<()>;
     async fn part(&self, buffer: &BufferId, reason: Option<&str>) -> Result<()>;
     async fn set_topic(&self, channel: &BufferId, topic: &str) -> Result<()>;
-    /// Rename a listed channel (creator or op); the view moves on `Event::BufferRenamed`.
+    /// Rename a listed channel (creator or op): same buffer, its title changes (`Event::BufferRenamed`).
     async fn rename_channel(&self, channel: &BufferId, new_name: &str) -> Result<BufferId>;
     async fn set_channel_invite_only(&self, channel: &BufferId, invite_only: bool) -> Result<()>;
     /// `None` = no group.
@@ -143,6 +145,9 @@ impl Backend for Client {
     }
     async fn join_channel(&self, network: NetworkId, name: &str) -> Result<BufferId> {
         Client::join_channel(self, network, name).await
+    }
+    async fn resolve_channel(&self, network: NetworkId, input: &str) -> Result<BufferId> {
+        Client::resolve_channel(self, network, input).await
     }
     async fn invite(&self, channel: &BufferId, nick: &str) -> Result<()> {
         Client::invite(self, channel, nick).await

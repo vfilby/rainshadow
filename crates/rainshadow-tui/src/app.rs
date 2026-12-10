@@ -264,7 +264,7 @@ pub fn buf_key(id: &BufferId) -> String {
     match id {
         BufferId::Status => "status".into(),
         BufferId::Network(n) => format!("net:{}", hex(&n.0)),
-        BufferId::Channel { network, name } => format!("chan:{}:{name}", hex(&network.0)),
+        BufferId::Channel { network, id: group } => format!("channel:{}:{}", hex(&network.0), group.to_hex()),
         BufferId::Query { network, peer } => format!("query:{}:{}", hex(&network.0), peer.to_hex()),
     }
 }
@@ -402,7 +402,14 @@ impl App {
         app.show_guide(has_server, !app.nets.is_empty());
         // Reopen where we left off.
         if let Some(key) = app.store.last_buffer()
-            && let Some(i) = app.bufs.iter().position(|b| buf_key(&b.info.id) == key)
+            && let Some(i) = app.bufs.iter().position(|b| buf_key(&b.info.id) == key).or_else(|| {
+                // Saved before channels were keyed by group: `chan:<net>:#name`.
+                let (net, name) = key.strip_prefix("chan:")?.split_once(':')?;
+                app.bufs.iter().position(|b| {
+                    matches!(&b.info.id, BufferId::Channel { network, .. } if hex(&network.0) == net)
+                        && b.info.title == name
+                })
+            })
         {
             app.switch_to(i);
         }
@@ -513,7 +520,7 @@ impl App {
     /// Title of a buffer we know (search results show it).
     pub fn title_of(&self, id: &BufferId) -> String {
         self.idx_of(id).map(|i| self.bufs[i].info.title.clone()).unwrap_or_else(|| match id {
-            BufferId::Channel { name, .. } => name.clone(),
+            BufferId::Channel { .. } => "#?".into(),
             _ => "?".into(),
         })
     }
@@ -589,8 +596,8 @@ impl App {
             match &b.info.id {
                 BufferId::Status => (0, 0, 0, String::new(), String::new()),
                 BufferId::Network(n) => (1, app.net_pos(*n), 0, String::new(), String::new()),
-                BufferId::Channel { network, name } => {
-                    (1, app.net_pos(*network), 1, group_key(&b.info), name.clone())
+                BufferId::Channel { network, .. } => {
+                    (1, app.net_pos(*network), 1, group_key(&b.info), b.info.title.clone())
                 }
                 BufferId::Query { network, .. } => {
                     (1, app.net_pos(*network), 2, String::new(), b.info.title.to_lowercase())
@@ -607,8 +614,9 @@ impl App {
         }
     }
 
-    /// A channel was renamed: the same view (lines, scroll, unread, thread, search) carries
-    /// on under the new id.
+    /// A channel was renamed. A channel is its group, so the core keeps the buffer
+    /// (`from == to.id`) and only the title changes; a view moved to another id (lines,
+    /// scroll, unread, thread, search) would carry on the same way.
     fn rename_view(&mut self, from: &BufferId, to: BufferInfo) {
         let id = to.id.clone();
         let fix = |b: &mut BufferId| {
@@ -659,7 +667,8 @@ impl App {
         let title = match id {
             BufferId::Status => "status".to_string(),
             BufferId::Network(n) => self.net_info(*n).map(|n| n.name.clone()).unwrap_or_else(|| n.to_string()),
-            BufferId::Channel { name, .. } => name.clone(),
+            // Until the core's BufferOpened/BufferUpdated brings the display name.
+            BufferId::Channel { .. } => "#?".to_string(),
             BufferId::Query { peer, .. } => peer.to_hex()[..8].to_string(),
         };
         let v = Self::empty_view(BufferInfo {
@@ -1034,7 +1043,8 @@ impl App {
             for n in self.nets.clone() {
                 for c in self.backend.list_channels(n.id).await.unwrap_or_default() {
                     if !c.closed {
-                        listed.push(palette::Listed { network: n.id, net_name: n.name.clone(), name: c.name, topic: c.topic });
+                        let joined = c.buffer.is_some();
+                        listed.push(palette::Listed { network: n.id, net_name: n.name.clone(), name: c.name, topic: c.topic, joined });
                     }
                 }
                 for m in self.backend.names(&BufferId::Network(n.id)).await.unwrap_or_default() {
@@ -1842,9 +1852,11 @@ impl App {
         }
     }
 
-    fn chan_target(&self, net: NetworkId, channel: Option<String>, usage: &str) -> Result<BufferId, ClientError> {
+    /// The channel a command names (`#chan` or `#chan~tag`, resolved among mine: a channel
+    /// is its group, never its name), or the current one.
+    async fn chan_target(&self, net: NetworkId, channel: Option<String>, usage: &str) -> Result<BufferId, ClientError> {
         match channel {
-            Some(name) => Ok(BufferId::Channel { network: net, name }),
+            Some(name) => self.backend.resolve_channel(net, &name).await,
             None => match self.target_buffer() {
                 b @ BufferId::Channel { .. } => Ok(b),
                 _ => Err(ClientError::Invalid(format!("{usage} (or run it in the channel)"))),
@@ -2029,7 +2041,10 @@ impl App {
                 } else {
                     match be.join_channel(net, &channel).await {
                         Ok(b) => b,
-                        Err(ClientError::NoSuchChannel(_)) => be.create_channel(net, &channel, false).await?,
+                        // `#chan~tag` names one of my closed channels: nothing to create.
+                        Err(ClientError::NoSuchChannel(_)) if !channel.contains('~') => {
+                            be.create_channel(net, &channel, false).await?
+                        }
                         Err(e) => return Err(e),
                     }
                 };
@@ -2037,12 +2052,12 @@ impl App {
             }
             Command::Invite { nick, channel } => {
                 let net = self.need_net()?;
-                let b = self.chan_target(net, channel, "/invite <nick> #chan")?;
+                let b = self.chan_target(net, channel, "/invite <nick> #chan").await?;
                 be.invite(&b, &nick).await?;
             }
             Command::Kick { nick, channel, reason } => {
                 let net = self.need_net()?;
-                let b = self.chan_target(net, channel, "/kick <nick> #chan [reason]")?;
+                let b = self.chan_target(net, channel, "/kick <nick> #chan [reason]").await?;
                 be.kick(&b, &nick, reason.as_deref()).await?;
             }
             Command::Part(reason) => {
@@ -2127,8 +2142,8 @@ impl App {
                 if chans.is_empty() {
                     self.info("no channels yet; /join #name creates one");
                 } else {
-                    chans.sort_by(|a, b| b.joined.cmp(&a.joined).then(a.name.cmp(&b.name)));
-                    let w = chans.iter().map(|c| c.name.chars().count()).max().unwrap_or(8).max(7);
+                    chans.sort_by(|a, b| b.joined.cmp(&a.joined).then(a.display.cmp(&b.display)));
+                    let w = chans.iter().map(|c| c.display.chars().count()).max().unwrap_or(8).max(7);
                     self.info(&format!("channels on {name} ({}):", chans.len()));
                     self.info(&format!("    {:<w$}  kind   users  topic", "channel"));
                     for c in chans {
@@ -2143,13 +2158,15 @@ impl App {
                         let n = c.member_count.map(|n| n.to_string()).unwrap_or_else(|| "-".into());
                         let group = c.group.map(|g| format!("[{}] ", crate::format::clean(&g))).unwrap_or_default();
                         let topic = crate::format::truncate(&format!("{group}{}", crate::format::clean(&c.topic)), 40);
-                        self.info(&format!("  {joined} {:<w$}  {kind:<6} {n:>5}  {topic}", c.name));
+                        let shown = crate::format::clean(&c.display);
+                        self.info(&format!("  {joined} {shown:<w$}  {kind:<6} {n:>5}  {topic}"));
                     }
                     self.info(
                         "* = joined · /join #name joins (or creates) an open channel · \
                          invite = listed, but members /invite others · \
                          /join #name closed creates a closed one: never listed to non-members, \
-                         members /invite others",
+                         members /invite others; it shows as #name~tag, and any number may share \
+                         a name",
                     );
                 }
             }
@@ -2178,7 +2195,7 @@ impl App {
             Command::Msg { target, text } => {
                 let net = self.need_net()?;
                 let b = if target.starts_with('#') {
-                    BufferId::Channel { network: net, name: command::chan_name(&target) }
+                    be.resolve_channel(net, &command::chan_name(&target)).await?
                 } else {
                     be.open_query(net, &target).await?
                 };

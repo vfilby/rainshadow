@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use rainshadow_core::chantag;
 use rainshadow_core::{
-    BufferId, BufferInfo, ChannelInfo, ChatLine, ClientError, Event, Fingerprint, HistoryPage,
+    BufferId, BufferInfo, ChannelId, ChannelInfo, ChatLine, ClientError, Event, Fingerprint, HistoryPage,
     InviteInfo, LineKind, LineState, Member, MemberId, MsgId, NetworkId, NetworkInfo, PendingInfo,
     PendingJoinInfo, Reaction, Result, ServerConnectivity, ServerEntry,
 };
@@ -18,6 +19,11 @@ use crate::backend::Backend;
 
 /// Lines of old chatter in night-watch's #watch (more than one startup page).
 pub const WATCH_BACKLOG: usize = 800;
+
+/// Group IDs of the canned channels.
+const GENERAL: ChannelId = ChannelId([0x47; 16]);
+const NEST: ChannelId = ChannelId([0; 16]);
+const WATCH: ChannelId = ChannelId([0x57; 16]);
 
 /// Does `text` mention `nick` as a word (case-insensitive)? The real client gets this from
 /// the core (`ChatLine::mentions_me`); the fake computes it the same way.
@@ -45,16 +51,113 @@ fn hex16(seed: u64) -> String {
     bytes::<8>(seed).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// A channel: its group ID is its identity; `info.display` / `info.buffer` are filled in
+/// when listed.
 struct Chan {
+    group: ChannelId,
     info: ChannelInfo,
     members: Vec<MemberId>,
     creator: Option<MemberId>,
+}
+
+impl Chan {
+    fn new(group: ChannelId, name: &str, topic: &str, closed: bool, members: Vec<MemberId>, me: Option<MemberId>) -> Chan {
+        let joined = me.is_some_and(|m| members.contains(&m));
+        Chan {
+            group,
+            info: ChannelInfo {
+                name: name.into(),
+                display: name.into(),
+                buffer: None,
+                topic: topic.into(),
+                closed,
+                joined,
+                member_count: joined.then_some(members.len()),
+                i_created: false,
+                invite_only: false,
+                group: None,
+                can_manage: false,
+            },
+            members,
+            creator: None,
+        }
+    }
+
+    fn creator(mut self, c: MemberId) -> Chan {
+        self.creator = Some(c);
+        self
+    }
+
+    fn invite_only(mut self) -> Chan {
+        self.info.invite_only = true;
+        self
+    }
+
+    /// File it under a sidebar group.
+    fn filed(mut self, g: &str) -> Chan {
+        self.info.group = Some(g.into());
+        self
+    }
 }
 
 struct Net {
     info: NetworkInfo,
     members: Vec<Member>,
     chans: Vec<Chan>,
+}
+
+impl Net {
+    /// Display names, in `chans` order, like the core: closed channels I'm in show their
+    /// tag (longer only where two of mine with one name share the shown part).
+    fn displays(&self) -> Vec<String> {
+        let tags: Vec<Option<String>> = self
+            .chans
+            .iter()
+            .map(|c| (c.info.closed && c.info.joined).then(|| chantag::channel_tag(&c.group.0)))
+            .collect();
+        let mine: Vec<chantag::Chan> = self
+            .chans
+            .iter()
+            .zip(&tags)
+            .map(|(c, t)| chantag::Chan { name: &c.info.name, tag: t.as_deref() })
+            .collect();
+        chantag::display_names(&mine)
+    }
+
+    fn display(&self, group: &ChannelId) -> String {
+        let i = self.chans.iter().position(|c| c.group == *group);
+        i.and_then(|i| self.displays().into_iter().nth(i)).unwrap_or_else(|| "#?".into())
+    }
+
+    fn chan_mut(&mut self, group: &ChannelId) -> Result<&mut Chan> {
+        self.chans.iter_mut().find(|c| c.group == *group).ok_or(ClientError::NoSuchBuffer)
+    }
+
+    /// Typed `#name` / `#name~tag` among my channels (same rules as the core).
+    fn resolve(&self, network: NetworkId, input: &str) -> Result<BufferId> {
+        let input = input.trim().to_ascii_lowercase();
+        let input = if input.starts_with('#') { input } else { format!("#{input}") };
+        let mine: Vec<&Chan> = self.chans.iter().filter(|c| c.info.joined).collect();
+        let tags: Vec<Option<String>> =
+            mine.iter().map(|c| c.info.closed.then(|| chantag::channel_tag(&c.group.0))).collect();
+        let list: Vec<chantag::Chan> = mine
+            .iter()
+            .zip(&tags)
+            .map(|(c, t)| chantag::Chan { name: &c.info.name, tag: t.as_deref() })
+            .collect();
+        match chantag::resolve(&input, &list) {
+            chantag::Resolved::One(i) => Ok(BufferId::Channel { network, id: mine[i].group }),
+            chantag::Resolved::None => Err(ClientError::NoSuchChannel(input)),
+            chantag::Resolved::Ambiguous(hits) => {
+                let shown: Vec<String> = hits.iter().map(|i| self.display(&mine[*i].group)).collect();
+                Err(ClientError::AmbiguousChannel(format!(
+                    "{input} could be any of {}; type the one you mean",
+                    shown.join(", ")
+                )))
+            }
+            chantag::Resolved::Invalid(why) => Err(ClientError::Invalid(why)),
+        }
+    }
 }
 
 struct State {
@@ -160,25 +263,23 @@ impl State {
         match b {
             BufferId::Status => "status".into(),
             BufferId::Network(n) => self.net(*n).map(|n| n.info.name.clone()).unwrap_or_default(),
-            BufferId::Channel { name, .. } => name.clone(),
+            BufferId::Channel { network, id: group } => {
+                self.net(*network).map(|n| n.display(group)).unwrap_or_else(|_| "#?".into())
+            }
             BufferId::Query { network, peer } => self.nick_of(*network, *peer),
         }
     }
 
     fn chan(&self, b: &BufferId) -> Option<&Chan> {
-        let BufferId::Channel { network, name } = b else { return None };
-        self.net(*network).ok()?.chans.iter().find(|c| &c.info.name == name)
+        let BufferId::Channel { network, id: group } = b else { return None };
+        self.net(*network).ok()?.chans.iter().find(|c| c.group == *group)
     }
 
     fn chan_mut(&mut self, b: &BufferId) -> Result<&mut Chan> {
-        let BufferId::Channel { network, name } = b else {
+        let BufferId::Channel { network, id: group } = b else {
             return Err(ClientError::Invalid("that works in channels".into()));
         };
-        self.net_mut(*network)?
-            .chans
-            .iter_mut()
-            .find(|c| &c.info.name == name)
-            .ok_or_else(|| ClientError::NoSuchChannel(name.clone()))
+        self.net_mut(*network)?.chan_mut(group)
     }
 
     /// Like the core: a listed channel I'm in, and I created it or I'm an op.
@@ -187,7 +288,7 @@ impl State {
         if c.info.closed {
             return Err(ClientError::NotPermitted(format!(
                 "{} is closed (not listed): closed channels can't be renamed, regrouped or opened yet",
-                c.info.name
+                self.title_of(b)
             )));
         }
         let me = self.me(b.network().expect("channel"))?;
@@ -383,73 +484,24 @@ impl FakeBackend {
             },
             members: all.clone(),
             chans: vec![
-                Chan {
-                    info: ChannelInfo {
-                        name: "#general".into(),
-                        topic: "Nevermore · be kind to the flock".into(),
-                        closed: false,
-                        joined: true,
-                        member_count: Some(5),
-                        i_created: false,
-                        invite_only: false,
-                        group: None,
-                        can_manage: false,
-                    },
-                    members: ids(&[&me, &mun, &corvus, &poe, &lenore]),
-                    creator: Some(mun.id),
-                },
-                Chan {
-                    info: ChannelInfo {
-                        name: "#lore".into(),
-                        topic: "myths, omens, Odin's ravens".into(),
-                        closed: false,
-                        joined: false,
-                        member_count: None,
-                        i_created: false,
-                        invite_only: false,
-                        group: None,
-                        can_manage: false,
-                    },
-                    members: ids(&[&mun, &poe]),
-                    creator: Some(mun.id),
-                },
-                Chan {
-                    info: ChannelInfo {
-                        name: "#roost".into(),
-                        topic: "fledglings".into(),
-                        closed: false,
-                        joined: false,
-                        member_count: None,
-                        i_created: false,
-                        invite_only: true,
-                        group: Some("flock".into()),
-                        can_manage: false,
-                    },
-                    members: ids(&[&mun, &lenore]),
-                    creator: Some(lenore.id),
-                },
-                Chan {
-                    info: ChannelInfo {
-                        name: "#nest".into(),
-                        topic: "ops only".into(),
-                        closed: true,
-                        joined: true,
-                        member_count: Some(2),
-                        i_created: false,
-                        invite_only: false,
-                        group: None,
-                        can_manage: false,
-                    },
-                    members: ids(&[&me, &mun]),
-                    creator: Some(me.id),
-                },
+                Chan::new(GENERAL, "#general", "Nevermore · be kind to the flock", false, ids(&[&me, &mun, &corvus, &poe, &lenore]), Some(me.id))
+                    .creator(mun.id),
+                Chan::new(ChannelId(bytes(102)), "#lore", "myths, omens, Odin's ravens", false, ids(&[&mun, &poe]), Some(me.id))
+                    .creator(mun.id),
+                Chan::new(ChannelId(bytes(103)), "#roost", "fledglings", false, ids(&[&mun, &lenore]), Some(me.id))
+                    .creator(lenore.id)
+                    .invite_only()
+                    .filed("flock"),
+                // All-zero group ID: its tag is the proto test vector (`#nest~n7edv4`), same
+                // as the desktop mock's.
+                Chan::new(NEST, "#nest", "ops only", true, ids(&[&me, &mun]), Some(me.id)).creator(me.id),
             ],
         });
         let nb = BufferId::Network(corv);
         st.open_buffer(nb.clone(), None, false);
         st.notice(&nb, "--", "network corvidae: 5 members, you are an op");
 
-        let general = BufferId::Channel { network: corv, name: "#general".into() };
+        let general = BufferId::Channel { network: corv, id: GENERAL };
         st.open_buffer(general.clone(), Some("Nevermore · be kind to the flock".into()), false);
         st.notice(&general, "-->", "huginn joined #general");
         st.notice(&general, "--", "topic: Nevermore · be kind to the flock (set by muninn)");
@@ -466,9 +518,10 @@ impl FakeBackend {
         }
         let _ = hl;
 
-        let nest = BufferId::Channel { network: corv, name: "#nest".into() };
+        let nest = BufferId::Channel { network: corv, id: NEST };
         st.open_buffer(nest.clone(), Some("ops only".into()), true);
-        st.notice(&nest, "-->", "huginn created #nest (closed: not listed; members invite others)");
+        let shown = st.title_of(&nest);
+        st.notice(&nest, "-->", &format!("huginn created {shown} (closed: not listed; members invite others)"));
         st.message(&nest, &mun, LineKind::Privmsg, "closed: not listed in the directory, server sees only a random mailbox", None);
 
         let q = BufferId::Query { network: corv, peer: mun.id };
@@ -492,24 +545,14 @@ impl FakeBackend {
                 member_count: 2,
             },
             members: vec![me2.clone(), sent.clone()],
-            chans: vec![Chan {
-                info: ChannelInfo {
-                    name: "#watch".into(),
-                    topic: "all quiet".into(),
-                    closed: false,
-                    joined: true,
-                    member_count: Some(2),
-                    i_created: false,
-                    invite_only: false,
-                    group: Some("the wall".into()),
-                    can_manage: false,
-                },
-                members: vec![me2.id, sent.id],
-                creator: Some(sent.id),
-            }],
+            chans: vec![
+                Chan::new(WATCH, "#watch", "all quiet", false, vec![me2.id, sent.id], Some(me2.id))
+                    .creator(sent.id)
+                    .filed("the wall"),
+            ],
         });
         st.open_buffer(BufferId::Network(nw), None, false);
-        let w = BufferId::Channel { network: nw, name: "#watch".into() };
+        let w = BufferId::Channel { network: nw, id: WATCH };
         st.open_buffer(w.clone(), Some("all quiet".into()), false);
         // A long backlog, so paging older history (PgUp at the top) has something to load.
         for n in 1..=WATCH_BACKLOG {
@@ -713,8 +756,8 @@ impl FakeBackend {
                 let Ok(n) = st.net(net) else { return };
                 let pool: Vec<Member> = match &buffer {
                     BufferId::Query { peer, .. } => n.members.iter().filter(|m| m.id == *peer).cloned().collect(),
-                    BufferId::Channel { name, .. } => {
-                        let ids = n.chans.iter().find(|c| &c.info.name == name).map(|c| c.members.clone()).unwrap_or_default();
+                    BufferId::Channel { id: group, .. } => {
+                        let ids = n.chans.iter().find(|c| c.group == *group).map(|c| c.members.clone()).unwrap_or_default();
                         n.members.iter().filter(|m| !m.is_me && ids.contains(&m.id)).cloned().collect()
                     }
                     _ => n.members.iter().filter(|m| !m.is_me).cloned().collect(),
@@ -903,12 +946,16 @@ impl Backend for FakeBackend {
 
     async fn list_channels(&self, network: NetworkId) -> Result<Vec<ChannelInfo>> {
         let st = self.lock();
-        Ok(st
-            .net(network)?
-            .chans
+        let n = st.net(network)?;
+        Ok(n.chans
             .iter()
-            .filter(|c| !c.info.closed || c.info.joined)
-            .map(|c| c.info.clone())
+            .zip(n.displays())
+            .filter(|(c, _)| !c.info.closed || c.info.joined)
+            .map(|(c, display)| ChannelInfo {
+                display,
+                buffer: c.info.joined.then_some(BufferId::Channel { network, id: c.group }),
+                ..c.info.clone()
+            })
             .collect())
     }
 
@@ -917,29 +964,18 @@ impl Backend for FakeBackend {
         let (b, buf, note) = {
             let mut st = self.lock();
             let me = st.me(network)?;
+            st.counter += 1;
+            let group = ChannelId(bytes(0xc4a0_0000 + st.counter));
             let n = st.net_mut(network)?;
-            if n.chans.iter().any(|c| c.info.name == name) {
-                return Err(ClientError::Invalid(format!("{name} already exists")));
+            // Open names are unique; a closed channel is always a new one (SPEC §8.2a).
+            if !closed && n.chans.iter().any(|c| c.info.name == name && !c.info.closed) {
+                return Err(ClientError::Invalid(format!("{name} already exists; /join {name}")));
             }
-            n.chans.push(Chan {
-                info: ChannelInfo {
-                    name: name.into(),
-                    topic: String::new(),
-                    closed,
-                    joined: true,
-                    member_count: Some(1),
-                    i_created: false,
-                    invite_only: false,
-                    group: None,
-                    can_manage: false,
-                },
-                members: vec![me.id],
-                creator: Some(me.id),
-            });
-            let b = BufferId::Channel { network, name: name.into() };
+            n.chans.push(Chan::new(group, name, "", closed, vec![me.id], Some(me.id)).creator(me.id));
+            let b = BufferId::Channel { network, id: group };
             let buf = st.open_buffer(b.clone(), None, closed);
             let mode = if closed { " (closed: not listed; members invite others)" } else { "" };
-            let note = st.notice(&b, "-->", &format!("{} created {name}{mode}", me.nick));
+            let note = st.notice(&b, "-->", &format!("{} created {}{mode}", me.nick, buf.title));
             (b, buf, note)
         };
         self.emit(Event::BufferOpened(buf));
@@ -951,15 +987,19 @@ impl Backend for FakeBackend {
     }
 
     async fn join_channel(&self, network: NetworkId, name: &str) -> Result<BufferId> {
+        if name.contains(chantag::TAG_SEP) {
+            return self.resolve_channel(network, name).await;
+        }
         self.need_server("/join")?;
         let (b, buf, note) = {
             let mut st = self.lock();
             let me = st.me(network)?;
             let n = st.net_mut(network)?;
+            // A bare name is the open channel, whatever closed ones of that name I'm in.
             let c = n
                 .chans
                 .iter_mut()
-                .find(|c| c.info.name == name && (!c.info.closed || c.info.joined))
+                .find(|c| c.info.name == name && !c.info.closed)
                 .ok_or_else(|| ClientError::NoSuchChannel(name.into()))?;
             if c.info.invite_only && !c.info.joined {
                 return Err(ClientError::NotPermitted(format!(
@@ -972,7 +1012,7 @@ impl Backend for FakeBackend {
             }
             c.info.member_count = Some(c.members.len());
             let (topic, io) = (c.info.topic.clone(), c.info.closed);
-            let b = BufferId::Channel { network, name: name.into() };
+            let b = BufferId::Channel { network, id: c.group };
             let buf = st.open_buffer(b.clone(), (!topic.is_empty()).then_some(topic), io);
             let note = st.notice(&b, "-->", &format!("{} joined {name}", me.nick));
             (b, buf, note)
@@ -982,21 +1022,21 @@ impl Backend for FakeBackend {
         Ok(b)
     }
 
+    async fn resolve_channel(&self, network: NetworkId, input: &str) -> Result<BufferId> {
+        self.lock().net(network)?.resolve(network, input)
+    }
+
     async fn invite(&self, channel: &BufferId, nick: &str) -> Result<()> {
         self.need_server("/invite")?;
-        let BufferId::Channel { network, name } = channel else {
+        let BufferId::Channel { network, id: group } = channel else {
             return Err(ClientError::Invalid("/invite needs a channel".into()));
         };
         let note = {
             let mut st = self.lock();
             let target = st.member_by_nick(*network, nick)?;
             let me = st.me(*network)?;
-            let n = st.net_mut(*network)?;
-            let c = n
-                .chans
-                .iter_mut()
-                .find(|c| &c.info.name == name)
-                .ok_or_else(|| ClientError::NoSuchChannel(name.clone()))?;
+            let name = st.title_of(channel);
+            let c = st.net_mut(*network)?.chan_mut(group)?;
             if c.members.contains(&target.id) {
                 return Err(ClientError::Invalid(format!("{nick} is already in {name}")));
             }
@@ -1014,10 +1054,9 @@ impl Backend for FakeBackend {
         {
             let mut st = self.lock();
             match buffer {
-                BufferId::Channel { network, name } => {
+                BufferId::Channel { network, id: group } => {
                     let me = st.me(*network)?;
-                    let n = st.net_mut(*network)?;
-                    if let Some(c) = n.chans.iter_mut().find(|c| &c.info.name == name) {
+                    if let Ok(c) = st.net_mut(*network)?.chan_mut(group) {
                         c.info.joined = false;
                         c.members.retain(|m| *m != me.id);
                         c.info.member_count = None;
@@ -1035,36 +1074,30 @@ impl Backend for FakeBackend {
 
     async fn rename_channel(&self, channel: &BufferId, new_name: &str) -> Result<BufferId> {
         self.need_server("/rename")?;
-        let BufferId::Channel { network, name: old } = channel else {
+        let BufferId::Channel { network, .. } = channel else {
             return Err(ClientError::Invalid("/rename works in channels".into()));
         };
         let new = rainshadow_commands::chan_name(new_name);
-        let to = BufferId::Channel { network: *network, name: new.clone() };
         let (info, note) = {
             let mut st = self.lock();
             st.check_manage(channel, "rename it")?;
-            if st.net(*network)?.chans.iter().any(|c| c.info.name == new) {
+            if st.net(*network)?.chans.iter().any(|c| c.info.name == new && !c.info.closed) {
                 return Err(ClientError::Invalid(format!("{new} is already listed")));
             }
             let me = st.me(*network)?;
-            st.chan_mut(channel)?.info.name = new.clone();
-            let title = st.title_of(&to);
+            let old = std::mem::replace(&mut st.chan_mut(channel)?.info.name, new.clone());
+            // Like the core: same buffer (a channel is its group), new title.
+            let title = st.title_of(channel);
             let b = st.buffers.iter_mut().find(|b| &b.id == channel).ok_or(ClientError::NoSuchBuffer)?;
-            b.id = to.clone();
             b.title = title;
             let info = b.clone();
-            let mut lines = st.lines.remove(channel).unwrap_or_default();
-            for l in &mut lines {
-                l.buffer = to.clone();
-            }
-            st.lines.insert(to.clone(), lines);
-            let note = st.notice(&to, "--", &format!("{} renamed {old} to {new}", me.nick));
+            let note = st.notice(channel, "--", &format!("{} renamed {old} to {new}", me.nick));
             (info, note)
         };
         self.emit(Event::BufferRenamed { from: channel.clone(), to: info });
         self.emit(Event::Line(note));
         self.emit(Event::DirectoryChanged(*network));
-        Ok(to)
+        Ok(channel.clone())
     }
 
     async fn set_channel_invite_only(&self, channel: &BufferId, invite_only: bool) -> Result<()> {
@@ -1118,18 +1151,13 @@ impl Backend for FakeBackend {
     }
 
     async fn set_topic(&self, channel: &BufferId, topic: &str) -> Result<()> {
-        let BufferId::Channel { network, name } = channel else {
+        let BufferId::Channel { network, id: group } = channel else {
             return Err(ClientError::Invalid("/topic needs a channel".into()));
         };
         let (note, by) = {
             let mut st = self.lock();
             let me = st.me(*network)?;
-            let n = st.net_mut(*network)?;
-            let c = n
-                .chans
-                .iter_mut()
-                .find(|c| &c.info.name == name)
-                .ok_or_else(|| ClientError::NoSuchChannel(name.clone()))?;
+            let c = st.net_mut(*network)?.chan_mut(group)?;
             c.info.topic = topic.into();
             for b in st.buffers.iter_mut().filter(|b| &b.id == channel) {
                 b.topic = Some(topic.into());
@@ -1228,8 +1256,8 @@ impl Backend for FakeBackend {
         let net = buffer.network().ok_or(ClientError::NoSuchBuffer)?;
         let n = st.net(net)?;
         Ok(match buffer {
-            BufferId::Channel { name, .. } => {
-                let c = n.chans.iter().find(|c| &c.info.name == name).ok_or_else(|| ClientError::NoSuchChannel(name.clone()))?;
+            BufferId::Channel { id: group, .. } => {
+                let c = n.chans.iter().find(|c| c.group == *group).ok_or(ClientError::NoSuchBuffer)?;
                 n.members.iter().filter(|m| c.members.contains(&m.id)).cloned().collect()
             }
             BufferId::Query { peer, .. } => n.members.iter().filter(|m| m.is_me || m.id == *peer).cloned().collect(),
@@ -1325,7 +1353,7 @@ impl Backend for FakeBackend {
 
     async fn kick(&self, channel: &BufferId, nick: &str, reason: Option<&str>) -> Result<()> {
         self.need_server("/kick")?;
-        let BufferId::Channel { network, name } = channel else {
+        let BufferId::Channel { network, id: group } = channel else {
             return Err(ClientError::Invalid("/kick needs a channel".into()));
         };
         let note = {
@@ -1333,12 +1361,8 @@ impl Backend for FakeBackend {
             let me = st.me(*network)?;
             let target = st.member_by_nick(*network, nick)?;
             let i_am_op = st.net(*network)?.info.i_am_op;
-            let n = st.net_mut(*network)?;
-            let c = n
-                .chans
-                .iter_mut()
-                .find(|c| &c.info.name == name)
-                .ok_or_else(|| ClientError::NoSuchChannel(name.clone()))?;
+            let name = st.title_of(channel);
+            let c = st.net_mut(*network)?.chan_mut(group)?;
             if !i_am_op && c.creator != Some(me.id) {
                 return Err(ClientError::NotPermitted("only ops or the channel's creator can kick".into()));
             }
