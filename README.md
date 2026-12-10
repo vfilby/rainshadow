@@ -53,19 +53,27 @@ cd apps/rainshadow-desktop && pnpm install && pnpm tauri build --bundles app
 
 ### Server
 
-Everyone on a network uses the same server. It only relays sealed, anonymous blobs.
+Everyone on a network uses the same server. It only relays sealed, anonymous blobs. Its
+owner decides which networks it hosts, by handing out single-use creation links; after that
+the owner has nothing to manage (no accounts, no members).
 
 ```sh
 cargo build --release
 target/release/rainshadow-server --listen 127.0.0.1:7878 --db rainshadow.db
-# prints a write token on first start; `--show-token` prints it again
+# in another terminal, whenever someone may create a network:
+target/release/rainshadow-server --db rainshadow.db ticket --url http://127.0.0.1:7878
+#   → rainshadow://127.0.0.1:7878/create?v=3&tls=0&t=…   (single use, valid 30 days)
 ```
 
-`scripts/demo.sh` does this for you (token kept in `.demo/token`) and prints the client
-commands below. It listens on `0.0.0.0` so clients on other machines can connect, and prints
+Writes need the network's own key, which every member holds and which changes whenever
+someone leaves or is removed, so ex-members can't write to (or watch) the network afterwards
+(`SPEC.md` §6.3, §7.4).
+
+`scripts/demo.sh` does this for you and prints the client commands below with a fresh
+creation link. It listens on `0.0.0.0` so clients on other machines can connect, and prints
 the URL to use (this machine's hostname; override with `HOST=…`, or `BIND=127.0.0.1` for
-local only). Every client must add the server by that reachable URL, not `127.0.0.1`:
-invite links carry the inviter's server URL.
+local only). Creation and invite links carry the server URL, so mint them with that
+reachable URL, not `127.0.0.1`.
 
 On a fresh machine: clone, `cargo build --release` for the TUI; for the desktop app also
 `cd apps/rainshadow-desktop && pnpm install` (and `pnpm exec playwright install chromium
@@ -75,8 +83,7 @@ webkit` only if you want to run the GUI e2e tests).
 
 ```sh
 target/release/rainshadow --data-dir /tmp/rainshadow-alice
-#   /server add http://127.0.0.1:7878 <token>
-#   /network create ravenmoot alice
+#   /network create <creation link> ravenmoot alice
 #   /network invite                 → copies a rainshadow:// link to the clipboard; send it to bob
 
 target/release/rainshadow --data-dir /tmp/rainshadow-bob          # another terminal
@@ -89,7 +96,7 @@ target/release/rainshadow --data-dir /tmp/rainshadow-bob          # another term
 
 ### Desktop app
 
-Open `rainshadow.app`. The first-run screen creates a network (server URL + write token) or
+Open `rainshadow.app`. The first-run screen creates a network (from a creation link) or
 joins one with an invite link. **Invite…** in a network's menu makes a link; the copy is
 hidden from clipboard managers and cleared after two minutes.
 
@@ -103,7 +110,7 @@ mock backend (no server, no crypto).
 ### Encryption at rest (optional)
 
 By default the data dir is plaintext, readable only by your user (0700/0600). Encrypt it with a
-passcode and everything private in it (MLS keys, server tokens, network secrets, nicks,
+passcode and everything private in it (MLS keys, network secrets and write keys, nicks,
 channel names, history, the offline queue) is encrypted with a random key that only the
 passcode, or Touch ID in a signed app, unlocks. Both clients then ask for it before starting.
 
@@ -126,12 +133,14 @@ Both clients take the same slash commands (the app's composer uses the shared pa
 
 | Command | What it does |
 |---|---|
-| `/server add <url> <token>` · `/server list` | register a dead-drop server |
-| `/network create <name> [nick]` | new encrypted network; you're its first op (`@`) |
+| `/server list` | servers in use (they come with creation and invite links) |
+| `/network create [<creation link>] <name> [nick]` | new encrypted network from the server owner's creation link (omit it to read the clipboard); you're its first op (`@`) |
 | `/network invite` · `invites` · `revoke <id>` | single-use `rainshadow://` invite link (ops only; stay online until they join) · list · revoke |
 | `/network join [<link>] <nick>` | join a network from an invite link (pasted, even if wrapped; omit it to read the clipboard) |
 | `/network pending` · `cancel <id>` | joins waiting for an inviter · cancel one |
 | `/network list` · `/network leave` | networks you're on · leave the current one |
+| `/network kick <nick> [reason]` | remove someone from the whole network (ops); they're taken out of every channel and query too |
+| `/dev [on\|off]` | dev mode: network and channel IDs, epochs, key generations, mailboxes, fingerprints (no secrets) |
 | `/nick <nick>` | change your nick on the current network |
 | `/list` | channel directory (listed channels with their mode and group, plus closed channels you're in, with their tags) |
 | `/join #chan` | join an open channel, or create it if it doesn't exist (even while you're in closed channels of that name); `/join #chan~tag` switches to one of yours |

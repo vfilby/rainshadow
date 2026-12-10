@@ -7,7 +7,12 @@
 //!
 //! bob encrypts his data dir at rest before doing anything and carol halfway through
 //! (SPEC §9.1); their data dirs (contents and file names) get the same scan, plus the
-//! network/join secrets and the write token.
+//! network secret and write key.
+//!
+//! The network is created from a ticket the server minted (SPEC §7.1); alice later kicks dave
+//! from the network, which rotates the network secret and write key (§7.4) while everyone
+//! keeps talking. The DB scan also checks that objects are stored only under their scoped
+//! IDs, never their inner ones (§6.1).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -15,9 +20,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use rainshadow_core::atrest;
 use rainshadow_core::{BufferId, ChatLine, Client, ClientConfig, Event, LineKind, NetworkId};
-use rainshadow_server::{AppState, Db, ServerConfig, SystemClock};
-
-const TOKEN: &str = "e2e-write-token";
+use rainshadow_server::{AppState, Clock, Db, ServerConfig, SystemClock};
 
 // Distinctive plaintext that must never reach the server in the clear.
 const NETWORK: &str = "ravenmoot-network";
@@ -37,9 +40,12 @@ const MSG_ACTION: &str = "preens its glossy feathers";
 const MSG_AFTER_PART: &str = "still here after carol left";
 const MSG_RESTART: &str = "alice is back after a restart";
 const PART_REASON: &str = "flying south for the winter";
+const MSG_AFTER_KICK: &str = "the flock is smaller now";
 
 struct Server {
     url: String,
+    /// A creation link for one network (SPEC §7.1).
+    create_link: String,
     db_path: PathBuf,
     _dir: tempfile::TempDir,
     task: tokio::task::JoinHandle<()>,
@@ -49,23 +55,27 @@ async fn start_server() -> Server {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("rainshadow.db");
     let db = Db::open(db_path.to_str().unwrap()).unwrap();
+    let ticket = rainshadow_server::mint_ticket(&db, SystemClock.now()).unwrap();
     let state = AppState::new(
         db,
         ServerConfig {
-            write_token: TOKEN.to_string(),
             ttl_secs: rainshadow_server::DEFAULT_TTL_SECS,
+            network_idle_days: rainshadow_server::DEFAULT_NETWORK_IDLE_DAYS,
             debug_log_ids: false,
         },
         SystemClock,
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}");
+    let create_link = rainshadow_proto::invite::CreateLink::new(&url, &ticket).unwrap().to_url();
     let app = rainshadow_server::router(state);
     let task = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
     Server {
-        url: format!("http://{addr}"),
+        url,
+        create_link,
         db_path,
         _dir: dir,
         task,
@@ -131,10 +141,11 @@ async fn full_flow_over_http_leaks_no_plaintext() {
     // bob encrypts his (still empty) data dir first; carol does later, mid-conversation.
     bob.enable_encryption(PASSCODE).await.unwrap();
 
-    // --- server + network create -----------------------------------------------------
-    let entry = alice.add_server(&server.url, TOKEN).await.unwrap();
-    assert_eq!(entry.url, server.url);
-    let net = alice.create_network(None, NETWORK, ALICE).await.unwrap();
+    // --- network create from the owner's ticket -------------------------------------------
+    let net = alice.create_network(&server.create_link, NETWORK, ALICE).await.unwrap();
+    assert_eq!(alice.servers().await[0].url, server.url);
+    let again = alice.create_network(&server.create_link, "second-net", ALICE).await;
+    assert!(again.is_err(), "tickets are single use: {again:?}");
 
     // --- invite -> join (two joiners; joiners learn the server from the link) -------
     for (c, nick) in [(&bob, BOB), (&carol, CAROL)] {
@@ -288,6 +299,31 @@ async fn full_flow_over_http_leaks_no_plaintext() {
     poll(&[&alice, &dave, &bob, &carol]).await;
     assert_eq!(dave.networks().await.len(), 1);
     assert_eq!(dave.networks().await[0].member_count, 4);
+    let dave_info = dave.networks().await.remove(0);
+
+    // --- network kick: rotation over HTTP, everyone keeps talking -----------------------
+    assert_eq!(alice.dev_info(net).await.unwrap().generation, 0);
+    alice.kick_from_network(net, "davenick", None).await.unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    dave.poll_once().await.unwrap();
+    assert!(dave.networks().await.is_empty(), "dave is off the network");
+    for c in [&alice, &bob, &carol] {
+        let d = c.dev_info(net).await.unwrap();
+        assert_eq!((d.generation, d.members.len()), (1, 3));
+        assert!(d.key_registered);
+        let st = c.dev_check_key(net).await.unwrap();
+        assert!(st.valid && st.expires_in.is_none(), "{st:?}");
+    }
+    bob.send(&open, MSG_AFTER_KICK, None).await.unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    assert!(texts(&alice.history(&open, 100).await.unwrap()).contains(&format!("{BOB}: {MSG_AFTER_KICK}")));
+    // Objects are stored under scoped IDs only (SPEC §6.1).
+    let d = alice.dev_info(net).await.unwrap();
+    let mut inner_ids = vec![("network mailbox", &d.network_mailbox)];
+    for (what, m) in [("welcome inbox", &d.welcome_inbox), ("kp store", &d.kp_store)] {
+        inner_ids.extend(m.iter().map(|m| (what, m)));
+    }
+    inner_ids.extend(d.groups.iter().map(|g| ("group mailbox", &g.mailbox)));
 
     // --- metadata scan of the real server DB ------------------------------------------
     let mut needles: Vec<(String, Vec<u8>)> = [
@@ -298,10 +334,16 @@ async fn full_flow_over_http_leaks_no_plaintext() {
     .iter()
     .map(|s| (s.to_string(), s.as_bytes().to_vec()))
     .collect();
-    for c in [&alice, &bob, &carol, &dave] {
+    for c in [&alice, &bob, &carol] {
         let ni = c.networks().await.remove(0);
         needles.push((format!("member id of {}", ni.my_nick), ni.my_member.0.to_vec()));
         needles.push((format!("fingerprint of {}", ni.my_nick), ni.my_fingerprint.0.to_vec()));
+    }
+    needles.push(("member id of dave".into(), dave_info.my_member.0.to_vec()));
+    needles.push(("fingerprint of dave".into(), dave_info.my_fingerprint.0.to_vec()));
+    for (what, m) in &inner_ids {
+        let inner = rainshadow_proto::b64::decode(&m.inner).unwrap();
+        needles.push((format!("inner id of a {what}"), inner));
     }
     needles.push(("network group id".into(), net.0.to_vec()));
     needles.push(("root msgid".into(), root.0.to_vec()));
@@ -312,24 +354,26 @@ async fn full_flow_over_http_leaks_no_plaintext() {
     }
     let hits = scan_db(&server.db_path, &needles);
     assert!(hits.is_empty(), "plaintext metadata found in server DB:\n{}", hits.join("\n"));
+    // Control: the scan does see stored (scoped) IDs.
+    let og = d.groups.iter().find(|g| g.buffer == open).unwrap();
+    let stored = rainshadow_proto::b64::decode(&og.mailbox.stored).unwrap();
+    assert!(!scan_db(&server.db_path, &[("stored id".into(), stored)]).is_empty());
 
     // --- encrypted data dirs (bob, carol): nothing above, nor any secret ---------------
     // alice's plaintext dir has the secrets the others hold too.
     let st: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dirs[0].path().join("state.json")).unwrap()).unwrap();
-    let mut secrets = vec![st["networks"][0]["network_secret"].as_str().unwrap().to_string()];
-    for c in st["networks"][0]["channels"].as_array().unwrap() {
-        secrets.extend(c["join_secret"].as_str().map(str::to_string));
-    }
-    assert!(secrets.len() >= 2, "{secrets:?}");
+    let secrets: Vec<String> = ["network_secret", "write_key", "prev_write_key"]
+        .iter()
+        .map(|k| st["networks"][0][k].as_str().unwrap().to_string())
+        .collect();
     for s in &secrets {
         needles.push(("secret (b64url)".into(), s.as_bytes().to_vec()));
         needles.push(("secret".into(), rainshadow_proto::b64::decode(s).unwrap()));
     }
-    needles.push(("write token".into(), TOKEN.as_bytes().to_vec()));
     // The scan would see them: alice's dir is plaintext.
     let alice_hits = scan_dir(dirs[0].path(), &needles, false);
-    for want in [NETWORK, &SECRET_CHAN[1..], "write token", "secret (b64url)"] {
+    for want in [NETWORK, &SECRET_CHAN[1..], "secret (b64url)"] {
         assert!(alice_hits.iter().any(|h| h.contains(want)), "{want}: {alice_hits:?}");
     }
     for d in &dirs[1..] {
