@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/rainshadow-proto",
     "crates/rainshadow-server",
+    "crates/rainshadow-push",
     "crates/rainshadow-core",
     "crates/rainshadow-tui",
     "crates/rainshadow-e2e",

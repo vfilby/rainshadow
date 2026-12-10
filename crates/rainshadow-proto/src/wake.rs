@@ -227,7 +227,15 @@ fn seal(pk: &[u8], info: &[u8], aad: &[u8], pt: &[u8]) -> Result<Vec<u8>> {
         });
     }
     let (enc, ct) = hpke()
-        .seal(&HpkePublicKey::new(pk.to_vec()), info, aad, pt, None, None, None)
+        .seal(
+            &HpkePublicKey::new(pk.to_vec()),
+            info,
+            aad,
+            pt,
+            None,
+            None,
+            None,
+        )
         .map_err(|_| ProtoError::Seal)?;
     let mut out = enc;
     out.extend_from_slice(&ct);

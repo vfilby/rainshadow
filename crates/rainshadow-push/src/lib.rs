@@ -1,0 +1,264 @@
+//! rainshadow-push: the push relay (SPEC.md §8.9).
+//!
+//! Senders post a member's opaque wake capability; the relay opens it (only the relay can),
+//! merges wakes per device, and sends one content-free APNs push. It keeps no table of
+//! tokens beyond a few minutes of in-memory rate state, logs no tokens, caps, IPs or
+//! timing, and answers every well-formed wake with 202 so callers can't probe which caps
+//! are live.
+//!
+//! The rainshadow server is not involved: the relay never learns mailboxes, groups or
+//! servers.
+
+pub mod apns;
+pub mod keys;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use rainshadow_proto::wake::{
+    self, ApnsEnv, CapInner, MAX_CAP_LEN, MAX_PREVIEW_LEN, RelayInfo, WakeRequest,
+};
+use rand::Rng;
+use tokio::time::Instant;
+
+pub use apns::{ApnsConfig, ApnsPusher, NoopPusher, Push, PushOutcome, Pusher};
+pub use keys::{KeyFile, RelayKeys};
+
+/// Largest request body: a max cap and a max preview as base64, plus JSON framing.
+pub const MAX_BODY: usize = (MAX_CAP_LEN + MAX_PREVIEW_LEN) / 3 * 4 + 256;
+
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// At most one push per cap (one group on one device) per this long.
+    pub cap_window: Duration,
+    /// At most one push per device per this long.
+    pub token_window: Duration,
+    /// Each push waits a further random 0..this.
+    pub max_jitter: Duration,
+    /// Devices tracked at once; wakes for new devices beyond this are dropped.
+    pub max_tokens: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            cap_window: Duration::from_secs(30),
+            token_window: Duration::from_secs(10),
+            max_jitter: Duration::from_secs(2),
+            max_tokens: 200_000,
+        }
+    }
+}
+
+/// Rate state is forgotten this long after a device's last push.
+const FORGET_AFTER: Duration = Duration::from_secs(5 * 60);
+
+struct TokenState {
+    env: ApnsEnv,
+    last_sent: Option<Instant>,
+    scheduled: bool,
+    preview: Option<Vec<u8>>,
+    caps: Vec<[u8; 16]>,
+}
+
+struct Inner {
+    keys: RelayKeys,
+    pusher: Arc<dyn Pusher>,
+    limits: Limits,
+    tokens: Mutex<HashMap<Vec<u8>, TokenState>>,
+    caps: Mutex<HashMap<[u8; 16], Instant>>,
+}
+
+#[derive(Clone)]
+pub struct Relay(Arc<Inner>);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl Relay {
+    pub fn new(keys: RelayKeys, pusher: Arc<dyn Pusher>, limits: Limits) -> Self {
+        Self(Arc::new(Inner {
+            keys,
+            pusher,
+            limits,
+            tokens: Mutex::new(HashMap::new()),
+            caps: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    /// Open a cap; `None` for anything the relay won't act on (unknown key, bad seal,
+    /// expired, empty token). Callers can't tell these apart.
+    pub fn open(&self, cap: &[u8]) -> Option<CapInner> {
+        let key = self.0.keys.get(wake::cap_key_id(cap)?)?;
+        let inner = wake::open_cap(key, cap).ok()?;
+        (inner.expires_ms > now_ms()
+            && !inner.apns_token.is_empty()
+            && inner.apns_token.len() <= 256)
+            .then_some(inner)
+    }
+
+    /// Queue a wake for the device behind `inner`, merging it with any push already
+    /// scheduled for that device.
+    pub fn wake(&self, inner: CapInner, preview: Option<Vec<u8>>) {
+        let lim = &self.0.limits;
+        let now = Instant::now();
+        let mut tokens = self.0.tokens.lock().expect("tokens lock");
+        if !tokens.contains_key(&inner.apns_token) && tokens.len() >= lim.max_tokens {
+            tracing::warn!("rate table full; wake dropped");
+            return;
+        }
+        let st = tokens
+            .entry(inner.apns_token.clone())
+            .or_insert_with(|| TokenState {
+                env: inner.apns_env,
+                last_sent: None,
+                scheduled: false,
+                preview: None,
+                caps: Vec::new(),
+            });
+        st.env = inner.apns_env;
+        if preview.is_some() {
+            st.preview = preview;
+        }
+        if !st.caps.contains(&inner.cap_id) {
+            st.caps.push(inner.cap_id);
+        }
+        if st.scheduled {
+            return; // folded into the push already on its way
+        }
+        let cap_ready = self
+            .0
+            .caps
+            .lock()
+            .expect("caps lock")
+            .get(&inner.cap_id)
+            .map(|t| *t + lim.cap_window)
+            .unwrap_or(now);
+        let token_ready = st.last_sent.map(|t| t + lim.token_window).unwrap_or(now);
+        let jitter = if lim.max_jitter.is_zero() {
+            Duration::ZERO
+        } else {
+            rand::thread_rng().gen_range(Duration::ZERO..lim.max_jitter)
+        };
+        let at = now.max(cap_ready).max(token_ready) + jitter;
+        st.scheduled = true;
+        drop(tokens);
+        let relay = self.clone();
+        let token = inner.apns_token;
+        tokio::spawn(async move {
+            tokio::time::sleep_until(at).await;
+            relay.fire(token).await;
+        });
+    }
+
+    async fn fire(&self, token: Vec<u8>) {
+        let now = Instant::now();
+        let push = {
+            let mut tokens = self.0.tokens.lock().expect("tokens lock");
+            let Some(st) = tokens.get_mut(&token) else {
+                return;
+            };
+            st.scheduled = false;
+            st.last_sent = Some(now);
+            let mut caps = self.0.caps.lock().expect("caps lock");
+            for c in st.caps.drain(..) {
+                caps.insert(c, now);
+            }
+            Push {
+                env: st.env,
+                token,
+                preview: st.preview.take(),
+            }
+        };
+        match self.0.pusher.push(push).await {
+            PushOutcome::Sent | PushOutcome::Gone => {}
+            PushOutcome::Failed(e) => tracing::warn!("push failed: {e}"),
+        }
+    }
+
+    /// Drop rate state nobody needs any more. Run every minute or so.
+    pub fn sweep(&self) {
+        let now = Instant::now();
+        self.0
+            .tokens
+            .lock()
+            .expect("tokens lock")
+            .retain(|_, st| st.scheduled || st.last_sent.is_some_and(|t| now - t < FORGET_AFTER));
+        let w = self.0.limits.cap_window;
+        self.0
+            .caps
+            .lock()
+            .expect("caps lock")
+            .retain(|_, t| now - *t < w);
+    }
+
+    /// Devices currently in the rate table (tests, metrics).
+    pub fn tracked(&self) -> usize {
+        self.0.tokens.lock().expect("tokens lock").len()
+    }
+
+    pub fn info(&self) -> RelayInfo {
+        RelayInfo {
+            software: "rainshadow-push".into(),
+            keys: self.0.keys.public(),
+        }
+    }
+}
+
+pub fn spawn_sweeper(relay: Relay, every: Duration) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut t = tokio::time::interval(every);
+        loop {
+            t.tick().await;
+            relay.sweep();
+        }
+    })
+}
+
+pub fn router(relay: Relay) -> Router {
+    Router::new()
+        .route(&wake::relay_wake_path(), post(wake_handler))
+        .route(&wake::relay_info_path(), get(info_handler))
+        .route("/healthz", get(|| async { "ok" }))
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .with_state(relay)
+}
+
+async fn info_handler(State(relay): State<Relay>) -> Response {
+    axum::Json(relay.info()).into_response()
+}
+
+async fn wake_handler(State(relay): State<Relay>, body: Body) -> Response {
+    let Ok(bytes) = to_bytes(body, MAX_BODY).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let Ok(req) = serde_json::from_slice::<WakeRequest>(&bytes) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if req.cap.0.len() > MAX_CAP_LEN
+        || req
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.0.len() > MAX_PREVIEW_LEN)
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if let Some(inner) = relay.open(&req.cap.0) {
+        relay.wake(inner, req.preview.map(|p| p.0));
+    }
+    StatusCode::ACCEPTED.into_response()
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,38 @@
+[package]
+name = "rainshadow-push"
+description = "rainshadow push relay: opens wake capabilities and sends content-free APNs pushes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "rainshadow-push"
+path = "src/main.rs"
+
+[dependencies]
+rainshadow-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+rand.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+axum = "0.8"
+clap = { version = "4", features = ["derive", "env"] }
+async-trait = "0.1"
+toml = "1"
+hex = "0.4"
+# APNs: HTTP/2 with an ES256 provider token signed by the .p8 key.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+tempfile = "3"
