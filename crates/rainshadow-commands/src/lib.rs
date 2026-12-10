@@ -4,9 +4,11 @@
 //! app's composer calls the same parser through a Tauri command, so a slash command means
 //! the same thing everywhere. Executing a [`Command`] is each client's job.
 //!
-//! Also shared: [`markdown`] (how message text is formatted) and [`palette`] (the command
-//! palette's catalog and ranking).
+//! Also shared: [`markdown`] (how message text is formatted), [`palette`] (the command
+//! palette's catalog and ranking) and [`effects`] (what a command does, who sees it, what
+//! the server sees, and whether it can be undone).
 
+pub mod effects;
 pub mod markdown;
 pub mod palette;
 
@@ -85,12 +87,68 @@ pub enum Command {
     Dev(Option<bool>),
     Help(Option<String>),
     Quit,
+    // ----- phase R (REDESIGN §11/§12); all local to this device -----
+    /// `/network invite <note>`: an invite with a local note saying who it's for (C20).
+    NetworkInviteNote(String),
+    /// `/catchup`: open the catch-up view (C14).
+    CatchUp,
+    /// `/done [network]`: mark everything read on the current (or named) network (C14).
+    Done(Option<String>),
+    /// `/follow [msgid-prefix]`: follow a thread (C15). `None`: the open thread or the
+    /// selected line, the client decides.
+    Follow(Option<String>),
+    /// `/unfollow [msgid-prefix]` (C15).
+    Unfollow(Option<String>),
+    /// `/notify [all|you|quiet]`: show or set this buffer's notify level (C17).
+    Notify(Option<NotifyChoice>),
+    /// `/highlight add <word>` (C17).
+    HighlightAdd(String),
+    /// `/highlight del <word>` (C17).
+    HighlightDel(String),
+    /// `/highlight [list]` (C17).
+    HighlightList,
+    /// `/verify <nick>`: mark that I compared their fingerprint (C18).
+    Verify(String),
+    /// `/unverify <nick>` (C18).
+    Unverify(String),
+    /// `/why <msgid-prefix>`: the message's path (C21).
+    Why(String),
+    /// `/privacy [server|network|here]`: what the server / the network / this device knows.
+    Privacy(Option<PrivacyTopic>),
+    /// `/next`: jump to the next buffer that needs me (Alt-A).
+    Next,
+    /// `/back`: back to the previous buffer.
+    Back,
+}
+
+/// `/notify` levels (core's `NotifyLevel`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum NotifyChoice {
+    All,
+    /// Only what needs me (mentions, highlights, replies to me, followed threads).
+    You,
+    Quiet,
+}
+
+/// `/privacy` topics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum PrivacyTopic {
+    /// What the server sees (SPEC §13).
+    Server,
+    /// What others on the network learn (SPEC §13.1).
+    Network,
+    /// What this device keeps (SPEC §9).
+    Here,
 }
 
 /// Command name and usage, for `/help` and error messages.
 pub const HELP: &[(&str, &str)] = &[
     ("server", "/server list   (servers come with creation and invite links)"),
-    ("network", "/network create [<creation link>] <name> [nick] | invite | join [<link>] <nick> | kick <nick> [reason] | list | leave | pending | cancel <id> | invites | revoke <id>"),
+    ("network", "/network create [<creation link>] <name> [nick] | invite [note] | join [<link>] <nick> | kick <nick> [reason] | list | leave | pending | cancel <id> | invites | revoke <id>"),
     ("nick", "/nick <nick>"),
     ("join", "/join #chan [closed]   (closed: not listed; members invite others; shown as #chan~tag; +i works too)"),
     ("invite", "/invite <nick> [#chan]"),
@@ -117,11 +175,23 @@ pub const HELP: &[(&str, &str)] = &[
     ("kick", "/kick <nick> [#chan] [reason]"),
     ("search", "/search <text>"),
     ("unread", "/unread <msgid-prefix>"),
-    ("buffer", "/buffer <n>   (also Alt-1..9, Ctrl-N/P)"),
+    ("buffer", "/buffer <n>   (0 = status; also Alt-0..9, Ctrl-N/P)"),
     ("close", "/close"),
     ("poll", "/poll"),
     ("ids", "/ids   toggle message-id column"),
     ("dev", "/dev [on|off]   dev mode: IDs, epochs, generations, fingerprints"),
+    ("catchup", "/catchup   (also Alt-0: everything new, and what needs you)"),
+    ("done", "/done [network]   (mark everything read there, followed threads too)"),
+    ("follow", "/follow [msgid-prefix]   (new replies count as for you)"),
+    ("unfollow", "/unfollow [msgid-prefix]"),
+    ("notify", "/notify [all|you|quiet]"),
+    ("highlight", "/highlight [list] | add <word> | del <word>"),
+    ("verify", "/verify <nick>   (you compared their fingerprint; only on this device)"),
+    ("unverify", "/unverify <nick>"),
+    ("why", "/why <msgid-prefix>   (sealed for whom, held where and how long)"),
+    ("privacy", "/privacy [server|network|here]"),
+    ("next", "/next   (also Alt-A: the next buffer that needs you)"),
+    ("back", "/back   (the previous buffer)"),
     ("help", "/help [command]"),
     ("quit", "/quit"),
 ];
@@ -213,6 +283,7 @@ pub fn parse(input: &str) -> Result<Command, String> {
                 (nick, reason) => Command::NetworkKick { nick: nick.into(), reason: opt(reason) },
             },
             ("invite", "") => Command::NetworkInvite,
+            ("invite", note) => Command::NetworkInviteNote(note.trim().to_string()),
             ("join", a) => {
                 // The nick is the last word. Everything before it is the link, which may have
                 // been pasted from a wrapped terminal line (spaces, newlines, pane borders).
@@ -334,7 +405,7 @@ pub fn parse(input: &str) -> Result<Command, String> {
             _ => return bad(),
         },
         "buffer" | "b" => match args.trim().parse::<usize>() {
-            Ok(n) if n >= 1 => Command::Buffer(n),
+            Ok(n) => Command::Buffer(n),
             _ => return bad(),
         },
         "close" | "wc" => Command::Close,
@@ -362,6 +433,60 @@ pub fn parse(input: &str) -> Result<Command, String> {
             "" => Command::Dev(None),
             "on" => Command::Dev(Some(true)),
             "off" => Command::Dev(Some(false)),
+            _ => return bad(),
+        },
+        "catchup" | "catch-up" => match args.trim() {
+            "" => Command::CatchUp,
+            _ => return bad(),
+        },
+        "done" => match word(args) {
+            (n, "") => Command::Done(opt(n)),
+            _ => return bad(),
+        },
+        "follow" | "unfollow" => {
+            let p = match word(args) {
+                ("", _) => None,
+                (p, "") if p.len() >= 4 && is_hex(p) => Some(p.to_lowercase()),
+                _ => return bad(),
+            };
+            if name == "follow" { Command::Follow(p) } else { Command::Unfollow(p) }
+        }
+        "notify" => match args.trim().to_lowercase().as_str() {
+            "" => Command::Notify(None),
+            "all" => Command::Notify(Some(NotifyChoice::All)),
+            "you" | "for-you" | "mentions" => Command::Notify(Some(NotifyChoice::You)),
+            "quiet" | "none" => Command::Notify(Some(NotifyChoice::Quiet)),
+            _ => return bad(),
+        },
+        "highlight" | "hl" => match word(args) {
+            ("" | "list", "") => Command::HighlightList,
+            ("add", w) if !w.trim().is_empty() => Command::HighlightAdd(w.trim().to_string()),
+            ("del" | "rm" | "remove", w) if !w.trim().is_empty() => Command::HighlightDel(w.trim().to_string()),
+            _ => return bad(),
+        },
+        "verify" | "unverify" => match word(args) {
+            (n, "") if !n.is_empty() => {
+                if name == "verify" { Command::Verify(n.into()) } else { Command::Unverify(n.into()) }
+            }
+            _ => return bad(),
+        },
+        "why" => match word(args) {
+            (p, "") if p.len() >= 4 && is_hex(p) => Command::Why(p.to_lowercase()),
+            _ => return bad(),
+        },
+        "privacy" => match args.trim().to_lowercase().as_str() {
+            "" => Command::Privacy(None),
+            "server" => Command::Privacy(Some(PrivacyTopic::Server)),
+            "network" => Command::Privacy(Some(PrivacyTopic::Network)),
+            "here" | "device" | "local" => Command::Privacy(Some(PrivacyTopic::Here)),
+            _ => return bad(),
+        },
+        "next" => match args.trim() {
+            "" => Command::Next,
+            _ => return bad(),
+        },
+        "back" => match args.trim() {
+            "" => Command::Back,
             _ => return bad(),
         },
         "help" => Command::Help(opt(args).map(|s| s.trim_start_matches('/').to_lowercase())),
@@ -550,7 +675,8 @@ mod tests {
     #[test]
     fn misc() {
         assert_eq!(parse("/buffer 3"), Ok(Command::Buffer(3)));
-        assert!(parse("/buffer 0").is_err());
+        assert_eq!(parse("/buffer 0"), Ok(Command::Buffer(0)), "buffers are numbered from 0 (status)");
+        assert!(parse("/buffer -1").is_err());
         assert_eq!(parse("/QUIT"), Ok(Command::Quit));
         assert_eq!(parse("/help /join"), Ok(Command::Help(Some("join".into()))));
         assert_eq!(parse("/op bob"), Ok(Command::Op("bob".into())));
@@ -581,6 +707,53 @@ mod tests {
         assert_eq!(parse("/network join bob"), Ok(Command::NetworkJoin { link: None, nick: "bob".into() }));
         assert!(parse("/network join").is_err());
         assert!(parse("/network join notalink bob").is_err());
+    }
+
+    #[test]
+    fn phase_r_commands() {
+        assert_eq!(parse("/network invite"), Ok(Command::NetworkInvite));
+        assert_eq!(
+            parse("/network invite  Poe from the climbing gym "),
+            Ok(Command::NetworkInviteNote("Poe from the climbing gym".into()))
+        );
+        assert_eq!(parse("/catchup"), Ok(Command::CatchUp));
+        assert_eq!(parse("/catch-up"), Ok(Command::CatchUp));
+        assert!(parse("/catchup now").is_err());
+        assert_eq!(parse("/done"), Ok(Command::Done(None)));
+        assert_eq!(parse("/done corvidae"), Ok(Command::Done(Some("corvidae".into()))));
+        assert!(parse("/done a b").is_err());
+        assert_eq!(parse("/follow"), Ok(Command::Follow(None)));
+        assert_eq!(parse("/follow A1B2c3"), Ok(Command::Follow(Some("a1b2c3".into()))));
+        assert_eq!(parse("/unfollow"), Ok(Command::Unfollow(None)));
+        assert_eq!(parse("/unfollow a1b2"), Ok(Command::Unfollow(Some("a1b2".into()))));
+        assert!(parse("/follow abc").is_err(), "too short");
+        assert!(parse("/follow zzzz").is_err(), "not hex");
+        assert_eq!(parse("/notify"), Ok(Command::Notify(None)));
+        assert_eq!(parse("/notify ALL"), Ok(Command::Notify(Some(NotifyChoice::All))));
+        assert_eq!(parse("/notify you"), Ok(Command::Notify(Some(NotifyChoice::You))));
+        assert_eq!(parse("/notify quiet"), Ok(Command::Notify(Some(NotifyChoice::Quiet))));
+        assert!(parse("/notify loud").is_err());
+        assert_eq!(parse("/highlight"), Ok(Command::HighlightList));
+        assert_eq!(parse("/highlight list"), Ok(Command::HighlightList));
+        assert_eq!(parse("/highlight add Vincent Filby"), Ok(Command::HighlightAdd("Vincent Filby".into())));
+        assert_eq!(parse("/hl del raven"), Ok(Command::HighlightDel("raven".into())));
+        assert!(parse("/highlight add").is_err());
+        assert!(parse("/highlight frob x").is_err());
+        assert_eq!(parse("/verify poe"), Ok(Command::Verify("poe".into())));
+        assert_eq!(parse("/unverify poe"), Ok(Command::Unverify("poe".into())));
+        assert!(parse("/verify").is_err());
+        assert!(parse("/verify poe lenore").is_err());
+        assert_eq!(parse("/why A1B2"), Ok(Command::Why("a1b2".into())));
+        assert!(parse("/why").is_err());
+        assert_eq!(parse("/privacy"), Ok(Command::Privacy(None)));
+        assert_eq!(parse("/privacy server"), Ok(Command::Privacy(Some(PrivacyTopic::Server))));
+        assert_eq!(parse("/privacy network"), Ok(Command::Privacy(Some(PrivacyTopic::Network))));
+        assert_eq!(parse("/privacy here"), Ok(Command::Privacy(Some(PrivacyTopic::Here))));
+        assert!(parse("/privacy everything").is_err());
+        assert_eq!(parse("/next"), Ok(Command::Next));
+        assert_eq!(parse("/back"), Ok(Command::Back));
+        assert!(parse("/next 2").is_err());
+        assert!(parse("/notify").is_ok() && usage("notify").starts_with("usage: /notify"));
     }
 
     #[test]

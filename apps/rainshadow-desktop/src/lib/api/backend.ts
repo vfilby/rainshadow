@@ -11,11 +11,15 @@
 import type {
   AppEventDto,
   AppInfoDto,
+  BufferCatchUpDto,
   BufferDto,
   BufferRef,
   ChannelDto,
+  CatchUpDto,
   ChatLineDto,
+  ComparedMarkDto,
   Command,
+  CommandEffectDto,
   ConnectivityDto,
   DevNetworkDto,
   EncryptionDto,
@@ -24,11 +28,14 @@ import type {
   InviteDto,
   KeyStatusDto,
   MemberDto,
+  MessagePathDto,
   NetworkDto,
+  NotifyLevelDto,
   PendingDto,
   PendingJoinDto,
   ServerDto,
   SettingsDto,
+  ThreadSummaryDto,
 } from "./bindings";
 
 export type * from "./bindings";
@@ -164,6 +171,41 @@ export interface Backend {
   devInfo(network: string): Promise<DevNetworkDto>;
   /** Ask the server whether the network's write key may still write. */
   devCheckKey(network: string): Promise<KeyStatusDto>;
+
+  // phase R (REDESIGN §11, C14–C21): local-only core additions, no protocol change.
+  /** C14: every buffer with something new (up to `limit` lines each) and every for-you line. */
+  catchUp(limit: number): Promise<CatchUpDto>;
+  /** C14: one buffer since a position (null = its read position). */
+  since(buffer: BufferRef, sinceSeq: number | null, limit: number): Promise<BufferCatchUpDto>;
+  /** "Done here" (one network) / "Mark all read" (null). This Mac only. */
+  markAllRead(network: string | null): Promise<void>;
+  /** C15: follow / unfollow a thread (by its root); auto-follow happens in core. */
+  followThread(buffer: BufferRef, msg: string): Promise<ThreadSummaryDto>;
+  unfollowThread(buffer: BufferRef, msg: string): Promise<ThreadSummaryDto>;
+  /** The thread's new replies were seen (thread panel open). */
+  markThreadRead(buffer: BufferRef, msg: string): Promise<void>;
+  threadSummaries(buffer: BufferRef): Promise<ThreadSummaryDto[]>;
+  threadSummary(buffer: BufferRef, msg: string): Promise<ThreadSummaryDto>;
+  followedThreads(): Promise<ThreadSummaryDto[]>;
+  /** C17: how loud a buffer is. */
+  setNotify(buffer: BufferRef, level: NotifyLevelDto): Promise<void>;
+  /** C17: extra words that count as mentions on a network; each returns the new list. */
+  addHighlight(network: string, word: string): Promise<string[]>;
+  removeHighlight(network: string, word: string): Promise<string[]>;
+  highlights(network: string): Promise<string[]>;
+  /** C18: I compared fingerprints with them (this Mac only); returns them with the mark. */
+  markCompared(network: string, nick: string): Promise<MemberDto>;
+  unmarkCompared(network: string, nick: string): Promise<void>;
+  comparedMarks(network: string): Promise<ComparedMarkDto[]>;
+  /** C20: an invite with a local note (never in the link or sent anywhere). */
+  createInviteWithNote(network: string, note: string | null): Promise<string>;
+  setInviteNote(network: string, id: string, note: string | null): Promise<void>;
+  /** C21: what happened to a line (sealed, taken by the server, held until). */
+  messagePath(buffer: BufferRef, id: string): Promise<MessagePathDto>;
+  /** C19: the command receipt for `name` (`kick`, `network kick`) with argument values from
+   *  `vars` (`nick`, `chan`, `network`, `word`, `emoji`); null = no catalog text (show the
+   *  signature and usage only). */
+  commandEffect(name: string, vars: Array<[string, string]>): Promise<CommandEffectDto | null>;
 }
 
 /** Stable string key for a buffer (Map keys, DOM ids, routing). */

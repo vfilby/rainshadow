@@ -5,12 +5,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { MemberDto } from "../../lib/api";
+  import * as copy from "../../lib/copy/trust";
+  import { comparedOf } from "../../lib/flows";
   import { nickColorVar } from "../../lib/format";
   import { errText } from "../../lib/state/app.svelte";
   import { useApp } from "../../lib/state/context";
   import Dialog from "../Dialog.svelte";
-  import CreateNetworkForm from "./CreateNetworkForm.svelte";
-  import JoinNetworkForm from "./JoinNetworkForm.svelte";
+  import GetIn from "./GetIn.svelte";
 
   const app = useApp();
   const d = $derived(app.dialog!);
@@ -34,6 +35,16 @@
     }
     if (d.kind === "help") help = await app.backend.commandHelp();
   });
+
+  async function markCompared(on: boolean) {
+    if (!who || !d.network) return;
+    try {
+      await app.shell.setCompared(d.network, who, on);
+      who = await app.backend.whois(d.network, who.nick);
+    } catch (e) {
+      whoErr = errText(e);
+    }
+  }
 
   async function leave() {
     if (!d.network) return;
@@ -77,13 +88,24 @@
       <p class="who"><b style:color={nickColorVar(who.nick)}>{who.nick}</b>{who.op ? " · op" : ""}{who.is_me ? " · you" : ""}</p>
       <div class="label">fingerprint</div>
       <p class="mono fp">{who.fingerprint}</p>
-      <p class="dim small">Compare it with what they see for themselves (their network header shows it).</p>
+      {#if !who.is_me}
+        {@const c = comparedOf(who)}
+        <p class="mark {c.state}" data-testid="whois-compared">
+          {c.state === "yes" ? "compared, on this Mac" : c.state === "changed" ? copy.compared.changed(who.nick) : "not compared"}
+        </p>
+        <p class="dim small">{copy.compared.how(who.nick)} {copy.compared.explain}</p>
+      {/if}
     {/if}
     {#snippet actions()}
       {#if who && !who.is_me && d.network}
         {@const network = d.network}
         {@const nick = who.nick}
-        <button class="btn" onclick={async () => { app.close(); app.goTo(await app.backend.openQuery(network, nick)); }}>Open query</button>
+        {#if comparedOf(who).state === "yes"}
+          <button class="btn ghost" onclick={() => markCompared(false)}>Forget the mark</button>
+        {:else}
+          <button class="btn" onclick={() => markCompared(true)} data-testid="whois-mark-compared">We compared, it matches</button>
+        {/if}
+        <button class="btn" onclick={async () => { app.close(); app.goTo(await app.backend.openQuery(network, nick)); }}>Message</button>
       {/if}
       <button class="btn" onclick={() => app.close()}>Close</button>
     {/snippet}
@@ -120,23 +142,25 @@
       <button class="btn danger" onclick={leave} disabled={leaving} data-testid="confirm-leave">{leaving ? "Leaving…" : "Leave network"}</button>
     {/snippet}
   </Dialog>
-{:else if d.kind === "create_network"}
-  <Dialog title="New network" onclose={() => app.close()} command="/network create <link> <name> [nick]" testid="create-network-dialog">
-    <CreateNetworkForm
-      initialLink={d.link ?? ""}
-      initialName={d.value ?? ""}
+{:else if d.kind === "create_network" || d.kind === "join_network"}
+  <Dialog
+    title={d.kind === "create_network" ? "New network" : "Join a network"}
+    onclose={() => app.close()}
+    testid={d.kind === "create_network" ? "create-network-dialog" : "join-network-dialog"}
+    width={560}
+  >
+    <GetIn
+      initialLink={d.link ?? (d.kind === "join_network" ? d.value : "") ?? ""}
+      initialName={d.kind === "create_network" ? (d.value ?? "") : ""}
       initialNick={d.nick ?? ""}
+      prefer={d.kind === "create_network" ? "create" : "join"}
+      onclose={() => app.close()}
       oncreated={(id) => {
         app.close();
         app.goTo({ kind: "network", network: id });
         app.toast("network created; invite people with ⌘I");
       }}
     />
-    <p class="switch dim">Got an invite link instead? <button class="link" onclick={() => app.open({ kind: "join_network" })}>Join a network</button></p>
-  </Dialog>
-{:else if d.kind === "join_network"}
-  <Dialog title="Join a network" onclose={() => app.close()} command="/network join <link> <nick>" testid="join-network-dialog">
-    <JoinNetworkForm initialLink={d.value ?? ""} initialNick={d.nick ?? ""} />
   </Dialog>
 {/if}
 
@@ -147,7 +171,18 @@
   }
   .label {
     font-size: 11px;
-    color: var(--fg-faint);
+    color: var(--fg-muted);
+  }
+  .mark {
+    margin: 0 0 4px;
+    color: var(--fg-muted);
+  }
+  .mark.yes {
+    color: var(--sage);
+  }
+  .mark.changed {
+    color: var(--danger);
+    font-weight: 600;
   }
   .fp {
     font-size: 13px;
@@ -164,9 +199,8 @@
   h3 {
     margin: 0 0 8px;
     font-size: 12px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--fg-faint);
+    letter-spacing: var(--tracking-label);
+    color: var(--fg-muted);
   }
   ul {
     margin: 0;
@@ -180,15 +214,5 @@
   .cmds code {
     background: transparent;
     padding: 0;
-  }
-  .switch {
-    margin-top: 12px;
-    font-size: 12px;
-  }
-  .link {
-    border: 0;
-    background: none;
-    padding: 0;
-    color: var(--accent);
   }
 </style>

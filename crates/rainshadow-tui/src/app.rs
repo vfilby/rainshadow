@@ -8,8 +8,8 @@ use std::sync::Arc;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use rainshadow_core::{
-    BufferId, BufferInfo, ChatLine, ClientError, DevMailbox, DevNetworkInfo, Event, LineKind, LineState,
-    Member, MsgId, NetworkId, NetworkInfo,
+    BufferId, BufferInfo, CatchUp, ChatLine, ClientError, DevMailbox, DevNetworkInfo, Event, ForYouReason, LineKind,
+    LineState, Member, MsgId, NetworkId, NetworkInfo, NotifyLevel, ThreadSummary,
 };
 
 use crate::backend::Backend;
@@ -27,9 +27,15 @@ pub const FLASH_MS: u64 = 4_000;
 const WHEEL_ROWS: usize = 3;
 /// Search results shown at most.
 const SEARCH_LIMIT: usize = 200;
+/// Newest lines per buffer the catch-up view asks for.
+const CATCHUP_LINES: usize = 20;
 
-/// How long the "back online" banner stays up.
+/// How long the "back online" note stays in the status bar.
 pub const ONLINE_FLASH_MS: u64 = 3_000;
+/// A server out of reach this long gets the full-width banner (before: status bar only).
+pub const BANNER_AFTER_MS: u64 = 120_000;
+/// Same sender within this long continues a run.
+pub const RUN_MS: u64 = 5 * 60_000;
 /// A terminal at least this wide shows the thread panel beside the channel; narrower ones
 /// give the thread the whole chat area.
 pub const THREAD_SPLIT_MIN_W: u16 = 90;
@@ -90,6 +96,24 @@ pub struct BufView {
     pub scroll: usize,
     /// Nothing older to page in (start of history reached).
     pub exhausted: bool,
+    /// `── 3 new since 18:20 ──` above the first line that was unread when I came here.
+    pub divider: Option<Divider>,
+    /// When I last switched away (this session), for the divider's "since".
+    pub left_ms: u64,
+    /// The weather lines (joins, topic) are shown one by one instead of folded (Alt-W).
+    pub weather_open: bool,
+    /// Unseen lines that need me (the core's count, kept current by events).
+    pub for_you: usize,
+}
+
+/// Where the new lines start in a buffer I just came back to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Divider {
+    /// `seq` of the first new line.
+    pub seq: u64,
+    pub count: usize,
+    /// When I last read it, if known.
+    pub since_ms: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -174,6 +198,8 @@ pub struct App {
     pub show_ids: bool,
     pub thread: Option<ThreadView>,
     pub search: Option<SearchView>,
+    /// The catch-up view, while open (it takes the chat area, like search).
+    pub catchup: Option<CatchupView>,
     pub nicklist: Vec<Member>,
     pub nets: Vec<NetworkInfo>,
     pub tz_offset_secs: i32,
@@ -212,8 +238,24 @@ pub struct App {
     pub focus: Focus,
     /// Selected message (Alt-↑/↓): Enter on an empty input opens its thread.
     pub sel: Option<MsgId>,
-    /// Thread roots with replies I haven't looked at.
-    pub thread_new: HashSet<MsgId>,
+    /// Threads in the current buffer, by root (repliers, new replies, following).
+    pub threads: HashMap<MsgId, ThreadSummary>,
+    /// Threads I follow, everywhere (their new replies are for me).
+    pub followed: Vec<ThreadSummary>,
+    /// My highlight words per network (they light up like my nick).
+    pub highlights: HashMap<NetworkId, Vec<String>>,
+    /// What catch-up shows, as last fetched.
+    cu: CatchUp,
+    threads_dirty: bool,
+    /// A reply landed while a thread is open: tell the core I've seen it.
+    thread_read_dirty: bool,
+    followed_dirty: bool,
+    highlights_dirty: bool,
+    cu_dirty: bool,
+    /// Buffers I came from, newest last (Alt-< and `/back` walk it).
+    back: Vec<BufferId>,
+    /// Since when each offline server has been out of reach (the banner waits a while).
+    pub offline_since: HashMap<String, u64>,
     /// Outbox messages queued per server (from `Connectivity` events).
     pub queued: BTreeMap<String, usize>,
     /// "Back online" banner: (since ms, text).
@@ -223,7 +265,7 @@ pub struct App {
     jobs_tx: tokio::sync::mpsc::UnboundedSender<Result<String, String>>,
     pub jobs_rx: Option<tokio::sync::mpsc::UnboundedReceiver<Result<String, String>>>,
     /// Open this thread on the next `sync` (clicks and keys can't await).
-    need_thread: Option<(BufferId, MsgId)>,
+    need_thread: Option<(BufferId, MsgId, bool)>,
     /// The command palette, while open (Ctrl-K).
     pub palette: Option<Palette>,
     /// Load every network's members for the palette on the next `sync`.
@@ -234,6 +276,89 @@ pub struct App {
     pub dev: HashMap<NetworkId, (u64, DevNetworkInfo)>,
     /// Refetch the current network's dev info on the next `sync`.
     dev_dirty: bool,
+}
+
+/// What a key did in select mode.
+enum SelKey {
+    /// Handled; maybe with a line to submit.
+    Done(Option<String>),
+    /// Not a select-mode key: handle it normally.
+    Pass,
+}
+
+/// The catch-up view (Alt-0, `/catchup`): what's new everywhere, grouped by network. Built
+/// from the buffers' state each frame, so it stays current while open.
+#[derive(Debug, Default)]
+pub struct CatchupView {
+    /// Show only what's for me.
+    pub for_you_only: bool,
+}
+
+/// One thing that needs me (the hotlist's "for you" part, Alt-A).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForYou {
+    pub idx: usize,
+    pub count: usize,
+    pub what: ForYouKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForYouKind {
+    /// Unread lines in a DM.
+    Direct,
+    /// Lines that mention me (or a highlight word).
+    Mention,
+    /// New replies in a thread; `about` is a couple of words from its root.
+    Thread { root: MsgId, about: String },
+}
+
+/// Why a line is for me, in a few words (catch-up).
+pub fn reason_text(r: &ForYouReason) -> String {
+    match r {
+        ForYouReason::Direct => "direct".into(),
+        ForYouReason::Mention => "mentions you".into(),
+        ForYouReason::Highlight(w) => format!("says “{}”", one_line(w)),
+        ForYouReason::ReplyToMe => "replied to you".into(),
+        ForYouReason::FollowedThread { .. } => "a thread you follow".into(),
+    }
+}
+
+/// Two telling words from a thread's root, to name it in the hotlist: `stale join`.
+pub fn thread_about(text: &str) -> String {
+    const SKIP: &[&str] = &[
+        "anyone", "seen", "with", "that", "this", "what", "when", "where", "about", "after", "before", "have",
+        "does", "from", "there", "their", "your", "just", "some", "into", "should", "would", "could",
+    ];
+    let words: Vec<&str> = text
+        .split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+        .filter(|w| w.chars().count() > 3 && !SKIP.contains(&w.to_lowercase().as_str()))
+        .take(2)
+        .collect();
+    if words.is_empty() {
+        crate::format::truncate(text.trim(), 12)
+    } else {
+        words.join(" ").to_lowercase()
+    }
+}
+
+/// `/notify` levels in words.
+fn notify_words(l: NotifyLevel) -> &'static str {
+    match l {
+        NotifyLevel::All => "on every new line",
+        NotifyLevel::ForYou => "only for what's for you (mentions, replies to you, followed threads)",
+        NotifyLevel::Quiet => "never (quiet: it shows in catch-up as a count only)",
+    }
+}
+
+/// Nicks who spoke in `lines`, most recent first.
+pub fn recent_speakers(lines: &[Entry]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in lines.iter().rev() {
+        if e.line.from.is_some() && !e.line.mine && !out.contains(&e.line.nick) {
+            out.push(e.line.nick.clone());
+        }
+    }
+    out
 }
 
 pub fn now_ms() -> u64 {
@@ -266,6 +391,8 @@ fn local_line(buffer: BufferId, marker: &str, text: &str) -> ChatLine {
         seq: 0,
         state: Default::default(),
         file: None,
+        change: None,
+        for_you: None,
     }
 }
 
@@ -384,6 +511,7 @@ impl App {
     pub async fn new(backend: Arc<dyn Backend>, tz_offset_secs: i32, store: Store) -> App {
         let default_nick = std::env::var("USER").unwrap_or_else(|_| "raven".into());
         let (cfg, warnings) = store.load();
+        crate::theme::set_light(cfg.light);
         let (jobs_tx, jobs_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App {
             jobs_tx,
@@ -399,6 +527,7 @@ impl App {
             show_ids: cfg.ids,
             thread: None,
             search: None,
+            catchup: None,
             nicklist: vec![],
             nets: vec![],
             tz_offset_secs,
@@ -425,7 +554,17 @@ impl App {
             show_nicks: false,
             focus: Focus::Chat,
             sel: None,
-            thread_new: HashSet::new(),
+            threads: HashMap::new(),
+            followed: vec![],
+            highlights: HashMap::new(),
+            cu: CatchUp::default(),
+            threads_dirty: true,
+            thread_read_dirty: false,
+            followed_dirty: true,
+            highlights_dirty: true,
+            cu_dirty: true,
+            back: vec![],
+            offline_since: HashMap::new(),
             queued: BTreeMap::new(),
             online_flash: None,
             need_thread: None,
@@ -462,6 +601,15 @@ impl App {
             })
         {
             app.switch_to(i);
+        }
+        // Something is for me: start in catch-up (§0), unless turned off.
+        if app.cfg.catchup {
+            let cu = app.backend.catch_up(CATCHUP_LINES).await;
+            if !cu.for_you.is_empty() {
+                app.open_catchup();
+                app.cu = cu;
+                app.cu_dirty = false;
+            }
         }
         app.state_dirty = false;
         app
@@ -501,6 +649,9 @@ impl App {
                 group: None,
                 mentions: 0,
                 last_activity_ms: 0,
+                for_you: 0,
+                notify: Default::default(),
+                read: Default::default(),
             }));
         }
         for info in infos {
@@ -509,6 +660,7 @@ impl App {
             v.unread = v.info.unread;
             v.mentions = v.info.mentions;
             v.highlight = v.mentions > 0;
+            v.for_you = v.info.for_you;
             if let Some(p) = page {
                 v.exhausted = p.before.is_none();
                 v.lines = p.lines.into_iter().map(Entry::backend).collect();
@@ -532,16 +684,30 @@ impl App {
         self.cur = cur_id
             .and_then(|id| self.bufs.iter().position(|b| b.info.id == id))
             .unwrap_or(0);
+        self.place_divider(self.cur);
         let b = &mut self.bufs[self.cur];
         b.unread = 0;
         b.mentions = 0;
+        b.for_you = 0;
         b.highlight = false;
         self.nick_dirty = true;
         self.read_dirty = true;
     }
 
     fn empty_view(info: BufferInfo) -> BufView {
-        BufView { info, lines: vec![], unread: 0, mentions: 0, highlight: false, scroll: 0, exhausted: false }
+        BufView {
+            info,
+            lines: vec![],
+            unread: 0,
+            mentions: 0,
+            highlight: false,
+            scroll: 0,
+            exhausted: false,
+            divider: None,
+            left_ms: 0,
+            weather_open: false,
+            for_you: 0,
+        }
     }
 
     // ------------------------------------------------------------------ accessors
@@ -598,22 +764,43 @@ impl App {
         self.flash.as_ref().filter(|(t, _)| now_ms().saturating_sub(*t) < FLASH_MS).map(|(_, s)| s.as_str())
     }
 
-    /// The full-width banner above the title bar, if any: `(text, offline?)`.
-    pub fn banner(&self) -> Option<(String, bool)> {
-        if !self.offline.is_empty() {
-            let hosts: Vec<String> = self.offline.iter().map(|u| host_of(u)).collect();
-            let n = self.queued_total();
-            let queued = match n {
-                0 => String::new(),
-                1 => " · 1 message queued".into(),
-                n => format!(" · {n} messages queued"),
-            };
-            return Some((format!(" ⚠ offline: {} · retrying…{queued}", hosts.join(", ")), true));
+    /// The full-width weather banner above the title bar: only once a server has been out
+    /// of reach for a while (short outages show in the status bar and on queued lines).
+    pub fn banner(&self) -> Option<String> {
+        let now = now_ms();
+        let long = self.offline_since.values().any(|t| now.saturating_sub(*t) >= BANNER_AFTER_MS);
+        if !long {
+            return None;
         }
+        let hosts: Vec<String> = self.offline.iter().map(|u| host_of(u)).collect();
+        let nets: Vec<String> = self
+            .nets
+            .iter()
+            .filter(|n| self.offline.contains(&n.server_url))
+            .map(|n| one_line(&n.name))
+            .collect();
+        let over = if nets.is_empty() { hosts.join(", ") } else { nets.join(", ") };
+        Some(format!(
+            " rain over {over} · {} out of reach · trying again{} · /retry tries now",
+            hosts.join(", "),
+            self.waiting_text().map(|w| format!(" · {w}")).unwrap_or_default()
+        ))
+    }
+
+    /// `1 waiting` / `3 waiting` while messages sit in the outbox.
+    pub fn waiting_text(&self) -> Option<String> {
+        match self.queued_total() {
+            0 => None,
+            n => Some(format!("{n} waiting")),
+        }
+    }
+
+    /// The short "back online" note for the status bar, while it lasts.
+    pub fn online_note(&self) -> Option<&str> {
         self.online_flash
             .as_ref()
             .filter(|(t, _)| now_ms().saturating_sub(*t) < ONLINE_FLASH_MS)
-            .map(|(_, s)| (s.clone(), false))
+            .map(|(_, s)| s.as_str())
     }
 
     /// Messages queued in the outbox: the core's per-server counts, or (before the first
@@ -749,6 +936,9 @@ impl App {
             group: None,
             mentions: 0,
             last_activity_ms: 0,
+            for_you: 0,
+            notify: Default::default(),
+            read: Default::default(),
         });
         self.bufs.push(v);
         self.sort_bufs();
@@ -762,21 +952,261 @@ impl App {
         if idx < self.bufs.len() {
             if self.cur != idx {
                 self.unread_hold = None;
+                if let Some(old) = self.bufs.get_mut(self.cur) {
+                    old.left_ms = now_ms();
+                    old.divider = None;
+                    let id = old.info.id.clone();
+                    self.back.retain(|b| *b != id);
+                    self.back.push(id);
+                    if self.back.len() > 50 {
+                        self.back.remove(0);
+                    }
+                }
             }
             self.cur = idx;
+            self.place_divider(idx);
             let b = &mut self.bufs[idx];
             b.unread = 0;
             b.mentions = 0;
+            b.for_you = 0;
             b.highlight = false;
             b.scroll = 0;
             self.thread = None;
             self.search = None;
+            self.catchup = None;
             self.focus = Focus::Chat;
             self.sel = None;
             self.nick_dirty = true;
+            self.threads_dirty = true;
             self.read_dirty = true;
             self.state_dirty = true;
         }
+    }
+
+    /// Alt-0 / `/catchup`: what's new everywhere, in the chat area.
+    pub fn open_catchup(&mut self) {
+        self.catchup = Some(CatchupView::default());
+        self.cu_dirty = true;
+        self.thread = None;
+        self.search = None;
+        self.sel = None;
+        self.focus = Focus::Chat;
+    }
+
+    /// `/done [network]`: mark everything read (on that network), followed threads too,
+    /// here on this machine. Returns how many buffers had something.
+    async fn done(&mut self, net: Option<NetworkId>) -> usize {
+        let mut n = 0;
+        for b in self.bufs.iter_mut().filter(|b| net.is_none() || b.info.id.network() == net) {
+            if b.unread > 0 || b.for_you > 0 || b.highlight {
+                n += 1;
+            }
+            b.unread = 0;
+            b.mentions = 0;
+            b.for_you = 0;
+            b.highlight = false;
+        }
+        self.backend.mark_all_read(net).await;
+        self.threads_dirty = true;
+        self.followed_dirty = true;
+        self.cu_dirty = true;
+        n
+    }
+
+    /// Mark where the unread lines of buffer `i` start, before its counters are cleared:
+    /// at the core's persisted read position when it has one, else counted back.
+    fn place_divider(&mut self, i: usize) {
+        let b = &mut self.bufs[i];
+        if b.unread == 0 || b.divider.is_some() {
+            return;
+        }
+        let read = b.info.read;
+        let countable = |e: &&Entry| !e.local && !e.line.mine && e.line.kind != LineKind::Notice;
+        let at_read = (read.seq > 0)
+            .then(|| b.lines.iter().filter(countable).find(|e| e.line.seq >= read.seq))
+            .flatten();
+        let first = at_read
+            .or_else(|| b.lines.iter().rev().filter(countable).nth(b.unread - 1))
+            .or_else(|| b.lines.iter().find(|e| !e.local))
+            .map(|e| e.line.seq);
+        if let Some(seq) = first {
+            let since = if read.at_ms > 0 { read.at_ms } else { b.left_ms };
+            b.divider = Some(Divider { seq, count: b.unread, since_ms: (since > 0).then_some(since) });
+        }
+    }
+
+    /// What needs me, in buffer order: DMs, mentions (and highlights, replies to me), then
+    /// new replies in threads I follow.
+    pub fn for_you(&self) -> Vec<ForYou> {
+        let mut v = Vec::new();
+        for (i, b) in self.bufs.iter().enumerate() {
+            if i == self.cur || b.info.notify == NotifyLevel::Quiet {
+                continue;
+            }
+            // Followed threads are listed on their own; don't count their replies twice.
+            let in_threads: usize = self.followed.iter().filter(|t| t.buffer == b.info.id).map(|t| t.new_replies).sum();
+            let n = b.for_you.saturating_sub(in_threads);
+            if n == 0 {
+                continue;
+            }
+            let what = if matches!(b.info.id, BufferId::Query { .. }) { ForYouKind::Direct } else { ForYouKind::Mention };
+            v.push(ForYou { idx: i, count: n, what });
+        }
+        for t in self.followed.iter().filter(|t| t.new_replies > 0) {
+            let Some(i) = self.idx_of(&t.buffer) else { continue };
+            let showing = self.thread.as_ref().is_some_and(|x| x.root == t.root);
+            if showing {
+                continue;
+            }
+            let text = self.bufs[i]
+                .lines
+                .iter()
+                .find(|e| e.line.id == Some(t.root))
+                .map(|e| crate::format::clean(&rainshadow_commands::markdown::plain(&e.line.text)))
+                .unwrap_or_default();
+            v.push(ForYou { idx: i, count: t.new_replies, what: ForYouKind::Thread { root: t.root, about: thread_about(&text) } });
+        }
+        v.sort_by_key(|f| (f.idx, matches!(f.what, ForYouKind::Thread { .. })));
+        v
+    }
+
+    /// Words that light up in buffer lines on `net`: my nick there and my highlight words.
+    pub fn me_words(&self, net: Option<NetworkId>) -> Vec<String> {
+        let Some(net) = net else { return vec![] };
+        let mut v: Vec<String> = self.my_nick(Some(net)).map(|n| vec![n.to_string()]).unwrap_or_default();
+        v.extend(self.highlights.get(&net).cloned().unwrap_or_default());
+        v
+    }
+
+    /// The sentence under a thread root (current buffer).
+    pub fn thread_hint(&self, root: MsgId) -> crate::format::ThreadHint {
+        match self.threads.get(&root) {
+            Some(t) => crate::format::ThreadHint {
+                repliers: t.repliers.clone(),
+                new: if self.thread.as_ref().is_some_and(|x| x.root == root) { 0 } else { t.new_replies },
+                following: t.following,
+            },
+            None => crate::format::ThreadHint::default(),
+        }
+    }
+
+    /// `sealed → muninn corvus poe +you` (most recent speakers first), or `sealed → 23`
+    /// once the names wouldn't fit. `None` where nothing I type is sent.
+    pub fn audience(&self) -> Option<String> {
+        let b = self.current();
+        match &b.info.id {
+            BufferId::Status => None,
+            BufferId::Network(n) => {
+                let name = self.net_info(*n).map(|n| one_line(&n.name)).unwrap_or_default();
+                Some(format!("{name}'s notices"))
+            }
+            _ if self.nicklist.is_empty() => None,
+            _ => {
+                let recent = recent_speakers(&b.lines);
+                let mut others: Vec<String> = self.nicklist.iter().filter(|m| !m.is_me).map(|m| one_line(&m.nick)).collect();
+                others.sort_by_key(|n| (recent.iter().position(|r| r == n).unwrap_or(usize::MAX), n.to_lowercase()));
+                if others.len() <= 4 {
+                    let names = if others.is_empty() { String::new() } else { format!("{} ", others.join(" ")) };
+                    Some(format!("sealed → {names}+you"))
+                } else {
+                    Some(format!("sealed → {}", self.nicklist.len()))
+                }
+            }
+        }
+    }
+
+    /// The one-line receipt while the input is a `/command`: its signature, and what it
+    /// does, who sees it and what the server sees when the catalog says.
+    pub fn receipt(&self) -> Option<String> {
+        let rest = self.input.strip_prefix('/')?;
+        if rest.starts_with('/') {
+            return None;
+        }
+        let mut words = rest.split_whitespace();
+        let name = words.next().unwrap_or("").to_lowercase();
+        if name.is_empty() {
+            return Some("/command · Tab completes · /help lists them".into());
+        }
+        let name = if name == "network" { words.next().map(|w| format!("network {w}")).unwrap_or(name) } else { name };
+        let args: Vec<&str> = words.collect();
+        let sig = crate::help::receipt(&name);
+        let Some(eff) = rainshadow_commands::effects::effect(&name) else { return sig };
+        // Fill the catalog's sentence with what's typed so far.
+        let chan = args.iter().find(|a| a.starts_with('#')).map(|c| c.to_string()).or_else(|| {
+            matches!(self.current_id(), BufferId::Channel { .. }).then(|| one_line(&self.current().info.title))
+        });
+        let net = self.cur_net().and_then(|n| self.net_info(n)).map(|n| one_line(&n.name));
+        let first = args.first().map(|a| a.to_string());
+        let mut vars: Vec<(&str, String)> = vec![];
+        if let Some(n) = first.clone().filter(|a| !a.starts_with('#')) {
+            vars.push(("nick", n.clone()));
+            vars.push(("word", n.clone()));
+            vars.push(("emoji", args.get(1).map(|e| e.to_string()).unwrap_or(n)));
+        }
+        if let Some(c) = chan {
+            vars.push(("chan", c));
+        }
+        if let Some(n) = net {
+            vars.push(("network", n));
+        }
+        let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let undo = match eff.undo {
+            rainshadow_commands::effects::Undo::Local(_) => "only on this machine".to_string(),
+            rainshadow_commands::effects::Undo::Reversible(how) => format!("undo: {}", rainshadow_commands::effects::fill(how, &vars)),
+            rainshadow_commands::effects::Undo::Irreversible(_) => "can't be undone".to_string(),
+        };
+        let usage = sig.as_deref().and_then(|s| s.split(" · ").next()).unwrap_or("");
+        // Undo first (it's short and it's what matters before Enter), then what happens,
+        // first sentence; `/help <name>` has the rest.
+        let preview = eff.preview(&vars);
+        let first = preview.split_inclusive(". ").next().unwrap_or(&preview).trim_end();
+        Some(format!("{usage} · {undo} · {first} · /help {name}"))
+    }
+
+    /// While catch-up is open: the buffer of the line it shows with this msgid prefix.
+    fn catchup_buffer_of(&self, prefix: &str) -> Option<BufferId> {
+        self.catchup.as_ref()?;
+        let lines = self.cu.for_you.iter().map(|f| &f.line).chain(self.cu.buffers.iter().flat_map(|b| b.lines.iter()));
+        let hits: Vec<&BufferId> = lines.filter(|l| l.id.is_some_and(|id| id.matches_prefix(prefix))).map(|l| &l.buffer).collect();
+        hits.first().filter(|b| hits.iter().all(|x| x == *b)).map(|b| (*b).clone())
+    }
+
+    /// The catch-up data (Alt-0), as last fetched.
+    pub fn catchup_data(&self) -> &CatchUp {
+        &self.cu
+    }
+
+    /// Alt-A / `/next`: the next thing that needs me (after the current buffer, wrapping).
+    pub fn next_for_you(&mut self) -> bool {
+        let items = self.for_you();
+        // A thread here (not open yet) comes before the buffers after this one.
+        let after = |f: &&ForYou| f.idx > self.cur || (f.idx == self.cur && matches!(f.what, ForYouKind::Thread { .. }));
+        let Some(it) = items.iter().find(after).or_else(|| items.first()).cloned() else {
+            return false;
+        };
+        self.switch_to(it.idx);
+        if let ForYouKind::Thread { root, .. } = it.what {
+            self.request_thread(root);
+        }
+        true
+    }
+
+    /// Alt-< / `/back`: the buffer I was in before this one.
+    pub fn go_back(&mut self) -> bool {
+        while let Some(id) = self.back.pop() {
+            if let Some(i) = self.idx_of(&id)
+                && i != self.cur
+            {
+                self.switch_to(i);
+                // switch_to pushed the one we left; going back shouldn't bounce between two.
+                let left = self.back.pop();
+                if let Some(l) = left {
+                    self.back.insert(0, l);
+                }
+                return true;
+            }
+        }
+        false
     }
 
     fn push_local(&mut self, buffer: Option<BufferId>, marker: &str, text: &str, error: bool) {
@@ -861,6 +1291,7 @@ impl App {
                 self.dev_dirty = true;
             }
             Event::NetworkJoined(info) => {
+                self.highlights_dirty = true;
                 let text = format!("joined network {} as {}", info.name, info.my_nick);
                 self.nets_dirty = true;
                 if !self.nets.iter().any(|n| n.id == info.id) {
@@ -878,6 +1309,7 @@ impl App {
                 self.push_local(Some(buffer.unwrap_or(BufferId::Status)), "!!", &text, true)
             }
             Event::BufferUpdated(info) => {
+                self.cu_dirty = true;
                 let Some(i) = self.idx_of(&info.id) else { return };
                 let held = self.unread_hold.as_ref() == Some(&info.id);
                 let b = &mut self.bufs[i];
@@ -888,10 +1320,14 @@ impl App {
                 let regrouped = b.info.group != info.group;
                 b.info.group = info.group.clone();
                 b.info.last_activity_ms = info.last_activity_ms;
+                b.info.notify = info.notify;
+                b.info.read = info.read;
+                b.info.for_you = info.for_you;
                 if i != self.cur || held {
                     b.unread = info.unread;
                     b.mentions = info.mentions;
                     b.highlight = info.mentions > 0;
+                    b.for_you = info.for_you;
                 } else if info.unread > 0 {
                     // Counted while I'm looking at it: clear it in the backend too.
                     self.read_dirty = true;
@@ -947,6 +1383,38 @@ impl App {
                     self.server_lost(&server_url);
                 }
             }
+            // An in-progress seam ("removing lenore…") settled: same line, final words.
+            Event::SeamUpdated(l) => {
+                if let Some(i) = self.idx_of(&l.buffer)
+                    && let Some(e) = self.bufs[i].lines.iter_mut().find(|e| !e.local && e.line.seq == l.seq)
+                {
+                    e.line = l;
+                }
+            }
+            Event::ThreadUpdated(t) => {
+                self.followed.retain(|x| !(x.buffer == t.buffer && x.root == t.root));
+                if t.following {
+                    self.followed.push(t.clone());
+                }
+                if self.current_id() == t.buffer {
+                    self.threads.insert(t.root, t);
+                }
+                self.cu_dirty = true;
+            }
+            // Someone whose key I compared has a different one now: say it loudly, where
+            // I'll see it. (The core also leaves a notice in the network buffer.)
+            Event::ComparedKeyChanged { network, nick, compared_ms, .. } => {
+                let when = crate::format::fmt_time(compared_ms, self.tz_offset_secs, "%d %b");
+                let text = format!(
+                    "{}'s key is not the one you compared on {when}. It may not be them: compare again (/whois {0}, then /verify {0})",
+                    one_line(&nick)
+                );
+                self.push_local(None, "!!", &text, true);
+                if self.cur_net() != Some(network) {
+                    self.push_local(Some(BufferId::Network(network)), "!!", &text, true);
+                }
+                self.nick_dirty = true;
+            }
             // A discarded message is gone for good; parents' reply counts arrive as
             // LineUpdated.
             Event::LineRemoved { buffer, id } => {
@@ -967,6 +1435,7 @@ impl App {
     fn server_lost(&mut self, url: &str) {
         if self.offline.insert(url.to_string()) {
             self.online_flash = None;
+            self.offline_since.insert(url.to_string(), now_ms());
             self.push_local(
                 Some(BufferId::Status),
                 "--",
@@ -979,13 +1448,13 @@ impl App {
     /// A server answers again: banner flips to "back online" briefly, the outbox flushes.
     fn server_back(&mut self, url: &str) {
         if self.offline.remove(url) {
+            self.offline_since.remove(url);
             let n = self.queued.get(url).copied().unwrap_or(0);
             let sending = match n {
                 0 => String::new(),
-                1 => " · sending 1 queued message".into(),
-                n => format!(" · sending {n} queued messages"),
+                n => format!(" · sending {n}"),
             };
-            self.online_flash = Some((now_ms(), format!(" ✓ back online: {}{sending}", host_of(url))));
+            self.online_flash = Some((now_ms(), format!("back online{sending}")));
             self.push_local(Some(BufferId::Status), "--", &format!("{} is reachable again", host_of(url)), false);
         }
     }
@@ -1022,7 +1491,10 @@ impl App {
             t.lines.push(l.clone());
         }
         let counts = !l.mine && l.kind != LineKind::Notice;
-        let mention = counts && l.mentions_me;
+        let quiet = self.bufs[i].info.notify == NotifyLevel::Quiet;
+        // The core says when a line is for me (mentions, highlights, replies to me, followed
+        // threads, DMs), and never in a quiet buffer.
+        let mention = counts && !quiet && (l.for_you.is_some() || l.mentions_me);
         if mention {
             if self.cfg.bell.audible() {
                 self.bell = true;
@@ -1040,6 +1512,7 @@ impl App {
             }
             if mention {
                 b.mentions += 1;
+                b.for_you += 1;
                 b.highlight = true;
             }
         } else {
@@ -1048,27 +1521,27 @@ impl App {
                 b.scroll += 1;
             }
         }
-        let (id, reply, mine) = (l.id, l.reply_to.is_some(), l.mine);
+        let reply = l.reply_to.is_some();
         b.lines.push(Entry::backend(l));
-        // A reply I haven't seen: flag its thread's root (`[N replies ▸ new]`).
-        if reply
-            && !mine
-            && let Some(id) = id
-            && let Some(root) = self.thread_root_in(i, id)
-        {
-            let watching = self.thread.as_ref().is_some_and(|t| t.root == root || t.ids.contains(&id));
-            if !watching {
-                self.thread_new.insert(root);
+        // Thread sentences and catch-up follow from the core's summaries.
+        self.cu_dirty = true;
+        if reply {
+            self.threads_dirty |= i == self.cur;
+            self.followed_dirty = true;
+            if self.thread.is_some() {
+                self.thread_read_dirty = true;
             }
         }
     }
 
     /// Follow-up work requested by events and keys (backend reads). Call once per loop turn.
     pub async fn sync(&mut self) {
-        if let Some((b, root)) = self.need_thread.take()
-            && let Err(e) = self.open_thread(b, root).await
-        {
-            self.report(&e);
+        if let Some((b, root, focus)) = self.need_thread.take() {
+            match self.open_thread(b, root).await {
+                Ok(()) if !focus => self.focus = Focus::Chat,
+                Ok(()) => {}
+                Err(e) => self.report(&e),
+            }
         }
         if self.nets_dirty {
             self.nets_dirty = false;
@@ -1121,6 +1594,41 @@ impl App {
                 v
             };
         }
+        if std::mem::take(&mut self.threads_dirty) {
+            let id = self.current_id();
+            self.threads = match id {
+                BufferId::Channel { .. } | BufferId::Query { .. } => self
+                    .backend
+                    .thread_summaries(&id)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|t| (t.root, t))
+                    .collect(),
+                _ => HashMap::new(),
+            };
+        }
+        if std::mem::take(&mut self.thread_read_dirty)
+            && let Some(t) = &self.thread
+        {
+            let (b, root) = (t.buffer.clone(), t.root);
+            self.backend.mark_thread_read(&b, root).await.ok();
+        }
+        if std::mem::take(&mut self.followed_dirty) {
+            self.followed = self.backend.followed_threads().await;
+        }
+        if std::mem::take(&mut self.highlights_dirty) {
+            self.highlights.clear();
+            for n in self.nets.clone() {
+                let words = self.backend.highlights(n.id).await.unwrap_or_default();
+                if !words.is_empty() {
+                    self.highlights.insert(n.id, words);
+                }
+            }
+        }
+        if self.catchup.is_some() && std::mem::take(&mut self.cu_dirty) {
+            self.cu = self.backend.catch_up(CATCHUP_LINES).await;
+        }
         if self.cfg.dev
             && let Some(net) = self.cur_net()
         {
@@ -1170,7 +1678,9 @@ impl App {
         let lines = self.backend.thread(&b, root).await?;
         let ids = lines.iter().filter_map(|l| l.id).collect();
         self.search = None;
-        self.thread_new.remove(&root);
+        self.backend.mark_thread_read(&b, root).await.ok();
+        self.threads_dirty = true;
+        self.followed_dirty = true;
         self.thread = Some(ThreadView { buffer: b, root, ids, lines, scroll: 0 });
         self.focus = Focus::Thread;
         Ok(())
@@ -1307,7 +1817,7 @@ impl App {
     }
 
     fn scroll_up(&mut self, rows: usize) {
-        if self.search.is_some() {
+        if self.search.is_some() || self.catchup.is_some() {
             return;
         }
         if self.thread_focused() {
@@ -1348,7 +1858,7 @@ impl App {
 
     /// Ask for the thread rooted at `root` (in the current buffer) to open.
     pub fn request_thread(&mut self, root: MsgId) {
-        self.need_thread = Some((self.current_id(), root));
+        self.need_thread = Some((self.current_id(), root, true));
     }
 
     /// Message lines of the channel pane that can be selected, top to bottom.
@@ -1477,7 +1987,7 @@ impl App {
                     }
                     let row = (y - self.hit.chat.y) as usize;
                     let Some(h) = self.hit.chat_rows.get(row).cloned() else { return };
-                    if self.search.is_some() {
+                    if self.search.is_some() || self.catchup.is_some() {
                         if let Some(b) = h.buffer
                             && let Some(i) = self.idx_of(&b)
                         {
@@ -1547,6 +2057,12 @@ impl App {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         let at_end = self.cursor >= self.input.chars().count();
+        if !ctrl && !alt && self.input.is_empty() && self.sel.is_some() && !self.thread_focused() {
+            match self.select_key(k.code) {
+                SelKey::Done(line) => return line,
+                SelKey::Pass => {}
+            }
+        }
         match k.code {
             // Ctrl-K kills to the end of the line; at the end there's nothing to kill, so it
             // opens the palette instead. Ctrl-G always does.
@@ -1561,9 +2077,21 @@ impl App {
             KeyCode::Down if alt => self.move_sel(false),
             KeyCode::Right if alt => self.switch_to((self.cur + 1) % self.bufs.len()),
             KeyCode::Left if alt => self.switch_to((self.cur + self.bufs.len() - 1) % self.bufs.len()),
+            KeyCode::Char('0') if alt => self.open_catchup(),
             KeyCode::Char(c) if alt && c.is_ascii_digit() => {
-                let n = c.to_digit(10).unwrap() as usize;
-                self.switch_to(if n == 0 { 9 } else { n - 1 });
+                self.switch_to(c.to_digit(10).unwrap() as usize);
+            }
+            KeyCode::Char('a') | KeyCode::Char('A') if alt => {
+                if !self.next_for_you() {
+                    self.info("nothing waiting for you");
+                }
+            }
+            KeyCode::Char('<') if alt => {
+                self.go_back();
+            }
+            KeyCode::Char('w') if alt => {
+                let b = &mut self.bufs[self.cur];
+                b.weather_open = !b.weather_open;
             }
             KeyCode::Char('a') if ctrl => self.cursor = 0,
             KeyCode::Char('e') if ctrl => self.cursor = self.input.chars().count(),
@@ -1625,6 +2153,8 @@ impl App {
                     self.focus = Focus::Chat;
                 } else if self.search.is_some() {
                     self.search = None;
+                } else if self.catchup.is_some() {
+                    self.catchup = None;
                 } else {
                     self.sel = None;
                 }
@@ -1653,6 +2183,58 @@ impl App {
             _ => {}
         }
         None
+    }
+
+    /// Keys while a line is selected and the input is empty (same letters as the desktop
+    /// app): ↑↓ move, `r` reply in its thread, `t` open the thread, `+` react, `e` edit,
+    /// `y` copy its id, `u` mark unread from it, `i` why (its path).
+    fn select_key(&mut self, code: KeyCode) -> SelKey {
+        let Some(id) = self.sel else { return SelKey::Pass };
+        let hex = id.to_hex();
+        let short = &hex[..crate::format::ID_CHARS];
+        let root = self.thread_root_in(self.cur, id).unwrap_or(id);
+        let prefill = |app: &mut App, s: String| {
+            app.input = s;
+            app.cursor = app.input.chars().count();
+            app.hist_pos = None;
+        };
+        match code {
+            KeyCode::Up => self.move_sel(true),
+            KeyCode::Down => self.move_sel(false),
+            KeyCode::Char('r') => {
+                self.need_thread = Some((self.current_id(), root, true));
+            }
+            KeyCode::Char('t') => {
+                self.need_thread = Some((self.current_id(), root, false));
+            }
+            KeyCode::Char('+') => prefill(self, format!("/react {short} ")),
+            KeyCode::Char('e') => {
+                let line = self.bufs[self.cur].lines.iter().find(|e| e.line.id == Some(id)).map(|e| e.line.clone());
+                match line {
+                    Some(l) if l.mine => prefill(self, format!("/edit {short} {}", l.text.replace('\n', " "))),
+                    _ => self.error("you can only edit your own messages"),
+                }
+            }
+            KeyCode::Char('y') => {
+                if copy_to_clipboard(&hex) {
+                    self.info(&format!("copied {short}… to the clipboard"));
+                } else {
+                    self.info(&format!("message id {hex}"));
+                }
+            }
+            KeyCode::Char('u') => {
+                self.sel = None;
+                return SelKey::Done(Some(format!("/unread {short}")));
+            }
+            KeyCode::Char('i') => return SelKey::Done(Some(format!("/why {short}"))),
+            KeyCode::Char(_) => {
+                // Anything else starts typing.
+                self.sel = None;
+                return SelKey::Pass;
+            }
+            _ => return SelKey::Pass,
+        }
+        SelKey::Done(None)
     }
 
     fn byte_at(&self, char_idx: usize) -> usize {
@@ -1691,6 +2273,17 @@ impl App {
         let prefix = before[start..].to_lowercase();
         if prefix.is_empty() {
             return false;
+        }
+        // `/cat` → `/catchup `: a command name at the start of the line.
+        if start == 0
+            && let Some(p) = prefix.strip_prefix('/')
+        {
+            if let Some((name, _)) = command::HELP.iter().find(|(n, _)| n.starts_with(p)) {
+                let repl = format!("/{name} ");
+                self.input.replace_range(..at, &repl);
+                self.cursor = repl.chars().count();
+            }
+            return true;
         }
         if let Some(m) = self.nicklist.iter().find(|m| !m.is_me && m.nick.to_lowercase().starts_with(&prefix)) {
             let suffix = if start == 0 { ": " } else { " " };
@@ -1886,6 +2479,169 @@ impl App {
         }
     }
 
+    /// Everyone but me who can read buffer `b`, most recent speakers first.
+    async fn readers(&self, b: &BufferId) -> Vec<String> {
+        let ms = if *b == self.current_id() && !self.nick_dirty && !self.nicklist.is_empty() {
+            self.nicklist.clone()
+        } else {
+            self.backend.names(b).await.unwrap_or_default()
+        };
+        let mut nicks: Vec<String> = ms.into_iter().filter(|m| !m.is_me).map(|m| one_line(&m.nick)).collect();
+        let recent = self.idx_of(b).map(|i| recent_speakers(&self.bufs[i].lines)).unwrap_or_default();
+        nicks.sort_by_key(|n| (recent.iter().position(|r| r == n).unwrap_or(usize::MAX), n.to_lowercase()));
+        nicks
+    }
+
+    /// The server a buffer's network uses and its retention in days.
+    async fn server_facts(&self, b: &BufferId) -> (String, u64) {
+        let url = self.server_of(b).unwrap_or_default();
+        let ttl = self.backend.servers().await.into_iter().find(|s| s.url == url).map(|s| s.ttl_secs / 86_400).unwrap_or(14);
+        (if url.is_empty() { "the server".into() } else { host_of(&url) }, ttl)
+    }
+
+    /// `/privacy [server|network|here]`: who can see what, as text. Bare: this buffer.
+    async fn privacy(&mut self, topic: Option<command::PrivacyTopic>) {
+        use command::PrivacyTopic;
+        let b = self.current_id();
+        let net = b.network().and_then(|n| self.net_info(n)).map(|n| one_line(&n.name));
+        let lines = match (topic, net) {
+            (Some(PrivacyTopic::Server), _) => {
+                let (host, ttl) = self.server_facts(&b).await;
+                crate::trust::server(&host, ttl)
+            }
+            (Some(PrivacyTopic::Network), Some(net)) => crate::trust::network(&net),
+            (Some(PrivacyTopic::Here), _) => crate::trust::this_machine(self.store.encrypted(), &self.store.dir_text()),
+            (None, Some(net)) => {
+                let info = &self.current().info;
+                let kind = match &b {
+                    BufferId::Query { .. } => crate::trust::Kind::Direct,
+                    BufferId::Network(_) => crate::trust::Kind::Network,
+                    _ if info.closed => crate::trust::Kind::Closed,
+                    _ if info.invite_only => crate::trust::Kind::InviteOnly,
+                    _ => crate::trust::Kind::Open,
+                };
+                let title = one_line(&info.title);
+                let readers = self.readers(&b).await;
+                crate::trust::here(kind, &title, &net, &readers)
+            }
+            (None | Some(PrivacyTopic::Network), None) => {
+                return self.info("this is the status buffer: /privacy server or /privacy here, or switch to a network, channel or DM");
+            }
+        };
+        let mut it = lines.into_iter();
+        if let Some(head) = it.next() {
+            self.push_local(None, "==", &head, false);
+        }
+        for l in it {
+            self.info(&l);
+        }
+    }
+
+    /// `/why <msgid>`: the path a message took (C21).
+    async fn why(&mut self, prefix: &str) -> Result<(), ClientError> {
+        let b = self.need_chat()?;
+        let id = self.backend.resolve_msgid(&b, prefix).await?;
+        let p = self.backend.message_path(&b, id).await?;
+        let fmt = |ms: u64| crate::format::fmt_time(ms, self.tz_offset_secs, "%d %b %H:%M");
+        let sealed = p.sent_ms.map(fmt);
+        let until = fmt(p.held_until_ms);
+        let readers: Vec<String> = p.members_now.iter().map(|n| one_line(n)).collect();
+        self.push_local(None, "==", &format!("why {}", &id.to_hex()[..crate::format::ID_CHARS]), false);
+        let state = match &p.state {
+            LineState::Pending => Some("  queued: it waits here until the server is back, then goes out".to_string()),
+            LineState::Failed(why) => Some(format!("  not sent: {} (/retry or /discard)", one_line(why))),
+            LineState::Sent => None,
+        };
+        if let Some(st) = state {
+            self.info(&st);
+        }
+        let lines = crate::trust::why(p.mine, &readers, &host_of(&p.server_url), p.ttl_secs / 86_400, sealed.as_deref(), &until);
+        for l in lines {
+            self.info(&l);
+        }
+        Ok(())
+    }
+
+    /// `/follow [msgid]` / `/unfollow [msgid]`: the named line's thread, else the open
+    /// thread, else the selected line's.
+    async fn follow(&mut self, prefix: Option<String>, on: bool) -> Result<(), ClientError> {
+        let b = self.need_chat()?;
+        let id = match prefix {
+            Some(p) => self.backend.resolve_msgid(&b, &p).await?,
+            None => match (self.thread.as_ref(), self.sel) {
+                (Some(t), _) => t.root,
+                (None, Some(s)) => s,
+                (None, None) => {
+                    return Err(ClientError::Invalid(
+                        "/follow <msgid>, or open a thread (or select a line with Alt-↑) first".into(),
+                    ));
+                }
+            },
+        };
+        let t = self.backend.follow_thread(&b, id, on).await?;
+        self.threads_dirty = true;
+        self.followed_dirty = true;
+        let short = &t.root.to_hex()[..crate::format::ID_CHARS];
+        if on {
+            self.info(&format!("following the thread {short}: new replies are for you (on this machine only; /unfollow stops)"));
+        } else {
+            self.info(&format!("stopped following the thread {short}"));
+        }
+        Ok(())
+    }
+
+    /// `/highlight [list] | add <word> | del <word>` on the current network.
+    async fn highlight(&mut self, op: Option<(String, bool)>) -> Result<(), ClientError> {
+        let net = self.need_net()?;
+        let name = self.net_info(net).map(|n| one_line(&n.name)).unwrap_or_default();
+        let words = match &op {
+            Some((w, add)) => self.backend.set_highlight(net, w, *add).await?,
+            None => self.backend.highlights(net).await?,
+        };
+        self.highlights_dirty = true;
+        if let Some((w, add)) = op {
+            let did = if add { "added" } else { "removed" };
+            self.info(&format!("{did} “{}”; lines with it count as mentions on {name}", one_line(&w)));
+        }
+        if words.is_empty() {
+            self.info(&format!("no highlight words on {name}; /highlight add <word>"));
+        } else {
+            let shown: Vec<String> = words.iter().map(|w| one_line(w)).collect();
+            self.info(&format!("highlight words on {name}: {} (on this machine only)", shown.join(", ")));
+        }
+        Ok(())
+    }
+
+    /// `/network invite [note]`: a link, the steps from here, and my fingerprint to read out.
+    async fn network_invite(&mut self, note: Option<String>) -> Result<(), ClientError> {
+        let net = self.need_net()?;
+        let note = note.filter(|n| !n.trim().is_empty());
+        let link = self.backend.create_invite_with_note(net, note.as_deref()).await?;
+        let who = note.as_deref().map(|n| format!(" for {}", one_line(n))).unwrap_or_default();
+        self.push_local(None, "==", &format!("invite{who}: five steps"), false);
+        // The link wraps in the chat pane, so selecting it in the terminal picks up pane
+        // borders. The clipboard is the primary path; the printed copy is a fallback.
+        let copied = copy_to_clipboard(&link);
+        for l in crate::trust::invite_steps(1) {
+            self.info(&l);
+        }
+        if copied {
+            self.info("the link is on your clipboard (don't select it below; just paste it). Over SSH that needs");
+            self.info("  OSC 52 (iTerm2, Ghostty, WezTerm, kitty; not Terminal.app). It stays there: copy something else once sent.");
+        }
+        self.info("they run:  /network join <link> <nick>   (on a Mac, /network join <nick> reads the clipboard)");
+        self.info("single-use; keep this client running until they're admitted. /network invites lists yours.");
+        if let Some(n) = self.net_info(net) {
+            let fp = crate::trust::fp_groups(&n.my_fingerprint.to_hex());
+            self.info(&format!("read this out loud when they ask; it's your fingerprint:  {fp}"));
+        }
+        if note.is_some() {
+            self.info("the note stays on this machine; it isn't in the link and nobody else sees it");
+        }
+        self.info(&link);
+        Ok(())
+    }
+
     /// `/set`, `/set <key>`, `/set <key> <value>`.
     fn set(&mut self, args: &str) {
         let (key, value) = match args.split_once(char::is_whitespace) {
@@ -1915,6 +2671,7 @@ impl App {
                 if key == "ids" {
                     self.show_ids = self.cfg.ids;
                 }
+                crate::theme::set_light(self.cfg.light);
                 if self.cfg.mouse != was_mouse {
                     self.mouse_changed = Some(self.cfg.mouse);
                 }
@@ -2105,29 +2862,7 @@ impl App {
                 }
                 self.info(&format!("network {name} created; /network invite to bring in the flock"));
             }
-            Command::NetworkInvite => {
-                let net = self.need_net()?;
-                let link = be.create_invite(net).await?;
-                // The link wraps in the chat pane, so selecting it in the terminal picks up
-                // pane borders. The clipboard is the primary path; the printed copy is a fallback.
-                if copy_to_clipboard(&link) {
-                    self.info("invite link copied to your clipboard (don't select it below; just paste it).");
-                    self.info("  over SSH this needs a terminal with OSC 52 (iTerm2, Ghostty, WezTerm, kitty; not Terminal.app)");
-                    self.info("send it to them privately; they run:  /network join <paste> <nick>");
-                    self.info("  (on this Mac, /network join <nick> reads the link from the clipboard)");
-                    // The desktop app clears invites from the clipboard after 2 minutes; a
-                    // terminal client can't do that reliably (OSC 52 has no "clear if unchanged").
-                    self.info("  the link stays on your clipboard: copy something else once it's sent");
-                } else {
-                    self.info("send this invite link to them privately; they run:  /network join <link> <nick>");
-                }
-                self.info("single-use; keep this client running until they're admitted. /network invites lists yours.");
-                if let Some(n) = self.net_info(net) {
-                    let fp = n.my_fingerprint.grouped();
-                    self.info(&format!("their client checks the admission came from you: your fingerprint is {fp}"));
-                }
-                self.info(&link);
-            }
+            Command::NetworkInvite => self.network_invite(None).await?,
             Command::NetworkJoin { link, nick } => {
                 let link = match link {
                     Some(l) => l,
@@ -2214,7 +2949,8 @@ impl App {
                     self.info("invites you made on this network:");
                     for i in inv {
                         let state = if i.used { "used" } else { "open" };
-                        self.info(&format!("  {}  {state:<4}  made {} ago", i.id, ago(i.created_ms, now)));
+                        let note = i.note.as_deref().map(|n| format!("  for {}", one_line(n))).unwrap_or_default();
+                        self.info(&format!("  {}  {state:<4}  made {} ago{note}", i.id, ago(i.created_ms, now)));
                     }
                     self.info("stop an open one with /network revoke <id>");
                 }
@@ -2401,7 +3137,11 @@ impl App {
                 be.send(&b, &text, None).await?;
             }
             Command::Reply { prefix, text } => {
-                let b = self.need_chat()?;
+                // From catch-up: the line's own buffer, wherever it is.
+                let b = match self.catchup_buffer_of(&prefix) {
+                    Some(b) => b,
+                    None => self.need_chat()?,
+                };
                 let id = be.resolve_msgid(&b, &prefix).await?;
                 be.send(&b, &text, Some(id)).await?;
             }
@@ -2488,10 +3228,11 @@ impl App {
                 be.set_op(net, &nick, false).await?;
             }
             Command::Buffer(n) => {
-                if n > self.bufs.len() {
+                // Numbered from 0 (status), as in the buffer list.
+                if n >= self.bufs.len() {
                     return Err(ClientError::Invalid(format!("no buffer {n}")));
                 }
-                self.switch_to(n - 1);
+                self.switch_to(n);
             }
             Command::Poll => {
                 let evs = be.poll_once().await?;
@@ -2535,15 +3276,99 @@ impl App {
                     self.info(&l);
                 }
             }
-            Command::Help(Some(c)) => match help::one(&c) {
-                Some(lines) => {
-                    for l in lines {
-                        self.info(&l);
+            Command::Help(Some(c)) => {
+                match help::one(&c) {
+                    Some(lines) => {
+                        for l in lines {
+                            self.info(&l);
+                        }
+                    }
+                    None => self.info(&command::usage(c.split(' ').next().unwrap_or(&c))),
+                }
+                // What it does, who sees it, what the server sees, undo (the shared catalog).
+                if let Some(e) = rainshadow_commands::effects::effect(&c) {
+                    for (label, text) in e.rows(&[]) {
+                        self.info(&format!("  {label}: {text}"));
                     }
                 }
-                None => self.info(&command::usage(&c)),
-            },
+            }
             Command::Quit => self.quit = true,
+            Command::Next => {
+                if !self.next_for_you() {
+                    self.info("nothing is waiting for you");
+                }
+            }
+            Command::Back => {
+                if !self.go_back() {
+                    self.info("nowhere to go back to");
+                }
+            }
+            Command::CatchUp => self.open_catchup(),
+            Command::Done(name) => {
+                let net = match name {
+                    Some(n) => Some(
+                        self.nets
+                            .iter()
+                            .find(|x| x.name.eq_ignore_ascii_case(&n))
+                            .map(|x| x.id)
+                            .ok_or_else(|| ClientError::Invalid(format!("no network called {n}; /done [network]")))?,
+                    ),
+                    // In the catch-up view or the status buffer: everywhere.
+                    None if self.catchup.is_some() => None,
+                    None => self.current_id().network(),
+                };
+                let n = self.done(net).await;
+                let where_ = net.and_then(|n| self.net_info(n)).map(|n| format!(" on {}", one_line(&n.name))).unwrap_or_default();
+                let what = if n == 1 { "1 buffer".to_string() } else { format!("{n} buffers") };
+                self.info(&format!("marked {what} read{where_}, on this machine only; nobody is told"));
+            }
+            Command::Follow(prefix) => self.follow(prefix, true).await?,
+            Command::Unfollow(prefix) => self.follow(prefix, false).await?,
+            Command::Notify(None) => {
+                let b = self.need_chat()?;
+                let level = self.idx_of(&b).map(|i| self.bufs[i].info.notify).unwrap_or_default();
+                let title = self.title_of(&b);
+                self.info(&format!("{title} notifies {}; /notify all|you|quiet changes it (on this machine)", notify_words(level)));
+            }
+            Command::Notify(Some(choice)) => {
+                let b = self.need_chat()?;
+                let level = match choice {
+                    command::NotifyChoice::All => NotifyLevel::All,
+                    command::NotifyChoice::You => NotifyLevel::ForYou,
+                    command::NotifyChoice::Quiet => NotifyLevel::Quiet,
+                };
+                be.set_notify(&b, level).await?;
+                if let Some(i) = self.idx_of(&b) {
+                    self.bufs[i].info.notify = level;
+                }
+                let title = self.title_of(&b);
+                self.info(&format!("{title} now notifies {} (on this machine only)", notify_words(level)));
+            }
+            Command::HighlightAdd(w) | Command::HighlightDel(w) if w.is_empty() => {
+                return Err(ClientError::Invalid("/highlight add|del <word>".into()));
+            }
+            Command::HighlightAdd(w) => self.highlight(Some((w, true))).await?,
+            Command::HighlightDel(w) => self.highlight(Some((w, false))).await?,
+            Command::HighlightList => self.highlight(None).await?,
+            Command::Verify(nick) => {
+                let net = self.need_net()?;
+                let m = be.mark_compared(net, &nick).await?;
+                self.nick_dirty = true;
+                self.info(&format!(
+                    "marked {} as compared: {} (on this machine only; it resets loudly if their key changes)",
+                    one_line(&m.nick),
+                    crate::trust::fp_groups(&m.fingerprint.to_hex())
+                ));
+            }
+            Command::Unverify(nick) => {
+                let net = self.need_net()?;
+                be.unmark_compared(net, &nick).await?;
+                self.nick_dirty = true;
+                self.info(&format!("forgot that you compared {}", one_line(&nick)));
+            }
+            Command::Why(prefix) => self.why(&prefix).await?,
+            Command::Privacy(topic) => self.privacy(topic).await,
+            Command::NetworkInviteNote(note) => self.network_invite(Some(note)).await?,
         }
         Ok(())
     }

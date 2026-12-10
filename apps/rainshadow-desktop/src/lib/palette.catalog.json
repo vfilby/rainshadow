@@ -228,6 +228,78 @@
     "args": "none"
   },
   {
+    "name": "catchup",
+    "usage": "/catchup",
+    "what": "everything new, and what needs you",
+    "args": "none"
+  },
+  {
+    "name": "next",
+    "usage": "/next",
+    "what": "jump to the next buffer that needs you",
+    "args": "none"
+  },
+  {
+    "name": "back",
+    "usage": "/back",
+    "what": "back to the previous buffer",
+    "args": "none"
+  },
+  {
+    "name": "done",
+    "usage": "/done [network]",
+    "what": "mark everything read on this network",
+    "args": "optional"
+  },
+  {
+    "name": "follow",
+    "usage": "/follow [msgid]",
+    "what": "follow a thread: new replies count as for you",
+    "args": "optional"
+  },
+  {
+    "name": "unfollow",
+    "usage": "/unfollow [msgid]",
+    "what": "stop following a thread",
+    "args": "optional"
+  },
+  {
+    "name": "notify",
+    "usage": "/notify [all|you|quiet]",
+    "what": "how loud this buffer is",
+    "args": "optional"
+  },
+  {
+    "name": "highlight",
+    "usage": "/highlight [list] | add <word> | del <word>",
+    "what": "words that count as mentioning you",
+    "args": "optional"
+  },
+  {
+    "name": "verify",
+    "usage": "/verify <nick>",
+    "what": "mark that you compared their fingerprint (this device only)",
+    "args": "required"
+  },
+  {
+    "name": "unverify",
+    "usage": "/unverify <nick>",
+    "what": "forget a fingerprint comparison",
+    "args": "required"
+  },
+  {
+    "name": "why",
+    "usage": "/why <msgid>",
+    "what": "where a message went: sealed for whom, held where",
+    "args": "required"
+  },
+  {
+    "name": "privacy",
+    "usage": "/privacy [server|network|here]",
+    "what": "what the server, the network and this device know",
+    "args": "optional"
+  },
+  {
     "name": "ids",
     "usage": "/ids",
     "what": "toggle the message-id column",

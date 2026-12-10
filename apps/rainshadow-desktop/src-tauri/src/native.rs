@@ -24,18 +24,25 @@ pub fn menu_spec(a: MenuAction) -> (&'static str, Option<&'static str>) {
         JoinNetwork => ("Join Network…", Some("CmdOrCtrl+J")),
         Invite => ("Invite to Network…", Some("CmdOrCtrl+I")),
         NewChannel => ("New Channel…", Some("CmdOrCtrl+T")),
-        ToggleNicklist => ("Toggle Nicklist", Some("CmdOrCtrl+Shift+L")),
+        ToggleNicklist => ("Who Can Read", Some("CmdOrCtrl+Shift+L")),
         ToggleMsgids => ("Show Message IDs", Some("CmdOrCtrl+Shift+M")),
         ThemeSystem => ("System Theme", None),
         ThemeDark => ("Dark Theme", None),
         ThemeLight => ("Light Theme", None),
-        StatusBuffer => ("Status", Some("CmdOrCtrl+0")),
-        QuickSwitcher => ("Quick Switcher…", Some("CmdOrCtrl+K")),
-        PrevBuffer => ("Previous Buffer", Some("CmdOrCtrl+[")),
-        NextBuffer => ("Next Buffer", Some("CmdOrCtrl+]")),
-        NextUnread => ("Next Unread", Some("Alt+Down")),
-        PrevUnread => ("Previous Unread", Some("Alt+Up")),
-        Find => ("Find…", Some("CmdOrCtrl+F")),
+        // Not in the menu since phase R (⌘0 is Catch-up); kept for the contract.
+        StatusBuffer => ("Status", None),
+        QuickSwitcher => ("Jump to or Run…", Some("CmdOrCtrl+K")),
+        PrevBuffer => ("Back", Some("CmdOrCtrl+[")),
+        NextBuffer => ("Forward", Some("CmdOrCtrl+]")),
+        // ⌥A in the webview (⌥ letters must type on non-US layouts while composing).
+        NextUnread => ("Next for You", None),
+        // Not in the menu since phase R: ⌥↑/⌥↓ select a line in the webview.
+        PrevUnread => ("Previous Unread", None),
+        Find => ("Find in Buffer…", Some("CmdOrCtrl+F")),
+        SearchAll => ("Search All…", Some("CmdOrCtrl+Shift+F")),
+        CatchUp => ("Catch-up", Some("CmdOrCtrl+0")),
+        ToggleDensity => ("Letter / Log", Some("CmdOrCtrl+Shift+D")),
+        KeysSheet => ("Keyboard Shortcuts", Some("CmdOrCtrl+/")),
     }
 }
 
@@ -86,6 +93,7 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .select_all()
         .separator()
         .item(&item(MenuAction::Find)?)
+        .item(&item(MenuAction::SearchAll)?)
         .build()?;
     let theme = SubmenuBuilder::new(app, "Theme")
         .item(&item(MenuAction::ThemeSystem)?)
@@ -94,6 +102,7 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .build()?;
     let view = SubmenuBuilder::new(app, "View")
         .item(&item(MenuAction::ToggleNicklist)?)
+        .item(&item(MenuAction::ToggleDensity)?)
         .item(&item(MenuAction::ToggleMsgids)?)
         .separator()
         .item(&theme)
@@ -102,16 +111,16 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .build()?;
     let window = SubmenuBuilder::new(app, "Window")
         .item(&item(MenuAction::QuickSwitcher)?)
-        .item(&item(MenuAction::StatusBuffer)?)
+        .item(&item(MenuAction::CatchUp)?)
+        .item(&item(MenuAction::NextUnread)?)
         .item(&item(MenuAction::PrevBuffer)?)
         .item(&item(MenuAction::NextBuffer)?)
-        .item(&item(MenuAction::PrevUnread)?)
-        .item(&item(MenuAction::NextUnread)?)
         .separator()
         .minimize()
         .maximize()
         .build()?;
-    Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window])
+    let help = SubmenuBuilder::new(app, "Help").item(&item(MenuAction::KeysSheet)?).build()?;
+    Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window, &help])
 }
 
 /// Menu click → `rainshadow://app` event (predefined items never reach here).
@@ -153,8 +162,10 @@ pub fn maybe_notify(app: &AppHandle, line: &rainshadow_core::ChatLine) {
     let notice = {
         let settings = state.settings.lock().expect("settings lock");
         let att = state.attention.lock().expect("attention lock");
-        let place = state.badge_buffers.lock().expect("badge lock").get(&line.buffer).map(|b| b.title.clone());
-        notification_for(line, place.as_deref(), &att.view, &settings)
+        let place = state.badge_buffers.lock().expect("badge lock").get(&line.buffer).cloned();
+        let network = line_network(&line.buffer)
+            .and_then(|n| state.network_names.lock().expect("network names lock").get(&n).cloned());
+        notification_for(line, place.as_ref(), network.as_deref(), &att.view, &settings)
     };
     let Some(n) = notice else { return };
     let mut b = app.notification().builder().title(&n.title);
@@ -176,6 +187,14 @@ pub fn maybe_notify(app: &AppHandle, line: &rainshadow_core::ChatLine) {
             .lock()
             .expect("attention lock")
             .remember_notified(line.buffer.clone(), Instant::now());
+    }
+}
+
+fn line_network(b: &rainshadow_core::BufferId) -> Option<rainshadow_core::NetworkId> {
+    use rainshadow_core::BufferId::*;
+    match b {
+        Status => None,
+        Network(n) | Channel { network: n, .. } | Query { network: n, .. } => Some(*n),
     }
 }
 
@@ -208,5 +227,17 @@ mod tests {
             }
         }
         assert_eq!(MenuAction::from_id("nope"), None);
+    }
+
+    /// ⌥ shortcuts belong to the webview (REDESIGN §0): ⌥↑/⌥↓ select a line, ⌥A next for-you,
+    /// ⌥⇥ previous buffer. A menu accelerator would swallow them.
+    #[test]
+    fn no_menu_accelerator_uses_option() {
+        for a in MenuAction::ALL {
+            if let Some(k) = menu_spec(a).1 {
+                assert!(!k.contains("Alt"), "{a:?} binds {k}");
+            }
+        }
+        assert_eq!(menu_spec(MenuAction::CatchUp).1, Some("CmdOrCtrl+0"));
     }
 }

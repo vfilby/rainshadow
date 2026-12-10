@@ -160,9 +160,8 @@
   h3 {
     margin: 0 0 10px;
     font-size: 12px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--fg-faint);
+    letter-spacing: var(--tracking-label);
+    color: var(--fg-muted);
   }
   p {
     margin: 0 0 10px;
@@ -188,7 +187,7 @@
   .note {
     display: block;
     margin-top: 6px;
-    color: var(--fg-faint);
+    color: var(--fg-muted);
   }
   .hidden {
     position: absolute;

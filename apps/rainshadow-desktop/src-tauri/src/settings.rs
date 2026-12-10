@@ -1,9 +1,10 @@
 //! GUI-only settings (GUI.md §8 "Not core"): theme, font, notifications, msgids, nicklist,
-//! dev mode.
+//! dev mode, message layout, Catch-up on launch, network colours.
 //! Stored as JSON in the app config dir (`~/Library/Application Support/com.eff3.rainshadow/`),
 //! separate from the core data dir. Unknown or missing fields fall back to defaults, so
 //! older and newer files both load.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,28 @@ pub enum NotificationDetail {
     Hidden,
 }
 
+/// How messages are laid out (REDESIGN §3): **Letter** (runs under one name + time, a 66ch
+/// measure) or **Log** (one IRC line per message). Global, with a per-buffer override.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Density {
+    #[default]
+    Letter,
+    Log,
+}
+
+/// What the app opens on launch (REDESIGN §0 "Catch-up on launch").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CatchUpOnLaunch {
+    /// Catch-up only when something is "for you", else the last buffer.
+    #[default]
+    WhenForYou,
+    Always,
+    /// Always the last buffer.
+    Never,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct SettingsDto {
@@ -60,6 +83,18 @@ pub struct SettingsDto {
     /// Developer mode (SPEC §10.1): a Dev panel with IDs, epochs and mailboxes, and
     /// fingerprints in the nick list. Display only.
     pub dev_mode: bool,
+    /// Message layout everywhere unless a buffer overrides it (⌘⇧D, Settings).
+    pub density: Density,
+    /// Per-buffer layout overrides, keyed by `bufferKey()` (`chan:<net>:<id>`, `query:…`).
+    pub density_overrides: BTreeMap<String, Density>,
+    /// Open Catch-up on launch (see [`CatchUpOnLaunch`]).
+    pub catch_up_on_launch: CatchUpOnLaunch,
+    /// The right column's Who can read panel is open (⌘⇧L). Closed by default; replaces
+    /// `nicklist_visible`, which older files have set to true.
+    pub who_can_read_visible: bool,
+    /// Local colour per network: network id (32 hex) → palette slot. Picked on this Mac,
+    /// never sent anywhere; networks without an entry get a slot from their id.
+    pub network_colours: BTreeMap<String, u32>,
     /// Core data dir chosen in the app (None = the default shared with the TUI).
     /// `RAINSHADOW_DATA_DIR` overrides it.
     #[ts(optional)]
@@ -85,6 +120,11 @@ impl Default for SettingsDto {
             poll_ms: 2000,
             collapsed_groups: Vec::new(),
             dev_mode: false,
+            density: Density::Letter,
+            density_overrides: BTreeMap::new(),
+            catch_up_on_launch: CatchUpOnLaunch::WhenForYou,
+            who_can_read_visible: false,
+            network_colours: BTreeMap::new(),
             data_dir: None,
         }
     }
@@ -195,6 +235,11 @@ mod tests {
             show_msgids: true,
             collapsed_groups: vec!["0a0b/Projects".into()],
             dev_mode: true,
+            density: Density::Log,
+            density_overrides: [("chan:07:03".to_string(), Density::Letter)].into(),
+            catch_up_on_launch: CatchUpOnLaunch::Never,
+            who_can_read_visible: true,
+            network_colours: [("07".repeat(16), 3)].into(),
             ..Default::default()
         };
         save(dir.path(), &s).unwrap();
@@ -208,6 +253,20 @@ mod tests {
         let s = load(dir.path());
         assert_eq!(s.theme, ThemeDto::Dark);
         assert_eq!(s.font_size, SettingsDto::default().font_size);
+    }
+
+    /// Files from before phase R load with the redesign's defaults: Letter, Catch-up only when
+    /// something is for you, right column closed.
+    #[test]
+    fn redesign_fields_default_for_old_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(path_in(dir.path()), r#"{"nicklist_visible":true,"collapsed_groups":["a/b"]}"#).unwrap();
+        let s = load(dir.path());
+        assert_eq!((s.density, s.catch_up_on_launch), (Density::Letter, CatchUpOnLaunch::WhenForYou));
+        assert!(!s.who_can_read_visible && s.density_overrides.is_empty() && s.network_colours.is_empty());
+        assert_eq!(s.collapsed_groups, vec!["a/b".to_string()]);
+        let json = serde_json::to_value(SettingsDto { density: Density::Log, ..Default::default() }).unwrap();
+        assert_eq!((json["density"].as_str(), json["catch_up_on_launch"].as_str()), (Some("log"), Some("when_for_you")));
     }
 
     #[test]

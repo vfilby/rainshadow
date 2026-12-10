@@ -1,15 +1,15 @@
-<!-- Channel settings: rename, open vs invite-only, sidebar group (listed channels; their
-     creator or a network op, i.e. `can_manage`). Everyone else sees the same facts read-only.
-     Closed channels can't be changed yet (core refuses). -->
+<!-- Details → Settings (REDESIGN §6: "today's channel settings unchanged"): rename, open vs
+     invite-only, sidebar group (listed channels; their creator or a network op, i.e.
+     `can_manage`). Everyone else sees the same facts read-only. Closed channels can't be
+     changed yet (core refuses). -->
 <script lang="ts">
   import type { BufferRef, ChannelDto } from "../../lib/api";
   import { bufferKey } from "../../lib/api";
   import { chanName } from "../../lib/format";
   import { errText } from "../../lib/state/app.svelte";
   import { useApp } from "../../lib/state/context";
-  import Dialog from "../Dialog.svelte";
 
-  let { channel }: { channel: BufferRef & { kind: "channel" } } = $props();
+  let { channel, onsaved }: { channel: BufferRef & { kind: "channel" }; onsaved: () => void } = $props();
   const app = useApp();
   const dto = $derived(app.view(bufferKey(channel))?.dto);
 
@@ -81,7 +81,8 @@
       if (changes.group) await app.backend.setChannelGroup(channel, group.trim() || null);
       if (changes.mode) await app.backend.setChannelInviteOnly(channel, inviteOnly);
       if (changes.rename) await app.backend.renameChannel(channel, newName);
-      app.close();
+      filled = false;
+      onsaved();
     } catch (err) {
       error = errText(err);
       void load();
@@ -91,11 +92,11 @@
   }
 </script>
 
-<Dialog title="{shown} settings" onclose={() => app.close()} {command} testid="channel-settings-dialog" width={480}>
+<div class="settings" data-testid="channel-settings">
   {#if all === null}
     <p class="dim">loading…</p>
   {:else if closed}
-    <p class="facts"><b>Closed 🔒</b> · not listed in the directory; members add people with <code>/invite</code>.</p>
+    <p class="facts"><b>Closed</b> · not listed in the directory; members add people with <code>/invite</code>.</p>
     <p class="dim note" data-testid="channel-settings-note">
       Closed channels can't be renamed, regrouped or opened yet.
     </p>
@@ -127,7 +128,7 @@
         <label class="toggle">
           <input type="radio" name="mode" value={true} bind:group={inviteOnly} data-testid="channel-settings-invite-only" />
           <span>
-            <b>Invite-only ✉︎</b><br />
+            <b>Invite-only</b><br />
             <span class="dim">Still listed, so people can see it exists, but <code>/join</code> is refused; members add people with <code>/invite</code>.</span>
           </span>
         </label>
@@ -154,25 +155,35 @@
     <p class="dim">{shown} isn't in this network's directory.</p>
     {#if error}<p class="error-text" role="alert">{error}</p>{/if}
   {/if}
-  {#snippet actions()}
+  <div class="row">
+    <code class="cmd">{command}</code>
     {#if canManage && !closed}
-      <button class="btn" onclick={() => app.close()}>Cancel</button>
       <button class="btn primary" type="submit" form="channel-settings" disabled={!dirty || busy} data-testid="channel-settings-save"
         >{busy ? "Saving…" : "Save"}</button
       >
-    {:else}
-      <button class="btn" onclick={() => app.close()}>Close</button>
     {/if}
-  {/snippet}
-</Dialog>
+  </div>
+</div>
 
 <style>
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 8px;
+  }
+  .cmd {
+    color: var(--fg-muted);
+    background: none;
+    padding: 0;
+  }
   .hash {
     display: flex;
     align-items: center;
     gap: 6px;
     font-size: 15px;
-    color: var(--fg-faint);
+    color: var(--fg-muted);
   }
   .hash .input {
     flex: 1;

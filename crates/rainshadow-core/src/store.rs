@@ -385,6 +385,40 @@ pub struct StoredLine {
     /// A shared file (SPEC §8.8); `text` is then its caption.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<rainshadow_proto::app::FileShare>,
+    /// C16: a membership notice's structured form (seam).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<StoredChange>,
+    /// C21: my lines: when the server accepted it (ms, local).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_ms: Option<u64>,
+}
+
+/// C16: see [`crate::api::MemberChange`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredChange {
+    pub kind: ChangeKind,
+    #[serde(default)]
+    pub member: Option<MemberId>,
+    pub nick: String,
+    #[serde(default)]
+    pub actor: Option<MemberId>,
+    #[serde(default)]
+    pub actor_nick: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub can_read: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChangeKind {
+    Created,
+    Joined,
+    Added,
+    Leaving,
+    Left,
+    Removing,
+    Removed,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -414,6 +448,8 @@ pub struct Hist {
     pub unread: usize,
     /// Unread lines that mention me (C2).
     pub mentions: usize,
+    /// Unseen lines that need me (C14; see `api::ForYouReason`).
+    pub for_you: usize,
     pub dirty: bool,
 }
 

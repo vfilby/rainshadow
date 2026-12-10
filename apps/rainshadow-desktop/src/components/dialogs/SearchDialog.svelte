@@ -1,4 +1,5 @@
-<!-- Search (⌘F / /search): core's local history search (newest first, notices skipped). -->
+<!-- Search: ⌘F this buffer, ⌘⇧F everything (/search). Core's local history search (newest first,
+     notices skipped); "all" groups results by network. There is no server search. -->
 <script lang="ts">
   import { onMount } from "svelte";
   import { bufferKey, type BufferRef, type ChatLineDto } from "../../lib/api";
@@ -8,12 +9,13 @@
   import { useApp } from "../../lib/state/context";
   import Dialog from "../Dialog.svelte";
 
-  let { initial = "" }: { initial?: string } = $props();
+  let { initial = "", scope: initialScope = "buffer" }: { initial?: string; scope?: "buffer" | "all" } = $props();
   const app = useApp();
 
   // svelte-ignore state_referenced_locally
   let q = $state(initial);
-  let scope = $state<"buffer" | "all">("buffer");
+  // svelte-ignore state_referenced_locally
+  let scope = $state<"buffer" | "all">(initialScope);
   let results = $state<ChatLineDto[] | null>(null);
   let error = $state<string | null>(null);
   const cur = $derived(app.current?.dto.id);
@@ -36,6 +38,18 @@
 
   onMount(() => {
     if (initial) void run();
+  });
+
+  /** "all": results grouped by network, in first-hit order. */
+  const groups = $derived.by(() => {
+    const out: Array<{ key: string; name: string; lines: ChatLineDto[] }> = [];
+    for (const l of results ?? []) {
+      const key = l.buffer.kind === "status" ? "" : l.buffer.network;
+      let g = out.find((x) => x.key === key);
+      if (!g) out.push((g = { key, name: key ? (app.net(key)?.name ?? "network") : "status", lines: [] }));
+      g.lines.push(l);
+    }
+    return out;
   });
 
   function titleOf(b: BufferRef): string {
@@ -65,7 +79,26 @@
   }
 </script>
 
-<Dialog title="Search" onclose={() => app.close()} command="/search <text>" testid="search-dialog" width={600}>
+{#snippet note()}
+  {#if scope === "all"}Searched what this Mac has stored (since you joined each buffer). There is no server search.{:else}or type <code>/search &lt;text&gt;</code>{/if}
+{/snippet}
+
+{#snippet row(l: ChatLineDto)}
+  <li>
+    <button onclick={() => open(l)}>
+      <span class="where muted">{titleOf(l.buffer)} · {new Date(l.ts_ms).toLocaleDateString()} {hhmm(l.ts_ms)}</span>
+      <span><b style:color={nickColorVar(l.nick)}>{l.nick}</b> {snippet(mdPlain(l.text), 140)}</span>
+    </button>
+  </li>
+{/snippet}
+
+<Dialog
+  title={scope === "all" ? "Search everything" : "Search this buffer"}
+  onclose={() => app.close()}
+  {note}
+  testid="search-dialog"
+  width={600}
+>
   <form onsubmit={run} class="bar">
     <input class="input" placeholder="Search messages" bind:value={q} aria-label="Search text" data-testid="search-input" />
     <select class="input" bind:value={scope} aria-label="Search scope" onchange={() => run()}>
@@ -79,16 +112,20 @@
     {#if results.length === 0}
       <p class="dim">No matches.</p>
     {:else}
-      <ul class="results" data-testid="search-results">
-        {#each results as l (`${bufferKey(l.buffer)}:${l.seq}`)}
-          <li>
-            <button onclick={() => open(l)}>
-              <span class="where dim">{titleOf(l.buffer)} · {new Date(l.ts_ms).toLocaleDateString()} {hhmm(l.ts_ms)}</span>
-              <span><b style:color={nickColorVar(l.nick)}>{l.nick}</b> {snippet(mdPlain(l.text), 140)}</span>
-            </button>
-          </li>
-        {/each}
-      </ul>
+      <div class="results" data-testid="search-results">
+        {#if scope === "all"}
+          {#each groups as g (g.key)}
+            <h3 class="label" data-testid="search-group">{g.name}</h3>
+            <ul>
+              {#each g.lines as l (`${bufferKey(l.buffer)}:${l.seq}`)}{@render row(l)}{/each}
+            </ul>
+          {/each}
+        {:else}
+          <ul>
+            {#each results as l (`${bufferKey(l.buffer)}:${l.seq}`)}{@render row(l)}{/each}
+          </ul>
+        {/if}
+      </div>
     {/if}
   {/if}
 </Dialog>
@@ -103,11 +140,19 @@
     flex: 1;
   }
   .results {
+    max-height: 360px;
+    overflow-y: auto;
+  }
+  .results ul {
     margin: 0;
     padding: 0;
     list-style: none;
-    max-height: 360px;
-    overflow-y: auto;
+  }
+  .results h3 {
+    margin: 10px 8px 4px;
+  }
+  .results h3:first-child {
+    margin-top: 0;
   }
   .results button {
     width: 100%;
@@ -124,6 +169,6 @@
     background: var(--bg-hover);
   }
   .where {
-    font-size: 11px;
+    font-size: var(--text-xs);
   }
 </style>

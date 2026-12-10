@@ -3,6 +3,25 @@
 
 export type BufferRef = { "kind": "status" } | { "kind": "network", network: string, } | { "kind": "channel", network: string, id: string, } | { "kind": "query", network: string, peer: string, };
 
+export type NotifyLevelDto = "all" | "for_you" | "quiet";
+
+export type ReadPositionDto = { 
+/**
+ * Lines with a `seq` below this were read; the unread divider goes above the first
+ * later line that isn't mine.
+ */
+seq: number, 
+/**
+ * Local time (ms) of the last `mark_read`: "3 new since you stepped away at 18:20".
+ * 0 = never.
+ */
+at_ms: number, 
+/**
+ * `seq` / `at_ms` before the last `mark_read` that passed unread lines: a view that
+ * marks read as it opens draws its divider here until the user moves on.
+ */
+prev_seq: number, prev_at_ms: number, };
+
 export type BufferDto = { id: BufferRef, 
 /**
  * `status`, network name, `#chan` (`#chan~tag` if closed), or peer nick.
@@ -23,7 +42,20 @@ mentions: number,
 /**
  * Newest line's timestamp (ms since epoch); 0 if the buffer is empty.
  */
-last_activity_ms: number, };
+last_activity_ms: number, 
+/**
+ * Unseen lines that need me (DMs, mentions, highlights, replies to me, followed
+ * threads); 0 for quiet buffers. The only count the sidebar shows (REDESIGN §0).
+ */
+for_you: number, 
+/**
+ * How loud this buffer is (`set_notify`).
+ */
+notify: NotifyLevelDto, 
+/**
+ * Read position on this Mac, persisted across restarts.
+ */
+read: ReadPositionDto, };
 
 export type ServerDto = { url: string, ttl_secs: number, };
 
@@ -64,11 +96,27 @@ group: string | null,
  */
 can_manage: boolean, };
 
+export type ComparedDto = { "state": "never" } | { "state": "yes", at_ms: number, } | { "state": "key_changed", at_ms: number, };
+
 export type MemberDto = { id: string, nick: string, op: boolean, 
 /**
  * Grouped hex.
  */
-fingerprint: string, is_me: boolean, };
+fingerprint: string, is_me: boolean, 
+/**
+ * Whether I compared their fingerprint with them, on this Mac (`mark_compared`).
+ */
+compared: ComparedDto, };
+
+export type ComparedMarkDto = { network: string, member: string, 
+/**
+ * Their nick when I compared.
+ */
+nick: string, 
+/**
+ * Grouped hex: the fingerprint I compared.
+ */
+fingerprint: string, at_ms: number, };
 
 export type LineKindDto = "privmsg" | "action" | "notice";
 
@@ -94,6 +142,38 @@ cached: boolean,
  * the real bytes and refuses anything else.
  */
 previewable: boolean, };
+
+export type MemberChangeKindDto = "created" | "joined" | "added" | "leaving" | "left" | "removing" | "removed";
+
+export type MemberChangeDto = { kind: MemberChangeKindDto, 
+/**
+ * Member id (base64url); null only if unknown.
+ */
+member: string | null, 
+/**
+ * Their nick when it happened.
+ */
+nick: string, 
+/**
+ * `member` is me.
+ */
+me: boolean, 
+/**
+ * Who did it (null: they did it themselves, or the cascade).
+ */
+actor: string | null, actor_nick: string | null, 
+/**
+ * Part reason, my own kick reason, or why ("no longer on the network").
+ */
+reason: string | null, 
+/**
+ * How many can read from here on, only when known exactly; else say "earlier messages".
+ */
+can_read: number | null, 
+/**
+ * Leaving / removing: the change hasn't landed yet.
+ */
+in_progress: boolean, };
 
 export type ChatLineDto = { 
 /**
@@ -132,7 +212,109 @@ failure: string | null,
 /**
  * A shared file; `text` is then its caption (may be empty).
  */
-file: FileDto | null, };
+file: FileDto | null, 
+/**
+ * Membership notices (seams): who joined or left, who did it and why. `text` is still
+ * the plain notice. In-progress seams settle via `seam_updated`.
+ */
+change: MemberChangeDto | null, 
+/**
+ * Why this line needs me while it is unseen; null once seen, for my own lines and
+ * notices, and in quiet buffers. Drives the For you rows and notifications.
+ */
+for_you: ForYouReasonDto | null, };
+
+export type ForYouReasonDto = { "kind": "direct" } | { "kind": "mention" } | { "kind": "highlight", word: string, } | { "kind": "reply_to_me" } | { "kind": "followed_thread", root: string, };
+
+export type ForYouItemDto = { line: ChatLineDto, reason: ForYouReasonDto, };
+
+export type BufferCatchUpDto = { buffer: BufferDto, 
+/**
+ * The position counted from.
+ */
+since_seq: number, 
+/**
+ * When that position was set (ms, local); 0 if unknown.
+ */
+since_ms: number, 
+/**
+ * Lines from others after `since_seq`.
+ */
+new_lines: number, 
+/**
+ * The newest lines after `since_seq` (up to the limit), oldest first, notices and my
+ * own included. Empty for quiet buffers in `catch_up`.
+ */
+lines: Array<ChatLineDto>, 
+/**
+ * More lines than `lines` holds.
+ */
+more: boolean, };
+
+export type CatchUpDto = { 
+/**
+ * Buffers with something new, newest activity first.
+ */
+buffers: Array<BufferCatchUpDto>, 
+/**
+ * Every unseen line that needs me, newest first.
+ */
+for_you: Array<ForYouItemDto>, };
+
+export type ThreadSummaryDto = { buffer: BufferRef, 
+/**
+ * The thread's first line, 64 hex.
+ */
+root: string, replies: number, 
+/**
+ * Everyone who replied, in order of first reply, each once.
+ */
+repliers: Array<string>, 
+/**
+ * Newest reply (ms); 0 if none.
+ */
+last_reply_ms: number, 
+/**
+ * Replies from others not seen yet.
+ */
+new_replies: number, following: boolean, };
+
+export type MessagePathDto = { id: string, buffer: BufferRef, mine: boolean, state: LineStateDto, 
+/**
+ * Set only when `state` is `failed`.
+ */
+failure: string | null, 
+/**
+ * Sender-claimed write time (ms).
+ */
+written_ms: number, 
+/**
+ * My lines: when it was sealed and the server took it (ms, local); null while queued
+ * or failed, for others' lines, and for lines from before this was recorded.
+ */
+sent_ms: number | null, server_url: string, ttl_secs: number, 
+/**
+ * When the server drops it (ms).
+ */
+held_until_ms: number, 
+/**
+ * The group's other members now, sorted (seams say who joined since).
+ */
+members_now: Array<string>, };
+
+export type UndoKindDto = "local" | "reversible" | "irreversible";
+
+export type EffectRowDto = { label: string, text: string, };
+
+export type CommandEffectDto = { 
+/**
+ * Command words after the slash (`kick`, `network kick`).
+ */
+name: string, 
+/**
+ * One line for a compact preview (the TUI shows this above its input).
+ */
+preview: string, rows: Array<EffectRowDto>, undo: UndoKindDto, };
 
 export type HistoryPageDto = { lines: Array<ChatLineDto>, 
 /**
@@ -166,7 +348,11 @@ created_ms: number,
 /**
  * Someone was admitted with it; used invites can't be revoked.
  */
-used: boolean, };
+used: boolean, 
+/**
+ * Who it's for, as I noted it (local only, never in the link or sent anywhere).
+ */
+note: string | null, };
 
 export type DevMailboxDto = { inner: string, stored: string, cursor: number, };
 
@@ -272,7 +458,7 @@ queued: number,
  */
 next_retry_ms: number | null, };
 
-export type EventDto = { "type": "line", line: ChatLineDto, } | { "type": "line_updated", line: ChatLineDto, } | { "type": "buffer_opened", buffer: BufferDto, } | { "type": "buffer_closed", buffer: BufferRef, } | { "type": "buffer_renamed", from: BufferRef, to: BufferDto, } | { "type": "topic", buffer: BufferRef, topic: string, by: string | null, } | { "type": "members_changed", buffer: BufferRef, } | { "type": "network_joined", network: NetworkDto, } | { "type": "directory_changed", network: string, } | { "type": "status", buffer: BufferRef, text: string, } | { "type": "error", buffer: BufferRef | null, text: string, } | { "type": "buffer_updated", buffer: BufferDto, } | { "type": "network_updated", network: NetworkDto, } | { "type": "network_left", network: string, } | { "type": "server_status", url: string, reachable: boolean, last_ok_ms: number | null, } | { "type": "connectivity", server_url: string, online: boolean, since_ms: number, queued: number, } | { "type": "line_removed", buffer: BufferRef, id: string, } | { "type": "resync" };
+export type EventDto = { "type": "line", line: ChatLineDto, } | { "type": "line_updated", line: ChatLineDto, } | { "type": "buffer_opened", buffer: BufferDto, } | { "type": "buffer_closed", buffer: BufferRef, } | { "type": "buffer_renamed", from: BufferRef, to: BufferDto, } | { "type": "topic", buffer: BufferRef, topic: string, by: string | null, } | { "type": "members_changed", buffer: BufferRef, } | { "type": "network_joined", network: NetworkDto, } | { "type": "directory_changed", network: string, } | { "type": "status", buffer: BufferRef, text: string, } | { "type": "error", buffer: BufferRef | null, text: string, } | { "type": "buffer_updated", buffer: BufferDto, } | { "type": "network_updated", network: NetworkDto, } | { "type": "network_left", network: string, } | { "type": "server_status", url: string, reachable: boolean, last_ok_ms: number | null, } | { "type": "connectivity", server_url: string, online: boolean, since_ms: number, queued: number, } | { "type": "line_removed", buffer: BufferRef, id: string, } | { "type": "seam_updated", line: ChatLineDto, } | { "type": "thread_updated", thread: ThreadSummaryDto, } | { "type": "compared_key_changed", network: string, member: string, nick: string, compared_ms: number, } | { "type": "resync" };
 
 export type ErrorDto = { 
 /**
@@ -319,13 +505,17 @@ touch_id_available: boolean,
  */
 touch_id_unavailable_reason: string | null, min_passcode_len: number, };
 
-export type MenuAction = "settings" | "new_network" | "join_network" | "invite" | "new_channel" | "toggle_nicklist" | "toggle_msgids" | "theme_system" | "theme_dark" | "theme_light" | "status_buffer" | "quick_switcher" | "prev_buffer" | "next_buffer" | "next_unread" | "prev_unread" | "find";
+export type MenuAction = "settings" | "new_network" | "join_network" | "invite" | "new_channel" | "toggle_nicklist" | "toggle_msgids" | "theme_system" | "theme_dark" | "theme_light" | "status_buffer" | "quick_switcher" | "prev_buffer" | "next_buffer" | "next_unread" | "prev_unread" | "find" | "catch_up" | "toggle_density" | "keys_sheet" | "search_all";
 
 export type AppEventDto = { "type": "menu", action: MenuAction, } | { "type": "open_buffer", buffer: BufferRef, };
 
 export type ThemeDto = "system" | "dark" | "light";
 
 export type NotificationDetail = "name_and_text" | "name_only" | "hidden";
+
+export type Density = "letter" | "log";
+
+export type CatchUpOnLaunch = "when_for_you" | "always" | "never";
 
 export type SettingsDto = { theme: ThemeDto, 
 /**
@@ -367,9 +557,35 @@ collapsed_groups: Array<string>,
  */
 dev_mode: boolean, 
 /**
+ * Message layout everywhere unless a buffer overrides it (⌘⇧D, Settings).
+ */
+density: Density, 
+/**
+ * Per-buffer layout overrides, keyed by `bufferKey()` (`chan:<net>:<id>`, `query:…`).
+ */
+density_overrides: { [key in string]: Density }, 
+/**
+ * Open Catch-up on launch (see [`CatchUpOnLaunch`]).
+ */
+catch_up_on_launch: CatchUpOnLaunch, 
+/**
+ * The right column's Who can read panel is open (⌘⇧L). Closed by default; replaces
+ * `nicklist_visible`, which older files have set to true.
+ */
+who_can_read_visible: boolean, 
+/**
+ * Local colour per network: network id (32 hex) → palette slot. Picked on this Mac,
+ * never sent anywhere; networks without an entry get a slot from their id.
+ */
+network_colours: { [key in string]: number }, 
+/**
  * Core data dir chosen in the app (None = the default shared with the TUI).
  * `RAINSHADOW_DATA_DIR` overrides it.
  */
 data_dir?: string, };
 
-export type Command = { "kind": "say", "args": string } | { "kind": "server_list" } | { "kind": "network_create", "args": { link: string | null, name: string, nick: string | null, } } | { "kind": "network_invite" } | { "kind": "network_join", "args": { link: string | null, nick: string, } } | { "kind": "network_list" } | { "kind": "network_leave" } | { "kind": "network_pending" } | { "kind": "network_cancel", "args": string } | { "kind": "network_invites" } | { "kind": "network_revoke", "args": string } | { "kind": "network_kick", "args": { nick: string, reason: string | null, } } | { "kind": "nick", "args": string } | { "kind": "join", "args": { channel: string, closed: boolean, } } | { "kind": "invite", "args": { nick: string, channel: string | null, } } | { "kind": "part", "args": string | null } | { "kind": "topic", "args": string | null } | { "kind": "rename", "args": string } | { "kind": "mode", "args": boolean | null } | { "kind": "group", "args": string | null } | { "kind": "ungroup" } | { "kind": "list" } | { "kind": "names" } | { "kind": "whois", "args": string } | { "kind": "query", "args": string } | { "kind": "msg", "args": { target: string, text: string, } } | { "kind": "me", "args": string } | { "kind": "reply", "args": { prefix: string, text: string, } } | { "kind": "thread", "args": string } | { "kind": "edit", "args": { prefix: string, text: string, } } | { "kind": "react", "args": { prefix: string, emoji: string, } } | { "kind": "attach", "args": { path: string, caption: string | null, } } | { "kind": "save", "args": { prefix: string, path: string | null, } } | { "kind": "op", "args": string } | { "kind": "deop", "args": string } | { "kind": "kick", "args": { nick: string, channel: string | null, reason: string | null, } } | { "kind": "search", "args": string } | { "kind": "mark_unread", "args": string } | { "kind": "buffer", "args": number } | { "kind": "close" } | { "kind": "poll" } | { "kind": "ids" } | { "kind": "dev", "args": boolean | null } | { "kind": "help", "args": string | null } | { "kind": "quit" };
+export type NotifyChoice = "all" | "you" | "quiet";
+
+export type PrivacyTopic = "server" | "network" | "here";
+
+export type Command = { "kind": "say", "args": string } | { "kind": "server_list" } | { "kind": "network_create", "args": { link: string | null, name: string, nick: string | null, } } | { "kind": "network_invite" } | { "kind": "network_join", "args": { link: string | null, nick: string, } } | { "kind": "network_list" } | { "kind": "network_leave" } | { "kind": "network_pending" } | { "kind": "network_cancel", "args": string } | { "kind": "network_invites" } | { "kind": "network_revoke", "args": string } | { "kind": "network_kick", "args": { nick: string, reason: string | null, } } | { "kind": "nick", "args": string } | { "kind": "join", "args": { channel: string, closed: boolean, } } | { "kind": "invite", "args": { nick: string, channel: string | null, } } | { "kind": "part", "args": string | null } | { "kind": "topic", "args": string | null } | { "kind": "rename", "args": string } | { "kind": "mode", "args": boolean | null } | { "kind": "group", "args": string | null } | { "kind": "ungroup" } | { "kind": "list" } | { "kind": "names" } | { "kind": "whois", "args": string } | { "kind": "query", "args": string } | { "kind": "msg", "args": { target: string, text: string, } } | { "kind": "me", "args": string } | { "kind": "reply", "args": { prefix: string, text: string, } } | { "kind": "thread", "args": string } | { "kind": "edit", "args": { prefix: string, text: string, } } | { "kind": "react", "args": { prefix: string, emoji: string, } } | { "kind": "attach", "args": { path: string, caption: string | null, } } | { "kind": "save", "args": { prefix: string, path: string | null, } } | { "kind": "op", "args": string } | { "kind": "deop", "args": string } | { "kind": "kick", "args": { nick: string, channel: string | null, reason: string | null, } } | { "kind": "search", "args": string } | { "kind": "mark_unread", "args": string } | { "kind": "buffer", "args": number } | { "kind": "close" } | { "kind": "poll" } | { "kind": "ids" } | { "kind": "dev", "args": boolean | null } | { "kind": "help", "args": string | null } | { "kind": "quit" } | { "kind": "network_invite_note", "args": string } | { "kind": "catch_up" } | { "kind": "done", "args": string | null } | { "kind": "follow", "args": string | null } | { "kind": "unfollow", "args": string | null } | { "kind": "notify", "args": NotifyChoice | null } | { "kind": "highlight_add", "args": string } | { "kind": "highlight_del", "args": string } | { "kind": "highlight_list" } | { "kind": "verify", "args": string } | { "kind": "unverify", "args": string } | { "kind": "why", "args": string } | { "kind": "privacy", "args": PrivacyTopic | null } | { "kind": "next" } | { "kind": "back" };

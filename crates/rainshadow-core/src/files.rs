@@ -131,6 +131,8 @@ impl Engine {
                 mine,
                 state,
                 file: Some(f),
+                change: None,
+                sent_ms: None,
             },
         );
     }

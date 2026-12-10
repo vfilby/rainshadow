@@ -1,39 +1,39 @@
 <!--
-  Top-of-window banner while a server can't be reached (user item c): what's down, when
-  core retries, how many messages wait in the outbox, and "Retry now". Slides away when
-  the server is back (AppState toasts "Back online").
+  Weather banner (REDESIGN §8; identity weather banner; calm P8). Short outages get no banner:
+  the horizon rains, the network band shows a rain icon, queued lines say *queued*. After two
+  minutes out of reach, or at once for failures that won't clear on their own, this lowers
+  from the title bar in rain colour: "corvidae is out of reach · trying again in 8 s · 2
+  messages waiting", Try now. The countdown is not a live region (the App's announcer says
+  offline / back / queued once).
 -->
 <script lang="ts">
   import { slide } from "svelte/transition";
   import { useApp } from "../lib/state/context";
   import { errInfo } from "../lib/errors";
+  import Icon from "./Icon.svelte";
 
   const app = useApp();
-  const down = $derived(app.offlineServers);
+  const shell = app.shell;
+  const down = $derived(shell.bannerServers);
   const hosts = $derived(down.map(hostOf));
+  const names = $derived([...new Set(down.flatMap((u) => shell.networksOn(u)))]);
 
-  let now = $state(Date.now());
   let lastRefresh = 0;
-  $effect(() => {
-    if (down.length === 0) return;
-    const t = setInterval(() => {
-      now = Date.now();
-      // The countdown ran out and we're still offline: ask core for the next probe time.
-      if (nextRetry !== null && now > nextRetry + 1500 && now - lastRefresh > 3000) {
-        lastRefresh = now;
-        void app.refreshConnectivity();
-      }
-    }, 1000);
-    return () => clearInterval(t);
-  });
-
   const nextRetry = $derived(
     down
       .map((u) => app.serverStatus[u]?.next_retry_ms ?? null)
       .filter((x): x is number => x !== null)
       .sort((a, b) => a - b)[0] ?? null,
   );
-  const retryIn = $derived(nextRetry === null ? null : Math.max(0, Math.ceil((nextRetry - now) / 1000)));
+  const retryIn = $derived(nextRetry === null ? null : Math.max(0, Math.ceil((nextRetry - shell.now) / 1000)));
+  $effect(() => {
+    // The countdown ran out and we're still offline: ask core for the next probe time.
+    const now = shell.now;
+    if (down.length > 0 && nextRetry !== null && now > nextRetry + 1500 && now - lastRefresh > 3000) {
+      lastRefresh = now;
+      void app.refreshConnectivity();
+    }
+  });
   const detail = $derived(app.lastNetworkError);
   const lanHint = $derived(!!detail && /local network/i.test(detail));
   let retrying = $state(false);
@@ -54,12 +54,19 @@
 </script>
 
 {#if down.length > 0}
-  <div class="offline" role="status" aria-live="polite" data-testid="offline-banner" transition:slide={{ duration: typeof document !== "undefined" && document.hidden ? 0 : 180 }} data-tauri-drag-region>
-    <span class="dot" aria-hidden="true"></span>
+  <div
+    class="weather"
+    data-testid="offline-banner"
+    transition:slide={{ duration: typeof document !== "undefined" && document.hidden ? 0 : 280 }}
+    data-tauri-drag-region
+  >
+    <Icon name="rain" size={16} />
     <span class="msg">
-      <b>Offline:</b> can't reach {hosts.join(", ")}
-      {#if retryIn !== null}<span class="sep">·</span><span data-testid="offline-retry-in">{retryIn > 0 ? `retrying in ${retryIn}s` : "retrying…"}</span>{:else}<span class="sep">·</span>retrying automatically{/if}
-      {#if app.queued > 0}<span class="sep">·</span><span data-testid="offline-queued">{app.queued} {app.queued === 1 ? "message" : "messages"} queued</span>{/if}
+      <b>{names.length ? names.join(" and ") : hosts.join(", ")} {names.length > 1 || hosts.length > 1 ? "are" : "is"} out of reach</b>
+      <span class="host">{hosts.join(", ")}</span>
+      <span class="sep">·</span>
+      <span data-testid="offline-retry-in">{retryIn === null ? "trying again on its own" : retryIn > 0 ? `trying again in ${retryIn} s` : "trying again…"}</span>
+      {#if app.queued > 0}<span class="sep">·</span><span data-testid="offline-queued">{app.queued} {app.queued === 1 ? "message" : "messages"} waiting to go out</span>{/if}
       {#if lanHint}<span class="sep">·</span>macOS may be blocking local network access{/if}
     </span>
     {#if detail}
@@ -68,43 +75,50 @@
         <code>{errInfo(detail).detail ?? detail}</code>
       </details>
     {/if}
-    <button class="btn" onclick={retry} disabled={retrying} data-testid="offline-retry">{retrying ? "Retrying…" : "Retry now"}</button>
+    <button class="btn" onclick={retry} disabled={retrying} data-testid="offline-retry">{retrying ? "Trying…" : "Try now"}</button>
   </div>
 {/if}
 
 <style>
-  .offline {
+  .weather {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 7px 14px;
-    background: var(--warn-soft, rgba(229, 168, 75, 0.16));
-    border-bottom: 1px solid var(--warn, #e5a84b);
-    color: var(--fg-strong);
-    font-size: 12.5px;
+    min-height: 38px;
+    padding: 6px 14px;
+    background: color-mix(in srgb, var(--rain) 14%, var(--bg));
+    border-bottom: 1px solid color-mix(in srgb, var(--rain) 40%, transparent);
+    color: var(--fg);
+    font-size: var(--text-md);
     flex-wrap: wrap;
   }
-  :global(:root.tauri) .offline {
-    padding-left: 84px; /* clear the traffic lights */
+  .weather > :global(.icon) {
+    color: var(--rain);
   }
-  .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--warn, #e5a84b);
-    animation: pulse 1.6s ease-in-out infinite;
-    flex: none;
+  :global(:root.tauri) .weather {
+    padding-left: 84px; /* clear the traffic lights */
   }
   .msg {
     flex: 1;
     min-width: 0;
+    color: var(--fg-dim);
+  }
+  .msg b {
+    color: var(--fg-strong);
+    font-weight: 600;
+  }
+  .host {
+    margin-left: 6px;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
   }
   .sep {
     margin: 0 6px;
-    opacity: 0.5;
+    color: var(--fg-faint);
   }
   .detail {
-    font-size: 11.5px;
+    font-size: var(--text-sm);
     color: var(--fg-dim);
     max-width: 40%;
   }
@@ -116,15 +130,5 @@
     white-space: pre-wrap;
     word-break: break-word;
     user-select: text;
-  }
-  @keyframes pulse {
-    50% {
-      opacity: 0.35;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .dot {
-      animation: none;
-    }
   }
 </style>

@@ -2,19 +2,27 @@
   A shared file on a line (SPEC §8.8). Images (sniffed by the core, ≤ 16 MB) show inline once
   the line scrolls into view, and open full size on click; everything else is a card with
   Save (to Downloads) and, once saved, Show in Finder. Nothing is ever opened or run.
+  The card states how long the server keeps it (trust P10).
 -->
 <script lang="ts">
   import { humanSize, type BufferRef, type FileDto } from "../lib/api";
+  import { fileExpiry } from "../lib/conversation";
+  import Icon from "./Icon.svelte";
   import { errKind } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
 
-  let { file, id, buffer }: { file: FileDto; id: string; buffer: BufferRef } = $props();
+  let { file, id, buffer, sentMs = null }: { file: FileDto; id: string; buffer: BufferRef; sentMs?: number | null } = $props();
 
   const app = useApp();
+  const ttl = $derived.by(() => {
+    const url = buffer.kind === "status" ? null : app.net(buffer.network)?.server_url;
+    return app.servers.find((s) => s.url === url)?.ttl_secs ?? null;
+  });
   let url = $state<string | null>(null);
   /** The preview failed: why, or "card" when it isn't an image after all. */
   let previewError = $state<string | null>(null);
   let saved = $state<string | null>(null);
+  const expiry = $derived(sentMs ? fileExpiry(sentMs, ttl, file.cached || !!saved) : null);
   let saving = $state(false);
   let big = $state(false);
 
@@ -65,9 +73,12 @@
     </button>
   {/if}
   <div class="card" class:under={showImage}>
-    {#if !showImage}<span class="icon" aria-hidden="true">📄</span>{/if}
-    <span class="name" title={file.name}>{file.name}</span>
-    <span class="size dim">{humanSize(file.size)}</span>
+    {#if !showImage}<span class="icon" aria-hidden="true"><Icon name="file" size={18} /></span>{/if}
+    <span class="meta">
+      <span class="name" title={file.name}>{file.name}</span>
+      <span class="size mono">{humanSize(file.size)}</span>
+      {#if expiry && !showImage}<span class="expiry" data-testid="file-expiry">{expiry}</span>{/if}
+    </span>
     <button class="link-btn" onclick={save} disabled={saving} data-testid="file-save">
       {saving ? "Saving…" : "Save"}
     </button>
@@ -132,9 +143,9 @@
   .card {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    max-width: 100%;
-    padding: 6px 10px;
+    gap: 10px;
+    max-width: min(100%, 460px);
+    padding: 8px 12px;
     border: 1px solid var(--border-strong);
     border-radius: var(--radius);
     background: var(--bg-raised);
@@ -145,6 +156,30 @@
     border: 0;
     background: transparent;
     font-size: 11.5px;
+  }
+  .card.under .meta {
+    flex-direction: row;
+    gap: 8px;
+  }
+  .meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.4;
+  }
+  .icon {
+    color: var(--fg-muted);
+  }
+  .size {
+    font-size: var(--text-xs, 11px);
+    color: var(--fg-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .expiry {
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--fg-muted);
+    white-space: normal;
   }
   .name {
     font-weight: 600;
@@ -157,8 +192,10 @@
     color: var(--fg-faint);
   }
   .link-btn {
+    flex: none;
+    min-height: 24px;
     border: 0;
-    padding: 0;
+    padding: 0 4px;
     background: transparent;
     color: var(--accent);
     font: inherit;

@@ -12,9 +12,11 @@
 //!   fails if the committed file is stale.
 
 use rainshadow_core::{
-    BufferId, BufferInfo, ChannelId, ChannelInfo, ChatLine, ClientError, DevGroup, DevInvite, DevMailbox,
-    DevMember, DevNetworkInfo, Event, HistoryPage, InviteInfo, KeyStatus, LineKind, LineState, Member, NetworkId,
-    NetworkInfo, PendingInfo, PendingJoinInfo, Reaction, ServerConnectivity, ServerEntry,
+    BufferCatchUp, BufferId, BufferInfo, CatchUp, ChannelId, ChannelInfo, ChatLine, ClientError, Compared,
+    ComparedMark, DevGroup, DevInvite, DevMailbox, DevMember, DevNetworkInfo, Event, ForYouItem, ForYouReason,
+    HistoryPage, InviteInfo, KeyStatus, LineKind, LineState, Member, MemberChange, MemberChangeKind, MessagePath,
+    NetworkId, NetworkInfo, NotifyLevel, PendingInfo, PendingJoinInfo, Reaction, ReadPosition, ServerConnectivity,
+    ServerEntry, ThreadSummary,
 };
 use rainshadow_proto::ids::{MemberId, MsgId};
 use serde::{Deserialize, Serialize};
@@ -136,6 +138,65 @@ pub struct BufferDto {
     pub mentions: usize,
     /// Newest line's timestamp (ms since epoch); 0 if the buffer is empty.
     pub last_activity_ms: u64,
+    /// Unseen lines that need me (DMs, mentions, highlights, replies to me, followed
+    /// threads); 0 for quiet buffers. The only count the sidebar shows (REDESIGN §0).
+    pub for_you: usize,
+    /// How loud this buffer is (`set_notify`).
+    pub notify: NotifyLevelDto,
+    /// Read position on this Mac, persisted across restarts.
+    pub read: ReadPositionDto,
+}
+
+/// How loud a buffer is (`/notify all|you|quiet`). Quiet buffers never notify, show no dot
+/// and count nothing as for you.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyLevelDto {
+    #[default]
+    All,
+    ForYou,
+    Quiet,
+}
+
+impl From<NotifyLevel> for NotifyLevelDto {
+    fn from(n: NotifyLevel) -> Self {
+        match n {
+            NotifyLevel::All => NotifyLevelDto::All,
+            NotifyLevel::ForYou => NotifyLevelDto::ForYou,
+            NotifyLevel::Quiet => NotifyLevelDto::Quiet,
+        }
+    }
+}
+
+impl From<NotifyLevelDto> for NotifyLevel {
+    fn from(n: NotifyLevelDto) -> Self {
+        match n {
+            NotifyLevelDto::All => NotifyLevel::All,
+            NotifyLevelDto::ForYou => NotifyLevel::ForYou,
+            NotifyLevelDto::Quiet => NotifyLevel::Quiet,
+        }
+    }
+}
+
+/// How far a buffer has been read, on this Mac only (nobody is told).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ReadPositionDto {
+    /// Lines with a `seq` below this were read; the unread divider goes above the first
+    /// later line that isn't mine.
+    pub seq: u64,
+    /// Local time (ms) of the last `mark_read`: "3 new since you stepped away at 18:20".
+    /// 0 = never.
+    pub at_ms: u64,
+    /// `seq` / `at_ms` before the last `mark_read` that passed unread lines: a view that
+    /// marks read as it opens draws its divider here until the user moves on.
+    pub prev_seq: u64,
+    pub prev_at_ms: u64,
+}
+
+impl From<&ReadPosition> for ReadPositionDto {
+    fn from(r: &ReadPosition) -> Self {
+        ReadPositionDto { seq: r.seq, at_ms: r.at_ms, prev_seq: r.prev_seq, prev_at_ms: r.prev_at_ms }
+    }
 }
 
 impl From<&BufferInfo> for BufferDto {
@@ -150,6 +211,9 @@ impl From<&BufferInfo> for BufferDto {
             group: b.group.as_deref().map(clean),
             mentions: b.mentions,
             last_activity_ms: b.last_activity_ms,
+            for_you: b.for_you,
+            notify: b.notify.into(),
+            read: (&b.read).into(),
         }
     }
 }
@@ -247,6 +311,8 @@ pub struct MemberDto {
     /// Grouped hex.
     pub fingerprint: String,
     pub is_me: bool,
+    /// Whether I compared their fingerprint with them, on this Mac (`mark_compared`).
+    pub compared: ComparedDto,
 }
 
 impl From<&Member> for MemberDto {
@@ -257,6 +323,53 @@ impl From<&Member> for MemberDto {
             op: m.op,
             fingerprint: m.fingerprint.grouped(),
             is_me: m.is_me,
+            compared: m.compared.into(),
+        }
+    }
+}
+
+/// A local compared mark's state. UI copy never says "verified" or "trusted".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ComparedDto {
+    #[default]
+    Never,
+    /// Compared on `at_ms` (local) and the key is still the one I compared.
+    Yes { at_ms: u64 },
+    /// I compared on `at_ms`, but their key changed since: say so loudly, compare again.
+    KeyChanged { at_ms: u64 },
+}
+
+impl From<Compared> for ComparedDto {
+    fn from(c: Compared) -> Self {
+        match c {
+            Compared::Never => ComparedDto::Never,
+            Compared::Yes { at_ms } => ComparedDto::Yes { at_ms },
+            Compared::KeyChanged { at_ms } => ComparedDto::KeyChanged { at_ms },
+        }
+    }
+}
+
+/// A compared mark as stored (`compared_marks`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ComparedMarkDto {
+    pub network: String,
+    pub member: String,
+    /// Their nick when I compared.
+    pub nick: String,
+    /// Grouped hex: the fingerprint I compared.
+    pub fingerprint: String,
+    pub at_ms: u64,
+}
+
+impl From<&ComparedMark> for ComparedMarkDto {
+    fn from(m: &ComparedMark) -> Self {
+        ComparedMarkDto {
+            network: network_to_str(&m.network),
+            member: m.member.to_b64(),
+            nick: clean(&m.nick),
+            fingerprint: m.fingerprint.grouped(),
+            at_ms: m.at_ms,
         }
     }
 }
@@ -327,6 +440,82 @@ pub struct ChatLineDto {
     pub failure: Option<String>,
     /// A shared file; `text` is then its caption (may be empty).
     pub file: Option<FileDto>,
+    /// Membership notices (seams): who joined or left, who did it and why. `text` is still
+    /// the plain notice. In-progress seams settle via `seam_updated`.
+    pub change: Option<MemberChangeDto>,
+    /// Why this line needs me while it is unseen; null once seen, for my own lines and
+    /// notices, and in quiet buffers. Drives the For you rows and notifications.
+    pub for_you: Option<ForYouReasonDto>,
+}
+
+/// What a seam says happened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberChangeKindDto {
+    /// `actor` made the channel; `member` is them.
+    Created,
+    /// `member` joined on their own.
+    Joined,
+    /// `actor` added `member`.
+    Added,
+    /// `member` asked to leave and can still read until the removal lands ("leaving…").
+    Leaving,
+    Left,
+    /// `member` left the network and is being taken out ("removing lenore…").
+    Removing,
+    /// `actor` (if known) removed `member`.
+    Removed,
+}
+
+impl From<MemberChangeKind> for MemberChangeKindDto {
+    fn from(k: MemberChangeKind) -> Self {
+        match k {
+            MemberChangeKind::Created => MemberChangeKindDto::Created,
+            MemberChangeKind::Joined => MemberChangeKindDto::Joined,
+            MemberChangeKind::Added => MemberChangeKindDto::Added,
+            MemberChangeKind::Leaving => MemberChangeKindDto::Leaving,
+            MemberChangeKind::Left => MemberChangeKindDto::Left,
+            MemberChangeKind::Removing => MemberChangeKindDto::Removing,
+            MemberChangeKind::Removed => MemberChangeKindDto::Removed,
+        }
+    }
+}
+
+/// A membership change carried by its notice line (C16).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MemberChangeDto {
+    pub kind: MemberChangeKindDto,
+    /// Member id (base64url); null only if unknown.
+    pub member: Option<String>,
+    /// Their nick when it happened.
+    pub nick: String,
+    /// `member` is me.
+    pub me: bool,
+    /// Who did it (null: they did it themselves, or the cascade).
+    pub actor: Option<String>,
+    pub actor_nick: Option<String>,
+    /// Part reason, my own kick reason, or why ("no longer on the network").
+    pub reason: Option<String>,
+    /// How many can read from here on, only when known exactly; else say "earlier messages".
+    pub can_read: Option<usize>,
+    /// Leaving / removing: the change hasn't landed yet.
+    pub in_progress: bool,
+}
+
+impl From<&MemberChange> for MemberChangeDto {
+    fn from(c: &MemberChange) -> Self {
+        MemberChangeDto {
+            kind: c.kind.into(),
+            member: c.member.map(|m| m.to_b64()),
+            nick: clean(&c.nick),
+            me: c.me,
+            actor: c.actor.map(|m| m.to_b64()),
+            actor_nick: c.actor_nick.as_deref().map(clean),
+            reason: c.reason.as_deref().map(clean),
+            can_read: c.can_read,
+            in_progress: c.in_progress(),
+        }
+    }
 }
 
 /// A file shared on a line (SPEC §8.8). Bytes: `file_preview` (images) or `save_file`.
@@ -370,6 +559,7 @@ pub enum LineStateDto {
 
 impl From<&ChatLine> for ChatLineDto {
     fn from(l: &ChatLine) -> Self {
+        let (state, failure) = state_dto(&l.state);
         ChatLineDto {
             id: l.id.map(|m| m.to_hex()),
             buffer: (&l.buffer).into(),
@@ -385,16 +575,182 @@ impl From<&ChatLine> for ChatLineDto {
             mine: l.mine,
             mentions_me: l.mentions_me,
             seq: l.seq,
-            state: match l.state {
-                LineState::Sent => LineStateDto::Sent,
-                LineState::Pending => LineStateDto::Pending,
-                LineState::Failed(_) => LineStateDto::Failed,
-            },
-            failure: match &l.state {
-                LineState::Failed(why) => Some(clean(why)),
-                _ => None,
-            },
+            state,
+            failure,
             file: l.file.as_ref().map(Into::into),
+            change: l.change.as_ref().map(Into::into),
+            for_you: l.for_you.as_ref().map(Into::into),
+        }
+    }
+}
+
+fn state_dto(s: &LineState) -> (LineStateDto, Option<String>) {
+    match s {
+        LineState::Sent => (LineStateDto::Sent, None),
+        LineState::Pending => (LineStateDto::Pending, None),
+        LineState::Failed(why) => (LineStateDto::Failed, Some(clean(why))),
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Phase R (REDESIGN §11): catch-up, threads, message path. Local knowledge only.
+// ---------------------------------------------------------------------------------------
+
+/// Why a line needs me.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ForYouReasonDto {
+    /// From the other person in a direct conversation.
+    Direct,
+    /// Mentions my nick.
+    Mention,
+    /// Contains one of my highlight words (as I added it).
+    Highlight { word: String },
+    /// A reply to a line of mine.
+    ReplyToMe,
+    /// A new reply in a thread I follow (`root`: 64 hex).
+    FollowedThread { root: String },
+}
+
+impl From<&ForYouReason> for ForYouReasonDto {
+    fn from(r: &ForYouReason) -> Self {
+        match r {
+            ForYouReason::Direct => ForYouReasonDto::Direct,
+            ForYouReason::Mention => ForYouReasonDto::Mention,
+            ForYouReason::Highlight(w) => ForYouReasonDto::Highlight { word: clean(w) },
+            ForYouReason::ReplyToMe => ForYouReasonDto::ReplyToMe,
+            ForYouReason::FollowedThread { root } => ForYouReasonDto::FollowedThread { root: root.to_hex() },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ForYouItemDto {
+    pub line: ChatLineDto,
+    pub reason: ForYouReasonDto,
+}
+
+impl From<&ForYouItem> for ForYouItemDto {
+    fn from(i: &ForYouItem) -> Self {
+        ForYouItemDto { line: (&i.line).into(), reason: (&i.reason).into() }
+    }
+}
+
+/// What is new in one buffer since a read position (`since`, and each buffer in `catch_up`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BufferCatchUpDto {
+    pub buffer: BufferDto,
+    /// The position counted from.
+    pub since_seq: u64,
+    /// When that position was set (ms, local); 0 if unknown.
+    pub since_ms: u64,
+    /// Lines from others after `since_seq`.
+    pub new_lines: usize,
+    /// The newest lines after `since_seq` (up to the limit), oldest first, notices and my
+    /// own included. Empty for quiet buffers in `catch_up`.
+    pub lines: Vec<ChatLineDto>,
+    /// More lines than `lines` holds.
+    pub more: bool,
+}
+
+impl From<&BufferCatchUp> for BufferCatchUpDto {
+    fn from(b: &BufferCatchUp) -> Self {
+        BufferCatchUpDto {
+            buffer: (&b.buffer).into(),
+            since_seq: b.since_seq,
+            since_ms: b.since_ms,
+            new_lines: b.new_lines,
+            lines: b.lines.iter().map(Into::into).collect(),
+            more: b.more,
+        }
+    }
+}
+
+/// Everything new (`catch_up`): the Catch-up view and the sidebar's For you section.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct CatchUpDto {
+    /// Buffers with something new, newest activity first.
+    pub buffers: Vec<BufferCatchUpDto>,
+    /// Every unseen line that needs me, newest first.
+    pub for_you: Vec<ForYouItemDto>,
+}
+
+impl From<&CatchUp> for CatchUpDto {
+    fn from(c: &CatchUp) -> Self {
+        CatchUpDto {
+            buffers: c.buffers.iter().map(Into::into).collect(),
+            for_you: c.for_you.iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// One thread (`thread_summaries`, `thread_updated`): the hint sentence and the thread header.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ThreadSummaryDto {
+    pub buffer: BufferRef,
+    /// The thread's first line, 64 hex.
+    pub root: String,
+    pub replies: usize,
+    /// Everyone who replied, in order of first reply, each once.
+    pub repliers: Vec<String>,
+    /// Newest reply (ms); 0 if none.
+    pub last_reply_ms: u64,
+    /// Replies from others not seen yet.
+    pub new_replies: usize,
+    pub following: bool,
+}
+
+impl From<&ThreadSummary> for ThreadSummaryDto {
+    fn from(t: &ThreadSummary) -> Self {
+        ThreadSummaryDto {
+            buffer: (&t.buffer).into(),
+            root: t.root.to_hex(),
+            replies: t.replies,
+            repliers: t.repliers.iter().map(|n| clean(n)).collect(),
+            last_reply_ms: t.last_reply_ms,
+            new_replies: t.new_replies,
+            following: t.following,
+        }
+    }
+}
+
+/// What happened to a line on its way (`message_path`): the path popover and `/why`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MessagePathDto {
+    pub id: String,
+    pub buffer: BufferRef,
+    pub mine: bool,
+    pub state: LineStateDto,
+    /// Set only when `state` is `failed`.
+    pub failure: Option<String>,
+    /// Sender-claimed write time (ms).
+    pub written_ms: u64,
+    /// My lines: when it was sealed and the server took it (ms, local); null while queued
+    /// or failed, for others' lines, and for lines from before this was recorded.
+    pub sent_ms: Option<u64>,
+    pub server_url: String,
+    pub ttl_secs: u64,
+    /// When the server drops it (ms).
+    pub held_until_ms: u64,
+    /// The group's other members now, sorted (seams say who joined since).
+    pub members_now: Vec<String>,
+}
+
+impl From<&MessagePath> for MessagePathDto {
+    fn from(p: &MessagePath) -> Self {
+        let (state, failure) = state_dto(&p.state);
+        MessagePathDto {
+            id: p.id.to_hex(),
+            buffer: (&p.buffer).into(),
+            mine: p.mine,
+            state,
+            failure,
+            written_ms: p.written_ms,
+            sent_ms: p.sent_ms,
+            server_url: p.server_url.clone(),
+            ttl_secs: p.ttl_secs,
+            held_until_ms: p.held_until_ms,
+            members_now: p.members_now.iter().map(|n| clean(n)).collect(),
         }
     }
 }
@@ -509,11 +865,13 @@ pub struct InviteDto {
     pub created_ms: u64,
     /// Someone was admitted with it; used invites can't be revoked.
     pub used: bool,
+    /// Who it's for, as I noted it (local only, never in the link or sent anywhere).
+    pub note: Option<String>,
 }
 
 impl From<&InviteInfo> for InviteDto {
     fn from(i: &InviteInfo) -> Self {
-        InviteDto { id: i.id.clone(), created_ms: i.created_ms, used: i.used }
+        InviteDto { id: i.id.clone(), created_ms: i.created_ms, used: i.used, note: i.note.as_deref().map(clean) }
     }
 }
 
@@ -717,6 +1075,14 @@ pub enum EventDto {
     /// A discarded queued/failed message is gone for good: drop it from the view. Parents
     /// whose reply count changed arrive as `line_updated`.
     LineRemoved { buffer: BufferRef, id: String },
+    /// An in-progress seam (no `id`) settled: replace the line with the same `buffer` and
+    /// `seq`. Its `change` went from leaving/removing to left/removed.
+    SeamUpdated { line: ChatLineDto },
+    /// A thread's follow state, reply count or new-reply count changed.
+    ThreadUpdated { thread: ThreadSummaryDto },
+    /// Someone whose fingerprint I compared now has a different key. Say so loudly; a notice
+    /// also goes to the network buffer.
+    ComparedKeyChanged { network: String, member: String, nick: String, compared_ms: u64 },
     /// The event stream lagged and dropped events: re-query everything.
     Resync,
 }
@@ -759,6 +1125,68 @@ impl From<&Event> for EventDto {
             Event::LineRemoved { buffer, id } => {
                 EventDto::LineRemoved { buffer: buffer.into(), id: id.to_hex() }
             }
+            Event::SeamUpdated(l) => EventDto::SeamUpdated { line: l.into() },
+            Event::ThreadUpdated(t) => EventDto::ThreadUpdated { thread: t.into() },
+            Event::ComparedKeyChanged { network, member, nick, compared_ms } => EventDto::ComparedKeyChanged {
+                network: network_to_str(network),
+                member: member.to_b64(),
+                nick: clean(nick),
+                compared_ms: *compared_ms,
+            },
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Command receipts (C19): `rainshadow_commands::effects`
+// ---------------------------------------------------------------------------------------
+
+/// Whether a command can be taken back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UndoKindDto {
+    /// Only this device changes; nobody else is told.
+    Local,
+    /// Another command puts things back.
+    Reversible,
+    /// Can't be taken back.
+    Irreversible,
+}
+
+/// One labelled row of a receipt ("what happens", "who sees what", "the person affected",
+/// "what the server sees", "undo").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EffectRowDto {
+    pub label: String,
+    pub text: String,
+}
+
+/// A command's consequences with its arguments filled in (`command_effect`). Commands
+/// without catalog text have none: show signature and usage only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct CommandEffectDto {
+    /// Command words after the slash (`kick`, `network kick`).
+    pub name: String,
+    /// One line for a compact preview (the TUI shows this above its input).
+    pub preview: String,
+    pub rows: Vec<EffectRowDto>,
+    pub undo: UndoKindDto,
+}
+
+impl CommandEffectDto {
+    /// `vars`: argument values (`nick`, `chan`, `network`, `word`, `emoji`); missing ones get
+    /// neutral words ("them", "this channel").
+    pub fn new(e: &rainshadow_commands::effects::Effect, vars: &[(&str, &str)]) -> Self {
+        use rainshadow_commands::effects::Undo;
+        CommandEffectDto {
+            name: e.name.into(),
+            preview: e.preview(vars),
+            rows: e.rows(vars).into_iter().map(|(label, text)| EffectRowDto { label: label.into(), text }).collect(),
+            undo: match e.undo {
+                Undo::Local(_) => UndoKindDto::Local,
+                Undo::Reversible(_) => UndoKindDto::Reversible,
+                Undo::Irreversible(_) => UndoKindDto::Irreversible,
+            },
         }
     }
 }
@@ -845,6 +1273,11 @@ pub struct EncryptionDto {
 // ---------------------------------------------------------------------------------------
 
 /// Menu bar actions. The menu item id is the snake_case name.
+///
+/// Phase R: `status_buffer` and `prev_unread` are no longer in the menu (⌘0 is `catch_up`;
+/// the status buffer's notices live in Catch-up). `next_unread` stays as "Next for You" with
+/// no shortcut: ⌥A and ⌥↑/⌥↓ (select a line) are the webview's, matched on `KeyboardEvent.code`.
+/// `toggle_nicklist` (⌘⇧L) now means the Who can read panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum MenuAction {
@@ -865,10 +1298,18 @@ pub enum MenuAction {
     NextUnread,
     PrevUnread,
     Find,
+    /// ⌘0: open Catch-up (the GUI's buffer 0).
+    CatchUp,
+    /// ⌘⇧D: switch the current buffer between Letter and Log.
+    ToggleDensity,
+    /// ⌘/: the keys sheet.
+    KeysSheet,
+    /// ⌘⇧F: search all buffers.
+    SearchAll,
 }
 
 impl MenuAction {
-    pub const ALL: [MenuAction; 17] = [
+    pub const ALL: [MenuAction; 21] = [
         MenuAction::Settings,
         MenuAction::NewNetwork,
         MenuAction::JoinNetwork,
@@ -886,6 +1327,10 @@ impl MenuAction {
         MenuAction::NextUnread,
         MenuAction::PrevUnread,
         MenuAction::Find,
+        MenuAction::CatchUp,
+        MenuAction::ToggleDensity,
+        MenuAction::KeysSheet,
+        MenuAction::SearchAll,
     ];
 
     /// The menu item id (= the serde name).
@@ -923,16 +1368,31 @@ pub fn bindings() -> String {
     let cfg = ts_rs::Config::new().with_large_int("number");
     let decls = [
         BufferRef::decl(&cfg),
+        NotifyLevelDto::decl(&cfg),
+        ReadPositionDto::decl(&cfg),
         BufferDto::decl(&cfg),
         ServerDto::decl(&cfg),
         NetworkDto::decl(&cfg),
         ChannelDto::decl(&cfg),
+        ComparedDto::decl(&cfg),
         MemberDto::decl(&cfg),
+        ComparedMarkDto::decl(&cfg),
         LineKindDto::decl(&cfg),
         ReactionDto::decl(&cfg),
         LineStateDto::decl(&cfg),
         FileDto::decl(&cfg),
+        MemberChangeKindDto::decl(&cfg),
+        MemberChangeDto::decl(&cfg),
         ChatLineDto::decl(&cfg),
+        ForYouReasonDto::decl(&cfg),
+        ForYouItemDto::decl(&cfg),
+        BufferCatchUpDto::decl(&cfg),
+        CatchUpDto::decl(&cfg),
+        ThreadSummaryDto::decl(&cfg),
+        MessagePathDto::decl(&cfg),
+        UndoKindDto::decl(&cfg),
+        EffectRowDto::decl(&cfg),
+        CommandEffectDto::decl(&cfg),
         HistoryPageDto::decl(&cfg),
         PendingJoinDto::decl(&cfg),
         InviteDto::decl(&cfg),
@@ -952,7 +1412,11 @@ pub fn bindings() -> String {
         AppEventDto::decl(&cfg),
         crate::settings::ThemeDto::decl(&cfg),
         crate::settings::NotificationDetail::decl(&cfg),
+        crate::settings::Density::decl(&cfg),
+        crate::settings::CatchUpOnLaunch::decl(&cfg),
         crate::settings::SettingsDto::decl(&cfg),
+        rainshadow_commands::NotifyChoice::decl(&cfg),
+        rainshadow_commands::PrivacyTopic::decl(&cfg),
         rainshadow_commands::Command::decl(&cfg),
     ];
     let mut out = String::from(
@@ -1025,6 +1489,9 @@ mod tests {
             group: Some("Pro\u{202e}jects".into()),
             mentions: 2,
             last_activity_ms: 1_700_000_000_000,
+            for_you: 3,
+            notify: NotifyLevel::ForYou,
+            read: ReadPosition { seq: 10, at_ms: 20, prev_seq: 5, prev_at_ms: 15 },
         }
     }
 
@@ -1046,6 +1513,8 @@ mod tests {
             seq: 42,
             state: Default::default(),
             file: None,
+            change: None,
+            for_you: Some(ForYouReason::Mention),
         }
     }
 
@@ -1078,6 +1547,13 @@ mod tests {
         "/attach ~/a.png", "/attach ~/a.png look at this", "/attach \"My Report.pdf\" q3",
         "/attach /Users/v/My\\ Report.pdf", "/upload a.txt", "/attach", "/save a64a",
         "/save a64a ~/x.pdf", "/save a64a two words", "/save xyz", "/save",
+        // phase R (REDESIGN §5, §12)
+        "/network invite for poe from the meetup", "/catchup", "/catch-up", "/catchup now", "/done",
+        "/done corvidae", "/done a b", "/follow", "/follow a64a", "/follow xyz", "/unfollow a64a",
+        "/notify", "/notify all", "/notify You", "/notify quiet", "/notify loud", "/highlight",
+        "/highlight list", "/highlight add raven", "/highlight del raven", "/highlight add", "/hl add caw",
+        "/verify muninn", "/verify", "/unverify muninn", "/why a64a", "/why", "/privacy",
+        "/privacy server", "/privacy network", "/privacy here", "/privacy elsewhere", "/next", "/back",
     ];
 
     fn parse_fixture() -> String {
@@ -1169,6 +1645,36 @@ mod tests {
         generated("src/lib/fuzzy.fixture.json", pretty(&cases));
     }
 
+    /// The command catalog's effect text (C19), for the mock backend and a vitest of the
+    /// receipt's TS `fill`: the raw templates, and every effect filled with no arguments and
+    /// with sample ones, as `command_effect` returns it.
+    #[test]
+    fn effects_fixture_is_up_to_date() {
+        use rainshadow_commands::effects::EFFECTS;
+        let sample = [("nick", "lenore"), ("chan", "#nest~n7edv4"), ("network", "corvidae"), ("word", "raven"), ("emoji", "🪶")];
+        let cases: Vec<serde_json::Value> = EFFECTS
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "template": e,
+                    "empty": CommandEffectDto::new(e, &[]),
+                    "sample": CommandEffectDto::new(e, &sample),
+                })
+            })
+            .collect();
+        generated("src/lib/effects.fixture.json", pretty(&serde_json::json!({ "sample_vars": sample, "effects": cases })));
+    }
+
+    #[test]
+    fn command_effects_fill_and_label() {
+        let k = CommandEffectDto::new(rainshadow_commands::effects::effect("kick").unwrap(), &[("nick", "lenore")]);
+        assert_eq!((k.name.as_str(), k.undo), ("kick", UndoKindDto::Irreversible));
+        assert!(k.preview.starts_with("Removes lenore from this channel"), "{}", k.preview);
+        let labels: Vec<_> = k.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["what happens", "who sees what", "the person affected", "what the server sees", "undo"]);
+        assert!(k.rows.iter().all(|r| !r.text.contains('{')));
+    }
+
     #[test]
     fn remote_strings_are_stripped_of_spoofing_chars() {
         let mut l = line();
@@ -1236,6 +1742,17 @@ mod tests {
                 Event::Connectivity { server_url: "http://x".into(), online: false, since_ms: 1, queued: 2 },
                 "connectivity",
             ),
+            (Event::SeamUpdated(line()), "seam_updated"),
+            (Event::ThreadUpdated(summary()), "thread_updated"),
+            (
+                Event::ComparedKeyChanged {
+                    network: NET,
+                    member: MemberId([3; 16]),
+                    nick: "mun\u{202e}inn".into(),
+                    compared_ms: 4,
+                },
+                "compared_key_changed",
+            ),
         ];
         for (ev, want) in cases {
             assert_eq!(tag(&EventDto::from(&ev)), want, "{ev:?}");
@@ -1248,6 +1765,20 @@ mod tests {
             EventDto::from(&Event::ServerStatus { url: "u".into(), reachable: true, last_ok_ms: None }),
             EventDto::ServerStatus { url: "u".into(), reachable: true, last_ok_ms: None }
         );
+        assert_eq!(
+            EventDto::from(&Event::ComparedKeyChanged {
+                network: NET,
+                member: MemberId([3; 16]),
+                nick: "mun\u{202e}inn".into(),
+                compared_ms: 4,
+            }),
+            EventDto::ComparedKeyChanged {
+                network: "07".repeat(16),
+                member: MemberId([3; 16]).to_b64(),
+                nick: "muninn".into(),
+                compared_ms: 4,
+            }
+        );
     }
 
     #[test]
@@ -1259,6 +1790,7 @@ mod tests {
         assert!(l.mentions_me && l.edited && !l.mine);
         assert_eq!((l.seq, l.reply_count, l.ts_ms), (42, 1, 5));
         assert_eq!(l.reactions, vec![ReactionDto { emoji: "🪶".into(), nicks: vec!["huginn".into()] }]);
+        assert_eq!(l.for_you, Some(ForYouReasonDto::Mention));
 
         let b = BufferDto::from(&info());
         assert_eq!((b.unread, b.mentions, b.last_activity_ms), (4, 2, 1_700_000_000_000));
@@ -1321,8 +1853,163 @@ mod tests {
         assert_eq!(j.inviter_fingerprint, rainshadow_core::Fingerprint([0xcd; 16]).grouped());
         assert_eq!((j.id.as_str(), j.nick.as_str(), j.since_ms), ("00112233aabbccdd", "bob", 7));
 
-        let i = InviteDto::from(&InviteInfo { id: "ffeeddccbbaa9988".into(), created_ms: 3, used: true });
-        assert_eq!(i, InviteDto { id: "ffeeddccbbaa9988".into(), created_ms: 3, used: true });
+        let i = InviteDto::from(&InviteInfo {
+            id: "ffeeddccbbaa9988".into(),
+            created_ms: 3,
+            used: true,
+            note: Some("for p\u{202e}oe".into()),
+        });
+        assert_eq!(
+            i,
+            InviteDto { id: "ffeeddccbbaa9988".into(), created_ms: 3, used: true, note: Some("for poe".into()) }
+        );
+    }
+
+    fn summary() -> ThreadSummary {
+        ThreadSummary {
+            buffer: chan(),
+            root: MsgId([8; 32]),
+            replies: 3,
+            repliers: vec!["corvus".into(), "p\u{200b}oe".into()],
+            last_reply_ms: 51,
+            new_replies: 1,
+            following: true,
+        }
+    }
+
+    #[test]
+    fn phase_r_buffer_and_member_fields_map() {
+        let b = BufferDto::from(&info());
+        assert_eq!((b.for_you, b.notify), (3, NotifyLevelDto::ForYou));
+        assert_eq!(b.read, ReadPositionDto { seq: 10, at_ms: 20, prev_seq: 5, prev_at_ms: 15 });
+        for (core, dto, s) in [
+            (NotifyLevel::All, NotifyLevelDto::All, "all"),
+            (NotifyLevel::ForYou, NotifyLevelDto::ForYou, "for_you"),
+            (NotifyLevel::Quiet, NotifyLevelDto::Quiet, "quiet"),
+        ] {
+            assert_eq!(NotifyLevelDto::from(core), dto);
+            assert_eq!(NotifyLevel::from(dto), core);
+            assert_eq!(serde_json::to_value(dto).unwrap(), s);
+        }
+
+        let mut m = Member {
+            id: MemberId([3; 16]),
+            nick: "muninn".into(),
+            op: false,
+            fingerprint: rainshadow_core::Fingerprint([0xcd; 16]),
+            is_me: false,
+            compared: Compared::Never,
+        };
+        let json = |m: &Member| serde_json::to_value(MemberDto::from(m).compared).unwrap();
+        assert_eq!(json(&m), serde_json::json!({ "state": "never" }));
+        m.compared = Compared::Yes { at_ms: 9 };
+        assert_eq!(json(&m), serde_json::json!({ "state": "yes", "at_ms": 9 }));
+        m.compared = Compared::KeyChanged { at_ms: 9 };
+        assert_eq!(json(&m), serde_json::json!({ "state": "key_changed", "at_ms": 9 }));
+
+        let mark = ComparedMarkDto::from(&ComparedMark {
+            network: NET,
+            member: MemberId([3; 16]),
+            nick: "mun\u{202e}inn".into(),
+            fingerprint: rainshadow_core::Fingerprint([0xcd; 16]),
+            at_ms: 4,
+        });
+        assert_eq!((mark.network, mark.nick.as_str(), mark.at_ms), ("07".repeat(16), "muninn", 4));
+        assert_eq!(mark.fingerprint, rainshadow_core::Fingerprint([0xcd; 16]).grouped());
+    }
+
+    #[test]
+    fn seams_map_every_kind() {
+        use MemberChangeKind as K;
+        let kinds = [
+            (K::Created, "created", false),
+            (K::Joined, "joined", false),
+            (K::Added, "added", false),
+            (K::Leaving, "leaving", true),
+            (K::Left, "left", false),
+            (K::Removing, "removing", true),
+            (K::Removed, "removed", false),
+        ];
+        for (kind, name, in_progress) in kinds {
+            let mut l = line();
+            l.kind = LineKind::Notice;
+            l.change = Some(MemberChange {
+                kind,
+                member: Some(MemberId([4; 16])),
+                nick: "po\u{202e}e".into(),
+                me: false,
+                actor: Some(MemberId([3; 16])),
+                actor_nick: Some("muninn".into()),
+                reason: Some("no longer on the network\u{200f}".into()),
+                can_read: (!in_progress).then_some(5),
+            });
+            let d = ChatLineDto::from(&l).change.unwrap();
+            assert_eq!(serde_json::to_value(d.kind).unwrap(), name);
+            assert_eq!(d.in_progress, in_progress, "{name}");
+            assert_eq!((d.nick.as_str(), d.reason.as_deref()), ("poe", Some("no longer on the network")));
+            assert_eq!(d.member, Some(MemberId([4; 16]).to_b64()));
+            assert_eq!(d.can_read, (!in_progress).then_some(5));
+        }
+        assert_eq!(ChatLineDto::from(&line()).change, None);
+    }
+
+    #[test]
+    fn catch_up_threads_and_paths_map() {
+        let reasons = [
+            (ForYouReason::Direct, serde_json::json!({ "kind": "direct" })),
+            (ForYouReason::Mention, serde_json::json!({ "kind": "mention" })),
+            (ForYouReason::Highlight("ra\u{200b}ven".into()), serde_json::json!({ "kind": "highlight", "word": "raven" })),
+            (ForYouReason::ReplyToMe, serde_json::json!({ "kind": "reply_to_me" })),
+            (
+                ForYouReason::FollowedThread { root: MsgId([8; 32]) },
+                serde_json::json!({ "kind": "followed_thread", "root": "08".repeat(32) }),
+            ),
+        ];
+        for (r, want) in reasons {
+            assert_eq!(serde_json::to_value(ForYouReasonDto::from(&r)).unwrap(), want);
+        }
+
+        let c = CatchUpDto::from(&CatchUp {
+            buffers: vec![BufferCatchUp {
+                buffer: info(),
+                since_seq: 10,
+                since_ms: 20,
+                new_lines: 3,
+                lines: vec![line()],
+                more: true,
+            }],
+            for_you: vec![ForYouItem { line: line(), reason: ForYouReason::ReplyToMe }],
+        });
+        let b = &c.buffers[0];
+        assert_eq!((b.since_seq, b.since_ms, b.new_lines, b.lines.len(), b.more), (10, 20, 3, 1, true));
+        assert_eq!(b.buffer.title, "#general");
+        assert_eq!((c.for_you[0].line.seq, &c.for_you[0].reason), (42, &ForYouReasonDto::ReplyToMe));
+
+        let t = ThreadSummaryDto::from(&summary());
+        assert_eq!(t.root, "08".repeat(32));
+        assert_eq!(t.repliers, vec!["corvus".to_string(), "poe".to_string()]);
+        assert_eq!((t.replies, t.new_replies, t.last_reply_ms, t.following), (3, 1, 51, true));
+
+        let mut p = MessagePath {
+            id: MsgId([9; 32]),
+            buffer: chan(),
+            mine: true,
+            state: LineState::Sent,
+            written_ms: 1,
+            sent_ms: Some(2),
+            server_url: "http://corvidae:7878".into(),
+            ttl_secs: 14 * 86_400,
+            held_until_ms: 2 + 14 * 86_400_000,
+            members_now: vec!["corvus".into(), "mun\u{202e}inn".into()],
+        };
+        let d = MessagePathDto::from(&p);
+        assert_eq!((d.state, d.failure.as_deref(), d.sent_ms), (LineStateDto::Sent, None, Some(2)));
+        assert_eq!(d.members_now, vec!["corvus".to_string(), "muninn".to_string()]);
+        assert_eq!((d.ttl_secs, d.held_until_ms), (14 * 86_400, 2 + 14 * 86_400_000));
+        p.state = LineState::Failed("refused".into());
+        p.sent_ms = None;
+        let d = MessagePathDto::from(&p);
+        assert_eq!((d.state, d.failure.as_deref(), d.sent_ms), (LineStateDto::Failed, Some("refused"), None));
     }
 
     #[test]

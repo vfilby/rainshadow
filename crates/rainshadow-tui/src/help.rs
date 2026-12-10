@@ -16,7 +16,7 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
         "getting started",
         &[
             e("network", "/network create [<link>] <name> [nick]", "start a new encrypted network with a creation link from a server's owner (you become its op; no link: read the clipboard)", "/network create rainshadow://chat.example/create?v=3&tls=1&t=… ravenmoot alice"),
-            e("invite", "/network invite", "make a single-use invite link (copied to the clipboard)", "/network invite"),
+            e("invite", "/network invite [note]", "make a single-use invite link (copied to the clipboard), with the steps and your fingerprint; the note (who it's for) stays on this machine", "/network invite for poe"),
             e("join-network", "/network join [<link>] <nick>", "join from an invite link (no link: read the clipboard)", "/network join bob"),
         ],
     ),
@@ -48,6 +48,25 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
             e("search", "/search <text> · /search -here <text>", "search local history (all buffers, or this one)", "/search groupinfo"),
             e("retry", "/retry [msgid]", "send failed messages again (same message, same place); try offline servers now", "/retry"),
             e("discard", "/discard [all | <msgid>]", "drop failed messages for good (all: queued ones too; or one msgid)", "/discard all"),
+            e("why", "/why <msgid>", "where a message went: sealed for whom, held where and how long (also i on a selected line)", "/why 3fa9"),
+        ],
+    ),
+    (
+        "what needs you",
+        &[
+            e("catchup", "/catchup", "everything new, and what's for you, by network (also Alt-0)", "/catchup"),
+            e("done", "/done [network]", "mark everything read there (followed threads too), on this machine only", "/done corvidae"),
+            e("next", "/next · /back", "the next thing that needs you (Alt-A); the buffer you came from (Alt-<)", "/next"),
+            e("follow", "/follow [msgid] · /unfollow [msgid]", "follow a thread: its new replies are for you (threads you start or reply in are followed)", "/follow 3fa9"),
+            e("notify", "/notify [all|you|quiet]", "how loud this buffer is: every line, only what's for you, or nothing", "/notify quiet"),
+            e("highlight", "/highlight [list] · /highlight add|del <word>", "words that count as mentions on this network", "/highlight add raven"),
+        ],
+    ),
+    (
+        "who can read",
+        &[
+            e("privacy", "/privacy [server|network|here]", "who sees what in this buffer; what the server sees; what others on the network learn; what this machine keeps", "/privacy server"),
+            e("verify", "/verify <nick> · /unverify <nick>", "mark that you compared their fingerprint with them (✓ in the member list; on this machine only, and it resets loudly if their key changes)", "/verify muninn"),
         ],
     ),
     (
@@ -66,9 +85,9 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
     (
         "client",
         &[
-            e("set", "/set [<key> <value>]", "show or change TUI settings (saved in tui.conf)", "/set timestamp %H:%M:%S"),
+            e("set", "/set [<key> <value>]", "show or change TUI settings (saved in tui.conf): runs, theme, threads, …", "/set runs on"),
             e("dev", "/dev [on|off]", "dev mode: group IDs and epochs in the title bar; /dev prints the network's IDs, mailboxes and members", "/dev on"),
-            e("buffer", "/buffer <n>","switch buffer (also Ctrl-K, Alt-1..9, Ctrl-N/P, or click)", "/buffer 3"),
+            e("buffer", "/buffer <n>","switch buffer, numbered from 0 (also Ctrl-K, Alt-1..9, Ctrl-N/P, or click)", "/buffer 3"),
             e("ids", "/ids", "toggle the msgid column (also F2)", "/ids"),
             e("poll", "/poll", "check the drops now instead of waiting", "/poll"),
             e("help", "/help [command] · /help start", "this help; the first-steps guide", "/help kick"),
@@ -79,13 +98,17 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
 
 pub const KEYS: &[(&str, &str)] = &[
     ("Ctrl-K · Ctrl-G", "palette: jump to a channel, DM or person, or run a command (/ # @ narrow it)"),
-    ("Alt-1..9 · Ctrl-N/P · Alt-←/→", "switch buffer"),
+    ("Alt-0", "catch-up: everything new, and what's for you"),
+    ("Alt-1..9 · Ctrl-N/P · Alt-←/→", "switch buffer (numbered from 0, the status buffer)"),
+    ("Alt-A · Alt-<", "the next thing that needs you · back to the buffer you came from"),
     ("PgUp/PgDn · mouse wheel", "scroll; PgUp at the top loads older history"),
-    ("Tab", "complete a nick; with nothing to complete, move the input channel ↔ thread"),
+    ("Tab", "complete a nick or a /command; with nothing to complete, move the input channel ↔ thread"),
     ("Up/Down", "input history"),
-    ("Alt-↑/↓ then Enter", "select a message, open its thread"),
+    ("Alt-↑/↓", "select a message; then ↑↓ move, Enter or t opens its thread, r replies there,"),
+    ("", "+ react, e edit (yours), y copy its id, u mark unread from it, i why, Esc stops"),
+    ("Alt-W", "show the folded joins and topic changes one by one (again to fold)"),
     ("F2 · F3 · F4", "msgids · member panel · input channel ↔ thread"),
-    ("Esc", "close the member panel, then the thread, then search"),
+    ("Esc", "close the member panel, then the thread, search or catch-up, then the selection"),
     ("click", "buffer: switch · msgid: reply · nick: insert · [N replies ▸]: open thread · [N users ▸]: members"),
     ("Shift-drag (Option in iTerm2)", "select text while the mouse is on; /set mouse off to disable"),
 ];
@@ -130,6 +153,30 @@ pub fn one(cmd: &str) -> Option<Vec<String>> {
         format!("  {}", hit.what),
         format!("  e.g. {}", hit.example),
     ])
+}
+
+/// The one-line receipt shown above the input while typing `/name …`: the signature and
+/// what it does. `name` may be two words (`network invite`).
+pub fn receipt(name: &str) -> Option<String> {
+    let first = name.split(' ').next().unwrap_or(name);
+    let hit = GROUPS.iter().flat_map(|(_, es)| es.iter()).find(|e| {
+        e.usage.split(" · ").any(|u| {
+            let u = u.trim_start_matches('/');
+            u.starts_with(&format!("{name} ")) || u == name
+        })
+    });
+    let hit = hit.or_else(|| {
+        GROUPS.iter().flat_map(|(_, es)| es.iter()).find(|e| {
+            e.usage.split(" · ").any(|u| u.trim_start_matches('/').split(' ').next() == Some(first))
+        })
+    });
+    match hit {
+        Some(e) => Some(format!("{} · {}", e.usage, e.what)),
+        None => {
+            let u = crate::command::usage(first);
+            (!u.starts_with("unknown")).then(|| u.trim_start_matches("usage: ").to_string())
+        }
+    }
 }
 
 /// What the user should do next, given what's set up. Empty once they're on a network.

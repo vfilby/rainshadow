@@ -7,11 +7,15 @@ import type { Backend, Unsubscribe } from "./backend";
 import type {
   AppEventDto,
   AppInfoDto,
+  BufferCatchUpDto,
   BufferDto,
   BufferRef,
   ChannelDto,
+  CatchUpDto,
   ChatLineDto,
+  ComparedMarkDto,
   Command,
+  CommandEffectDto,
   ConnectivityDto,
   DevNetworkDto,
   EncryptionDto,
@@ -20,11 +24,14 @@ import type {
   InviteDto,
   KeyStatusDto,
   MemberDto,
+  MessagePathDto,
   NetworkDto,
+  NotifyLevelDto,
   PendingDto,
   PendingJoinDto,
   ServerDto,
   SettingsDto,
+  ThreadSummaryDto,
 } from "./bindings";
 
 export const EVENT_CHANNEL = "rainshadow://event";
@@ -54,6 +61,7 @@ export class TauriBackend implements Backend {
   setTouchId = (enabled: boolean) => invoke<EncryptionDto>("set_touch_id", { enabled });
   parseCommand = (input: string) => invoke<Command>("parse_command", { input });
   commandHelp = () => invoke<Array<[string, string]>>("command_help");
+  commandEffect = (name: string, vars: Array<[string, string]>) => invoke<CommandEffectDto | null>("command_effect", { name, vars });
   pollNow = () => invoke<void>("poll_now");
   outbox = () => invoke<PendingDto[]>("outbox");
   connectivity = () => invoke<ConnectivityDto[]>("connectivity");
@@ -142,4 +150,26 @@ export class TauriBackend implements Backend {
 
   devInfo = (network: string) => invoke<DevNetworkDto>("dev_info", { network });
   devCheckKey = (network: string) => invoke<KeyStatusDto>("dev_check_key", { network });
+
+  // phase R (C14–C21)
+  catchUp = (limit: number) => invoke<CatchUpDto>("catch_up", { limit });
+  since = (buffer: BufferRef, sinceSeq: number | null, limit: number) =>
+    invoke<BufferCatchUpDto>("since", { buffer, sinceSeq, limit });
+  markAllRead = (network: string | null) => invoke<void>("mark_all_read", { network });
+  followThread = (buffer: BufferRef, msg: string) => invoke<ThreadSummaryDto>("follow_thread", { buffer, msg });
+  unfollowThread = (buffer: BufferRef, msg: string) => invoke<ThreadSummaryDto>("unfollow_thread", { buffer, msg });
+  markThreadRead = (buffer: BufferRef, msg: string) => invoke<void>("mark_thread_read", { buffer, msg });
+  threadSummaries = (buffer: BufferRef) => invoke<ThreadSummaryDto[]>("thread_summaries", { buffer });
+  threadSummary = (buffer: BufferRef, msg: string) => invoke<ThreadSummaryDto>("thread_summary", { buffer, msg });
+  followedThreads = () => invoke<ThreadSummaryDto[]>("followed_threads");
+  setNotify = (buffer: BufferRef, level: NotifyLevelDto) => invoke<void>("set_notify", { buffer, level });
+  addHighlight = (network: string, word: string) => invoke<string[]>("add_highlight", { network, word });
+  removeHighlight = (network: string, word: string) => invoke<string[]>("remove_highlight", { network, word });
+  highlights = (network: string) => invoke<string[]>("highlights", { network });
+  markCompared = (network: string, nick: string) => invoke<MemberDto>("mark_compared", { network, nick });
+  unmarkCompared = (network: string, nick: string) => invoke<void>("unmark_compared", { network, nick });
+  comparedMarks = (network: string) => invoke<ComparedMarkDto[]>("compared_marks", { network });
+  createInviteWithNote = (network: string, note: string | null) => invoke<string>("create_invite_with_note", { network, note });
+  setInviteNote = (network: string, id: string, note: string | null) => invoke<void>("set_invite_note", { network, id, note });
+  messagePath = (buffer: BufferRef, id: string) => invoke<MessagePathDto>("message_path", { buffer, id });
 }

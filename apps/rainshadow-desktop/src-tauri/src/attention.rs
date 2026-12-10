@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rainshadow_core::{BufferId, ChatLine, LineKind};
 
-use crate::dto::{BufferDto, BufferRef};
+use crate::dto::{BufferDto, NotifyLevelDto};
 use crate::settings::{NotificationDetail, SettingsDto};
 
 /// How long after a notification a window activation counts as "clicked the notification"
@@ -42,16 +42,23 @@ pub struct Notice {
 
 const BODY_MAX: usize = 200;
 
-/// Decide whether `line` gets a native notification: it mentions me or is in a query
-/// (core's `mentions_me`), notifications are on, and the user isn't already looking at it.
-/// `place` is the buffer's title (a channel's display name, `#name~tag` if closed).
+/// Decide whether `line` gets a native notification: it is for you (a DM, a mention or
+/// highlight word, a reply to me, a reply in a thread I follow: core's `for_you`, so the
+/// TUI's hotlist agrees), its buffer isn't quiet, notifications are on, and the user isn't
+/// already looking at it.
+/// `place` is the buffer as last seen (title: a channel's display name, `#name~tag` if
+/// closed; notify level); `network` is the network's name, so the title always says where.
 pub fn notification_for(
     line: &ChatLine,
-    place: Option<&str>,
+    place: Option<&BufferDto>,
+    network: Option<&str>,
     view: &ViewState,
     s: &SettingsDto,
 ) -> Option<Notice> {
-    if !s.notifications || !line.mentions_me || line.mine || line.kind == LineKind::Notice {
+    if !s.notifications || line.mine || line.kind == LineKind::Notice || line.for_you.is_none() {
+        return None;
+    }
+    if place.is_some_and(|b| b.notify == NotifyLevelDto::Quiet) {
         return None;
     }
     if view.is_watching(&line.buffer) {
@@ -61,9 +68,15 @@ pub fn notification_for(
         return Some(Notice { title: "rainshadow".into(), body: Some("new message".into()) });
     }
     let title = match &line.buffer {
-        BufferId::Query { .. } => format!("{} (query)", line.nick),
-        BufferId::Channel { .. } => format!("{} in {}", line.nick, place.unwrap_or("a channel")),
+        BufferId::Query { .. } => format!("{} (direct)", line.nick),
+        BufferId::Channel { .. } => {
+            format!("{} in {}", line.nick, place.map(|b| b.title.as_str()).unwrap_or("a channel"))
+        }
         _ => line.nick.clone(),
+    };
+    let title = match network {
+        Some(n) => format!("{title} · {n}"),
+        None => title,
     };
     let body = (s.notification_detail == NotificationDetail::NameAndText).then(|| {
         // Notifications are plain text: drop the markdown markup.
@@ -83,16 +96,10 @@ pub fn notification_for(
     Some(Notice { title, body })
 }
 
-/// Dock badge: mentions everywhere (every unread query line counts as a mention in core).
-/// Not all unreads: IRC channels are noisy. `None` clears the badge.
+/// Dock badge: unseen for-you items everywhere (core counts 0 for quiet buffers), the
+/// same count the sidebar shows. Not all unreads: IRC channels are noisy. `None` clears it.
 pub fn badge_count(buffers: &[BufferDto]) -> Option<i64> {
-    let n: usize = buffers
-        .iter()
-        .map(|b| match b.id {
-            BufferRef::Query { .. } => b.unread.max(b.mentions),
-            _ => b.mentions,
-        })
-        .sum();
+    let n: usize = buffers.iter().map(|b| b.for_you).sum();
     (n > 0).then_some(n as i64)
 }
 
@@ -119,6 +126,7 @@ impl Attention {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dto::BufferRef;
     use rainshadow_core::NetworkId;
     use rainshadow_proto::ids::MemberId;
 
@@ -130,7 +138,12 @@ mod tests {
     fn query() -> BufferId {
         BufferId::Query { network: NET, peer: MemberId([2; 16]) }
     }
-    pub(crate) fn line(buffer: BufferId, text: &str, mentions_me: bool) -> ChatLine {
+    /// `for_you`: an unseen line that needs me (Direct in a query, else Mention).
+    pub(crate) fn line(buffer: BufferId, text: &str, for_you: bool) -> ChatLine {
+        let reason = match buffer {
+            BufferId::Query { .. } => rainshadow_core::ForYouReason::Direct,
+            _ => rainshadow_core::ForYouReason::Mention,
+        };
         ChatLine {
             id: None,
             buffer,
@@ -144,11 +157,34 @@ mod tests {
             edited: false,
             reactions: vec![],
             mine: false,
-            mentions_me,
+            mentions_me: for_you,
             seq: 0,
             state: Default::default(),
             file: None,
+            change: None,
+            for_you: for_you.then_some(reason),
         }
+    }
+
+    fn mk(id: BufferRef, title: &str, for_you: usize, notify: NotifyLevelDto) -> BufferDto {
+        BufferDto {
+            id,
+            title: title.into(),
+            topic: None,
+            unread: 40,
+            closed: false,
+            invite_only: false,
+            group: None,
+            mentions: 0,
+            last_activity_ms: 0,
+            for_you,
+            notify,
+            read: Default::default(),
+        }
+    }
+
+    fn general() -> BufferDto {
+        mk((&chan()).into(), "#general", 0, NotifyLevelDto::All)
     }
 
     /// The two inputs are set independently: the frontend's set_view_state (buffer shown,
@@ -157,16 +193,17 @@ mod tests {
     #[test]
     fn view_state_and_focus_combine() {
         let s = SettingsDto::default();
+        let g = general();
         let l = line(chan(), "alice: ping", true);
         let mut v = ViewState { focused: Some(chan()), window_focused: true };
-        assert_eq!(notification_for(&l, Some("#general"), &v, &s), None, "looking at it");
+        assert_eq!(notification_for(&l, Some(&g), None, &v, &s), None, "looking at it");
         v.focused = None; // a dialog opened over the pane
-        assert!(notification_for(&l, Some("#general"), &v, &s).is_some(), "dialog covers the buffer");
+        assert!(notification_for(&l, Some(&g), None, &v, &s).is_some(), "dialog covers the buffer");
         v.focused = Some(chan());
         v.window_focused = false; // switched to another app
-        assert!(notification_for(&l, Some("#general"), &v, &s).is_some(), "window in the background");
+        assert!(notification_for(&l, Some(&g), None, &v, &s).is_some(), "window in the background");
         v.window_focused = true;
-        assert_eq!(notification_for(&l, Some("#general"), &v, &s), None, "back to it");
+        assert_eq!(notification_for(&l, Some(&g), None, &v, &s), None, "back to it");
     }
 
     #[test]
@@ -175,47 +212,85 @@ mod tests {
         let away = ViewState { focused: Some(chan()), window_focused: false };
         let watching = ViewState { focused: Some(chan()), window_focused: true };
         let elsewhere = ViewState { focused: Some(query()), window_focused: true };
+        let g = general();
+        let g = Some(&g);
         let l = line(chan(), "alice: ping", true);
 
-        assert_eq!(notification_for(&line(chan(), "hi all", false), Some("#general"), &away, &s), None);
-        assert_eq!(notification_for(&l, Some("#general"), &watching, &s), None);
-        let n = notification_for(&l, Some("#general"), &away, &s).unwrap();
-        assert_eq!(n.title, "muninn in #general");
+        // Only for-you lines notify, whatever the buffer's level.
+        assert_eq!(notification_for(&line(chan(), "hi all", false), g, None, &away, &s), None);
+        assert_eq!(notification_for(&l, g, None, &watching, &s), None);
+        let n = notification_for(&l, g, Some("corvidae"), &away, &s).unwrap();
+        assert_eq!(n.title, "muninn in #general · corvidae");
         assert_eq!(n.body.as_deref(), Some("alice: ping"));
-        assert!(notification_for(&l, Some("#general"), &elsewhere, &s).is_some());
+        assert!(notification_for(&l, g, None, &elsewhere, &s).is_some());
 
-        let q = notification_for(&line(query(), "psst", true), None, &away, &s).unwrap();
-        assert_eq!(q.title, "muninn (query)");
+        let q = notification_for(&line(query(), "psst", true), None, None, &away, &s).unwrap();
+        assert_eq!(q.title, "muninn (direct)");
 
         let mut act = line(query(), "waves", true);
         act.kind = LineKind::Action;
-        assert_eq!(notification_for(&act, Some("#general"), &away, &s).unwrap().body.as_deref(), Some("* muninn waves"));
+        assert_eq!(notification_for(&act, g, None, &away, &s).unwrap().body.as_deref(), Some("* muninn waves"));
 
         let mut mine = l.clone();
         mine.mine = true;
-        assert_eq!(notification_for(&mine, Some("#general"), &away, &s), None);
+        assert_eq!(notification_for(&mine, g, None, &away, &s), None);
         let mut notice = l.clone();
         notice.kind = LineKind::Notice;
-        assert_eq!(notification_for(&notice, Some("#general"), &away, &s), None);
+        assert_eq!(notification_for(&notice, g, None, &away, &s), None);
 
         let quiet = SettingsDto { notification_detail: NotificationDetail::NameOnly, ..s.clone() };
-        let named = notification_for(&l, Some("#general"), &away, &quiet).unwrap();
+        let named = notification_for(&l, g, None, &away, &quiet).unwrap();
         assert_eq!((named.title.as_str(), named.body), ("muninn in #general", None));
         let hidden = SettingsDto { notification_detail: NotificationDetail::Hidden, ..s.clone() };
         assert_eq!(
-            notification_for(&l, Some("#general"), &away, &hidden),
+            notification_for(&l, g, Some("corvidae"), &away, &hidden),
             Some(Notice { title: "rainshadow".into(), body: Some("new message".into()) })
         );
         assert_eq!(SettingsDto::default().notification_detail, NotificationDetail::NameOnly);
         let off = SettingsDto { notifications: false, ..s.clone() };
-        assert_eq!(notification_for(&l, Some("#general"), &away, &off), None);
+        assert_eq!(notification_for(&l, g, None, &away, &off), None);
 
         let long = line(chan(), &format!("alice {}", "x".repeat(500)), true);
-        assert!(notification_for(&long, Some("#general"), &away, &s).unwrap().body.unwrap().chars().count() <= BODY_MAX + 1);
+        assert!(notification_for(&long, g, None, &away, &s).unwrap().body.unwrap().chars().count() <= BODY_MAX + 1);
 
         // markdown is shown as plain text
         let md = line(chan(), "alice: **look** at `this`", true);
-        assert_eq!(notification_for(&md, Some("#general"), &away, &s).unwrap().body.as_deref(), Some("alice: look at this"));
+        assert_eq!(notification_for(&md, g, None, &away, &s).unwrap().body.as_deref(), Some("alice: look at this"));
+    }
+
+    /// Notify levels (C17): quiet buffers never notify, even for a mention or a DM; "for you"
+    /// and "all" both notify for-you lines only.
+    #[test]
+    fn quiet_buffers_never_notify() {
+        let s = SettingsDto::default();
+        let away = ViewState::default();
+        for (level, notifies) in
+            [(NotifyLevelDto::All, true), (NotifyLevelDto::ForYou, true), (NotifyLevelDto::Quiet, false)]
+        {
+            let b = mk((&chan()).into(), "#general", 1, level);
+            assert_eq!(notification_for(&line(chan(), "alice: ping", true), Some(&b), None, &away, &s).is_some(), notifies);
+            assert_eq!(notification_for(&line(chan(), "hi all", false), Some(&b), None, &away, &s), None);
+            let d = mk((&query()).into(), "muninn", 1, level);
+            assert_eq!(notification_for(&line(query(), "psst", true), Some(&d), None, &away, &s).is_some(), notifies);
+        }
+    }
+
+    /// For you is core's decision, not just mentions: a reply to me or in a followed thread
+    /// notifies without my nick in it; a mention already seen (`for_you` cleared) doesn't.
+    #[test]
+    fn for_you_reasons_beyond_mentions_notify() {
+        use rainshadow_core::{ForYouReason, MsgId};
+        let s = SettingsDto::default();
+        let away = ViewState::default();
+        let g = general();
+        for reason in [ForYouReason::ReplyToMe, ForYouReason::FollowedThread { root: MsgId([8; 32]) }] {
+            let mut l = line(chan(), "agreed", false);
+            l.for_you = Some(reason);
+            assert!(notification_for(&l, Some(&g), None, &away, &s).is_some());
+        }
+        let mut seen = line(chan(), "alice: ping", true);
+        seen.for_you = None;
+        assert_eq!(notification_for(&seen, Some(&g), None, &away, &s), None);
     }
 
     #[test]
@@ -230,25 +305,13 @@ mod tests {
     }
 
     #[test]
-    fn badge_counts_mentions_and_query_unreads() {
-        let mk = |id: BufferRef, unread, mentions| BufferDto {
-            id,
-            title: String::new(),
-            topic: None,
-            unread,
-            closed: false,
-            invite_only: false,
-            group: None,
-            mentions,
-            last_activity_ms: 0,
-        };
-        let n = "01".repeat(16);
+    fn badge_counts_for_you_items_only() {
         let bufs = vec![
-            mk(BufferRef::Channel { network: n.clone(), id: "03".repeat(16) }, 40, 2),
-            mk(BufferRef::Query { network: n.clone(), peer: "x".into() }, 3, 0),
-            mk(BufferRef::Status, 9, 0),
+            mk((&chan()).into(), "#general", 2, NotifyLevelDto::All),
+            mk((&query()).into(), "muninn", 3, NotifyLevelDto::All),
+            mk(BufferRef::Status, "status", 0, NotifyLevelDto::ForYou),
         ];
-        assert_eq!(badge_count(&bufs), Some(5));
-        assert_eq!(badge_count(&[mk(BufferRef::Status, 4, 0)]), None);
+        assert_eq!(badge_count(&bufs), Some(5), "ordinary unread lines (40 each) don't count");
+        assert_eq!(badge_count(&[mk(BufferRef::Status, "status", 0, NotifyLevelDto::Quiet)]), None);
     }
 }

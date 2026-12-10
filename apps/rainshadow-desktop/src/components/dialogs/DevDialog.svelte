@@ -188,9 +188,8 @@
   h3 {
     margin: 0 0 6px;
     font-size: 12px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--fg-faint);
+    letter-spacing: var(--tracking-label);
+    color: var(--fg-muted);
   }
   dl {
     display: grid;
@@ -222,7 +221,7 @@
     background: var(--bg-hover);
   }
   .none {
-    color: var(--fg-faint);
+    color: var(--fg-muted);
     font-style: italic;
   }
   .mb {
@@ -233,7 +232,7 @@
   }
   .arrow,
   .cursor {
-    color: var(--fg-faint);
+    color: var(--fg-muted);
     font-size: 11px;
   }
   .key {
@@ -271,7 +270,7 @@
   th {
     text-align: left;
     font-weight: 500;
-    color: var(--fg-faint);
+    color: var(--fg-muted);
     padding: 2px 8px 2px 0;
   }
   td {

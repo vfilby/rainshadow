@@ -1,18 +1,31 @@
-<!-- Sidebar (GUI.md §3): networks; under each, its #channels (ungrouped first, then each
-     shared group under a foldable header) and its direct messages as separate sections;
-     badges, pending joins. -->
+<!--
+  Sidebar (REDESIGN §2.1; nav P2, P3; keys P1; trust P10). Top to bottom: Jump (⌘K), Catch-up
+  (⌘0, the GUI's buffer 0), For you (what needs me, with why), then one band per network ("as
+  huginn @", local colour, rain when its server is out of reach) over a flat numbered list:
+  channels (closed ones with their faint tag), groups as a faint inline divider, then DMs in
+  nick colour. Counts only for what's for you; ordinary unread is bold + a dot; quiet is dim.
+  The horizon at the foot is the connection indicator.
+-->
 <script lang="ts">
   import { bufferKey } from "../lib/api";
+  import { nickColorVar } from "../lib/format";
   import { errText, type BufView } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
+  import { forYouRows, NETWORK_PALETTE, reasonText, sidebarMark, whenText, type ForYouItem } from "../lib/state/shell";
+  import Horizon from "./Horizon.svelte";
+  import Icon from "./Icon.svelte";
 
   const app = useApp();
+  const shell = app.shell;
   let menuFor = $state<string | null>(null);
 
-  const offline = $derived(Object.entries(app.serverStatus).filter(([, s]) => !s.reachable));
+  const numbers = $derived(new Map(shell.numbered.map((b, i) => [bufferKey(b.dto.id), i + 1])));
+  const fy = $derived(forYouRows(shell.forYou));
+  const forYouTotal = $derived(shell.forYou.reduce((n, i) => n + i.count, 0));
 
   function select(b: BufView) {
-    void app.switchTo(bufferKey(b.dto.id));
+    shell.sidebarOverlay = false;
+    void shell.go(bufferKey(b.dto.id));
   }
 
   function onWindowClick(e: MouseEvent) {
@@ -34,175 +47,235 @@
     if (s < 3600) return `${Math.round(s / 60)} min`;
     return `${Math.round(s / 3600)} h`;
   }
+
+  /** `#nest~n7edv4` → name `nest`, tag `~n7edv4`. */
+  function split(title: string): { name: string; tag: string | null } {
+    const m = /^#?(.*?)(~[0-9a-z]+)?$/i.exec(title);
+    return { name: m?.[1] ?? title, tag: m?.[2] ?? null };
+  }
+
+  function openForYou(it: ForYouItem) {
+    shell.sidebarOverlay = false;
+    void shell.open(it);
+  }
+
+  function menuAct(f: () => void) {
+    menuFor = null;
+    f();
+  }
 </script>
 
 <svelte:window onclick={onWindowClick} />
 
-{#snippet row(b: BufView, indent: boolean)}
+{#snippet row(b: BufView)}
   {@const k = bufferKey(b.dto.id)}
-  {@const mentions = app.mentionsOf(b)}
-  {@const unread = b.dto.unread}
+  {@const notify = shell.notifyOf(b)}
+  {@const mark = sidebarMark(b.dto, notify)}
+  {@const isChan = b.dto.id.kind === "channel"}
+  {@const t = isChan ? split(b.dto.title) : { name: b.dto.title, tag: null }}
   <button
     class="row"
-    class:indent
     class:active={k === app.currentKey}
-    class:unread={unread > 0}
+    class:unread={b.dto.unread > 0 && notify !== "quiet"}
+    class:quiet={notify === "quiet"}
     aria-current={k === app.currentKey ? "page" : undefined}
     data-testid="buf-{b.dto.title}"
     onclick={() => select(b)}
   >
-    {#if b.dto.id.kind === "channel"}
-      <span class="glyph" aria-hidden="true">{b.dto.closed ? "🔒" : "#"}</span>
-      <span class="title">{b.dto.title.replace(/^#/, "")}</span>
-      {#if b.dto.closed}<span class="sr-only">closed channel</span>{/if}
-      {#if b.dto.invite_only}
-        <span class="inv" title="invite-only: listed, but only members can add people" data-testid="invite-only-{b.dto.title}"
-          >✉︎<span class="sr-only">invite-only channel</span></span
-        >
+    <span class="num" aria-hidden="true">{numbers.get(k) ?? ""}</span>
+    {#if isChan}<span class="hash" aria-hidden="true">#</span>{/if}
+    <span class="title">
+      {#if b.dto.id.kind === "query"}
+        <span class="nick" style:color={nickColorVar(b.dto.title)}>{t.name}</span>
+      {:else}
+        <span class="name">{t.name}</span>{#if t.tag}<span class="tag">{t.tag}</span>{/if}
       {/if}
-    {:else if b.dto.id.kind === "query"}
-      <span class="glyph at" aria-hidden="true">●</span>
-      <span class="title">{b.dto.title}</span>
-    {:else}
-      <span class="title">{b.dto.title}</span>
-    {/if}
-    {#if mentions > 0}
-      <span class="badge mention" aria-label="{mentions} mentions">{mentions}</span>
-    {:else if unread > 0 && b.dto.id.kind !== "network"}
-      <span class="badge" aria-label="{unread} unread">{unread}</span>
+    </span>
+    {#if b.dto.closed}<span class="sr-only">, closed channel</span>{/if}
+    {#if mark.kind === "count"}
+      <span class="count" aria-label="{mark.n} for you">{mark.n}</span>
+    {:else if mark.kind === "dot"}
+      <span class="dot" aria-hidden="true"></span><span class="sr-only">, unread</span>
+    {:else if notify === "quiet"}
+      <span class="word">quiet</span>
+    {:else if b.dto.invite_only}
+      <span class="word" title="invite-only: listed, but only members can add people" data-testid="invite-only-{b.dto.title}">invite</span>
+    {:else if b.dto.closed}
+      <span class="word" title="closed: not listed; only members know it exists">closed</span>
     {/if}
   </button>
 {/snippet}
 
-<nav class="sidebar" aria-label="Networks and channels">
+<nav class="sidebar" data-region="sidebar" aria-label="Networks and buffers">
   <div class="top" data-tauri-drag-region>
-    <button class="switcher" onclick={() => app.open({ kind: "switcher" })} aria-label="Command palette" data-testid="open-switcher">
-      <span>Jump to or run…</span><kbd>⌘K</kbd>
+    <button class="switcher" onclick={() => app.open({ kind: "switcher" })} aria-label="Jump to or run (⌘K)" data-testid="open-switcher">
+      <Icon name="search" size={14} />
+      <span class="grow">Jump to or run…</span><kbd>⌘K</kbd>
     </button>
   </div>
 
   <div class="list scroll">
+    <button
+      class="catchup"
+      class:active={shell.inCatchUp}
+      aria-current={shell.inCatchUp ? "page" : undefined}
+      onclick={() => {
+        shell.sidebarOverlay = false;
+        void shell.showCatchUp();
+      }}
+      data-testid="catchup-row"
+    >
+      <Icon name="dawn" size={15} />
+      <span class="grow">Catch-up</span>
+      {#if forYouTotal > 0}<span class="count" aria-label="{forYouTotal} for you">{forYouTotal}</span>{/if}
+      <kbd>⌘0</kbd>
+    </button>
+
+    {#if fy.rows.length > 0}
+      <section class="foryou" aria-label="For you" data-testid="for-you">
+        <h2 class="label head"><span>for you</span><span class="hint"><kbd>⌥A</kbd> next</span></h2>
+        {#each fy.rows as it (it.key)}
+          <button class="fy" style:--network-color={shell.netColor(it.network)} onclick={() => openForYou(it)} data-testid="for-you-row">
+            <span class="fy-top">
+              <span class="fy-title" style:color={it.reason === "direct" ? nickColorVar(it.title) : undefined}>
+                {#if it.root}<Icon name="thread" size={12} />{/if}{it.title}
+              </span>
+              <span class="fy-where">· {it.where}</span>
+              <span class="fy-time">{whenText(it.ts_ms)}</span>
+            </span>
+            <span class="fy-why">
+              {#if it.reason === "followed"}
+                <b>{it.count} new {it.count === 1 ? "reply" : "replies"}</b> in a thread you follow
+              {:else if it.line && it.reason === "direct"}
+                {it.line.text}
+              {:else if it.line}
+                <span style:color={nickColorVar(it.line.nick)}>{it.line.nick}</span>: {it.line.text}
+              {:else}
+                {reasonText(it)}
+              {/if}
+            </span>
+          </button>
+        {/each}
+        {#if fy.more > 0}
+          <button class="more" onclick={() => void shell.showCatchUp()}>+{fy.more} more in Catch-up</button>
+        {/if}
+      </section>
+    {/if}
+
     {#each app.sidebar as s (s.net.id)}
       {@const status = app.serverStatus[s.net.server_url]}
-      <section class="net" aria-label="Network {s.net.name}">
-        <div class="net-head" class:active={s.netBuf && bufferKey(s.netBuf.dto.id) === app.currentKey}>
+      {@const netActive = !!s.netBuf && bufferKey(s.netBuf.dto.id) === app.currentKey}
+      <section class="net" aria-label="Network {s.net.name}" style:--network-color={shell.netColor(s.net.id)}>
+        <div class="band" class:active={netActive}>
           <button
-            class="net-name"
+            class="band-name"
             data-testid="net-{s.net.name}"
             onclick={() => s.netBuf && select(s.netBuf)}
-            aria-current={s.netBuf && bufferKey(s.netBuf.dto.id) === app.currentKey ? "page" : undefined}
+            aria-current={netActive ? "page" : undefined}
+            title="{s.net.name}: network notices and commands"
           >
-            <span>{s.net.name}</span>
-            {#if s.net.i_am_op}<span class="op" title="you are an op">@</span>{/if}
-            {#if status && !status.reachable}<span class="offline-dot" title="server unreachable"></span>{/if}
+            <span class="ridge"><Icon name="ridge" size={16} /></span>
+            <span class="nname">{s.net.name}</span>
+            {#if status && !status.reachable}
+              <span class="rain" title="{s.net.name}'s server is out of reach; messages wait on this Mac"><Icon name="rain" size={14} label="out of reach" /></span>
+            {/if}
+            <span class="as">as <b>{s.net.my_nick}</b>{#if s.net.i_am_op}<span class="op" title="you are an op here">&nbsp;@</span>{/if}</span>
           </button>
-          <span class="net-actions">
-            <button
-              class="icon-btn"
-              aria-label="New channel in {s.net.name}"
-              title="New channel"
-              onclick={() => app.open({ kind: "new_channel", network: s.net.id })}>+</button
-            >
+          <span class="band-actions">
+            <button class="icon-btn" aria-label="New channel in {s.net.name}" title="New channel" onclick={() => app.open({ kind: "new_channel", network: s.net.id })}>
+              <Icon name="plus" size={14} />
+            </button>
             <button
               class="icon-btn net-more"
               aria-label="More for {s.net.name}"
               aria-haspopup="menu"
               aria-expanded={menuFor === s.net.id}
-              onclick={() => (menuFor = menuFor === s.net.id ? null : s.net.id)}>⋯</button
+              onclick={() => (menuFor = menuFor === s.net.id ? null : s.net.id)}
             >
+              <Icon name="more" size={14} />
+            </button>
           </span>
           {#if menuFor === s.net.id}
             <div class="net-menu" role="menu">
               {#if s.net.i_am_op}
-                <button role="menuitem" onclick={() => { menuFor = null; app.open({ kind: "invite", network: s.net.id }); }}>Invite someone…</button>
+                <button role="menuitem" onclick={() => menuAct(() => app.open({ kind: "invite", network: s.net.id }))}>Invite someone to {s.net.name}…</button>
               {/if}
-              <button role="menuitem" onclick={() => { menuFor = null; app.open({ kind: "new_channel", network: s.net.id }); }}>New channel…</button>
-              <button role="menuitem" onclick={() => { menuFor = null; app.open({ kind: "directory", network: s.net.id }); }}>Browse channels…</button>
+              <button role="menuitem" onclick={() => menuAct(() => app.open({ kind: "new_channel", network: s.net.id }))}>New channel…</button>
+              <button role="menuitem" onclick={() => menuAct(() => app.open({ kind: "directory", network: s.net.id }))}>Browse channels…</button>
               <button
                 role="menuitem"
-                onclick={() => {
-                  menuFor = null;
-                  if (s.netBuf) select(s.netBuf);
-                  app.requestComposer({ text: "/nick " });
-                }}>Change nick…</button
+                onclick={() =>
+                  menuAct(() => {
+                    if (s.netBuf) select(s.netBuf);
+                    app.requestComposer({ text: "/nick " });
+                  })}>Change nick…</button
               >
+              <button role="menuitem" onclick={() => menuAct(() => app.open({ kind: "privacy", network: s.net.id }))}>What the server sees</button>
+              <div class="swatches" role="group" aria-label="Colour for {s.net.name} (this Mac only)">
+                <span class="label">colour, this Mac only</span>
+                <span class="sw-row">
+                  {#each NETWORK_PALETTE as c (c.slot)}
+                    <button
+                      class="sw"
+                      class:on={shell.netSlot(s.net.id) === c.slot}
+                      style:--sw="var(--nick-{c.slot})"
+                      aria-label={c.name}
+                      aria-pressed={shell.netSlot(s.net.id) === c.slot}
+                      title={c.name}
+                      onclick={() => shell.setNetColor(s.net.id, c.slot)}
+                    ></button>
+                  {/each}
+                </span>
+              </div>
               <hr />
-              <button role="menuitem" class="danger" onclick={() => { menuFor = null; app.open({ kind: "leave_network", network: s.net.id }); }}>Leave network…</button>
+              <button role="menuitem" class="danger" onclick={() => menuAct(() => app.open({ kind: "leave_network", network: s.net.id }))}>Leave network…</button>
             </div>
           {/if}
         </div>
-        {#if s.channels.length > 0}
-          <div class="sub" data-testid="sub-channels-{s.net.name}">
-            <span>Channels</span>
-            <button
-              class="icon-btn sub-add"
-              aria-label="Join or create a channel in {s.net.name}"
-              title="Join or create a channel"
-              onclick={() => app.open({ kind: "new_channel", network: s.net.id })}>+</button
-            >
-          </div>
-        {/if}
+
         {#each s.groups as g (g.key ?? "")}
-          {@const folded = app.groupCollapsed(g.key)}
+          {@const foldable = g.key !== null && g.channels.length > 5}
+          {@const folded = foldable && app.groupCollapsed(g.key)}
           {#if g.key !== null}
-            {@const unread = g.channels.reduce((n, b) => n + b.dto.unread, 0)}
-            {@const mentions = g.channels.reduce((n, b) => n + app.mentionsOf(b), 0)}
             {@const key = g.key}
-            <button
-              class="group"
-              class:unread={folded && unread > 0}
-              aria-expanded={!folded}
-              data-testid="group-{s.net.name}-{g.name}"
-              title={folded ? "Show channels" : "Fold this group"}
-              onclick={() => app.toggleGroup(key)}
-            >
-              <span class="caret" aria-hidden="true">{folded ? "▸" : "▾"}</span>
-              <span class="title">{g.name}</span>
-              {#if folded && mentions > 0}
-                <span class="badge mention" aria-label="{mentions} mentions">{mentions}</span>
-              {:else if folded && unread > 0}
-                <span class="badge" aria-label="{unread} unread">{unread}</span>
-              {/if}
-            </button>
+            {#if foldable}
+              <button class="divider" aria-expanded={!folded} data-testid="group-{s.net.name}-{g.name}" onclick={() => app.toggleGroup(key)}>
+                <span class="caret" class:folded><Icon name="chevron" size={11} /></span><span>{g.name}</span><span class="line"></span>
+              </button>
+            {:else}
+              <div class="divider" data-testid="group-{s.net.name}-{g.name}"><span>{g.name}</span><span class="line"></span></div>
+            {/if}
           {/if}
           {#each g.channels as b (bufferKey(b.dto.id))}
             <!-- a folded group still shows the channel you're in -->
             {#if !folded || bufferKey(b.dto.id) === app.currentKey}
-              {@render row(b, true)}
+              {@render row(b)}
             {/if}
           {/each}
         {/each}
-        <div class="sub" data-testid="sub-dms-{s.net.name}">
-          <span>Direct messages</span>
-          <button
-            class="icon-btn sub-add"
-            aria-label="New direct message"
-            title="New direct message"
-            onclick={() => app.open({ kind: "switcher", value: "@" })}>+</button
-          >
-        </div>
         {#each s.queries as b (bufferKey(b.dto.id))}
-          {@render row(b, true)}
-        {:else}
-          <button class="row indent empty" onclick={() => app.open({ kind: "switcher", value: "@" })}>
-            <span class="glyph" aria-hidden="true">＋</span><span class="title">message someone…</span>
-          </button>
+          {@render row(b)}
         {/each}
+        {#if s.queries.length === 0}
+          <button class="row someone" onclick={() => app.open({ kind: "switcher", value: "@" })} data-testid="sub-dms-{s.net.name}">
+            <span class="num"></span><Icon name="plus" size={12} /><span class="title">message someone…</span>
+          </button>
+        {/if}
       </section>
     {/each}
 
     {#if app.pending.length > 0}
       <section class="pending" aria-label="Joins waiting for an inviter">
-        <h3>Waiting for inviter</h3>
+        <h2 class="label">waiting to be let in</h2>
         {#each app.pending as p (p.id)}
           <div class="pj" data-testid="pending-join">
             <div class="pj-main">
-              <span class="spinner" aria-hidden="true"></span>
-              <span><b>{p.nick}</b> on {p.server_url.replace(/^https?:\/\//, "")}</span>
+              <Icon name="cloud" size={14} />
+              <span><b>{p.nick}</b> on <span class="mono">{p.server_url.replace(/^https?:\/\//, "")}</span></span>
             </div>
-            <div class="pj-fp mono" title="inviter fingerprint">{p.inviter_fingerprint}</div>
+            <div class="pj-fp mono" title="inviter's fingerprint">{p.inviter_fingerprint}</div>
             <div class="pj-foot">
-              <span class="dim">{age(p.since_ms)}</span>
+              <span class="muted">asked {age(p.since_ms)}{age(p.since_ms) === "just now" ? "" : " ago"}</span>
               <button class="link" onclick={() => cancelJoin(p.id)}>Cancel</button>
             </div>
           </div>
@@ -211,16 +284,7 @@
     {/if}
   </div>
 
-  <div class="bottom">
-    <button class="btn ghost add" onclick={() => app.open({ kind: "create_network" })} data-testid="add-network">＋ Network</button>
-    <span class="grow"></span>
-    {#if offline.length > 0}
-      <span class="conn bad" role="status" data-testid="offline" title={offline.map(([u]) => u).join(", ")}>offline</span>
-    {:else if Object.keys(app.serverStatus).length > 0}
-      <span class="conn ok" role="status" title="servers reachable">●</span>
-    {/if}
-    <button class="icon-btn" aria-label="Settings" title="Settings (⌘,)" onclick={() => app.open({ kind: "settings" })} data-testid="open-settings">⚙</button>
-  </div>
+  <Horizon />
 </nav>
 
 <style>
@@ -232,115 +296,269 @@
     background: var(--bg-sidebar);
     border-right: 1px solid var(--border);
     min-height: 0;
+    container: sidebar / size;
   }
   .top {
-    padding: calc(var(--titlebar-h) + 10px) 10px 8px;
-  }
-  :global(:root.tauri) .top {
-    padding-left: 10px;
+    padding: calc(var(--titlebar-h) + 10px) 10px 6px;
   }
   .switcher {
     width: 100%;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    height: 28px;
-    padding: 0 8px 0 10px;
+    gap: 8px;
+    height: 30px;
+    padding: 0 6px 0 10px;
     border-radius: var(--radius);
     border: 1px solid var(--border);
     background: var(--bg-sunk);
-    color: var(--fg-faint);
+    color: var(--fg-muted);
     text-align: left;
   }
   .switcher:hover {
     border-color: var(--border-strong);
     color: var(--fg-dim);
   }
+  .grow {
+    flex: 1;
+    min-width: 0;
+  }
   .list {
     flex: 1;
     min-height: 0;
-    padding: 4px 6px 12px;
+    padding: 2px 8px 12px;
   }
-  .net {
+
+  /* ---- Catch-up ---- */
+  .catchup {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    height: 32px;
+    margin-top: 2px;
+    padding: 0 8px 0 9px;
+    border: 0;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--fg);
+    font-weight: 600;
+    text-align: left;
+  }
+  .catchup :global(.icon) {
+    color: var(--fg-muted);
+  }
+  .catchup:hover {
+    background: var(--bg-hover);
+  }
+  .catchup.active {
+    background: var(--bg-active);
+    color: var(--fg-strong);
+  }
+
+  /* ---- For you ---- */
+  .foryou {
     margin-top: 10px;
   }
-  .net-head {
+  .head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin: 0 0 4px;
+    padding: 0 8px;
+  }
+  .hint {
+    font-weight: 400;
+    color: var(--fg-muted);
+  }
+  .hint kbd {
+    padding: 0 3px;
+  }
+  .fy {
+    position: relative;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 5px 8px 6px 11px;
+    border: 0;
+    border-radius: var(--radius);
+    background: transparent;
+    text-align: left;
+    color: var(--fg);
+  }
+  .fy::before {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 6px;
+    bottom: 6px;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--network-color);
+  }
+  .fy:hover {
+    background: var(--bg-hover);
+  }
+  .fy-top {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+    min-width: 0;
+  }
+  .fy-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-weight: 650;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+  .fy-title :global(.icon) {
+    color: var(--fg-muted);
+  }
+  .fy-where {
+    flex: 0 100 auto;
+    min-width: 0;
+    color: var(--fg-muted);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .fy-time {
+    margin-left: auto;
+    flex: none;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+  }
+  .fy-why {
+    font-size: var(--text-sm);
+    color: var(--fg-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .fy-why b {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .more {
+    border: 0;
+    background: none;
+    padding: 2px 11px;
+    color: var(--fg-muted);
+    font-size: var(--text-sm);
+  }
+  .more:hover {
+    color: var(--fg);
+  }
+
+  /* ---- network bands ---- */
+  .net {
+    margin-top: 14px;
+  }
+  .band {
     position: relative;
     display: flex;
     align-items: center;
-    border-radius: 6px;
+    border-radius: var(--radius);
   }
-  .net-head.active {
+  .band.active {
     background: var(--bg-active);
   }
-  .net-name {
+  .band-name {
     flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
-    gap: 4px;
-    min-width: 0;
-    height: 26px;
-    padding: 0 8px;
+    gap: 7px;
+    height: 30px;
+    padding: 0 6px 0 8px;
     border: 0;
+    border-radius: var(--radius);
     background: transparent;
     text-align: left;
-    font-size: 11.5px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--fg-dim);
+    color: var(--fg-strong);
   }
-  .net-name span:first-child {
+  .band-name:hover {
+    background: var(--bg-hover);
+  }
+  .ridge {
+    display: inline-flex;
+    color: var(--network-color);
+  }
+  .ridge :global(.icon) {
+    stroke-width: 1.75;
+  }
+  .nname {
+    font-size: 14px;
+    font-weight: 600;
+    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .rain {
+    display: inline-flex;
+    color: var(--rain);
+  }
+  .as {
+    margin-left: auto;
+    flex: none;
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
     white-space: nowrap;
   }
-  .net-name:hover {
-    color: var(--fg);
+  .as b {
+    font-weight: 600;
+    color: var(--fg-dim);
   }
   .op {
     color: var(--accent);
     font-family: var(--font-mono);
   }
-  .offline-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--danger);
+  .band-actions {
+    display: none;
+    flex: none;
   }
-  .net-actions {
+  .band:hover .band-actions,
+  .band:focus-within .band-actions {
     display: flex;
-    opacity: 0;
-    transition: opacity 0.1s;
   }
-  .net-head:hover .net-actions,
-  .net-head:focus-within .net-actions {
-    opacity: 1;
+  .band:hover .as,
+  .band:focus-within .as {
+    display: none;
   }
   .net-menu {
     position: absolute;
     z-index: 20;
-    top: 28px;
+    top: 32px;
     right: 0;
-    min-width: 180px;
+    min-width: 220px;
     padding: 5px;
     display: flex;
     flex-direction: column;
     background: var(--bg-raised);
     border: 1px solid var(--border-strong);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--elev-2);
+    animation: fade-in var(--dur-quick) var(--ease-settle);
   }
-  .net-menu button {
+  .net-menu > button {
     text-align: left;
-    padding: 5px 10px;
+    min-height: 26px;
+    padding: 4px 10px;
     border: 0;
-    border-radius: 5px;
+    border-radius: var(--radius-sm);
     background: transparent;
   }
-  .net-menu button:hover {
-    background: var(--accent);
-    color: var(--accent-fg);
+  .net-menu > button:hover,
+  .net-menu > button:focus-visible {
+    background: var(--accent-soft);
+    color: var(--fg-strong);
   }
   .net-menu .danger {
     color: var(--danger);
@@ -351,81 +569,42 @@
     border-top: 1px solid var(--border);
     margin: 4px 0;
   }
-  .sub {
+  .swatches {
     display: flex;
-    align-items: center;
-    height: 22px;
-    margin-top: 6px;
-    padding: 0 4px 0 12px;
-    font-size: 10.5px;
-    font-weight: 600;
-    letter-spacing: 0.03em;
-    color: var(--fg-faint);
-  }
-  .sub span {
-    flex: 1;
-  }
-  .sub-add {
-    opacity: 0;
-    transition: opacity 0.1s;
-  }
-  .sub:hover .sub-add,
-  .sub:focus-within .sub-add {
-    opacity: 1;
-  }
-  .group {
-    width: 100%;
-    display: flex;
-    align-items: center;
+    flex-direction: column;
     gap: 4px;
-    height: 22px;
-    margin-top: 4px;
-    padding: 0 8px 0 10px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    text-align: left;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--fg-faint);
+    padding: 6px 10px 4px;
   }
-  .group:hover {
-    background: var(--bg-hover);
-    color: var(--fg-dim);
+  .sw-row {
+    display: flex;
+    gap: 6px;
   }
-  .group.unread {
-    color: var(--fg-dim);
+  .sw {
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    background: var(--sw);
   }
-  .caret {
-    width: 10px;
-    flex: none;
-    font-size: 9px;
-    text-align: center;
+  .sw.on {
+    border-color: var(--fg-strong);
   }
-  .inv {
-    flex: none;
-    font-size: 10px;
-    color: var(--fg-faint);
-  }
-  .row.empty {
-    color: var(--fg-faint);
-    font-style: italic;
-  }
+
+  /* ---- buffers ---- */
   .row {
     width: 100%;
     display: flex;
     align-items: center;
-    gap: 6px;
-    height: 26px;
-    padding: 0 8px;
+    gap: 4px;
+    height: var(--row-h);
+    padding: 0 8px 0 2px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius);
     background: transparent;
     color: var(--fg-dim);
     text-align: left;
-  }
-  .row.indent {
-    padding-left: 12px;
+    position: relative;
   }
   .row:hover {
     background: var(--bg-hover);
@@ -435,20 +614,40 @@
     background: var(--bg-active);
     color: var(--fg-strong);
   }
+  .row.active::before {
+    content: "";
+    position: absolute;
+    left: -8px;
+    top: 5px;
+    bottom: 5px;
+    width: 3px;
+    border-radius: 0 2px 2px 0;
+    background: var(--accent);
+  }
   .row.unread {
     color: var(--fg-strong);
     font-weight: 650;
   }
-  .glyph {
-    width: 14px;
-    flex: none;
-    text-align: center;
-    color: var(--fg-faint);
-    font-size: 12px;
+  .row.quiet {
+    color: var(--fg-muted);
   }
-  .glyph.at {
-    font-size: 7px;
-    color: var(--ok);
+  .num {
+    width: 18px;
+    flex: none;
+    text-align: right;
+    padding-right: 4px;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 400;
+    color: var(--fg-muted);
+  }
+  .hash {
+    width: 12px;
+    flex: none;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    color: var(--fg-muted);
   }
   .title {
     flex: 1;
@@ -457,47 +656,90 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .badge {
-    min-width: 18px;
-    height: 16px;
-    padding: 0 5px;
-    border-radius: 8px;
-    font-size: 10.5px;
-    font-weight: 700;
-    line-height: 16px;
-    text-align: center;
-    background: var(--bg-active);
-    color: var(--fg-dim);
+  .tag {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 400;
+    color: var(--fg-muted);
   }
-  .badge.mention {
-    background: var(--mention);
-    color: var(--ink);
+  .nick {
+    padding-left: 16px;
   }
+  .word {
+    flex: none;
+    font-size: var(--text-xs);
+    font-weight: 400;
+    color: var(--fg-muted);
+  }
+  .dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin-right: 4px;
+    border-radius: 50%;
+    background: var(--fg-dim);
+  }
+  .row.someone {
+    color: var(--fg-muted);
+    gap: 6px;
+  }
+  /* Section labels are lowercase (REDESIGN §1); the group keeps its name. */
+  .divider {
+    width: 100%;
+    text-transform: lowercase;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 22px;
+    margin-top: 2px;
+    padding: 0 4px 0 22px;
+    border: 0;
+    background: transparent;
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+    text-align: left;
+  }
+  button.divider {
+    padding-left: 8px;
+  }
+  .divider .line {
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+  }
+  .caret {
+    display: inline-flex;
+    width: 14px;
+    transition: transform var(--dur-quick) var(--ease-settle);
+  }
+  .caret.folded {
+    transform: rotate(-90deg);
+  }
+
+  /* ---- pending joins ---- */
   .pending {
     margin: 16px 4px 0;
   }
-  .pending h3 {
+  .pending h2 {
     margin: 0 4px 6px;
-    font-size: 11px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--fg-faint);
   }
   .pj {
     padding: 8px 10px;
     border-radius: var(--radius);
     border: 1px dashed var(--border-strong);
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
   .pj-main {
     display: flex;
     align-items: center;
     gap: 6px;
   }
+  .pj-main :global(.icon) {
+    color: var(--rain);
+  }
   .pj-fp {
     margin-top: 4px;
-    font-size: 10.5px;
+    font-size: var(--text-xs);
     color: var(--fg-dim);
     word-break: break-all;
   }
@@ -510,44 +752,6 @@
     border: 0;
     background: none;
     padding: 0;
-    color: var(--accent);
-  }
-  .spinner {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    border: 2px solid var(--border-strong);
-    border-top-color: var(--accent);
-    animation: spin 0.9s linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  .bottom {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 8px 10px;
-    border-top: 1px solid var(--border);
-  }
-  .grow {
-    flex: 1;
-  }
-  .add {
-    padding: 0 8px;
-    color: var(--fg-dim);
-  }
-  .conn {
-    font-size: 11px;
-  }
-  .conn.ok {
-    color: var(--ok);
-    font-size: 9px;
-  }
-  .conn.bad {
-    color: var(--danger);
-    font-weight: 600;
+    color: var(--link);
   }
 </style>

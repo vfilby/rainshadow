@@ -166,10 +166,11 @@ impl Engine {
         match b {
             BufferId::Status => false,
             BufferId::Query { .. } => true,
-            BufferId::Network(net) | BufferId::Channel { network: net, .. } => self
-                .net(*net)
-                .map(|n| mentions_nick(&l.text, &n.my_nick))
-                .unwrap_or(false),
+            // C17: highlight words count as mentions.
+            BufferId::Network(net) | BufferId::Channel { network: net, .. } => {
+                self.net(*net).is_ok_and(|n| mentions_nick(&l.text, &n.my_nick))
+                    || self.highlight_hit(*net, &l.text).is_some()
+            }
         }
     }
 
@@ -189,12 +190,13 @@ impl Engine {
         let end = before.map_or(len, |b| (b as usize).min(len));
         let start = end.saturating_sub(limit);
         let counts = Self::reply_counts(&h.lines);
-        let lines = h.lines[start..end]
+        let mut lines: Vec<ChatLine> = h.lines[start..end]
             .iter()
             .enumerate()
             .filter(|(_, l)| !l.state.is_discarded())
             .map(|(i, l)| self.render(buffer, start + i, l, &counts))
             .collect();
+        self.tag_for_you(buffer, &mut lines);
         Ok(HistoryPage {
             lines,
             before: (start > 0).then_some(start as u64),
@@ -220,6 +222,7 @@ impl Engine {
             self.ensure_hist(&b);
             let h = &self.hist[&b];
             let counts = Self::reply_counts(&h.lines);
+            let from = hits.len();
             for (i, l) in h.lines.iter().enumerate() {
                 if l.kind != Kind::Notice
                     && !l.state.is_discarded()
@@ -229,6 +232,7 @@ impl Engine {
                     hits.push(self.render(&b, i, l, &counts));
                 }
             }
+            self.tag_for_you(&b, &mut hits[from..]);
         }
         hits.sort_by(|a, b| b.ts_ms.cmp(&a.ts_ms).then(b.seq.cmp(&a.seq)));
         hits.truncate(limit);
@@ -243,14 +247,8 @@ impl Engine {
             .iter()
             .position(|l| l.id == Some(from))
             .ok_or_else(|| ClientError::NoSuchMsgId(from.to_hex()[..6].to_string()))?;
-        let unread = h.lines[idx..].iter().filter(|l| !l.mine).count();
-        let mentions = h.lines[idx..]
-            .iter()
-            .filter(|l| self.mentions_me(buffer, l))
-            .count();
-        let h = self.hist.get_mut(buffer).expect("loaded above");
-        h.unread = unread;
-        h.mentions = mentions;
+        // C14: the read position moves back (and persists).
+        self.set_read_seq(buffer, idx as u64);
         if let Some(info) = self.buffer_info(buffer) {
             self.emit(Event::BufferUpdated(info));
         }
@@ -327,6 +325,7 @@ impl Engine {
         self.forget_history(&nb);
         self.state.networks.retain(|n| NetworkId::from(n.id) != net);
         self.net_synced.remove(&net);
+        self.forget_local_network(net);
         self.dirty = true;
         self.emit(Event::BufferClosed(nb));
         self.emit(Event::Status {
@@ -337,6 +336,7 @@ impl Engine {
     }
 
     fn forget_history(&mut self, b: &BufferId) {
+        self.forget_local(b);
         self.hist.remove(b);
         let _ = std::fs::remove_file(self.paths.history(b));
     }
@@ -387,6 +387,10 @@ impl Engine {
             .map(str::trim)
             .filter(|r| !r.is_empty())
             .map(|r| r.chars().take(names::MAX_REASON_LEN).collect::<String>());
+        // C16: my seam for this removal carries the reason (others get it as chat below).
+        if let Some(r) = &reason {
+            self.kick_reasons.insert(target, r.clone());
+        }
         let removed = self
             .commit_with(&g, |grp, p, s| {
                 let idx: Vec<LeafNodeIndex> = grp
@@ -404,10 +408,8 @@ impl Engine {
         if removed.is_none() {
             return Err(ClientError::Invalid(format!("{nick} is not in {name}")));
         }
-        // Everyone else gets this notice from the Remove commit itself (authenticated: it
-        // names the commit's signer); we made the commit, so add ours locally.
-        let by = self.display_nick(net, &me);
-        self.notice(&g.buffer(), "<--", format!("{who} was removed from {name} by {by}"));
+        // Everyone, me included, gets the seam from the Remove commit itself (it names the
+        // commit's signer): membership_notices.
         // The reason is ordinary chat, sent only once the removal has landed. The kicked
         // member no longer sees it.
         if let Some(r) = reason {
@@ -456,10 +458,9 @@ impl Engine {
             .net(net)?
             .invites
             .iter()
-            .map(|i| InviteInfo {
-                id: secret_handle(&i.secret),
-                created_ms: i.created_ms,
-                used: i.used,
+            .map(|i| {
+                let id = secret_handle(&i.secret);
+                InviteInfo { note: self.invite_note(net, &id), id, created_ms: i.created_ms, used: i.used }
             })
             .collect())
     }
@@ -475,6 +476,7 @@ impl Engine {
         }
         n.invites.remove(pos);
         self.dirty = true;
+        self.forget_invite_note(net, &id);
         self.emit(Event::Status {
             buffer: BufferId::Network(net),
             text: format!("revoked invite {id}; joins on that link will be ignored"),

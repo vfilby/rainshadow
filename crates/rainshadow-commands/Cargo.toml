@@ -13,3 +13,6 @@ ts = ["dep:ts-rs"]
 [dependencies]
 serde.workspace = true
 ts-rs = { version = "12", optional = true }
+
+[dev-dependencies]
+rainshadow-proto.workspace = true

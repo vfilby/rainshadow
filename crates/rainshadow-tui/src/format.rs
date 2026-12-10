@@ -13,6 +13,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use rainshadow_commands::markdown as md;
 use rainshadow_core::{BufferId, ChatLine, LineKind};
+
+use crate::theme;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Default width of the right-aligned nick column (`/set nick_width`).
@@ -24,21 +26,6 @@ pub const ID_CHARS: usize = 6;
 /// The clickable button in the right-hand gutter that opens a message's thread.
 pub const REPLY_BTN: &str = "[reply]";
 
-const PALETTE: [Color; 12] = [
-    Color::Cyan,
-    Color::Green,
-    Color::Yellow,
-    Color::Magenta,
-    Color::LightRed,
-    Color::LightGreen,
-    Color::LightYellow,
-    Color::LightBlue,
-    Color::LightMagenta,
-    Color::LightCyan,
-    Color::Indexed(208),
-    Color::Indexed(141),
-];
-
 /// Remote strings (nicks, text, topics, reactions, network names) as safe to draw:
 /// no control characters and no bidi/zero-width tricks (security review L2). Ratatui
 /// already drops control characters; this also drops the invisible reordering ones.
@@ -48,14 +35,9 @@ pub fn clean(s: &str) -> String {
         .collect()
 }
 
-/// Stable per-nick colour (FNV-1a over the lowercase nick).
+/// Stable per-nick colour (FNV-1a over the lowercase nick; the desktop app's slot).
 pub fn nick_color(nick: &str) -> Color {
-    let mut h: u32 = 0x811c9dc5;
-    for b in nick.to_lowercase().bytes() {
-        h ^= b as u32;
-        h = h.wrapping_mul(0x01000193);
-    }
-    PALETTE[(h as usize) % PALETTE.len()]
+    theme::nick_slot(theme::nick_index(nick))
 }
 
 /// Format a ms timestamp with a strftime `fmt` in a timezone `offset_secs` east of UTC.
@@ -163,10 +145,24 @@ pub struct LineCtx<'a> {
     pub pending: bool,
     /// My message that couldn't be sent, and why: red, with `/retry` · `/discard`.
     pub failed: Option<&'a str>,
-    /// The thread under this root has replies I haven't seen.
-    pub thread_new: bool,
+    /// The thread under this root, as a sentence under the message.
+    pub thread: Option<&'a ThreadHint>,
     /// Give messages a `[reply]` button in the right-hand gutter (channel pane).
     pub reply_btn: bool,
+    /// Words drawn in the accent where they appear (my nick, highlight words).
+    pub me_words: &'a [String],
+    /// Same sender as the line above, moments later: leave the nick column blank.
+    pub run: bool,
+}
+
+/// What the line under a thread root says: `↳ 3 replies · corvus, poe · 1 new · following`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThreadHint {
+    /// Who replied, in order of first reply (from what's loaded).
+    pub repliers: Vec<String>,
+    /// Replies I haven't seen.
+    pub new: usize,
+    pub following: bool,
 }
 
 impl Default for LineCtx<'_> {
@@ -182,8 +178,10 @@ impl Default for LineCtx<'_> {
             tag: None,
             pending: false,
             failed: None,
-            thread_new: false,
+            thread: None,
             reply_btn: false,
+            me_words: &[],
+            run: false,
         }
     }
 }
@@ -218,7 +216,7 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
     let text_w = width.saturating_sub(prefix_w + id_col + reply_col).max(10);
     // Only sent messages can be replied to; notices are the client talking.
     let can_reply = l.id.is_some() && l.kind != LineKind::Notice && !ctx.pending && ctx.failed.is_none();
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim = Style::default().fg(theme::muted());
     let sep = Span::styled(" │ ", dim);
     let time = Span::styled(format!("{} ", fmt_time(l.ts_ms, ctx.tz_offset_secs, ctx.time_fmt)), dim);
     let mut out = Vec::new();
@@ -244,6 +242,9 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
     }
 
     let highlight = is_highlighted(l);
+    // A mention: the nick word(s) in the accent, and the column rule beside it too.
+    let word_st = Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD);
+    let sep = if highlight { Span::styled(" │ ", Style::default().fg(theme::accent())) } else { sep };
 
     let nick = clean(&l.nick);
     let text = clean(&l.text);
@@ -255,24 +256,12 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
             if l.mine {
                 st = st.add_modifier(Modifier::BOLD);
             }
-            if highlight {
-                st = Style::default().fg(Color::Black).bg(Color::Yellow);
-            }
-            let body_st = if ctx.error {
-                Style::default().fg(Color::Red)
-            } else if highlight {
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-            };
-            (Span::styled(nick_cell(&nick, nick_w), st), md_blocks(&text, body_st))
+            let body_st = if ctx.error { Style::default().fg(theme::danger()) } else { Style::default() };
+            let shown = if ctx.run { String::new() } else { nick.clone() };
+            (Span::styled(nick_cell(&shown, nick_w), st), md_blocks(&text, body_st))
         }
         LineKind::Action => {
-            let body_st = if highlight {
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().add_modifier(Modifier::ITALIC)
-            };
+            let body_st = Style::default().add_modifier(Modifier::ITALIC);
             let mut blocks = md_blocks(&text, body_st);
             blocks[0].2.insert(0, Span::styled(format!("{nick} "), Style::default().fg(nick_color(&nick))));
             (
@@ -283,18 +272,23 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
         LineKind::Notice => {
             let marker = if nick.is_empty() { "--" } else { nick.as_str() };
             let (mst, bst) = if ctx.error {
-                (Style::default().fg(Color::Red).add_modifier(Modifier::BOLD), Style::default().fg(Color::Red))
+                (Style::default().fg(theme::danger()).add_modifier(Modifier::BOLD), Style::default().fg(theme::danger()))
             } else {
                 let c = match marker {
-                    "-->" => Color::LightGreen,
-                    "<--" => Color::LightRed,
-                    _ => Color::Cyan,
+                    "-->" => theme::sage(),
+                    "<--" => theme::muted(),
+                    _ => theme::rain(),
                 };
                 (Style::default().fg(c), Style::default().fg(Color::Gray))
             };
             (Span::styled(nick_cell(marker, nick_w), mst), vec![(vec![], vec![], vec![Span::styled(text.clone(), bst)])])
         }
     };
+    if highlight && !ctx.me_words.is_empty() {
+        for b in blocks.iter_mut() {
+            b.2 = mark_words(std::mem::take(&mut b.2), ctx.me_words, word_st);
+        }
+    }
 
     // A shared file: `📎 name · size` before the caption, and how to get it.
     if let Some(f) = &l.file {
@@ -312,16 +306,16 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
         b.splice(0..0, spans);
     }
     if let Some(tag) = ctx.tag {
-        blocks[0].2.insert(0, Span::styled(format!("[{}] ", clean(tag)), Style::default().fg(Color::Cyan)));
+        blocks[0].2.insert(0, Span::styled(format!("[{}] ", clean(tag)), Style::default().fg(theme::rain())));
     }
     let nick_span = if ctx.pending || ctx.failed.is_some() {
-        // Not on the server yet: the whole line is muted (pending) or red (failed).
+        // Not on the server yet: the whole line is weather (queued) or red rock (failed).
         let st = if ctx.failed.is_some() {
-            Style::default().fg(Color::Red)
+            Style::default().fg(theme::danger())
         } else {
-            Style::default().fg(Color::DarkGray).add_modifier(Modifier::ITALIC)
+            Style::default().fg(theme::rain()).add_modifier(Modifier::ITALIC)
         };
-        let mark = if ctx.failed.is_some() { "✗ " } else { "⏳ " };
+        let mark = if ctx.failed.is_some() { "✗ " } else { "◷ " };
         for b in blocks.iter_mut() {
             for sp in b.0.iter_mut().chain(b.1.iter_mut()).chain(b.2.iter_mut()) {
                 sp.style = st;
@@ -332,9 +326,9 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
         match ctx.failed {
             Some(why) => last.push(Span::styled(
                 format!("  (not sent: {} · /retry or /discard)", clean(why)),
-                Style::default().fg(Color::Red),
+                Style::default().fg(theme::danger()),
             )),
-            None => last.push(Span::styled("  (queued)", dim)),
+            None => last.push(Span::styled("  (queued)", Style::default().fg(theme::rain()))),
         }
         Span::styled(nick_span.content, st)
     } else {
@@ -350,19 +344,6 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
             format!(" [{}\u{a0}{}]", clean(&r.emoji), r.nicks.len()),
             Style::default().fg(Color::LightMagenta),
         ));
-    }
-    if l.reply_count > 0 {
-        let s = if l.reply_count == 1 { "reply" } else { "replies" };
-        // Non-breaking spaces: the marker is one click target, so it never wraps apart.
-        let (text, st) = if ctx.thread_new {
-            (
-                format!("  [{}\u{a0}{s}\u{a0}▸\u{a0}new]", l.reply_count),
-                Style::default().fg(Color::LightMagenta).add_modifier(Modifier::BOLD),
-            )
-        } else {
-            (format!("  [{}\u{a0}{s}\u{a0}▸]", l.reply_count), Style::default().fg(Color::Yellow))
-        };
-        body.push(Span::styled(text, st));
     }
     let mut first = true;
     for (p_first, p_cont, spans) in blocks {
@@ -391,6 +372,72 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
             }
             first = false;
             out.push(Line::from(row));
+        }
+    }
+    // The thread under a root, as a sentence: `↳ 3 replies · corvus, poe · 1 new`.
+    if l.reply_count > 0
+        && let Some(hint) = ctx.thread
+    {
+        let mut row = vec![Span::raw(" ".repeat(gutter)), sep.clone()];
+        row.extend(thread_hint(l.reply_count, hint, text_w));
+        out.push(Line::from(row));
+    }
+    out
+}
+
+/// `↳ 3 replies · corvus, poe · 1 new · following`, fitted to `w` columns (names go first).
+pub fn thread_hint(count: usize, h: &ThreadHint, w: usize) -> Vec<Span<'static>> {
+    let muted = Style::default().fg(theme::muted());
+    let s = if count == 1 { "reply" } else { "replies" };
+    let head = format!("↳ {count} {s}");
+    let new = (h.new > 0).then(|| format!(" · {} new", h.new));
+    let follow = if h.following { " · following" } else { "" };
+    let fixed = head.width() + new.as_ref().map_or(0, |n| n.width()) + follow.width();
+    let mut spans = vec![Span::styled(head, muted)];
+    if !h.repliers.is_empty() && fixed + 6 < w {
+        let names = truncate(&h.repliers.iter().map(|n| clean(n)).collect::<Vec<_>>().join(", "), w - fixed - 3);
+        spans.push(Span::styled(format!(" · {names}"), muted));
+    }
+    if let Some(n) = new {
+        spans.push(Span::styled(n, Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)));
+    }
+    if !follow.is_empty() {
+        spans.push(Span::styled(follow, muted));
+    }
+    spans
+}
+
+/// Re-style every whole-word, ASCII-case-insensitive occurrence of `words` in `spans`.
+pub fn mark_words(spans: Vec<Span<'static>>, words: &[String], st: Style) -> Vec<Span<'static>> {
+    let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let mut out = Vec::new();
+    for sp in spans {
+        let t = sp.content.to_string();
+        let mut last = 0;
+        let mut i = 0;
+        while i < t.len() {
+            let hit = words.iter().filter(|w| !w.is_empty()).find_map(|w| {
+                let end = i + w.len();
+                let cand = t.get(i..end)?;
+                let ok = cand.eq_ignore_ascii_case(w)
+                    && !is_word(t[..i].chars().next_back())
+                    && !is_word(t[end..].chars().next());
+                ok.then_some(end)
+            });
+            match hit {
+                Some(end) => {
+                    if last < i {
+                        out.push(Span::styled(t[last..i].to_string(), sp.style));
+                    }
+                    out.push(Span::styled(t[i..end].to_string(), sp.style.patch(st)));
+                    last = end;
+                    i = end;
+                }
+                None => i += t[i..].chars().next().map_or(1, char::len_utf8),
+            }
+        }
+        if last < t.len() {
+            out.push(Span::styled(t[last..].to_string(), sp.style));
         }
     }
     out
@@ -585,6 +632,8 @@ mod tests {
             seq: 0,
             state: Default::default(),
             file: None,
+            change: None,
+            for_you: None,
         }
     }
 
@@ -633,12 +682,19 @@ mod tests {
         let out = format_line(&l, &ctx, 80);
         assert_eq!(out.len(), 2);
         assert_eq!(plain(&out[0]).trim_end(), "                   │ ↳ alice: is the slot stale?");
-        assert_eq!(plain(&out[1]), "14:02          bob │ yes (edited) [+1\u{a0}2]  [2\u{a0}replies\u{a0}▸]");
-        // Unseen replies, and the marker stays whole when it would wrap.
-        let ctx = LineCtx { thread_new: true, no_quote: true, ..Default::default() };
-        let out = format_line(&l, &ctx, ctx.prefix_w() + 24);
-        let p: Vec<String> = out.iter().map(plain).collect();
-        assert_eq!(p[1].trim(), "│ [2\u{a0}replies\u{a0}▸\u{a0}new]", "{p:?}");
+        assert_eq!(plain(&out[1]), "14:02          bob │ yes (edited) [+1\u{a0}2]");
+        // The thread under it, as a sentence (where the caller knows the thread).
+        let ctx = LineCtx { thread: Some(&ThreadHint::default()), no_quote: true, ..Default::default() };
+        assert_eq!(plain(&format_line(&l, &ctx, 80)[1]), "                   │ ↳ 2 replies");
+        let hint = ThreadHint { repliers: vec!["corvus".into(), "poe".into()], new: 1, following: true };
+        let ctx = LineCtx { thread: Some(&hint), no_quote: true, ..Default::default() };
+        let out = format_line(&l, &ctx, 80);
+        assert_eq!(plain(&out[1]), "                   │ ↳ 2 replies · corvus, poe · 1 new · following");
+        let new = out[1].spans.iter().find(|s| s.content == " · 1 new").unwrap();
+        assert_eq!(new.style.fg, Some(theme::accent()));
+        // Narrow: the names give way, the count and "new" stay.
+        let out = format_line(&l, &ctx, ctx.prefix_w() + 30);
+        assert_eq!(plain(&out[1]).trim(), "│ ↳ 2 replies · 1 new · following");
         // A reaction wraps whole, never between its emoji and count.
         let mut l = line("bob", "upload test?", LineKind::Privmsg);
         l.reactions = vec![Reaction { emoji: "❤\u{fe0f}".into(), nicks: vec!["a".into()] }];
@@ -667,11 +723,11 @@ mod tests {
     fn pending_and_failed_lines() {
         let l = line("alice", "hello", LineKind::Privmsg);
         let out = format_line(&l, &LineCtx { pending: true, ..Default::default() }, 80);
-        assert_eq!(plain(&out[0]), "14:02        alice │ ⏳ hello  (queued)");
-        assert_eq!(out[0].spans[3].style.fg, Some(Color::DarkGray));
+        assert_eq!(plain(&out[0]), "14:02        alice │ ◷ hello  (queued)");
+        assert_eq!(out[0].spans[3].style.fg, Some(theme::rain()));
         let out = format_line(&l, &LineCtx { failed: Some("server refused"), ..Default::default() }, 80);
         assert_eq!(plain(&out[0]), "14:02        alice │ ✗ hello  (not sent: server refused · /retry or /discard)");
-        assert_eq!(out[0].spans[3].style.fg, Some(Color::Red));
+        assert_eq!(out[0].spans[3].style.fg, Some(theme::danger()));
     }
 
     #[test]
@@ -702,6 +758,24 @@ mod tests {
         assert!(out.contains("evil"), "{out:?}");
         assert!(out.contains("pay dlrow now"), "{out:?}");
         assert!(out.contains("🐦\u{200D}⬛"), "{out:?}");
+    }
+
+    /// Runs leave the nick column blank; a mention lights the nick word, not the line.
+    #[test]
+    fn runs_and_mention_words() {
+        let l = line("alice", "hello", LineKind::Privmsg);
+        let ctx = LineCtx { run: true, ..Default::default() };
+        assert_eq!(plain(&format_line(&l, &ctx, 80)[0]), "14:02              │ hello");
+        let mut l = line("bob", "huginn, ravens and HUGINN_x but Huginn!", LineKind::Privmsg);
+        l.mentions_me = true;
+        let words = vec!["huginn".to_string()];
+        let ctx = LineCtx { me_words: &words, ..Default::default() };
+        let out = &format_line(&l, &ctx, 80)[0];
+        let lit: Vec<&str> = out.spans.iter().filter(|s| s.style.fg == Some(theme::accent()) && s.style.add_modifier.contains(Modifier::BOLD)).map(|s| s.content.as_ref()).collect();
+        assert_eq!(lit, ["huginn", "Huginn"], "{out:?}");
+        // the body otherwise keeps its normal colour; the column rule is in the accent
+        assert!(out.spans.iter().any(|s| s.content == " │ " && s.style.fg == Some(theme::accent())));
+        assert!(out.spans.iter().any(|s| s.content == ", ravens and HUGINN_x but " && s.style.fg.is_none()));
     }
 
     #[test]

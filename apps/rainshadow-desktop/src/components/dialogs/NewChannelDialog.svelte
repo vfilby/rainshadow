@@ -80,7 +80,7 @@
       <label class="toggle">
         <input type="radio" name="kind" value={true} bind:group={closed} data-testid="channel-closed" />
         <span>
-          <b>Closed 🔒</b><br />
+          <b>Closed</b><br />
           <span class="dim"
             >Not listed, and its name stays hidden from everyone outside it, even other network members. Members add
             people with <code>/invite</code>. Equally encrypted either way.</span
@@ -114,7 +114,7 @@
     align-items: center;
     gap: 6px;
     font-size: 15px;
-    color: var(--fg-faint);
+    color: var(--fg-muted);
   }
   .hash .input {
     flex: 1;

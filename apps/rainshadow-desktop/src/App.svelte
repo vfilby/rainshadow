@@ -1,15 +1,20 @@
 <!--
-  rainshadow desktop (GUI.md §3–§6). Layout: sidebar | topic bar + messages + composer |
-  nicklist or thread panel. Menu actions arrive from the native menu on "rainshadow://app";
-  in a plain browser (MockBackend) the same shortcuts are bound here instead.
+  rainshadow desktop (GUI.md §3–§6, REDESIGN §2). Layout: sidebar | title bar + messages +
+  composer (or Catch-up) | right column, closed by default: Who can read (⌘⇧L) or a thread.
+  Menu actions arrive from the native menu on "rainshadow://app"; the keymap (lib/state/shell.ts
+  KEYS) is bound here too, matched on KeyboardEvent.code, for the browser and for keys the
+  menu doesn't own (⌥A, ⌥⇥, ⌘1–9, F6).
 -->
 <script lang="ts">
   import { onMount } from "svelte";
+  import CatchUp from "./components/CatchUp.svelte";
   import Composer from "./components/Composer.svelte";
   import DevOffline from "./components/DevOffline.svelte";
   import Dialogs from "./components/Dialogs.svelte";
   import FirstRun from "./components/FirstRun.svelte";
+  import KeysSheet from "./components/KeysSheet.svelte";
   import MessageList from "./components/MessageList.svelte";
+  import NickCard from "./components/NickCard.svelte";
   import OfflineBanner from "./components/OfflineBanner.svelte";
   import NickList from "./components/NickList.svelte";
   import Sidebar from "./components/Sidebar.svelte";
@@ -18,15 +23,17 @@
   import Toasts from "./components/Toasts.svelte";
   import TopBar from "./components/TopBar.svelte";
   import Unlock from "./components/Unlock.svelte";
-  import { bufferKey, isTauri, type AppEventDto, type Backend, type MenuAction } from "./lib/api";
+  import { isTauri, type AppEventDto, type Backend, type MenuAction } from "./lib/api";
   import { AppState } from "./lib/state/app.svelte";
   import { provideApp } from "./lib/state/context";
+  import { matchKey, type ShortcutAction } from "./lib/state/shell";
 
   let { backend }: { backend: Backend } = $props();
 
   // svelte-ignore state_referenced_locally
   const app = new AppState(backend);
   provideApp(app);
+  const shell = app.shell;
   // svelte-ignore state_referenced_locally
   const native = isTauri() && backend.kind === "tauri";
   /** Mock-only offline simulator, in dev with `?offline` or `?dev`. */
@@ -40,19 +47,31 @@
 
   const cur = $derived(app.current);
   const curNet = $derived(cur && cur.dto.id.kind !== "status" ? cur.dto.id.network : null);
+  const rightWho = $derived(
+    !app.thread && shell.whoOpen && !shell.inCatchUp && !!cur && cur.dto.id.kind !== "status" && cur.dto.id.kind !== "network",
+  );
 
   function placeholder(): string {
     const id = cur?.dto.id;
     if (!id || id.kind === "status") return "/help for commands · ⌘K to jump";
     if (id.kind === "network") return `${cur?.dto.title}: commands here (/join #chan, /nick, /network invite)`;
-    const queued = app.networkOffline(id.network) ? " · offline: sends are queued" : "";
-    if (id.kind === "query") return `message ${cur?.dto.title}${queued}`;
-    return `message ${cur?.dto.title}${queued || " · / for commands"}`;
+    return `Write to ${cur?.dto.title}`;
+  }
+
+  function invite() {
+    const network = curNet ?? app.networks[0]?.id;
+    if (network && app.isOp(network)) return app.open({ kind: "invite", network });
+    app.toast(network ? "only ops can invite to this network" : "create or join a network first");
+  }
+
+  function newChannel() {
+    const network = curNet ?? app.networks[0]?.id;
+    if (network) return app.open({ kind: "new_channel", network });
+    app.toast("create or join a network first");
   }
 
   /** One place for menu actions (native menu) and their browser-shortcut equivalents. */
   function menu(action: MenuAction) {
-    const network = curNet ?? app.networks[0]?.id;
     switch (action) {
       case "settings":
         return app.open({ kind: "settings" });
@@ -61,17 +80,16 @@
       case "join_network":
         return app.open({ kind: "join_network" });
       case "invite":
-        if (network && app.isOp(network)) return app.open({ kind: "invite", network });
-        return app.toast(network ? "only ops can invite to this network" : "create or join a network first");
+        return invite();
       case "new_channel":
-        if (network) return app.open({ kind: "new_channel", network });
-        return app.toast("create or join a network first");
+        return newChannel();
       case "toggle_nicklist":
-        app.showNicklist = !app.showNicklist;
-        return;
+        return shell.toggleWho();
       case "toggle_msgids":
         app.showIds = !app.showIds;
         return;
+      case "toggle_density":
+        return app.toggleDensity();
       case "theme_system":
         return void app.updateSettings({ theme: "system" });
       case "theme_dark":
@@ -79,20 +97,25 @@
       case "theme_light":
         return void app.updateSettings({ theme: "light" });
       case "status_buffer":
-        app.close();
-        return void app.switchTo("status");
+        return void shell.go("status");
+      case "catch_up":
+        return void shell.showCatchUp();
       case "quick_switcher":
         return app.open({ kind: "switcher" });
+      case "keys_sheet":
+        return app.open({ kind: "keys" });
       case "prev_buffer":
-        return app.step(-1);
+        return void shell.back();
       case "next_buffer":
-        return app.step(1);
+        return void shell.forward();
       case "next_unread":
-        return app.nextUnread(1);
+        return void shell.nextForYou();
       case "prev_unread":
         return app.nextUnread(-1);
       case "find":
-        return app.open({ kind: "search" });
+        return app.open({ kind: "search", scope: "buffer" });
+      case "search_all":
+        return app.open({ kind: "search", scope: "all" });
     }
   }
 
@@ -114,46 +137,113 @@
     };
   });
 
-  function onkeydown(e: KeyboardEvent) {
-    const mod = e.metaKey || e.ctrlKey;
-    // ⌘1..9 and Esc are always ours (the native menu doesn't own them).
-    if (mod && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
-      const b = app.order[Number(e.key) - 1];
-      if (b) {
-        e.preventDefault();
+  /** Shortcuts the native menu owns (it sends them as menu actions instead). */
+  const MENU_OWNED = new Set<ShortcutAction["kind"]>([
+    "palette",
+    "catch_up",
+    "back",
+    "forward",
+    "who_can_read",
+    "density",
+    "msgids",
+    "find",
+    "search_all",
+    "keys",
+    "settings",
+    "new_network",
+    "join_network",
+    "invite",
+    "new_channel",
+  ]);
+
+  /** F6 / ⇧F6: sidebar → messages → composer. */
+  function cycleRegion(back: boolean) {
+    const regions = [
+      document.querySelector<HTMLElement>("[data-region=sidebar]"),
+      document.querySelector<HTMLElement>("[data-region=catchup]") ?? document.querySelector<HTMLElement>("[data-testid=messages]"),
+      document.querySelector<HTMLElement>("[data-testid=composer]"),
+    ].filter((x): x is HTMLElement => !!x);
+    if (regions.length === 0) return;
+    const at = regions.findIndex((r) => r.contains(document.activeElement));
+    const next = regions[(at + (back ? -1 : 1) + regions.length) % regions.length]!;
+    const target =
+      next.matches("textarea, input")
+        ? next
+        : (next.querySelector<HTMLElement>("[aria-current=page], [tabindex='0'], button, textarea") ?? next);
+    if (target === next && !next.hasAttribute("tabindex")) next.tabIndex = -1;
+    target.focus();
+  }
+
+  function run(a: ShortcutAction) {
+    switch (a.kind) {
+      case "palette":
+        return menu("quick_switcher");
+      case "catch_up":
+        return menu("catch_up");
+      case "buffer":
         app.close();
-        void app.switchTo(bufferKey(b.dto.id));
-      }
-      return;
+        return void shell.goNumber(a.n);
+      case "back":
+        return menu("prev_buffer");
+      case "forward":
+        return menu("next_buffer");
+      case "next_for_you":
+        app.close();
+        return void shell.nextForYou();
+      case "previous_buffer":
+        return void shell.previousBuffer();
+      case "regions":
+        return cycleRegion(a.back);
+      case "who_can_read":
+        return menu("toggle_nicklist");
+      case "density":
+        return menu("toggle_density");
+      case "msgids":
+        return menu("toggle_msgids");
+      case "find":
+        return menu("find");
+      case "search_all":
+        return menu("search_all");
+      case "keys":
+        return menu("keys_sheet");
+      case "settings":
+        return menu("settings");
+      case "new_network":
+        return menu("new_network");
+      case "join_network":
+        return menu("join_network");
+      case "invite":
+        return menu("invite");
+      case "new_channel":
+        return menu("new_channel");
     }
+  }
+
+  function onkeydown(e: KeyboardEvent) {
     if (e.key === "Escape" && !e.defaultPrevented) {
       if (app.dialog) app.close();
+      else if (shell.nickCard) shell.nickCard = null;
       else if (app.thread) app.closeThread();
+      else if (shell.sidebarOverlay) shell.sidebarOverlay = false;
       return;
     }
-    if (native) return; // the menu bar owns the rest and sends rainshadow://app actions
-    let action: MenuAction | null = null;
-    if (mod && !e.altKey) {
-      const k = e.key.toLowerCase();
-      if (k === "k") action = "quick_switcher";
-      else if (k === ",") action = "settings";
-      else if (k === "n" && !e.shiftKey) action = "new_network";
-      else if (k === "j") action = "join_network";
-      else if (k === "i") action = "invite";
-      else if (k === "t") action = "new_channel";
-      else if (k === "f") action = "find";
-      else if (k === "l" && e.shiftKey) action = "toggle_nicklist";
-      else if (k === "m" && e.shiftKey) action = "toggle_msgids";
-      else if (k === "0") action = "status_buffer";
-      else if (e.key === "[") action = "prev_buffer";
-      else if (e.key === "]") action = "next_buffer";
-    } else if (e.altKey && !mod && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-      action = e.key === "ArrowUp" ? "prev_unread" : "next_unread";
-    }
-    if (action) {
+    if (e.defaultPrevented) return;
+    // ⌥↑ / ⌥↓ select a line (keys P3), from anywhere; the list and composer handle it themselves
+    // when they have focus. Arrows always act, even with text in the composer.
+    if (e.altKey && !e.metaKey && !e.ctrlKey && (e.code === "ArrowUp" || e.code === "ArrowDown")) {
+      if (app.dialog || shell.inCatchUp || !app.current) return;
       e.preventDefault();
-      menu(action);
+      app.requestSelect(e.code === "ArrowUp" ? -1 : 1);
+      return;
     }
+    const field = (e.target as HTMLElement | null)?.closest?.("input, textarea") as HTMLInputElement | HTMLTextAreaElement | null;
+    const a = matchKey(e, !!field && field.value.length > 0);
+    if (!a) return;
+    if (native && MENU_OWNED.has(a.kind)) return; // the menu bar sends these as rainshadow://app actions
+    // a sheet is open: only navigation closes it and moves; the rest stays inside the sheet
+    if (app.dialog && !["buffer", "catch_up", "next_for_you", "previous_buffer", "palette", "keys"].includes(a.kind)) return;
+    e.preventDefault();
+    run(a);
   }
 </script>
 
@@ -171,30 +261,46 @@
   <FirstRun />
 {:else}
   <div class="window">
-  <OfflineBanner />
-  <div class="shell" data-testid="shell" data-backend={backend.kind}>
-    <Sidebar />
-    <section class="center">
-      <TopBar />
-      {#if cur}
-        <!-- keyed by the view itself: a renamed channel keeps its pane (and scroll) -->
-        {#key cur}
-          <MessageList view={cur} />
-        {/key}
-        <Composer buffer={cur.dto.id} main placeholder={placeholder()} />
+    <OfflineBanner />
+    <div class="shell" class:overlay-open={shell.sidebarOverlay} data-testid="shell" data-backend={backend.kind}>
+      <Sidebar />
+      {#if shell.sidebarOverlay}
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <div class="scrim" onclick={() => (shell.sidebarOverlay = false)}></div>
       {/if}
-    </section>
-    {#if app.thread}
-      <ThreadPanel thread={app.thread} />
-    {:else if app.showNicklist && cur && cur.dto.id.kind !== "status"}
-      <NickList buffer={cur.dto.id} />
-    {/if}
-  </div>
+      <section class="center" aria-label={shell.inCatchUp ? "Catch-up" : "Conversation"}>
+        {#if shell.inCatchUp}
+          <CatchUp />
+        {:else}
+          <TopBar />
+          {#if cur}
+            <!-- keyed by the view itself: a renamed channel keeps its pane (and scroll) -->
+            {#key cur}
+              <MessageList view={cur} />
+            {/key}
+            <Composer buffer={cur.dto.id} main placeholder={placeholder()} />
+          {/if}
+        {/if}
+      </section>
+      {#if app.thread && !shell.inCatchUp}
+        <div class="right thread-col" data-testid="right-column">
+          <ThreadPanel thread={app.thread} />
+        </div>
+      {:else if rightWho && cur}
+        <div class="right" data-testid="right-column">
+          <NickList buffer={cur.dto.id} />
+        </div>
+      {/if}
+    </div>
   </div>
 {/if}
 
 <Dialogs />
+{#if app.dialog?.kind === "keys"}<KeysSheet />{/if}
+{#if shell.nickCard}{#key shell.nickCard}<NickCard />{/key}{/if}
 <Toasts />
+<!-- Connection changes, said once (never the countdown; REDESIGN §8, audit A5). -->
+<div class="sr-only" role="status" aria-live="polite" data-testid="announcer">{shell.announcement}</div>
 {#if devOffline && app.ready}<DevOffline />{/if}
 
 <style>
@@ -202,8 +308,10 @@
     height: 100%;
     display: flex;
     flex-direction: column;
+    container: window / inline-size;
   }
   .shell {
+    position: relative;
     flex: 1;
     display: flex;
     min-height: 0;
@@ -215,10 +323,75 @@
     flex-direction: column;
     background: var(--bg-chat);
   }
+  .right {
+    flex: none;
+    width: var(--right-w);
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    border-left: 1px solid var(--border);
+    background: var(--bg);
+    animation: fade-in var(--dur-base) var(--ease-settle);
+  }
+  .right.thread-col {
+    width: var(--thread-w);
+    background: var(--bg-chat);
+  }
+  .right > :global(*) {
+    flex: 1;
+    min-height: 0;
+  }
+  .scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 30;
+    background: var(--scrim);
+  }
   .loading {
     height: 100%;
     display: flex;
     align-items: center;
     justify-content: center;
+  }
+
+  /* Responsive (audit A3): the right column gives way first, then the sidebar becomes an
+     overlay. A thread still opens on narrow windows, over the conversation. */
+  @container window (max-width: 1100px) {
+    .right.thread-col {
+      width: min(var(--thread-w), 46cqi);
+    }
+  }
+  @container window (max-width: 899px) {
+    .right:not(.thread-col) {
+      display: none;
+    }
+    .right.thread-col {
+      position: absolute;
+      z-index: 25;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(var(--thread-w), 92cqi);
+      box-shadow: var(--shadow);
+    }
+  }
+  @container window (max-width: 699px) {
+    .shell > :global(.sidebar) {
+      position: absolute;
+      z-index: 40;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      transform: translateX(-100%);
+      visibility: hidden;
+      transition:
+        transform var(--dur-base) var(--ease-settle),
+        visibility var(--dur-base);
+    }
+    .shell.overlay-open > :global(.sidebar) {
+      transform: none;
+      visibility: visible;
+      box-shadow: var(--shadow);
+    }
   }
 </style>

@@ -7,6 +7,7 @@
 -->
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { splitMention } from "../lib/conversation";
   import { inline as parseInline, parseMarkdown, type MdBlock, type MdSpan } from "../lib/markdown";
 
   let {
@@ -14,18 +15,23 @@
     inline = false,
     lead,
     tail,
+    highlight = null,
   }: {
     text: string;
     /** One line, inline markup only (topics). */
     inline?: boolean;
     lead?: Snippet;
     tail?: Snippet;
+    /** My nick: whole-word mentions of it get a lamplight mark (calm P4). */
+    highlight?: string | null;
   } = $props();
 
   const blocks: MdBlock[] = $derived(inline ? [{ kind: "para", spans: parseInline(text.split("\n")[0] ?? "") }] : parseMarkdown(text));
 </script>
 
-{#snippet spans(ss: MdSpan[])}{#each ss as s, i (i)}{#if s.link}<span class="md-link" class:md-b={s.bold} class:md-i={s.italic} class:md-s={s.strike} class:md-code={s.code} title="{s.link} · links are not opened or fetched">{s.text}</span>{#if s.text !== s.link}<span class="md-href">{` (${s.link})`}</span>{/if}{:else if s.code}<code class="md-code" class:md-b={s.bold} class:md-i={s.italic} class:md-s={s.strike}>{s.text}</code>{:else if s.bold || s.italic || s.strike}<span class:md-b={s.bold} class:md-i={s.italic} class:md-s={s.strike}>{s.text}</span>{:else}{s.text}{/if}{/each}{/snippet}
+{#snippet plain(t: string)}{#if highlight}{#each splitMention(t, highlight) as p, j (j)}{#if p.hit}<mark class="md-mention">{p.text}</mark>{:else}{p.text}{/if}{/each}{:else}{t}{/if}{/snippet}
+
+{#snippet spans(ss: MdSpan[])}{#each ss as s, i (i)}{#if s.link}<span class="md-link" class:md-b={s.bold} class:md-i={s.italic} class:md-s={s.strike} class:md-code={s.code} title="{s.link} · links are not opened or fetched">{s.text}</span>{#if s.text !== s.link}<span class="md-href">{` (${s.link})`}</span>{/if}{:else if s.code}<code class="md-code" class:md-b={s.bold} class:md-i={s.italic} class:md-s={s.strike}>{s.text}</code>{:else if s.bold || s.italic || s.strike}<span class:md-b={s.bold} class:md-i={s.italic} class:md-s={s.strike}>{@render plain(s.text)}</span>{:else}{@render plain(s.text)}{/if}{/each}{/snippet}
 
 {#if inline}{@render lead?.()}{@render spans(blocks[0]?.kind === "para" ? blocks[0].spans : [])}{@render tail?.()}{:else}{#each blocks as b, i (i)}{@const last = i === blocks.length - 1}{#if b.kind === "code"}{#if i === 0}{@render lead?.()}{/if}<pre class="md-pre" data-lang={b.lang}><code>{b.text}</code></pre>{#if last}{@render tail?.()}{/if}{:else}<div class="md-block md-{b.kind}" class:md-h1={b.kind === "heading" && b.level === 1} style:--md-pad={b.kind === "bullet" || b.kind === "ordered" ? `${b.indent * 1.2 + 1.3}em` : undefined}>{#if i === 0}{@render lead?.()}{/if}{#if b.kind === "bullet"}<span class="md-mark" aria-hidden="true">{b.indent === 0 ? "•" : "◦"}</span>{:else if b.kind === "ordered"}<span class="md-mark">{b.marker}</span>{/if}{@render spans(b.spans)}{#if last}{@render tail?.()}{/if}</div>{/if}{/each}{/if}
 
@@ -33,6 +39,14 @@
   .md-block {
     position: relative;
     min-height: 1lh;
+  }
+  .md-mention {
+    padding: 0 0.2em;
+    border-radius: var(--radius-xs, 3px);
+    background: var(--mention-soft);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mention) 28%, transparent);
+    color: var(--mention);
+    font-weight: 600;
   }
   .md-b {
     font-weight: 700;
@@ -85,13 +99,12 @@
     font-variant-numeric: tabular-nums;
   }
   .md-pre {
-    margin: 2px 0;
-    padding: 4px 8px;
-    border-radius: 6px;
-    background: var(--bg-sunk);
-    border: 1px solid var(--border);
+    margin: 6px 0;
+    padding: 8px 12px;
+    border-radius: var(--radius, 7px);
+    background: color-mix(in srgb, var(--fg) 5%, transparent);
     font-family: var(--font-mono);
-    font-size: 0.92em;
+    font-size: 0.9em;
     white-space: pre;
     overflow-x: auto;
   }

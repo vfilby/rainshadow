@@ -27,8 +27,10 @@ test.describe("offline", () => {
     await expect(page.getByTestId("shell")).toBeVisible();
     const banner = page.getByTestId("offline-banner");
     await expect(banner).toBeVisible();
-    await expect(banner).toContainText("can't reach 127.0.0.1:7878");
-    await expect(page.getByTestId("offline-retry-in")).toContainText(/retrying in \d+s/);
+    // `?offline`: out of reach since before launch, so the weather banner shows at once
+    await expect(banner).toContainText("out of reach");
+    await expect(banner).toContainText("127.0.0.1:7878");
+    await expect(page.getByTestId("offline-retry-in")).toContainText(/trying again in \d+ s/);
     // the dev control (mock only) brings the server back
     await page.getByTestId("dev-toggle-offline").click();
     await expect(banner).toBeHidden();
@@ -38,12 +40,11 @@ test.describe("offline", () => {
   test("sends while offline are queued, shown pending, and delivered on reconnect", async ({ page }) => {
     await page.goto(`${APP}&offline`);
     await expect(page.getByTestId("offline-banner")).toBeVisible();
-    await expect(composer(page)).toHaveAttribute("placeholder", /offline: sends are queued/);
     await send(page, "written on the train");
     const mine = lines(page).filter({ hasText: "written on the train" });
     await expect(mine).toHaveAttribute("data-state", "pending");
     await expect(mine.getByTestId("line-pending")).toBeVisible();
-    await expect(page.getByTestId("offline-queued")).toHaveText("1 message queued");
+    await expect(page.getByTestId("offline-queued")).toHaveText("1 message waiting to go out");
     // no raw transport error anywhere
     await expect(page.getByText(/transport: network error/)).toHaveCount(0);
 
@@ -56,7 +57,7 @@ test.describe("offline", () => {
     await page.goto(`${APP}&offline`);
     await send(page, "one");
     await send(page, "two");
-    await expect(page.getByTestId("offline-queued")).toHaveText("2 messages queued");
+    await expect(page.getByTestId("offline-queued")).toHaveText("2 messages waiting to go out");
     await page.getByTestId("offline-retry").click();
     await expect(page.getByTestId("offline-banner")).toBeVisible();
     await page.getByTestId("dev-offline").getByRole("checkbox").check();

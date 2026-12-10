@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use rainshadow_commands::Command;
 use rainshadow_core::atrest::{self, AtRest, DataKey};
-use rainshadow_core::{BufferId, Client, ClientConfig, Event};
+use rainshadow_core::{BufferId, Client, ClientConfig, Event, NetworkId};
 use zeroize::Zeroizing;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::RwLock;
@@ -55,6 +55,8 @@ pub struct AppState {
     pub attention: Mutex<Attention>,
     /// Last known counts per buffer, for the dock badge (fed by `buffer_updated`).
     pub badge_buffers: Mutex<HashMap<BufferId, BufferDto>>,
+    /// Network names (sanitized), so notification titles always say which network.
+    pub network_names: Mutex<HashMap<NetworkId, String>>,
     /// The data dir is encrypted and waiting for `unlock` (SPEC §9.1); inside: the Keychain
     /// account of its Touch ID unlock, if it has one.
     locked: Mutex<Option<Option<String>>>,
@@ -79,6 +81,7 @@ impl AppState {
             settings: Mutex::new(settings),
             attention: Mutex::new(Attention::default()),
             badge_buffers: Mutex::new(HashMap::new()),
+            network_names: Mutex::new(HashMap::new()),
             locked: Mutex::new(None),
             saved_files: Mutex::new(Default::default()),
         }
@@ -150,9 +153,7 @@ impl AppState {
                 *self.locked.lock().expect("locked lock") = None;
                 spawn_event_forwarder(app.clone(), &client);
                 client.start();
-                let bufs: HashMap<_, _> =
-                    client.buffers().await.iter().map(|b| (b.id.clone(), BufferDto::from(b))).collect();
-                *self.badge_buffers.lock().expect("badge lock") = bufs;
+                self.reload_tracked(&client).await;
                 *slot = Some(client);
                 *self.startup_error.lock().expect("startup lock") = None;
                 drop(slot);
@@ -165,6 +166,16 @@ impl AppState {
                 Err(msg)
             }
         }
+    }
+
+    /// Re-read what the native side tracks (buffer counts for the badge, network names for
+    /// notification titles) from the client.
+    async fn reload_tracked(&self, client: &Client) {
+        let bufs: HashMap<_, _> = client.buffers().await.iter().map(|b| (b.id.clone(), BufferDto::from(b))).collect();
+        *self.badge_buffers.lock().expect("badge lock") = bufs;
+        let names: HashMap<_, _> =
+            client.networks().await.iter().map(|n| (n.id, NetworkDto::from(n).name)).collect();
+        *self.network_names.lock().expect("network names lock") = names;
     }
 
     pub async fn shutdown(&self) {
@@ -218,6 +229,20 @@ fn on_core_event(app: &AppHandle, ev: &Event) {
             state.badge_buffers.lock().expect("badge lock").remove(b);
             true
         }
+        Event::BufferRenamed { from, to } => {
+            let mut bufs = state.badge_buffers.lock().expect("badge lock");
+            bufs.remove(from);
+            bufs.insert(to.id.clone(), to.into());
+            true
+        }
+        Event::NetworkJoined(n) | Event::NetworkUpdated(n) => {
+            state.network_names.lock().expect("network names lock").insert(n.id, NetworkDto::from(n).name);
+            false
+        }
+        Event::NetworkLeft(n) => {
+            state.network_names.lock().expect("network names lock").remove(n);
+            false
+        }
         _ => false,
     };
     if badge_changed {
@@ -227,8 +252,7 @@ fn on_core_event(app: &AppHandle, ev: &Event) {
 
 async fn resync_badge(app: &AppHandle, client: &Client) {
     let Some(state) = app.try_state::<AppState>() else { return };
-    let bufs: HashMap<_, _> = client.buffers().await.iter().map(|b| (b.id.clone(), BufferDto::from(b))).collect();
-    *state.badge_buffers.lock().expect("badge lock") = bufs;
+    state.reload_tracked(client).await;
     native::refresh_badge(app);
 }
 
@@ -450,6 +474,16 @@ pub async fn command_help() -> R<Vec<(String, String)>> {
         .iter()
         .map(|(n, u)| (n.to_string(), u.to_string()))
         .collect())
+}
+
+/// The command receipt (C19): what `name` (`kick`, `network kick`, with or without `/`)
+/// does, who sees it, what the server sees, undo, with argument values from `vars`
+/// (`nick`, `chan`, `network`, `word`, `emoji`). `null`: no catalog text; show signature
+/// and usage only.
+#[tauri::command]
+pub async fn command_effect(name: String, vars: Vec<(String, String)>) -> R<Option<CommandEffectDto>> {
+    let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    Ok(rainshadow_commands::effects::effect(&name).map(|e| CommandEffectDto::new(e, &vars)))
 }
 
 /// Run one poll pass now (the background poller runs anyway).
@@ -982,6 +1016,136 @@ pub async fn resolve_msgid(state: State<'_, AppState>, buffer: BufferRef, prefix
     Ok(state.client().await?.resolve_msgid(&buf(&buffer)?, &prefix).await?.to_hex())
 }
 
+// ----- phase R (REDESIGN §11): local only, nothing is sent -----
+
+/// What's new in a buffer since `sinceSeq` (null = its read position), with at most `limit`
+/// of the newest lines. Marks nothing read.
+#[tauri::command]
+pub async fn since(
+    state: State<'_, AppState>,
+    buffer: BufferRef,
+    since_seq: Option<u64>,
+    limit: usize,
+) -> R<BufferCatchUpDto> {
+    Ok((&state.client().await?.since(&buf(&buffer)?, since_seq, limit).await?).into())
+}
+
+/// Catch-up and the sidebar's For you: every buffer with something new (up to `limit` lines
+/// each) and every unseen for-you line with its reason.
+#[tauri::command]
+pub async fn catch_up(state: State<'_, AppState>, limit: usize) -> R<CatchUpDto> {
+    Ok((&state.client().await?.catch_up(limit).await).into())
+}
+
+/// `/done [network]` and "Mark all read": every buffer and followed thread in one network
+/// (null = everywhere). `buffer_updated` / `thread_updated` follow.
+#[tauri::command]
+pub async fn mark_all_read(state: State<'_, AppState>, network: Option<String>) -> R<()> {
+    let n = network.as_deref().map(network_from_str).transpose()?;
+    state.client().await?.mark_all_read(n).await;
+    Ok(())
+}
+
+/// `/follow`: follow the thread `msg` is in (any line of it).
+#[tauri::command]
+pub async fn follow_thread(state: State<'_, AppState>, buffer: BufferRef, msg: String) -> R<ThreadSummaryDto> {
+    Ok((&state.client().await?.follow_thread(&buf(&buffer)?, msgid_from_str(&msg)?).await?).into())
+}
+
+/// `/unfollow` (also stops auto-follow of that thread).
+#[tauri::command]
+pub async fn unfollow_thread(state: State<'_, AppState>, buffer: BufferRef, msg: String) -> R<ThreadSummaryDto> {
+    Ok((&state.client().await?.unfollow_thread(&buf(&buffer)?, msgid_from_str(&msg)?).await?).into())
+}
+
+/// The thread panel shows its replies: they're seen.
+#[tauri::command]
+pub async fn mark_thread_read(state: State<'_, AppState>, buffer: BufferRef, msg: String) -> R<()> {
+    state.client().await?.mark_thread_read(&buf(&buffer)?, msgid_from_str(&msg)?).await?;
+    Ok(())
+}
+
+/// Every thread in a buffer (roots with replies, or followed), oldest root first.
+#[tauri::command]
+pub async fn thread_summaries(state: State<'_, AppState>, buffer: BufferRef) -> R<Vec<ThreadSummaryDto>> {
+    Ok(state.client().await?.thread_summaries(&buf(&buffer)?).await?.iter().map(Into::into).collect())
+}
+
+/// One thread, by any of its lines.
+#[tauri::command]
+pub async fn thread_summary(state: State<'_, AppState>, buffer: BufferRef, msg: String) -> R<ThreadSummaryDto> {
+    Ok((&state.client().await?.thread_summary(&buf(&buffer)?, msgid_from_str(&msg)?).await?).into())
+}
+
+/// Threads I follow, everywhere, newest reply first.
+#[tauri::command]
+pub async fn followed_threads(state: State<'_, AppState>) -> R<Vec<ThreadSummaryDto>> {
+    Ok(state.client().await?.followed_threads().await.iter().map(Into::into).collect())
+}
+
+/// `/notify all|you|quiet`. `buffer_updated` follows.
+#[tauri::command]
+pub async fn set_notify(state: State<'_, AppState>, buffer: BufferRef, level: NotifyLevelDto) -> R<()> {
+    state.client().await?.set_notify(&buf(&buffer)?, level.into()).await?;
+    Ok(())
+}
+
+/// `/highlight add <word>`. Returns the network's list.
+#[tauri::command]
+pub async fn add_highlight(state: State<'_, AppState>, network: String, word: String) -> R<Vec<String>> {
+    Ok(state.client().await?.add_highlight(network_from_str(&network)?, &word).await?)
+}
+
+/// `/highlight del <word>`. Returns the network's list.
+#[tauri::command]
+pub async fn remove_highlight(state: State<'_, AppState>, network: String, word: String) -> R<Vec<String>> {
+    Ok(state.client().await?.remove_highlight(network_from_str(&network)?, &word).await?)
+}
+
+/// `/highlight list`.
+#[tauri::command]
+pub async fn highlights(state: State<'_, AppState>, network: String) -> R<Vec<String>> {
+    Ok(state.client().await?.highlights(network_from_str(&network)?).await?)
+}
+
+/// `/verify <nick>`: I compared their fingerprint with them (local only). Returns them.
+#[tauri::command]
+pub async fn mark_compared(state: State<'_, AppState>, network: String, nick: String) -> R<MemberDto> {
+    Ok((&state.client().await?.mark_compared(network_from_str(&network)?, &nick).await?).into())
+}
+
+/// `/unverify <nick>`.
+#[tauri::command]
+pub async fn unmark_compared(state: State<'_, AppState>, network: String, nick: String) -> R<()> {
+    state.client().await?.unmark_compared(network_from_str(&network)?, &nick).await?;
+    Ok(())
+}
+
+/// My compared marks on a network.
+#[tauri::command]
+pub async fn compared_marks(state: State<'_, AppState>, network: String) -> R<Vec<ComparedMarkDto>> {
+    Ok(state.client().await?.compared_marks(network_from_str(&network)?).await?.iter().map(Into::into).collect())
+}
+
+/// `/network invite [note]`: `create_invite` with a local note saying who it's for.
+#[tauri::command]
+pub async fn create_invite_with_note(state: State<'_, AppState>, network: String, note: Option<String>) -> R<String> {
+    Ok(state.client().await?.create_invite_with_note(network_from_str(&network)?, note.as_deref()).await?)
+}
+
+/// Change or clear (null / empty) an invite's note.
+#[tauri::command]
+pub async fn set_invite_note(state: State<'_, AppState>, network: String, id: String, note: Option<String>) -> R<()> {
+    state.client().await?.set_invite_note(network_from_str(&network)?, &id, note.as_deref()).await?;
+    Ok(())
+}
+
+/// `/why <msgid>`: the path a line took, from local knowledge.
+#[tauri::command]
+pub async fn message_path(state: State<'_, AppState>, buffer: BufferRef, id: String) -> R<MessagePathDto> {
+    Ok((&state.client().await?.message_path(&buf(&buffer)?, msgid_from_str(&id)?).await?).into())
+}
+
 // ----- dev mode (SPEC §10.1) -----
 
 /// IDs, generations, epochs, mailboxes and fingerprints of one network. No secrets.
@@ -1012,6 +1176,7 @@ macro_rules! bridge_handlers {
             $crate::bridge::set_touch_id,
             $crate::bridge::parse_command,
             $crate::bridge::command_help,
+            $crate::bridge::command_effect,
             $crate::bridge::poll_now,
             $crate::bridge::get_settings,
             $crate::bridge::set_settings,
@@ -1068,6 +1233,25 @@ macro_rules! bridge_handlers {
             $crate::bridge::search,
             $crate::bridge::thread,
             $crate::bridge::resolve_msgid,
+            $crate::bridge::since,
+            $crate::bridge::catch_up,
+            $crate::bridge::mark_all_read,
+            $crate::bridge::follow_thread,
+            $crate::bridge::unfollow_thread,
+            $crate::bridge::mark_thread_read,
+            $crate::bridge::thread_summaries,
+            $crate::bridge::thread_summary,
+            $crate::bridge::followed_threads,
+            $crate::bridge::set_notify,
+            $crate::bridge::add_highlight,
+            $crate::bridge::remove_highlight,
+            $crate::bridge::highlights,
+            $crate::bridge::mark_compared,
+            $crate::bridge::unmark_compared,
+            $crate::bridge::compared_marks,
+            $crate::bridge::create_invite_with_note,
+            $crate::bridge::set_invite_note,
+            $crate::bridge::message_path,
             $crate::bridge::dev_info,
             $crate::bridge::dev_check_key,
         ]

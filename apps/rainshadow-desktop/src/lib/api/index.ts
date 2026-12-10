@@ -3,6 +3,7 @@
 //
 // Mock URL parameters (dev and Playwright): `?empty` first run, `?locked` data dir held by
 // another client, `?encrypted` encrypted data dir (unlock screen; `?touchid` adds Touch ID),
+// `?catchup` open Catch-up on launch under `?fresh` (the app's default when something is for you),
 // `?offline` server unreachable (sends queue; with a dev control to bring
 // it back), `?dev` the dev control only, `?botdelay=ms`, `?joindelay=ms`.
 
@@ -36,6 +37,7 @@ export function createBackend(): Backend {
     botDelayMs: num("botdelay"),
     joinDelayMs: num("joindelay"),
     persistSettings: !params?.has("fresh"),
+    catchUp: params?.has("catchup") ?? false,
   });
   // Playwright drives native-only events (menu actions, notification clicks) through this.
   (globalThis as { __rainshadowMock?: MockBackend }).__rainshadowMock = mock;

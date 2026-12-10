@@ -30,15 +30,21 @@
 import type { Backend, Unsubscribe } from "./backend";
 import { bufferKey, MAX_FILE_SIZE } from "./backend";
 import * as chantag from "../chantag";
+import { commandEffect } from "../effects";
 import { mimeFor, sniffImage } from "../files";
 import type {
   AppEventDto,
   AppInfoDto,
+  BufferCatchUpDto,
   BufferDto,
   BufferRef,
   ChannelDto,
+  CatchUpDto,
   ChatLineDto,
+  ComparedDto,
+  ComparedMarkDto,
   Command,
+  CommandEffectDto,
   ConnectivityDto,
   DevMailboxDto,
   DevNetworkDto,
@@ -51,11 +57,14 @@ import type {
   KeyStatusDto,
   LineKindDto,
   MemberDto,
+  MessagePathDto,
   NetworkDto,
+  NotifyLevelDto,
   PendingDto,
   PendingJoinDto,
   ServerDto,
   SettingsDto,
+  ThreadSummaryDto,
 } from "./bindings";
 
 const SERVER = "http://127.0.0.1:7878";
@@ -86,6 +95,11 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   poll_ms: 2000,
   collapsed_groups: [],
   dev_mode: false,
+  density: "letter",
+  density_overrides: {},
+  catch_up_on_launch: "when_for_you",
+  who_can_read_visible: false,
+  network_colours: {},
 };
 
 const SETTINGS_KEY = "rainshadow.mock.settings.v1";
@@ -106,6 +120,22 @@ function hex(n: number): string {
 function fp(): string {
   return hex(32).match(/.{4}/g)!.join(" ");
 }
+/** Grouped hex fingerprint <-> the base64url `fp=` of an invite link (16 bytes). */
+function fpToB64(fingerprint: string): string {
+  const bytes = fingerprint.replace(/\s+/g, "").match(/../g)!.map((h) => parseInt(h, 16));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+/** The grouped-hex fingerprint an invite link's `fp=` names (stable for the same link). */
+export function fpFromLink(link: string): string {
+  const b = /[?&]fp=([A-Za-z0-9_-]+)/.exec(link)?.[1] ?? "";
+  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  let bits = "";
+  for (const c of b) bits += Math.max(0, abc.indexOf(c)).toString(2).padStart(6, "0");
+  let h = "";
+  for (let i = 0; i + 4 <= bits.length && h.length < 32; i += 4) h += parseInt(bits.slice(i, i + 4), 2).toString(16);
+  return h.padEnd(32, "0").match(/.{4}/g)!.join(" ");
+}
+
 /** base64url string of `n` chars (fake invite secrets / fingerprints). */
 function b64(n: number): string {
   const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -128,6 +158,8 @@ interface MockChan {
   member_count: number | null;
   i_created: boolean;
   invite_only: boolean;
+  /** Who is in it, by member id, when known exactly (else the first `member_count`). */
+  members?: string[];
   /** Sidebar group (listed channels). */
   group: string | null;
 }
@@ -152,7 +184,7 @@ interface Net {
   dto: NetworkDto;
   members: MemberDto[];
   channels: MockChan[];
-  invites: Array<InviteDto & { link: string }>;
+  invites: Array<InviteDto & { link: string; note?: string | null }>;
   /** Dev mode (SPEC §10.1): network key generation and the network group's epoch. */
   generation: number;
   epoch: number;
@@ -173,6 +205,9 @@ export interface MockOptions {
   persistSettings?: boolean;
   /** Start with an encrypted data dir (unlock screen; passcode [`MOCK_PASSCODE`]). */
   encrypted?: boolean;
+  /** Open Catch-up on launch when something is for you (the app's default). Tests and
+   *  `?fresh` start in the first channel instead unless this is set (`?catchup`). */
+  catchUp?: boolean;
   /** Touch ID unlock is available (and, with `encrypted`, already set up). */
   touchId?: boolean;
 }
@@ -193,6 +228,7 @@ const NO_CORE = new Set([
   "onAppEvent",
   "parseCommand",
   "commandHelp",
+  "commandEffect",
   "getSettings",
   "setSettings",
   "setViewState",
@@ -241,6 +277,7 @@ export class MockBackend implements Backend {
     this.joinDelay = opts.joinDelayMs ?? this.botDelay;
     this.persist = opts.persistSettings ?? false;
     this.settings = this.loadSettings();
+    if (!this.persist && !opts.catchUp) this.settings.catch_up_on_launch = "never";
     this.startupError = opts.locked ? LOCKED_MESSAGE : null;
     this.passcode = opts.encrypted ? MOCK_PASSCODE : null;
     this.dirLocked = !!opts.encrypted;
@@ -250,6 +287,8 @@ export class MockBackend implements Backend {
     if (!opts.empty) this.seed();
     if (opts.offline) {
       this.online = false;
+      // out of reach since before launch (the weather banner shows at once, REDESIGN §8)
+      this.offlineSince = Date.now() - 10 * 60_000;
       this.nextRetry = Date.now() + RETRY_MS;
       setTimeout(() => {
         if (this.servers_.length > 0) {
@@ -350,7 +389,7 @@ export class MockBackend implements Backend {
   // ----- world building -----
 
   private member(nick: string, op: boolean, isMe: boolean): MemberDto {
-    return { id: `m-${nick}-${hex(6)}`, nick, op, fingerprint: fp(), is_me: isMe };
+    return { id: `m-${nick}-${hex(6)}`, nick, op, fingerprint: fp(), is_me: isMe, compared: { state: "never" } };
   }
 
   private addNet(name: string, nick: string, op: boolean, others: MemberDto[]): Net {
@@ -392,6 +431,9 @@ export class MockBackend implements Backend {
         group: chan?.group ?? null,
         mentions: 0,
         last_activity_ms: 0,
+        for_you: 0,
+        notify: "all",
+        read: { seq: 0, at_ms: 0, prev_seq: 0, prev_at_ms: 0 },
       };
       this.bufs.set(k, b);
       this.lines.set(k, []);
@@ -424,8 +466,10 @@ export class MockBackend implements Backend {
     this.now += 37_000;
     const mine = from?.is_me ?? false;
     const myNick = buffer.kind === "status" ? null : this.nets.get(buffer.network)?.dto.my_nick ?? null;
+    const highlight =
+      !mine && kind !== "notice" && buffer.kind === "channel" && (this.highlightWords.get(buffer.network) ?? []).some((w) => mentionRe(w).test(text));
     const mentionsMe =
-      !mine && kind !== "notice" && (buffer.kind === "query" || (myNick !== null && mentionRe(myNick).test(text)));
+      !mine && kind !== "notice" && (buffer.kind === "query" || highlight || (myNick !== null && mentionRe(myNick).test(text)));
     const k = bufferKey(buffer);
     const ls = this.lines.get(k)!;
     const line: ChatLineDto = {
@@ -433,7 +477,8 @@ export class MockBackend implements Backend {
       buffer,
       from: from?.id ?? null,
       nick,
-      ts_ms: kind === "notice" ? Date.now() : Math.min(this.now, Date.now()),
+      // The seed clock for everything, notices too (REDESIGN §10), so seeded history reads in order.
+      ts_ms: Math.min(this.now, Date.now()),
       kind,
       text,
       reply_to: replyTo,
@@ -446,8 +491,24 @@ export class MockBackend implements Backend {
       state: mine && !this.online ? "pending" : "sent",
       failure: null,
       file,
+      change: null,
+      for_you: null,
     };
+    // C16: a membership notice carries its change (seam).
+    if (this.nextExtra) Object.assign(line, this.nextExtra);
+    this.nextExtra = null;
     ls.push(line);
+    const followedReply = this.trackFollow(k, line, ls);
+    const replyToMe = !mine && !!replyTo && !!ls.find((l) => l.id === replyTo)?.mine;
+    // C14: why this line is for me, strongest reason first
+    if (!mine && kind !== "notice") {
+      const word = highlight ? (this.highlightWords.get((buffer as { network: string }).network) ?? []).find((w) => mentionRe(w).test(text)) : undefined;
+      if (buffer.kind === "query") line.for_you = { kind: "direct" };
+      else if (myNick !== null && mentionRe(myNick).test(text)) line.for_you = { kind: "mention" };
+      else if (word) line.for_you = { kind: "highlight", word };
+      else if (replyToMe) line.for_you = { kind: "reply_to_me" };
+      else if (followedReply && replyTo) line.for_you = { kind: "followed_thread", root: this.rootOf(ls, replyTo) };
+    }
     if (line.state === "pending") {
       this.queue.push({ id: line.id!, buffer, preview: kind === "action" ? `/me ${text}` : text, created_ms: Date.now(), attempts: 0, last_error: null });
       queueMicrotask(() => this.emitConnectivity());
@@ -456,10 +517,13 @@ export class MockBackend implements Backend {
     if (!mine && kind !== "notice") {
       b.unread++;
       if (mentionsMe) b.mentions++;
+      // C14: the sidebar's only count (DMs, mentions, highlights, replies to me, followed threads)
+      if (b.notify !== "quiet" && (mentionsMe || replyToMe || followedReply)) b.for_you++;
     }
     b.last_activity_ms = line.ts_ms;
     this.emit({ type: "line", line: { ...line } });
     this.bufferUpdated(b);
+    if (line.reply_to && b.id.kind !== "status") this.emit({ type: "thread_updated", thread: this.summary(b.id, this.rootOf(ls, line.reply_to)) });
     // reply counts up the ancestor chain
     let parent = replyTo;
     while (parent) {
@@ -498,9 +562,27 @@ export class MockBackend implements Backend {
     this.openBuffer(general, "#general", "Nevermore · be kind to the flock", false);
     this.notice(general, "-->", "huginn joined #general");
     this.notice(general, "--", "topic: Nevermore · be kind to the flock (set by muninn)");
+    // A morning run (fe-conversation: runs, reactions naming people), then a gap.
+    const morning = this.push(general, mun, "muninn", "privmsg", "morning, flock. the relay went down for a few minutes around six; it's back now.", null);
+    this.push(general, mun, "muninn", "privmsg", "if anything in your outbox looks stuck, that's why. it should drain on its own.", null);
+    this.push(general, corvus, "corvus", "privmsg", "mine flushed by itself. two queued lines went out the moment it came back, in order.", null);
+    morning.reactions.push({ emoji: "🪶", nicks: ["corvus", "poe"] });
+    this.now += 20 * 60_000;
     const root = this.push(general, mun, "muninn", "privmsg", "has anyone seen a stale join slot after an external commit?", null);
     this.push(general, corvus, "corvus", "privmsg", "only when the committer went offline before republishing", root.id);
     const r2 = this.push(general, poe, "poe", "privmsg", "quoth the server: 409", root.id);
+    {
+      // a file in the thread (trust P10: the card says how long the server keeps it)
+      const bytes = new TextEncoder().encode("18:39 slot claimed\n18:39 republish skipped\n");
+      const trace = this.push(general, poe, "poe", "privmsg", "trace from the second device, slot claimed at 18:39 and never released:", root.id, {
+        name: "join-slot-trace.log",
+        mime: "text/plain",
+        size: 38_211,
+        cached: false,
+        previewable: false,
+      });
+      this.files.set(trace.id!, bytes);
+    }
     this.push(general, lenore, "lenore", "action", "caws approvingly", null);
     this.push(general, mun, "muninn", "privmsg", "huginn: can you look at the GroupInfo republish path?", null);
     this.push(general, corvus, "corvus", "privmsg", "mailboxes rotate every epoch, so the server can't link them", null);
@@ -510,6 +592,16 @@ export class MockBackend implements Backend {
     const nestName = this.shown(corv, corv.channels[2]!);
     this.openBuffer(nest, nestName, "ops only", true);
     this.notice(nest, "-->", `you have created ${nestName} (closed: not listed; members invite others)`);
+    // Membership seams in a closed channel (trust P2).
+    this.push(nest, mun, "muninn", "privmsg", "rota for the long night is up, check your slots", null);
+    this.push(nest, corv.members[0]!, "huginn", "privmsg", "second for me. who's asking poe?", null);
+    this.nextExtra = {
+      change: { kind: "added", member: poe.id, nick: "poe", me: false, actor: mun.id, actor_nick: "muninn", reason: null, can_read: 3, in_progress: false },
+    };
+    this.notice(nest, "-->", "muninn added poe");
+    corv.channels[2]!.members = [corv.members[0]!.id, mun.id, poe.id];
+    corv.channels[2]!.member_count = 3;
+    this.push(nest, poe, "poe", "privmsg", "quoth the raven: thanks for having me", null);
 
     const roost = this.chanRef(nid, corv.channels[3]!);
     this.openBuffer(roost, "#roost", "where the flock builds things", false, corv.channels[3]);
@@ -534,6 +626,7 @@ export class MockBackend implements Backend {
     this.push(w, sent, "sentinel", "privmsg", "all quiet on the wall", null);
     const wb = this.buf(w);
     wb.unread = 1;
+    this.seedPhaseR(general, mun);
   }
 
   // ----- helpers -----
@@ -712,6 +805,12 @@ export class MockBackend implements Backend {
     return MOCK_HELP;
   }
 
+  /** C19: the receipt, filled from the Rust catalog's templates (lib/effects.ts). */
+  async commandEffect(name: string, vars: Array<[string, string]>): Promise<CommandEffectDto | null> {
+    return commandEffect(name, vars);
+  }
+
+
   async pollNow(): Promise<void> {}
 
   async outbox(): Promise<PendingDto[]> {
@@ -856,13 +955,43 @@ export class MockBackend implements Backend {
     return n.dto.id;
   }
 
-  async createInvite(network: string): Promise<string> {
+  async createInvite(network: string, note: string | null = null): Promise<string> {
     this.needOnline("creating an invite");
     const n = this.net(network);
     if (!n.dto.i_am_op) throw err("not_permitted", "not permitted: only ops can invite to the network");
-    const link = `rainshadow://${n.dto.server_url.replace(/^https?:\/\//, "")}/join?v=3&tls=${n.dto.server_url.startsWith("https") ? 1 : 0}&s=${b64(43)}&fp=${b64(22)}`;
-    n.invites.push({ id: hex(16), created_ms: Date.now(), used: false, link });
+    // the link carries my fingerprint, so the joiner sees the same code I read them
+    const link = `rainshadow://${n.dto.server_url.replace(/^https?:\/\//, "")}/join?v=3&tls=${n.dto.server_url.startsWith("https") ? 1 : 0}&s=${b64(43)}&fp=${fpToB64(n.dto.my_fingerprint)}`;
+    n.invites.push({ id: hex(16), created_ms: Date.now(), used: false, link, note: note?.trim() || null });
     return link;
+  }
+
+  /** C20: change or clear an invite's local note. */
+  async setInviteNote(network: string, id: string, note: string | null): Promise<void> {
+    const inv = this.net(network).invites.find((i) => i.id === id);
+    if (!inv) throw err("invalid", "invalid input: no such invite");
+    inv.note = note?.trim() || null;
+  }
+
+  /** Test/dev hook: a member says `text` in the buffer titled `title` (first match). */
+  say(title: string, nick: string, text: string): void {
+    const b = [...this.bufs.values()].find((x) => x.title === title);
+    if (!b || b.id.kind === "status") return;
+    const m = this.net(b.id.network).members.find((x) => x.nick === nick);
+    if (m) this.push(b.id, m, nick, "privmsg", text, null);
+  }
+
+  /** Test/dev hook: someone asks to join with my newest unused invite and is admitted. */
+  useInvite(network: string, nick: string): MemberDto | null {
+    const n = this.net(network);
+    const inv = [...n.invites].reverse().find((i) => !i.used);
+    if (!inv) return null;
+    inv.used = true;
+    const m = this.member(nick, false, false);
+    n.members.push(m);
+    this.notice({ kind: "network", network }, "-->", `${nick} joined ${n.dto.name}`);
+    this.emit({ type: "members_changed", buffer: { kind: "network", network } });
+    this.networkUpdated(n);
+    return m;
   }
 
   async joinNetwork(link: string, nick: string): Promise<void> {
@@ -892,17 +1021,20 @@ export class MockBackend implements Backend {
     const pj: PendingJoinDto = {
       id: hex(16),
       server_url: serverUrl,
-      inviter_fingerprint: fp(),
+      // The inviter's fingerprint comes from the link and stays the same through the join.
+      inviter_fingerprint: fpFromLink(clean),
       nick,
       since_ms: Date.now(),
     };
     this.pending.push(pj);
+    this.usedLinks.set(`pending:${clean}`, pj.id); // so a cancel frees the link again
     this.emit({ type: "status", buffer: { kind: "status" }, text: "join request sent; waiting for the inviter to accept" });
     setTimeout(() => {
       if (!this.pending.some((p) => p.id === pj.id)) return; // cancelled
       this.pending = this.pending.filter((p) => p.id !== pj.id);
       this.usedLinks.delete(`pending:${clean}`);
-      const n = this.addNet(`flock-${hex(3)}`, nick, false, [this.member("inviter", true, false)]);
+      const inviter = { ...this.member("inviter", true, false), fingerprint: pj.inviter_fingerprint };
+      const n = this.addNet(`flock-${hex(3)}`, nick, false, [inviter]);
       n.dto.server_url = serverUrl;
       this.usedLinks.set(clean, n.dto.name);
       this.notice({ kind: "network", network: n.dto.id }, "-->", `${nick} joined ${n.dto.name}`);
@@ -932,11 +1064,12 @@ export class MockBackend implements Backend {
   async cancelJoin(id: string): Promise<void> {
     if (!this.pending.some((p) => p.id === id)) throw err("invalid", "invalid input: no such pending join");
     this.pending = this.pending.filter((p) => p.id !== id);
+    for (const [k, v] of this.usedLinks) if (k.startsWith("pending:") && v === id) this.usedLinks.delete(k);
     this.emit({ type: "status", buffer: { kind: "status" }, text: "join cancelled" });
   }
 
   async invites(network: string): Promise<InviteDto[]> {
-    return this.net(network).invites.map(({ id, created_ms, used }) => ({ id, created_ms, used }));
+    return this.net(network).invites.map(({ id, created_ms, used, note }) => ({ id, created_ms, used, note: note ?? null }));
   }
 
   async revokeInvite(network: string, id: string): Promise<void> {
@@ -1102,6 +1235,13 @@ export class MockBackend implements Backend {
     if (!n.members.some((m) => m.nick === nick)) throw err("no_such_nick", `no such nick ${nick}`);
     const c = this.chan(channel);
     if (c && c.member_count !== null) c.member_count = Math.min(n.members.length, c.member_count + 1);
+    const added = n.members.find((m) => m.nick === nick);
+    if (c?.members && added && !c.members.includes(added.id)) c.members.push(added.id);
+    const who = n.members.find((m) => m.nick === nick)!;
+    const me = this.me(n);
+    this.nextExtra = {
+      change: { kind: "added", member: who.id, nick, me: false, actor: me.id, actor_nick: me.nick, reason: null, can_read: c?.member_count ?? null, in_progress: false },
+    };
     this.notice(channel, "-->", `${nick} was invited by ${n.dto.my_nick}`);
     this.emit({ type: "members_changed", buffer: channel });
   }
@@ -1117,10 +1257,19 @@ export class MockBackend implements Backend {
     if (m.is_me) throw err("invalid", "invalid input: use /part to leave");
     const c = this.chan(channel);
     if (c && c.member_count !== null) c.member_count = Math.max(1, c.member_count - 1);
+    if (c?.members) c.members = c.members.filter((x) => x !== m.id);
     // Like core: an authenticated removal notice, then the reason as ordinary chat.
-    this.notice(channel, "<--", `${nick} was removed from ${c ? this.shown(n, c) : "the channel"} by ${n.dto.my_nick}`);
+    const me = this.me(n);
+    const change = { kind: "removing" as const, member: m.id, nick, me: false, actor: me.id, actor_nick: me.nick, reason, can_read: null, in_progress: true };
+    this.nextExtra = { change };
+    const seam = this.notice(channel, "<--", `${nick} was removed from ${c ? this.shown(n, c) : "the channel"} by ${n.dto.my_nick}`);
     if (reason) this.push(channel, this.me(n), n.dto.my_nick, "action", `removed ${nick}: ${reason}`, null);
     this.emit({ type: "members_changed", buffer: channel });
+    // The removal lands with the next commit: the seam settles ("removing…" → removed).
+    setTimeout(() => {
+      seam.change = { ...change, kind: "removed", in_progress: false, can_read: c?.member_count ?? null };
+      this.emit({ type: "seam_updated", line: { ...seam } });
+    }, this.botDelay);
   }
 
   async part(buffer: BufferRef, reason: string | null) {
@@ -1323,8 +1472,14 @@ export class MockBackend implements Backend {
   }
 
   async markRead(buffer: BufferRef) {
-    const b = this.bufs.get(bufferKey(buffer));
+    const k = bufferKey(buffer);
+    const b = this.bufs.get(k);
     if (b) {
+      // C14: persisted read position; the previous one stays while unread lines were passed
+      const n = this.lines.get(k)?.length ?? 0;
+      if (b.unread > 0) b.read = { seq: n, at_ms: Date.now(), prev_seq: b.read.seq, prev_at_ms: b.read.at_ms };
+      else b.read = { ...b.read, seq: n, at_ms: Date.now() };
+      b.for_you = 0;
       b.unread = 0;
       b.mentions = 0;
       this.bufferUpdated(b);
@@ -1339,18 +1494,23 @@ export class MockBackend implements Backend {
     const after = ls.slice(i).filter((l) => !l.mine && l.kind !== "notice");
     b.unread = after.length;
     b.mentions = after.filter((l) => l.mentions_me).length;
+    b.for_you = b.notify === "quiet" ? 0 : b.mentions;
+    // C14: the read position moves back to that line
+    b.read = { seq: ls[i]!.seq, at_ms: b.read.at_ms, prev_seq: b.read.prev_seq, prev_at_ms: b.read.prev_at_ms };
     this.bufferUpdated(b);
   }
 
   async names(buffer: BufferRef): Promise<MemberDto[]> {
     if (buffer.kind === "status") throw err("invalid", "invalid input: no names in status");
     const n = this.net(buffer.network);
-    if (buffer.kind === "query") return n.members.filter((m) => m.is_me || m.id === buffer.peer);
+    const out = (ms: MemberDto[]) => ms.map((m) => this.memberExtra(n, m));
+    if (buffer.kind === "query") return out(n.members.filter((m) => m.is_me || m.id === buffer.peer));
     if (buffer.kind === "channel") {
       const c = this.chan(buffer);
-      return n.members.slice(0, Math.max(1, c?.member_count ?? n.members.length));
+      if (c?.members) return out(n.members.filter((m) => c.members!.includes(m.id)));
+      return out(n.members.slice(0, Math.max(1, c?.member_count ?? n.members.length)));
     }
-    return [...n.members];
+    return out(n.members);
   }
 
   async whois(network: string, nick: string) {
@@ -1473,6 +1633,278 @@ export class MockBackend implements Backend {
     this.net(network);
     this.needOnline("checking the write key");
     return { valid: true, expires_in: null };
+  }
+
+  // ----- phase R (REDESIGN §11, C14–C21; fe-shell). Local-only state, like core's. -----
+
+  /** C17: highlight words per network. */
+  private highlightWords = new Map<string, string[]>();
+  /** C18: `<network>/<member>` → the fingerprint compared, and when. */
+  private marks = new Map<string, { nick: string; fp: string; ms: number }>();
+  /** C15: followed thread roots per buffer key; unseen replies per `<key>#<root>`. */
+  private followed = new Map<string, Set<string>>();
+  private unseenReplies = new Map<string, string[]>();
+  /** Extra fields for the next pushed line (C16: `change`). */
+  private nextExtra: Partial<ChatLineDto> | null = null;
+
+  private comparedOf(n: Net, m: MemberDto): ComparedDto {
+    const c = this.marks.get(`${n.dto.id}/${m.id}`);
+    if (!c) return { state: "never" };
+    return c.fp === m.fingerprint ? { state: "yes", at_ms: c.ms } : { state: "key_changed", at_ms: c.ms };
+  }
+
+  private memberExtra(n: Net, m: MemberDto): MemberDto {
+    return { ...m, compared: m.is_me ? { state: "never" } : this.comparedOf(n, m) };
+  }
+
+  private rootOf(ls: ChatLineDto[], id: string): string {
+    let root = id;
+    for (let i = 0; i < 64; i++) {
+      const p = ls.find((x) => x.id === root)?.reply_to;
+      if (!p) break;
+      root = p;
+    }
+    return root;
+  }
+
+  /** C15: auto-follow what I start or reply to; collect unseen replies in followed threads.
+   *  True when this line is a new reply in a thread I follow. */
+  private trackFollow(k: string, line: ChatLineDto, ls: ChatLineDto[]): boolean {
+    if (!line.reply_to) return false;
+    const root = this.rootOf(ls, line.reply_to);
+    const set = this.followed.get(k) ?? new Set<string>();
+    if (line.mine || ls.find((x) => x.id === root)?.mine) {
+      set.add(root);
+      this.followed.set(k, set);
+    }
+    if (line.mine || !set.has(root) || !line.id) return false;
+    const rk = `${k}#${root}`;
+    this.unseenReplies.set(rk, [...(this.unseenReplies.get(rk) ?? []), line.id]);
+    return true;
+  }
+
+  private summary(b: BufferRef, root: string): ThreadSummaryDto {
+    const k = bufferKey(b);
+    const ls = this.lines.get(k) ?? [];
+    const replies = ls.filter((l) => l.id !== root && l.reply_to && this.rootOf(ls, l.reply_to) === root);
+    return {
+      buffer: b,
+      root,
+      replies: replies.length,
+      repliers: [...new Set(replies.map((l) => l.nick))],
+      last_reply_ms: replies.at(-1)?.ts_ms ?? 0,
+      new_replies: (this.unseenReplies.get(`${k}#${root}`) ?? []).length,
+      following: this.followed.get(k)?.has(root) ?? false,
+    };
+  }
+
+  /** The followed thread in #general (nav mockup: "1 new reply in a thread you follow"). */
+  private seedPhaseR(general: BufferRef, mun: MemberDto) {
+    const k = bufferKey(general);
+    const root = this.lines.get(k)!.find((l) => /stale join slot/.test(l.text));
+    if (!root?.id) return;
+    this.followed.set(k, new Set([root.id]));
+    this.push(general, mun, "muninn", "privmsg", "reproduced with two clients: the slot is republished one epoch late. want to pair on it?", root.id);
+  }
+
+  /** Lines after a buffer's read position, as core's `since`. */
+  private sinceDto(b: BufferDto, sinceSeq: number | null, limit: number): BufferCatchUpDto {
+    const ls = this.lines.get(bufferKey(b.id)) ?? [];
+    const from = sinceSeq ?? b.read.seq;
+    const after = ls.filter((l) => l.seq >= from);
+    const lines = b.notify === "quiet" && sinceSeq === null ? [] : after.slice(-limit);
+    return {
+      buffer: { ...b },
+      since_seq: from,
+      since_ms: sinceSeq === null ? b.read.at_ms : (ls[from]?.ts_ms ?? 0),
+      new_lines: after.filter((l) => !l.mine && l.kind !== "notice").length,
+      lines: lines.map((l) => ({ ...l })),
+      more: after.length > lines.length,
+    };
+  }
+
+  async catchUp(limit: number): Promise<CatchUpDto> {
+    const buffers: BufferCatchUpDto[] = [];
+    const forYou: CatchUpDto["for_you"] = [];
+    for (const [k, b] of this.bufs) {
+      const ls = this.lines.get(k) ?? [];
+      const after = ls.filter((l) => l.seq >= b.read.seq);
+      if (after.some((l) => !l.mine)) buffers.push(this.sinceDto(b, null, limit));
+      if (b.id.kind === "status" || b.id.kind === "network" || b.notify === "quiet") continue;
+      const net = this.nets.get(b.id.network);
+      for (const l of after) {
+        if (l.mine || l.kind === "notice") continue;
+        const parent = l.reply_to ? ls.find((p) => p.id === l.reply_to) : undefined;
+        const word = (this.highlightWords.get(b.id.network) ?? []).find((w) => mentionRe(w).test(l.text));
+        const myNick = net?.dto.my_nick;
+        if (b.id.kind === "query") forYou.push({ line: { ...l }, reason: { kind: "direct" } });
+        else if (myNick && mentionRe(myNick).test(l.text)) forYou.push({ line: { ...l }, reason: { kind: "mention" } });
+        else if (word) forYou.push({ line: { ...l }, reason: { kind: "highlight", word } });
+        else if (parent?.mine) forYou.push({ line: { ...l }, reason: { kind: "reply_to_me" } });
+      }
+      for (const root of this.followed.get(k) ?? []) {
+        for (const id of this.unseenReplies.get(`${k}#${root}`) ?? []) {
+          const l = ls.find((x) => x.id === id);
+          if (l && !forYou.some((f) => f.line.id === id)) forYou.push({ line: { ...l }, reason: { kind: "followed_thread", root } });
+        }
+      }
+    }
+    buffers.sort((a, b) => b.buffer.last_activity_ms - a.buffer.last_activity_ms);
+    forYou.sort((a, b) => b.line.ts_ms - a.line.ts_ms);
+    return { buffers, for_you: forYou };
+  }
+
+  async since(buffer: BufferRef, sinceSeq: number | null, limit: number): Promise<BufferCatchUpDto> {
+    return this.sinceDto(this.buf(buffer), sinceSeq, limit);
+  }
+
+  async markAllRead(network: string | null): Promise<void> {
+    for (const b of [...this.bufs.values()]) {
+      if (network !== null && (b.id.kind === "status" || b.id.network !== network)) continue;
+      await this.markRead(b.id);
+      const k = bufferKey(b.id);
+      for (const root of this.followed.get(k) ?? []) this.unseenReplies.delete(`${k}#${root}`);
+    }
+  }
+
+  async followThread(buffer: BufferRef, msg: string): Promise<ThreadSummaryDto> {
+    const k = bufferKey(buffer);
+    if (!this.lines.get(k)?.some((l) => l.id === msg)) throw err("no_such_msgid", `no message matches "${msg.slice(0, 6)}"`);
+    const set = this.followed.get(k) ?? new Set<string>();
+    set.add(msg);
+    this.followed.set(k, set);
+    const s = this.summary(buffer, msg);
+    this.emit({ type: "thread_updated", thread: s });
+    return s;
+  }
+
+  async unfollowThread(buffer: BufferRef, msg: string): Promise<ThreadSummaryDto> {
+    const k = bufferKey(buffer);
+    this.followed.get(k)?.delete(msg);
+    this.unseenReplies.delete(`${k}#${msg}`);
+    const s = this.summary(buffer, msg);
+    this.emit({ type: "thread_updated", thread: s });
+    return s;
+  }
+
+  async markThreadRead(buffer: BufferRef, msg: string): Promise<void> {
+    const k = bufferKey(buffer);
+    if (!this.unseenReplies.delete(`${k}#${msg}`)) return;
+    const b = this.bufs.get(k);
+    if (b) {
+      b.for_you = Math.max(0, b.for_you - 1);
+      this.bufferUpdated(b);
+    }
+    this.emit({ type: "thread_updated", thread: this.summary(buffer, msg) });
+  }
+
+  async threadSummaries(buffer: BufferRef): Promise<ThreadSummaryDto[]> {
+    const ls = this.lines.get(bufferKey(buffer)) ?? [];
+    return ls.filter((l) => l.id && !l.reply_to && l.reply_count > 0).map((l) => this.summary(buffer, l.id!));
+  }
+
+  async threadSummary(buffer: BufferRef, msg: string): Promise<ThreadSummaryDto> {
+    return this.summary(buffer, msg);
+  }
+
+  async followedThreads(): Promise<ThreadSummaryDto[]> {
+    const out: ThreadSummaryDto[] = [];
+    for (const [k, roots] of this.followed) {
+      const b = this.bufs.get(k);
+      if (b) for (const root of roots) out.push(this.summary(b.id, root));
+    }
+    return out;
+  }
+
+  async setNotify(buffer: BufferRef, level: NotifyLevelDto): Promise<void> {
+    const b = this.buf(buffer);
+    b.notify = level;
+    if (level === "quiet") b.for_you = 0;
+    this.bufferUpdated(b);
+  }
+
+  async addHighlight(network: string, word: string): Promise<string[]> {
+    this.net(network);
+    const w = word.trim();
+    if (!w) throw err("invalid", "invalid input: a highlight needs a word");
+    const cur = this.highlightWords.get(network) ?? [];
+    const ws = cur.some((x) => x.toLowerCase() === w.toLowerCase()) ? cur : [...cur, w];
+    this.highlightWords.set(network, ws);
+    return [...ws];
+  }
+
+  async removeHighlight(network: string, word: string): Promise<string[]> {
+    this.net(network);
+    const ws = (this.highlightWords.get(network) ?? []).filter((x) => x.toLowerCase() !== word.trim().toLowerCase());
+    this.highlightWords.set(network, ws);
+    return [...ws];
+  }
+
+  async highlights(network: string): Promise<string[]> {
+    this.net(network);
+    return [...(this.highlightWords.get(network) ?? [])];
+  }
+
+  async markCompared(network: string, nick: string): Promise<MemberDto> {
+    const n = this.net(network);
+    const m = n.members.find((x) => x.nick === nick);
+    if (!m) throw err("no_such_nick", `no such nick ${nick}`);
+    if (m.is_me) throw err("invalid", "invalid input: that's you");
+    this.marks.set(`${network}/${m.id}`, { nick, fp: m.fingerprint, ms: Date.now() });
+    this.emit({ type: "members_changed", buffer: { kind: "network", network } });
+    return this.memberExtra(n, m);
+  }
+
+  async unmarkCompared(network: string, nick: string): Promise<void> {
+    const n = this.net(network);
+    const m = n.members.find((x) => x.nick === nick);
+    if (!m) throw err("no_such_nick", `no such nick ${nick}`);
+    this.marks.delete(`${network}/${m.id}`);
+    this.emit({ type: "members_changed", buffer: { kind: "network", network } });
+  }
+
+  async comparedMarks(network: string): Promise<ComparedMarkDto[]> {
+    return [...this.marks.entries()]
+      .filter(([k]) => k.startsWith(`${network}/`))
+      .map(([k, c]) => ({ network, member: k.slice(network.length + 1), nick: c.nick, fingerprint: c.fp, at_ms: c.ms }));
+  }
+
+  /** Test/dev hook (C18): someone's key changes (a new device, or someone else). */
+  changeKey(network: string, nick: string): void {
+    const n = this.net(network);
+    const m = n.members.find((x) => x.nick === nick);
+    if (!m) return;
+    m.fingerprint = fp();
+    const c = this.marks.get(`${network}/${m.id}`);
+    if (c) this.emit({ type: "compared_key_changed", network, member: m.id, nick, compared_ms: c.ms });
+    this.emit({ type: "members_changed", buffer: { kind: "network", network } });
+    for (const ch of n.channels.filter((x) => x.joined)) this.emit({ type: "members_changed", buffer: this.chanRef(network, ch) });
+  }
+
+  async createInviteWithNote(network: string, note: string | null): Promise<string> {
+    return this.createInvite(network, note);
+  }
+
+  async messagePath(buffer: BufferRef, id: string): Promise<MessagePathDto> {
+    const l = this.lines.get(bufferKey(buffer))?.find((x) => x.id === id);
+    if (!l) throw err("no_such_msgid", `no message matches "${id.slice(0, 6)}"`);
+    if (buffer.kind === "status") throw err("invalid", "invalid input: no path in status");
+    const n = this.net(buffer.network);
+    const ttl = this.servers_.find((x) => x.url === n.dto.server_url)?.ttl_secs ?? 14 * 86400;
+    const members = await this.names(buffer);
+    return {
+      id,
+      buffer,
+      mine: l.mine,
+      state: l.state,
+      failure: l.failure,
+      written_ms: l.ts_ms,
+      sent_ms: l.mine && l.state === "sent" ? l.ts_ms + 800 : null,
+      server_url: n.dto.server_url,
+      ttl_secs: ttl,
+      held_until_ms: l.ts_ms + ttl * 1000,
+      members_now: members.filter((m) => !m.is_me).map((m) => m.nick).sort(),
+    };
   }
 }
 
@@ -1667,6 +2099,48 @@ export function parseMock(input: string): Command {
     }
     case "quit":
       return { kind: "quit" };
+    // phase R (REDESIGN §12)
+    case "catchup":
+    case "catch-up":
+      if (args) throw usage();
+      return { kind: "catch_up" };
+    case "done":
+      if (/\s/.test(args)) throw usage();
+      return { kind: "done", args: args || null };
+    case "follow":
+    case "unfollow":
+      if (args && !/^[0-9a-f]+$/i.test(args)) throw usage();
+      return { kind: name, args: args ? args.toLowerCase() : null };
+    case "notify": {
+      const a = args.toLowerCase();
+      if (a === "") return { kind: "notify", args: null };
+      if (a === "all" || a === "you" || a === "quiet") return { kind: "notify", args: a };
+      throw usage();
+    }
+    case "highlight":
+    case "hl": {
+      const [sub = "", ...r] = args.split(/\s+/).filter(Boolean);
+      if ((sub === "" || sub === "list") && r.length === 0) return { kind: "highlight_list" };
+      const w = r.join(" ");
+      if (sub === "add" && w) return { kind: "highlight_add", args: w };
+      if ((sub === "del" || sub === "rm" || sub === "remove") && w) return { kind: "highlight_del", args: w };
+      throw usage();
+    }
+    case "verify":
+    case "unverify":
+      return { kind: name, args: one() };
+    case "why":
+      return { kind: "why", args: one() };
+    case "privacy": {
+      const a = args.toLowerCase();
+      if (a === "") return { kind: "privacy", args: null };
+      if (a === "server" || a === "network" || a === "here") return { kind: "privacy", args: a };
+      throw usage();
+    }
+    case "next":
+      return { kind: "next" };
+    case "back":
+      return { kind: "back" };
     case "buffer": {
       const n = Number(one());
       if (!Number.isInteger(n) || n < 1) throw usage();
@@ -1675,6 +2149,7 @@ export function parseMock(input: string): Command {
     case "network": {
       const [sub = "", ...r] = args.split(/\s+/);
       if (sub === "invite" && r.length === 0) return { kind: "network_invite" };
+      if (sub === "invite") return { kind: "network_invite_note", args: args.slice(args.indexOf("invite") + 6).trim() };
       if ((sub === "list" || sub === "") && r.length === 0) return { kind: "network_list" };
       if ((sub === "leave" || sub === "part") && r.length === 0) return { kind: "network_leave" };
       if (sub === "pending" && r.length === 0) return { kind: "network_pending" };

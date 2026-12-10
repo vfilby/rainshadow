@@ -39,7 +39,7 @@ pub enum Target {
 
 #[derive(Clone, Debug)]
 pub struct Item {
-    /// Leading glyph column (`#`, `●`, `◆`, `+`, `/`).
+    /// Leading glyph column (`#`, `@`, `◆`, `+`, `/`).
     pub glyph: &'static str,
     pub label: String,
     pub hint: String,
@@ -102,7 +102,8 @@ fn buffer_item(b: &BufView, net_name: &str) -> Item {
         BufferId::Network(_) => ("◆", "network".to_string()),
         BufferId::Channel { .. } if b.info.closed => ("#", format!("closed · {net_name}")),
         BufferId::Channel { .. } => ("#", net_name.to_string()),
-        BufferId::Query { .. } => ("●", format!("DM · {net_name}")),
+        // No dot: nothing here looks like presence.
+        BufferId::Query { .. } => ("@", format!("direct · {net_name}")),
     };
     Item {
         glyph,
@@ -239,6 +240,9 @@ mod tests {
                 group: None,
                 mentions,
                 last_activity_ms: 0,
+                for_you: mentions,
+                notify: Default::default(),
+                read: Default::default(),
             },
             lines: vec![],
             unread,
@@ -246,6 +250,10 @@ mod tests {
             highlight: false,
             scroll: 0,
             exhausted: false,
+            divider: None,
+            left_ms: 0,
+            weather_open: false,
+            for_you: mentions,
         }
     }
 

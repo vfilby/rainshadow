@@ -262,15 +262,9 @@ impl Engine {
                 .await;
             match r {
                 Ok(Some(_)) => {
-                    let where_ = self.where_name(&g);
-                    for m in gone {
-                        let who = self.display_nick(net, &m);
-                        self.notice(
-                            &g.buffer(),
-                            "<--",
-                            format!("{who} was removed from {where_} (no longer on the network)"),
-                        );
-                    }
+                    // The seams ("… was removed from #c (no longer on the network)") come
+                    // from the commit itself (membership_notices), as for everyone else.
+                    let _ = gone;
                     self.cascade_seen.remove(&gid);
                 }
                 Ok(None) => {}
@@ -299,6 +293,13 @@ impl Engine {
             return Err(ClientError::Invalid("use /network leave to leave the network".into()));
         }
         let who = self.display_nick(net, &target);
+        let reason = reason
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(|r| r.chars().take(names::MAX_REASON_LEN).collect::<String>());
+        if let Some(r) = &reason {
+            self.kick_reasons.insert(target, r.clone());
+        }
         let removed = self
             .commit_with(&g, |grp, p, s| {
                 let idx: Vec<LeafNodeIndex> = grp
@@ -316,13 +317,7 @@ impl Engine {
         if removed.is_none() {
             return Err(ClientError::Invalid(format!("{nick} is not on the network")));
         }
-        // Everyone else gets this from the Remove commit itself.
-        let (by, name) = (self.display_nick(net, &me), self.where_name(&g));
-        self.notice(&g.buffer(), "<--", format!("{who} was removed from {name} by {by}"));
-        let reason = reason
-            .map(str::trim)
-            .filter(|r| !r.is_empty())
-            .map(|r| r.chars().take(names::MAX_REASON_LEN).collect::<String>());
+        // The seam comes from the Remove commit itself (membership_notices), as for everyone.
         if let Some(r) = reason {
             self.send(&g.buffer(), &format!("removed {who}: {r}"), None, true).await?;
         }

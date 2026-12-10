@@ -827,6 +827,8 @@ rainshadow/
                       # "protocol": 3 (other versions holding networks are refused at open);
                       # "layout": 1 (channels keyed by group ID; see below)
   history/<buffer>.jsonl   # chat lines (buffer key = stable hash of BufferId; channels by group ID)
+  local.json          # local-only state, never sent: read positions, notify levels, highlight
+                      # words, followed threads, compared marks, invite notes (missing = empty)
   files/<hex>.bin     # shared files I sent or opened (§8.8)
   tui-state           # TUI: last open buffer
   tui.conf            # TUI display settings (never private; stays plaintext)
@@ -861,8 +863,8 @@ Off by default; turned on per data dir (TUI `--encrypt`, app Settings → Encryp
   written anywhere unwrapped, zeroized on drop. From it, HKDF-SHA256 (`expand` only) derives
   the file key (`rainshadow/v1/at-rest/file`), the history-name key
   (`…/history-name`) and a public key ID (`…/key-id`, 16 bytes, in the vault).
-* **Private files** (`state.json`, `openmls.json`, `history/*.jsonl`, `files/*.bin`,
-  `tui-state`), each:
+* **Private files** (`state.json`, `openmls.json`, `local.json`, `history/*.jsonl`,
+  `files/*.bin`, `tui-state`), each:
   `"RSAR" ‖ 0x01 (version) ‖ nonce (24 random bytes) ‖ XChaCha20-Poly1305 ciphertext+tag`.
   AAD = `"rainshadow/v1/at-rest/file\0" ‖ header (29 bytes) ‖ relative path` (e.g.
   `history/<hex>.jsonl`), so a file can't be moved over another one, nor its header edited.

@@ -33,13 +33,16 @@
 </script>
 
 <main class="unlock" data-testid="unlock" data-tauri-drag-region>
-  <Mountains size={120} />
-  <h1>rainshadow is locked</h1>
-  <p class="dim">Your messages and keys on this Mac are encrypted. Enter your passcode to open them.</p>
-  <form class="card" onsubmit={submit} autocomplete="on">
+  <div class="brand">
+    <Mountains size={44} />
+    <span>rainshadow</span>
+  </div>
+  <form class="card" onsubmit={submit} autocomplete="on" aria-labelledby="unlock-title">
+    <h1 id="unlock-title" class="display">Welcome back.</h1>
+    <p class="lead">This Mac's copy of your messages and keys is locked. Your passcode opens it.</p>
     <!-- For password managers: which "account" this passcode belongs to. -->
     <input class="hidden" type="text" name="username" autocomplete="username" value="rainshadow ({app.dataDir})" readonly tabindex="-1" aria-hidden="true" />
-    <label for="unlock-passcode" class="dim small">Passcode</label>
+    <label for="unlock-passcode" class="lbl">Passcode</label>
     <input
       id="unlock-passcode"
       class="input"
@@ -49,19 +52,27 @@
       bind:value={passcode}
       bind:this={input}
       disabled={app.unlocking}
+      aria-invalid={!!error}
+      aria-describedby={error ? "unlock-error" : "unlock-help"}
       data-testid="unlock-passcode"
     />
-    {#if error}<p class="error-text" role="alert" data-testid="unlock-error">{error}</p>{/if}
+    {#if error}
+      <p class="error-text" role="alert" id="unlock-error" data-testid="unlock-error">{error}</p>
+    {:else}
+      <p class="help" id="unlock-help">Nothing connects or checks for messages until it's open.</p>
+    {/if}
     <button class="btn primary big" type="submit" disabled={!passcode || app.unlocking} data-testid="unlock-submit">
       {app.unlocking ? "Unlocking…" : "Unlock"}
     </button>
     {#if app.touchIdUnlock}
-      <button class="btn ghost" type="button" onclick={touchId} disabled={app.unlocking} data-testid="unlock-touch-id">
+      <button class="btn big" type="button" onclick={touchId} disabled={app.unlocking} data-testid="unlock-touch-id">
         Unlock with Touch ID
       </button>
     {/if}
   </form>
-  <p class="foot dim small">{app.dataDir} · a forgotten passcode can't be recovered.</p>
+  <p class="foot">
+    <span class="mono">{app.dataDir}</span><br />A forgotten passcode can't be recovered: without it (or Touch ID) this copy is unreadable.
+  </p>
 </main>
 
 <style>
@@ -71,26 +82,65 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    padding: 32px;
-    text-align: center;
+    gap: 22px;
+    padding: calc(var(--titlebar-h) + 32px) 32px 32px;
+    background: radial-gradient(ellipse at 50% 0%, var(--sky-top), transparent 60%), var(--bg);
   }
-  h1 {
-    margin: 18px 0 4px;
+  :global(:root[data-theme="light"]) .unlock {
+    background: radial-gradient(ellipse at 50% 0%, #fffaf0, transparent 60%), var(--bg);
+  }
+  @media (prefers-color-scheme: light) {
+    :global(:root:not([data-theme="dark"])) .unlock {
+      background: radial-gradient(ellipse at 50% 0%, #fffaf0, transparent 60%), var(--bg);
+    }
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
     font-size: 18px;
-    font-weight: 650;
-  }
-  p {
-    max-width: 460px;
-    margin: 4px 0 12px;
+    font-weight: 600;
+    color: var(--fg-strong);
   }
   .card {
-    width: 320px;
+    width: 380px;
+    max-width: 100%;
     display: flex;
     flex-direction: column;
     align-items: stretch;
     gap: 8px;
-    text-align: left;
+    padding: 28px 30px 26px;
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-raised);
+    box-shadow: var(--shadow);
+  }
+  h1 {
+    margin: 0;
+    font-size: var(--text-display);
+    line-height: 1.2;
+    color: var(--fg-strong);
+  }
+  .lead {
+    margin: 2px 0 12px;
+    color: var(--fg-dim);
+  }
+  .lbl {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--fg-dim);
+  }
+  .input {
+    height: 36px;
+    font-size: 14px;
+  }
+  .help {
+    margin: 0 0 6px;
+    color: var(--fg-muted);
+    font-size: var(--text-sm);
+  }
+  .error-text {
+    margin: 0 0 6px;
   }
   .hidden {
     position: absolute;
@@ -99,11 +149,15 @@
     opacity: 0;
     pointer-events: none;
   }
-  .small {
-    font-size: 12px;
-  }
   .foot {
-    margin-top: 18px;
-    word-break: break-all;
+    max-width: 420px;
+    margin: 0;
+    text-align: center;
+    color: var(--fg-muted);
+    font-size: var(--text-sm);
+    word-break: break-word;
+  }
+  .foot .mono {
+    font-size: var(--text-xs);
   }
 </style>

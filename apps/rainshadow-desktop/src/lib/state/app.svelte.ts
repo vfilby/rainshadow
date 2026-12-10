@@ -13,9 +13,11 @@ import type {
   PendingJoinDto,
   ServerDto,
   SettingsDto,
+  ThreadSummaryDto,
 } from "../api";
 import { bufferKey, DEFAULT_SETTINGS, sameBuffer } from "../api";
 import { applySettings } from "./settings";
+import { CATCHUP, ShellState } from "./shell.svelte";
 import { errInfo } from "../errors";
 
 export const PAGE = 200;
@@ -66,7 +68,13 @@ export type DialogKind =
   | "search"
   | "help"
   | "leave_network"
-  | "channel_settings";
+  | "channel_settings"
+  /** Channel Details sheet (REDESIGN §6): `value` picks the tab (who/members/files/settings). */
+  | "details"
+  /** What the server sees (trust P6): `network`, `value` picks the tab (server/network/mac). */
+  | "privacy"
+  /** The keys sheet (⌘/; keys P8). */
+  | "keys";
 
 export interface DialogState {
   kind: DialogKind;
@@ -79,6 +87,8 @@ export interface DialogState {
   nick?: string;
   /** Prefill for create_network: a creation link. */
   link?: string;
+  /** search: this buffer (⌘F) or everything on this Mac (⌘⇧F). */
+  scope?: "buffer" | "all";
 }
 
 export interface ServerStatus {
@@ -118,6 +128,8 @@ export interface Toast {
   text: string;
   /** How many times this text was raised while visible (shown as ×n when > 1). */
   count?: number;
+  /** Echo toast (keys P6): the slash command the GUI action equals ("same as typing …"). */
+  command?: string;
 }
 
 /** Normalise a rejection (ErrorDto, Error, string) to friendly display text (never raw
@@ -211,6 +223,8 @@ export class AppState {
   windowFocused = $state(true);
   /** A /network join is in flight; switch to the network when it arrives. */
   awaitingJoin = $state(false);
+  /** First run stays on screen (its waiting room) until `network_joined` (audit F1). */
+  firstRunHold = $state(false);
   /** Bumped on every `directory_changed`: open directory/channel dialogs re-query. */
   directoryRev = $state(0);
   /** Composer requests (prefill, edit, open the file picker), consumed by the main Composer. */
@@ -226,8 +240,12 @@ export class AppState {
   /** The current buffer got lines while on screen; core still counts them unread. */
   private pendingRead = false;
 
+  /** Navigation, Catch-up, For you, right column, offline timing (REDESIGN §2, §5, §8). */
+  readonly shell: ShellState;
+
   constructor(backend: Backend) {
     this.backend = backend;
+    this.shell = new ShellState(this);
   }
 
   // ----- derived -----
@@ -237,14 +255,16 @@ export class AppState {
   }
 
   get firstRun(): boolean {
-    return this.ready && this.servers.length === 0 && this.networks.length === 0 && this.pending.length === 0;
+    if (!this.ready) return false;
+    return this.firstRunHold || (this.servers.length === 0 && this.networks.length === 0 && this.pending.length === 0);
   }
 
+  /** The right column's Who can read panel (⌘⇧L; closed by default since phase R). */
   get showNicklist(): boolean {
-    return this.settings.nicklist_visible;
+    return this.settings.who_can_read_visible ?? false;
   }
   set showNicklist(v: boolean) {
-    void this.updateSettings({ nicklist_visible: v });
+    void this.updateSettings({ who_can_read_visible: v });
   }
 
   get showIds(): boolean {
@@ -382,14 +402,18 @@ export class AppState {
   private async start(): Promise<void> {
     await this.reload();
     await this.refreshConnectivity();
+    // A join from first run that's still waiting: back to its waiting room (audit F1).
+    if (this.networks.length === 0 && this.pending.length > 0) this.firstRunHold = true;
     this.ready = true;
+    await this.shell.initConnectivity();
     const first = this.order.find((b) => b.dto.id.kind === "channel") ?? this.order[0];
-    await this.switchTo(first ? bufferKey(first.dto.id) : "status");
+    await this.shell.launch(first ? bufferKey(first.dto.id) : "status");
   }
 
   destroy() {
     for (const off of this.offs) off();
     this.offs = [];
+    this.shell.destroy();
   }
 
   /** Re-query everything (startup, `resync`). Keeps loaded lines for buffers that remain. */
@@ -411,7 +435,7 @@ export class AppState {
       return this.newView(dto);
     });
     await this.refreshPending();
-    if (this.currentKey !== "status" && !this.view(this.currentKey)) this.currentKey = "status";
+    if (this.currentKey !== "status" && this.currentKey !== CATCHUP && !this.view(this.currentKey)) this.currentKey = "status";
   }
 
   private newView(dto: BufferDto): BufView {
@@ -480,6 +504,8 @@ export class AppState {
   // ----- events -----
 
   onEvent(e: EventDto): void {
+    this.shell.onEvent(e);
+    this.onConversationEvent(e);
     switch (e.type) {
       case "line":
         this.ingestLine(keyed({ ...e.line }));
@@ -505,9 +531,11 @@ export class AppState {
         const k = bufferKey(e.buffer.id);
         const v = this.view(k);
         if (!v) break; // unknown buffer: ignore
-        if (k === this.currentKey && this.windowFocused && !this.dialog && (e.buffer.unread || e.buffer.mentions)) {
+        // Marked unread here (its read position moved back): don't read it again on the spot.
+        if (k === this.currentKey && e.buffer.read.seq < v.dto.read.seq) this.readHold = k;
+        if (k === this.currentKey && this.readHold !== k && this.windowFocused && !this.dialog && (e.buffer.unread || e.buffer.mentions)) {
           // on screen: show it as read and tell core shortly (batched)
-          v.dto = { ...e.buffer, unread: 0, mentions: 0 };
+          v.dto = { ...e.buffer, unread: 0, mentions: 0, for_you: 0 };
           this.pendingRead = true;
           this.scheduleRead();
         } else {
@@ -671,6 +699,9 @@ export class AppState {
         group: null,
         mentions: 0,
         last_activity_ms: line.ts_ms,
+        for_you: 0,
+        notify: "all",
+        read: { seq: 0, at_ms: 0, prev_seq: 0, prev_at_ms: 0 },
       });
       this.bufs.push(v);
     }
@@ -685,13 +716,15 @@ export class AppState {
       v.pending.push(line);
     }
     v.dto = { ...v.dto, last_activity_ms: line.ts_ms };
+    if (line.mine && k === this.readHold) this.readHold = null; // sending reads it
     if (!line.mine && line.kind !== "notice") {
-      if (k === this.currentKey && this.windowFocused && !this.dialog) {
+      if (k === this.currentKey && this.readHold !== k && this.windowFocused && !this.dialog) {
         this.pendingRead = true;
         this.scheduleRead();
       } else {
         // optimistic; the BufferUpdated that follows is authoritative
-        v.dto = { ...v.dto, unread: v.dto.unread + 1, mentions: v.dto.mentions + (line.mentions_me ? 1 : 0) };
+        const forYou = v.dto.notify !== "quiet" && line.mentions_me ? 1 : 0;
+        v.dto = { ...v.dto, unread: v.dto.unread + 1, mentions: v.dto.mentions + (line.mentions_me ? 1 : 0), for_you: v.dto.for_you + forYou };
       }
     }
     const t = this.thread;
@@ -738,6 +771,8 @@ export class AppState {
       state: "sent",
       failure: null,
       file: null,
+      change: null,
+      for_you: null,
       _k: lk,
       local: true,
     });
@@ -746,7 +781,7 @@ export class AppState {
 
   /** Short-lived notice. The same text never stacks: a repeat bumps the visible toast's
    *  count and keeps it up a little longer instead of adding another. */
-  toast(text: string, ms: number = 2600): void {
+  toast(text: string, ms: number = 2600, command?: string): void {
     const same = this.toasts.find((t) => t.text === text);
     if (same) {
       same.count = (same.count ?? 1) + 1;
@@ -755,7 +790,7 @@ export class AppState {
       return;
     }
     const id = ++this.toastSeq;
-    this.toasts.push({ id, text, count: 1 });
+    this.toasts.push({ id, text, count: 1, command });
     this.toastTimers.set(id, setTimeout(() => this.dropToast(id), ms));
   }
 
@@ -865,6 +900,8 @@ export class AppState {
     if (this.thread && bufferKey(this.thread.buffer) !== key) this.thread = null;
     const left = this.view(this.currentKey);
     if (left && left !== v) this.trimToNewest(left);
+    this.shell.visited(this.currentKey, key);
+    this.readHold = null;
     this.currentKey = key;
     v.dividerKey = null;
     const unread = v.dto.unread;
@@ -896,7 +933,7 @@ export class AppState {
   }
 
   async markRead(v: BufView): Promise<void> {
-    if (v.dto.unread || v.dto.mentions) v.dto = { ...v.dto, unread: 0, mentions: 0 };
+    if (v.dto.unread || v.dto.mentions || v.dto.for_you) v.dto = { ...v.dto, unread: 0, mentions: 0, for_you: 0 };
     try {
       await this.backend.markRead(v.dto.id);
     } catch {
@@ -909,7 +946,7 @@ export class AppState {
     this.readTimer = setTimeout(() => {
       this.readTimer = null;
       const v = this.current;
-      if (v && this.pendingRead) {
+      if (v && this.pendingRead && this.readHold !== this.currentKey) {
         this.pendingRead = false;
         void this.markRead(v);
       }
@@ -940,7 +977,22 @@ export class AppState {
   setWindowFocused(f: boolean): void {
     this.windowFocused = f;
     const v = this.current;
-    if (f && v && !this.dialog && (v.dto.unread || v.dto.mentions)) void this.markRead(v);
+    if (f && v && !this.dialog && this.readHold !== this.currentKey && (v.dto.unread || v.dto.mentions)) void this.markRead(v);
+  }
+
+  /** "Mark unread" on the buffer on screen: keep it unread until the user scrolls, switches
+   *  buffer or sends (`releaseRead`). Detected from the read position moving back, so every
+   *  caller (line action, /unread) gets it. */
+  readHold = $state<string | null>(null);
+
+  async markUnread(buffer: BufferRef, from: string): Promise<void> {
+    this.readHold = bufferKey(buffer);
+    await this.backend.markUnread(buffer, from);
+  }
+
+  /** The reader moved on (scrolled the list): reading on screen resumes. */
+  releaseRead(): void {
+    this.readHold = null;
   }
 
   /** Tell the native side what's on screen: the current buffer, or null under a dialog. */
@@ -1009,6 +1061,88 @@ export class AppState {
     await this.load(v);
   }
 
+  // ----- conversation (REDESIGN §3; fe-conversation) -----
+
+  /** Keyboard select mode (keys P3): the selected line, for the composer's mode line. */
+  selection = $state<{ key: string; line: UiLine } | null>(null);
+  /** ⌥↑ / ⌥↓ from anywhere: the message list consumes it and selects a line. */
+  selectRequest = $state<{ dir: -1 | 1; n: number } | null>(null);
+  /** Thread summaries (C15) by `<bufferKey>|<root>`: repliers, last reply, new replies, following. */
+  threadInfo = $state<Record<string, ThreadSummaryDto>>({});
+
+  private onConversationEvent(e: EventDto): void {
+    if (e.type === "thread_updated") this.threadInfo[`${bufferKey(e.thread.buffer)}|${e.thread.root}`] = e.thread;
+    else if (e.type === "seam_updated") this.updateLine(keyed({ ...e.line }));
+  }
+
+  /** A buffer's thread summaries (the message list loads them when it opens). */
+  async loadThreads(buffer: BufferRef): Promise<void> {
+    if (buffer.kind === "status" || buffer.kind === "network") return;
+    try {
+      for (const t of await this.backend.threadSummaries(buffer)) this.threadInfo[`${bufferKey(t.buffer)}|${t.root}`] = t;
+    } catch {
+      // the hint falls back to loaded lines
+    }
+  }
+
+  /** `/why <msgid>`: the message list opens that line's path popover (or prints it). */
+  pathRequest = $state<{ key: string; id: string; n: number } | null>(null);
+
+  requestPath(buffer: BufferRef, id: string): void {
+    this.pathRequest = { key: bufferKey(buffer), id, n: (this.pathRequest?.n ?? 0) + 1 };
+  }
+
+  threadOf(buffer: BufferRef, root: string): ThreadSummaryDto | undefined {
+    return this.threadInfo[`${bufferKey(buffer)}|${root}`];
+  }
+
+  /** ⌥↑ selects the newest line (⌥↓ the oldest loaded), in the current buffer. */
+  requestSelect(dir: -1 | 1 = -1): void {
+    this.selectRequest = { dir, n: (this.selectRequest?.n ?? 0) + 1 };
+  }
+
+  /** Letter or Log for a buffer: its override, else the global setting (calm P2). */
+  densityOf(key: string = this.currentKey): "letter" | "log" {
+    const s = this.settings as Partial<SettingsDto> & { density_overrides?: Record<string, "letter" | "log"> };
+    return s.density_overrides?.[key] ?? s.density ?? "letter";
+  }
+
+  /** Set the layout globally (key omitted) or for one buffer (null clears the override). */
+  setDensity(d: "letter" | "log" | null, key?: string): void {
+    if (key === undefined) {
+      if (d) void this.updateSettings({ density: d });
+      return;
+    }
+    const o = { ...(this.settings.density_overrides ?? {}) };
+    if (d) o[key] = d;
+    else delete o[key];
+    void this.updateSettings({ density_overrides: o });
+  }
+
+  /** ⌘⇧D: flip the global layout (a buffer with an override keeps it). */
+  toggleDensity(): void {
+    const next = (this.settings.density ?? "letter") === "letter" ? "log" : "letter";
+    this.setDensity(next);
+    this.toast(next === "log" ? "Log: one line per message" : "Letter: runs under one name");
+  }
+
+  isFollowing(buffer: BufferRef, root: string): boolean {
+    return this.threadOf(buffer, root)?.following ?? false;
+  }
+
+  /** Follow or unfollow a thread (nav P4, C15; the core auto-follows when you start or reply). */
+  async setFollowing(buffer: BufferRef, root: string, on: boolean): Promise<void> {
+    const k = `${bufferKey(buffer)}|${root}`;
+    const cur = this.threadInfo[k];
+    if (cur) this.threadInfo[k] = { ...cur, following: on };
+    try {
+      this.threadInfo[k] = on ? await this.backend.followThread(buffer, root) : await this.backend.unfollowThread(buffer, root);
+    } catch (e) {
+      if (cur) this.threadInfo[k] = cur;
+      this.toast(errText(e));
+    }
+  }
+
   // ----- threads -----
 
   async openThread(buffer: BufferRef, root: string): Promise<void> {
@@ -1017,6 +1151,8 @@ export class AppState {
       n.delete(root);
       this.threadNew = n;
     }
+    // C15: its new replies are seen now (For you and Catch-up drop it).
+    void this.backend.markThreadRead(buffer, root).catch(() => {});
     this.thread = { buffer, root, lines: [], loading: true };
     try {
       const ls = await this.backend.thread(buffer, root);
@@ -1088,7 +1224,7 @@ export class AppState {
     this.dialog = null;
     this.syncView();
     const v = this.current;
-    if (v && this.windowFocused && (v.dto.unread || v.dto.mentions)) void this.markRead(v);
+    if (v && this.windowFocused && this.readHold !== this.currentKey && (v.dto.unread || v.dto.mentions)) void this.markRead(v);
   }
 
   // ----- settings -----

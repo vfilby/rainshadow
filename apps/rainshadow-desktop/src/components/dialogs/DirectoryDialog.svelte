@@ -66,7 +66,7 @@
         <li>
           <div class="meta">
             <div class="name">
-              {c.closed ? "🔒 " : ""}{c.display}{#if c.closed}<span class="dim kind"> · closed</span>{:else if c.invite_only}<span class="dim kind"
+              {c.display}{#if c.closed}<span class="dim kind"> · closed</span>{:else if c.invite_only}<span class="dim kind"
                   > · invite-only</span
                 >{/if}{#if c.member_count !== null}<span class="dim count"> · {c.member_count}</span>{/if}{#if c.group}<span class="group"
                   >{c.group}</span
@@ -75,7 +75,7 @@
             <div class="topic dim">{c.topic || "no topic"}</div>
           </div>
           {#if c.invite_only && !c.joined}
-            <span class="dim inv" title="ask someone in it to /invite you" data-testid="dir-invite-only-{c.display}">✉︎ invite-only</span>
+            <span class="dim inv" title="ask someone in it to /invite you" data-testid="dir-invite-only-{c.display}">invite-only</span>
           {:else}
             <button class="btn" class:primary={!c.joined} onclick={() => join(c)} data-testid="dir-join-{c.display}">{c.joined ? "Open" : "Join"}</button>
           {/if}

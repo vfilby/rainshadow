@@ -1,0 +1,1734 @@
+{
+  "effects": [
+    {
+      "empty": {
+        "name": "kick",
+        "preview": "Removes this person from this channel with a commit (network ops, or the creator of an open channel). Nothing said here from now on reaches this person.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Removes this person from this channel with a commit (network ops, or the creator of an open channel). Nothing said here from now on reaches this person."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone in this channel sees that you removed this person; the commit itself says who did it. A reason, if you give one, is sent afterwards as an ordinary message, so this person doesn't see it."
+          },
+          {
+            "label": "the person affected",
+            "text": "This person sees they were removed, and by you. They keep everything they saw before."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted commit in the channel's mailbox, after which the channel moves to a new mailbox. Not that it is a removal, nor who was removed."
+          },
+          {
+            "label": "undo",
+            "text": "can't be undone: This person keeps what they saw. /invite this person lets them back in, without what was said meanwhile."
+          }
+        ],
+        "undo": "irreversible"
+      },
+      "sample": {
+        "name": "kick",
+        "preview": "Removes lenore from #nest~n7edv4 with a commit (network ops, or the creator of an open channel). Nothing said here from now on reaches lenore.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Removes lenore from #nest~n7edv4 with a commit (network ops, or the creator of an open channel). Nothing said here from now on reaches lenore."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone in #nest~n7edv4 sees that you removed lenore; the commit itself says who did it. A reason, if you give one, is sent afterwards as an ordinary message, so lenore doesn't see it."
+          },
+          {
+            "label": "the person affected",
+            "text": "lenore sees they were removed, and by you. They keep everything they saw before."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted commit in the channel's mailbox, after which the channel moves to a new mailbox. Not that it is a removal, nor who was removed."
+          },
+          {
+            "label": "undo",
+            "text": "can't be undone: lenore keeps what they saw. /invite lenore lets them back in, without what was said meanwhile."
+          }
+        ],
+        "undo": "irreversible"
+      },
+      "template": {
+        "effect": "Removes {nick} from {chan} with a commit (network ops, or the creator of an open channel). Nothing said here from now on reaches {nick}.",
+        "name": "kick",
+        "person": "{nick} sees they were removed, and by you. They keep everything they saw before.",
+        "seen_by": "Everyone in {chan} sees that you removed {nick}; the commit itself says who did it. A reason, if you give one, is sent afterwards as an ordinary message, so {nick} doesn't see it.",
+        "server_sees": "An encrypted commit in the channel's mailbox, after which the channel moves to a new mailbox. Not that it is a removal, nor who was removed.",
+        "undo": {
+          "how": "{nick} keeps what they saw. /invite {nick} lets them back in, without what was said meanwhile.",
+          "kind": "irreversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "invite",
+        "preview": "Adds this person to this channel: claims one of their key packages, commits an Add and leaves a Welcome in their inbox.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Adds this person to this channel: claims one of their key packages, commits an Add and leaves a Welcome in their inbox."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone in this channel sees this person join, added by you. Others on the network can tell that this person was invited to some channel or query, and when, but not which one or by whom."
+          },
+          {
+            "label": "the person affected",
+            "text": "This person gets this channel, its name and its members. They see what is said from now on, never what was said before."
+          },
+          {
+            "label": "what the server sees",
+            "text": "A key-package claim from this person's store, a commit in the channel's mailbox and an envelope in this person's Welcome inbox. Not the channel, its name or who sent it."
+          },
+          {
+            "label": "undo",
+            "text": "can't be undone: This person keeps what they see while in. /kick this person takes them out again (ops or the channel's creator)."
+          }
+        ],
+        "undo": "irreversible"
+      },
+      "sample": {
+        "name": "invite",
+        "preview": "Adds lenore to #nest~n7edv4: claims one of their key packages, commits an Add and leaves a Welcome in their inbox.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Adds lenore to #nest~n7edv4: claims one of their key packages, commits an Add and leaves a Welcome in their inbox."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone in #nest~n7edv4 sees lenore join, added by you. Others on the network can tell that lenore was invited to some channel or query, and when, but not which one or by whom."
+          },
+          {
+            "label": "the person affected",
+            "text": "lenore gets #nest~n7edv4, its name and its members. They see what is said from now on, never what was said before."
+          },
+          {
+            "label": "what the server sees",
+            "text": "A key-package claim from lenore's store, a commit in the channel's mailbox and an envelope in lenore's Welcome inbox. Not the channel, its name or who sent it."
+          },
+          {
+            "label": "undo",
+            "text": "can't be undone: lenore keeps what they see while in. /kick lenore takes them out again (ops or the channel's creator)."
+          }
+        ],
+        "undo": "irreversible"
+      },
+      "template": {
+        "effect": "Adds {nick} to {chan}: claims one of their key packages, commits an Add and leaves a Welcome in their inbox.",
+        "name": "invite",
+        "person": "{nick} gets {chan}, its name and its members. They see what is said from now on, never what was said before.",
+        "seen_by": "Everyone in {chan} sees {nick} join, added by you. Others on the network can tell that {nick} was invited to some channel or query, and when, but not which one or by whom.",
+        "server_sees": "A key-package claim from {nick}'s store, a commit in the channel's mailbox and an envelope in {nick}'s Welcome inbox. Not the channel, its name or who sent it.",
+        "undo": {
+          "how": "{nick} keeps what they see while in. /kick {nick} takes them out again (ops or the channel's creator).",
+          "kind": "irreversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "part",
+        "preview": "Leaves this channel: sends your reason, then asks to be removed; the next member online commits it. You stop receiving this channel right away.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Leaves this channel: sends your reason, then asks to be removed; the next member online commits it. You stop receiving this channel right away."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone in this channel sees you leave, with your reason. Until your removal is committed (usually seconds) your old membership still counts."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Two encrypted messages in the channel's mailbox (your reason and the removal request), then you stop polling it."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /join this channel for an open channel, without what was said meanwhile. A closed channel needs a member to /invite you."
+          }
+        ],
+        "undo": "reversible"
+      },
+      "sample": {
+        "name": "part",
+        "preview": "Leaves #nest~n7edv4: sends your reason, then asks to be removed; the next member online commits it. You stop receiving #nest~n7edv4 right away.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Leaves #nest~n7edv4: sends your reason, then asks to be removed; the next member online commits it. You stop receiving #nest~n7edv4 right away."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone in #nest~n7edv4 sees you leave, with your reason. Until your removal is committed (usually seconds) your old membership still counts."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Two encrypted messages in the channel's mailbox (your reason and the removal request), then you stop polling it."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /join #nest~n7edv4 for an open channel, without what was said meanwhile. A closed channel needs a member to /invite you."
+          }
+        ],
+        "undo": "reversible"
+      },
+      "template": {
+        "effect": "Leaves {chan}: sends your reason, then asks to be removed; the next member online commits it. You stop receiving {chan} right away.",
+        "name": "part",
+        "person": null,
+        "seen_by": "Everyone in {chan} sees you leave, with your reason. Until your removal is committed (usually seconds) your old membership still counts.",
+        "server_sees": "Two encrypted messages in the channel's mailbox (your reason and the removal request), then you stop polling it.",
+        "undo": {
+          "how": "/join {chan} for an open channel, without what was said meanwhile. A closed channel needs a member to /invite you.",
+          "kind": "reversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "close",
+        "preview": "In a direct message: closes it on this device only. In a channel: the same as /part.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "In a direct message: closes it on this device only. In a channel: the same as /part."
+          },
+          {
+            "label": "who sees what",
+            "text": "Direct message: nobody is told, and the other person can still write to you. Channel: as /part."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Direct message: nothing, you just stop polling its mailbox. Channel: as /part."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /query <nick> opens the direct message again; /join this channel for an open channel."
+          }
+        ],
+        "undo": "reversible"
+      },
+      "sample": {
+        "name": "close",
+        "preview": "In a direct message: closes it on this device only. In a channel: the same as /part.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "In a direct message: closes it on this device only. In a channel: the same as /part."
+          },
+          {
+            "label": "who sees what",
+            "text": "Direct message: nobody is told, and the other person can still write to you. Channel: as /part."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Direct message: nothing, you just stop polling its mailbox. Channel: as /part."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /query <nick> opens the direct message again; /join #nest~n7edv4 for an open channel."
+          }
+        ],
+        "undo": "reversible"
+      },
+      "template": {
+        "effect": "In a direct message: closes it on this device only. In a channel: the same as /part.",
+        "name": "close",
+        "person": null,
+        "seen_by": "Direct message: nobody is told, and the other person can still write to you. Channel: as /part.",
+        "server_sees": "Direct message: nothing, you just stop polling its mailbox. Channel: as /part.",
+        "undo": {
+          "how": "/query <nick> opens the direct message again; /join {chan} for an open channel.",
+          "kind": "reversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "join",
+        "preview": "Joins this channel if it is listed, or creates it if not. With `closed`, always creates a new channel that isn't listed and that only its members can add people to.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Joins this channel if it is listed, or creates it if not. With `closed`, always creates a new channel that isn't listed and that only its members can add people to."
+          },
+          {
+            "label": "who sees what",
+            "text": "Open: everyone on the network sees this channel in the directory, and its members see you join. Closed: only the people you invite ever learn it exists."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Joining: a commit in the channel's mailbox. Creating: a new mailbox, and for an open channel its join information in a slot only network members can find. Never the name."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /part"
+          }
+        ],
+        "undo": "reversible"
+      },
+      "sample": {
+        "name": "join",
+        "preview": "Joins #nest~n7edv4 if it is listed, or creates it if not. With `closed`, always creates a new channel that isn't listed and that only its members can add people to.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Joins #nest~n7edv4 if it is listed, or creates it if not. With `closed`, always creates a new channel that isn't listed and that only its members can add people to."
+          },
+          {
+            "label": "who sees what",
+            "text": "Open: everyone on the network sees #nest~n7edv4 in the directory, and its members see you join. Closed: only the people you invite ever learn it exists."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Joining: a commit in the channel's mailbox. Creating: a new mailbox, and for an open channel its join information in a slot only network members can find. Never the name."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /part"
+          }
+        ],
+        "undo": "reversible"
+      },
+      "template": {
+        "effect": "Joins {chan} if it is listed, or creates it if not. With `closed`, always creates a new channel that isn't listed and that only its members can add people to.",
+        "name": "join",
+        "person": null,
+        "seen_by": "Open: everyone on the network sees {chan} in the directory, and its members see you join. Closed: only the people you invite ever learn it exists.",
+        "server_sees": "Joining: a commit in the channel's mailbox. Creating: a new mailbox, and for an open channel its join information in a slot only network members can find. Never the name.",
+        "undo": {
+          "how": "/part",
+          "kind": "reversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "query",
+        "preview": "Opens a direct message with this person: a group of exactly the two of you.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Opens a direct message with this person: a group of exactly the two of you."
+          },
+          {
+            "label": "who sees what",
+            "text": "This person gets the conversation right away. Others on the network can tell that this person was invited to some channel or query, and when, but not by whom."
+          },
+          {
+            "label": "the person affected",
+            "text": "This person sees a new direct message from you."
+          },
+          {
+            "label": "what the server sees",
+            "text": "A key-package claim from this person's store, a commit and an envelope in this person's Welcome inbox. Not that it is a direct message."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /close hides it on this device; this person keeps it."
+          }
+        ],
+        "undo": "local"
+      },
+      "sample": {
+        "name": "query",
+        "preview": "Opens a direct message with lenore: a group of exactly the two of you.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Opens a direct message with lenore: a group of exactly the two of you."
+          },
+          {
+            "label": "who sees what",
+            "text": "lenore gets the conversation right away. Others on the network can tell that lenore was invited to some channel or query, and when, but not by whom."
+          },
+          {
+            "label": "the person affected",
+            "text": "lenore sees a new direct message from you."
+          },
+          {
+            "label": "what the server sees",
+            "text": "A key-package claim from lenore's store, a commit and an envelope in lenore's Welcome inbox. Not that it is a direct message."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /close hides it on this device; lenore keeps it."
+          }
+        ],
+        "undo": "local"
+      },
+      "template": {
+        "effect": "Opens a direct message with {nick}: a group of exactly the two of you.",
+        "name": "query",
+        "person": "{nick} sees a new direct message from you.",
+        "seen_by": "{nick} gets the conversation right away. Others on the network can tell that {nick} was invited to some channel or query, and when, but not by whom.",
+        "server_sees": "A key-package claim from {nick}'s store, a commit and an envelope in {nick}'s Welcome inbox. Not that it is a direct message.",
+        "undo": {
+          "how": "/close hides it on this device; {nick} keeps it.",
+          "kind": "local"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "network invite",
+        "preview": "Makes a single-use invite link, valid 7 days, and registers its key on the server. While you're online your client lets in the first person who uses it, by itself.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Makes a single-use invite link, valid 7 days, and registers its key on the server. While you're online your client lets in the first person who uses it, by itself."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody until it's used; then everyone on the network sees the newcomer join under the nick they chose."
+          },
+          {
+            "label": "the person affected",
+            "text": "Whoever holds the link can ask to join: share it privately, then compare fingerprints with them."
+          },
+          {
+            "label": "what the server sees",
+            "text": "That an invite key was registered for your network, then a join request and the reply in its mailbox. Not who it is for: a note you add stays on this device."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /network revoke <id>, while it is unused."
+          }
+        ],
+        "undo": "reversible"
+      },
+      "sample": {
+        "name": "network invite",
+        "preview": "Makes a single-use invite link, valid 7 days, and registers its key on the server. While you're online your client lets in the first person who uses it, by itself.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Makes a single-use invite link, valid 7 days, and registers its key on the server. While you're online your client lets in the first person who uses it, by itself."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody until it's used; then everyone on the network sees the newcomer join under the nick they chose."
+          },
+          {
+            "label": "the person affected",
+            "text": "Whoever holds the link can ask to join: share it privately, then compare fingerprints with them."
+          },
+          {
+            "label": "what the server sees",
+            "text": "That an invite key was registered for your network, then a join request and the reply in its mailbox. Not who it is for: a note you add stays on this device."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /network revoke <id>, while it is unused."
+          }
+        ],
+        "undo": "reversible"
+      },
+      "template": {
+        "effect": "Makes a single-use invite link, valid 7 days, and registers its key on the server. While you're online your client lets in the first person who uses it, by itself.",
+        "name": "network invite",
+        "person": "Whoever holds the link can ask to join: share it privately, then compare fingerprints with them.",
+        "seen_by": "Nobody until it's used; then everyone on the network sees the newcomer join under the nick they chose.",
+        "server_sees": "That an invite key was registered for your network, then a join request and the reply in its mailbox. Not who it is for: a note you add stays on this device.",
+        "undo": {
+          "how": "/network revoke <id>, while it is unused.",
+          "kind": "reversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "network kick",
+        "preview": "Removes this person from the whole network (ops only). That starts a new generation: the network secret and write key rotate, and members' clients take this person out of every channel within seconds (the cascade).",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Removes this person from the whole network (ops only). That starts a new generation: the network secret and write key rotate, and members' clients take this person out of every channel within seconds (the cascade)."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network sees that you removed this person; in each channel they were in, \"removing this person\" until the cascade lands. A reason, if you give one, is sent afterwards as chat in the network buffer."
+          },
+          {
+            "label": "the person affected",
+            "text": "This person's client drops the network. They keep what they saw before, and can't read or write anything after."
+          },
+          {
+            "label": "what the server sees",
+            "text": "A commit in the network's mailbox and a new write key; the old key stops working after 300 seconds. It never learns who was removed."
+          },
+          {
+            "label": "undo",
+            "text": "can't be undone: Only a new invite brings this person back, as a new member with a new key; what was said meanwhile stays out of reach."
+          }
+        ],
+        "undo": "irreversible"
+      },
+      "sample": {
+        "name": "network kick",
+        "preview": "Removes lenore from the whole network (ops only). That starts a new generation: the network secret and write key rotate, and members' clients take lenore out of every channel within seconds (the cascade).",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Removes lenore from the whole network (ops only). That starts a new generation: the network secret and write key rotate, and members' clients take lenore out of every channel within seconds (the cascade)."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network sees that you removed lenore; in each channel they were in, \"removing lenore\" until the cascade lands. A reason, if you give one, is sent afterwards as chat in the network buffer."
+          },
+          {
+            "label": "the person affected",
+            "text": "lenore's client drops the network. They keep what they saw before, and can't read or write anything after."
+          },
+          {
+            "label": "what the server sees",
+            "text": "A commit in the network's mailbox and a new write key; the old key stops working after 300 seconds. It never learns who was removed."
+          },
+          {
+            "label": "undo",
+            "text": "can't be undone: Only a new invite brings lenore back, as a new member with a new key; what was said meanwhile stays out of reach."
+          }
+        ],
+        "undo": "irreversible"
+      },
+      "template": {
+        "effect": "Removes {nick} from the whole network (ops only). That starts a new generation: the network secret and write key rotate, and members' clients take {nick} out of every channel within seconds (the cascade).",
+        "name": "network kick",
+        "person": "{nick}'s client drops the network. They keep what they saw before, and can't read or write anything after.",
+        "seen_by": "Everyone on the network sees that you removed {nick}; in each channel they were in, \"removing {nick}\" until the cascade lands. A reason, if you give one, is sent afterwards as chat in the network buffer.",
+        "server_sees": "A commit in the network's mailbox and a new write key; the old key stops working after 300 seconds. It never learns who was removed.",
+        "undo": {
+          "how": "Only a new invite brings {nick} back, as a new member with a new key; what was said meanwhile stays out of reach.",
+          "kind": "irreversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "network leave",
+        "preview": "Leaves this network: asks to be removed from every channel, direct message and the network itself, then forgets all of it on this device, history included.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Leaves this network: asks to be removed from every channel, direct message and the network itself, then forgets all of it on this device, history included."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone sees you leave. Once your removal is committed the network's secrets rotate, so you can't read or write anything new."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Removal requests in each of your groups' mailboxes, then you stop polling them."
+          },
+          {
+            "label": "undo",
+            "text": "can't be undone: Joining again takes a new invite link from an op, as a new member with a new key."
+          }
+        ],
+        "undo": "irreversible"
+      },
+      "sample": {
+        "name": "network leave",
+        "preview": "Leaves corvidae: asks to be removed from every channel, direct message and the network itself, then forgets all of it on this device, history included.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Leaves corvidae: asks to be removed from every channel, direct message and the network itself, then forgets all of it on this device, history included."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone sees you leave. Once your removal is committed the network's secrets rotate, so you can't read or write anything new."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Removal requests in each of your groups' mailboxes, then you stop polling them."
+          },
+          {
+            "label": "undo",
+            "text": "can't be undone: Joining again takes a new invite link from an op, as a new member with a new key."
+          }
+        ],
+        "undo": "irreversible"
+      },
+      "template": {
+        "effect": "Leaves {network}: asks to be removed from every channel, direct message and the network itself, then forgets all of it on this device, history included.",
+        "name": "network leave",
+        "person": null,
+        "seen_by": "Everyone sees you leave. Once your removal is committed the network's secrets rotate, so you can't read or write anything new.",
+        "server_sees": "Removal requests in each of your groups' mailboxes, then you stop polling them.",
+        "undo": {
+          "how": "Joining again takes a new invite link from an op, as a new member with a new key.",
+          "kind": "irreversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "mode",
+        "preview": "/mode invite keeps this channel listed but stops self-joins (members add people with /invite); /mode open lets anyone on the network join again. Creator or op.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "/mode invite keeps this channel listed but stops self-joins (members add people with /invite); /mode open lets anyone on the network join again. Creator or op."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network sees the mode in the directory."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the network's mailbox; then, for invite, a commit in the channel's, or, for open, the channel's join information published again. Not the mode."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /mode open, or /mode invite"
+          }
+        ],
+        "undo": "reversible"
+      },
+      "sample": {
+        "name": "mode",
+        "preview": "/mode invite keeps #nest~n7edv4 listed but stops self-joins (members add people with /invite); /mode open lets anyone on the network join again. Creator or op.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "/mode invite keeps #nest~n7edv4 listed but stops self-joins (members add people with /invite); /mode open lets anyone on the network join again. Creator or op."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network sees the mode in the directory."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the network's mailbox; then, for invite, a commit in the channel's, or, for open, the channel's join information published again. Not the mode."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /mode open, or /mode invite"
+          }
+        ],
+        "undo": "reversible"
+      },
+      "template": {
+        "effect": "/mode invite keeps {chan} listed but stops self-joins (members add people with /invite); /mode open lets anyone on the network join again. Creator or op.",
+        "name": "mode",
+        "person": null,
+        "seen_by": "Everyone on the network sees the mode in the directory.",
+        "server_sees": "An encrypted message in the network's mailbox; then, for invite, a commit in the channel's, or, for open, the channel's join information published again. Not the mode.",
+        "undo": {
+          "how": "/mode open, or /mode invite",
+          "kind": "reversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "topic",
+        "preview": "Sets the topic of this channel or direct message.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Sets the topic of this channel or direct message."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone in it. In a listed channel you created, the network's directory shows it too."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the mailbox. Never the topic."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /topic <the previous text> (it is in the history)."
+          }
+        ],
+        "undo": "reversible"
+      },
+      "sample": {
+        "name": "topic",
+        "preview": "Sets the topic of this channel or direct message.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Sets the topic of this channel or direct message."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone in it. In a listed channel you created, the network's directory shows it too."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the mailbox. Never the topic."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /topic <the previous text> (it is in the history)."
+          }
+        ],
+        "undo": "reversible"
+      },
+      "template": {
+        "effect": "Sets the topic of this channel or direct message.",
+        "name": "topic",
+        "person": null,
+        "seen_by": "Everyone in it. In a listed channel you created, the network's directory shows it too.",
+        "server_sees": "An encrypted message in the mailbox. Never the topic.",
+        "undo": {
+          "how": "/topic <the previous text> (it is in the history).",
+          "kind": "reversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "nick",
+        "preview": "Changes your nick on this network (one nick per network).",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Changes your nick on this network (one nick per network)."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network sees the change. If someone claimed the nick first, you show as nick~abcd."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the network's mailbox. Never a nick."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /nick <your old nick>"
+          }
+        ],
+        "undo": "reversible"
+      },
+      "sample": {
+        "name": "nick",
+        "preview": "Changes your nick on corvidae (one nick per network).",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Changes your nick on corvidae (one nick per network)."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network sees the change. If someone claimed the nick first, you show as nick~abcd."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the network's mailbox. Never a nick."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /nick <your old nick>"
+          }
+        ],
+        "undo": "reversible"
+      },
+      "template": {
+        "effect": "Changes your nick on {network} (one nick per network).",
+        "name": "nick",
+        "person": null,
+        "seen_by": "Everyone on the network sees the change. If someone claimed the nick first, you show as nick~abcd.",
+        "server_sees": "An encrypted message in the network's mailbox. Never a nick.",
+        "undo": {
+          "how": "/nick <your old nick>",
+          "kind": "reversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "rename",
+        "preview": "Renames this channel for everyone (listed channels; creator or op). Members and history stay; closed channels can't be renamed.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Renames this channel for everyone (listed channels; creator or op). Members and history stay; closed channels can't be renamed."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network sees the new name in the directory."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the network's mailbox. Never a name."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /rename <the old name>, if it is still free."
+          }
+        ],
+        "undo": "reversible"
+      },
+      "sample": {
+        "name": "rename",
+        "preview": "Renames #nest~n7edv4 for everyone (listed channels; creator or op). Members and history stay; closed channels can't be renamed.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Renames #nest~n7edv4 for everyone (listed channels; creator or op). Members and history stay; closed channels can't be renamed."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network sees the new name in the directory."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the network's mailbox. Never a name."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /rename <the old name>, if it is still free."
+          }
+        ],
+        "undo": "reversible"
+      },
+      "template": {
+        "effect": "Renames {chan} for everyone (listed channels; creator or op). Members and history stay; closed channels can't be renamed.",
+        "name": "rename",
+        "person": null,
+        "seen_by": "Everyone on the network sees the new name in the directory.",
+        "server_sees": "An encrypted message in the network's mailbox. Never a name.",
+        "undo": {
+          "how": "/rename <the old name>, if it is still free.",
+          "kind": "reversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "group",
+        "preview": "Files this channel under a sidebar group, for everyone on the network (creator or op).",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Files this channel under a sidebar group, for everyone on the network (creator or op)."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network sees this channel under that group."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the network's mailbox."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /ungroup"
+          }
+        ],
+        "undo": "reversible"
+      },
+      "sample": {
+        "name": "group",
+        "preview": "Files #nest~n7edv4 under a sidebar group, for everyone on the network (creator or op).",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Files #nest~n7edv4 under a sidebar group, for everyone on the network (creator or op)."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network sees #nest~n7edv4 under that group."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the network's mailbox."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /ungroup"
+          }
+        ],
+        "undo": "reversible"
+      },
+      "template": {
+        "effect": "Files {chan} under a sidebar group, for everyone on the network (creator or op).",
+        "name": "group",
+        "person": null,
+        "seen_by": "Everyone on the network sees {chan} under that group.",
+        "server_sees": "An encrypted message in the network's mailbox.",
+        "undo": {
+          "how": "/ungroup",
+          "kind": "reversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "ungroup",
+        "preview": "Takes this channel out of its sidebar group, for everyone on the network (creator or op).",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Takes this channel out of its sidebar group, for everyone on the network (creator or op)."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the network's mailbox."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /group <the old group>"
+          }
+        ],
+        "undo": "reversible"
+      },
+      "sample": {
+        "name": "ungroup",
+        "preview": "Takes #nest~n7edv4 out of its sidebar group, for everyone on the network (creator or op).",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Takes #nest~n7edv4 out of its sidebar group, for everyone on the network (creator or op)."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the network's mailbox."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /group <the old group>"
+          }
+        ],
+        "undo": "reversible"
+      },
+      "template": {
+        "effect": "Takes {chan} out of its sidebar group, for everyone on the network (creator or op).",
+        "name": "ungroup",
+        "person": null,
+        "seen_by": "Everyone on the network.",
+        "server_sees": "An encrypted message in the network's mailbox.",
+        "undo": {
+          "how": "/group <the old group>",
+          "kind": "reversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "op",
+        "preview": "Makes this person a network op: they can invite people to the network, remove anyone from it or from channels, and manage every listed channel.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Makes this person a network op: they can invite people to the network, remove anyone from it or from channels, and manage every listed channel."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network sees that you gave this person op."
+          },
+          {
+            "label": "the person affected",
+            "text": "This person can now also take op away from you."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the network's mailbox."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /deop this person"
+          }
+        ],
+        "undo": "reversible"
+      },
+      "sample": {
+        "name": "op",
+        "preview": "Makes lenore a network op: they can invite people to the network, remove anyone from it or from channels, and manage every listed channel.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Makes lenore a network op: they can invite people to the network, remove anyone from it or from channels, and manage every listed channel."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network sees that you gave lenore op."
+          },
+          {
+            "label": "the person affected",
+            "text": "lenore can now also take op away from you."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the network's mailbox."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /deop lenore"
+          }
+        ],
+        "undo": "reversible"
+      },
+      "template": {
+        "effect": "Makes {nick} a network op: they can invite people to the network, remove anyone from it or from channels, and manage every listed channel.",
+        "name": "op",
+        "person": "{nick} can now also take op away from you.",
+        "seen_by": "Everyone on the network sees that you gave {nick} op.",
+        "server_sees": "An encrypted message in the network's mailbox.",
+        "undo": {
+          "how": "/deop {nick}",
+          "kind": "reversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "deop",
+        "preview": "Takes network op away from this person.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Takes network op away from this person."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network sees it."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the network's mailbox."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /op this person"
+          }
+        ],
+        "undo": "reversible"
+      },
+      "sample": {
+        "name": "deop",
+        "preview": "Takes network op away from lenore.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Takes network op away from lenore."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone on the network sees it."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the network's mailbox."
+          },
+          {
+            "label": "undo",
+            "text": "undo: /op lenore"
+          }
+        ],
+        "undo": "reversible"
+      },
+      "template": {
+        "effect": "Takes network op away from {nick}.",
+        "name": "deop",
+        "person": null,
+        "seen_by": "Everyone on the network sees it.",
+        "server_sees": "An encrypted message in the network's mailbox.",
+        "undo": {
+          "how": "/op {nick}",
+          "kind": "reversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "edit",
+        "preview": "Replaces the text of your message.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Replaces the text of your message."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone in this conversation sees the new text, marked (edited)."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the mailbox."
+          },
+          {
+            "label": "undo",
+            "text": "can't be undone: Everyone who received the original still has it. Editing again changes the text, not their copies."
+          }
+        ],
+        "undo": "irreversible"
+      },
+      "sample": {
+        "name": "edit",
+        "preview": "Replaces the text of your message.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Replaces the text of your message."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone in this conversation sees the new text, marked (edited)."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the mailbox."
+          },
+          {
+            "label": "undo",
+            "text": "can't be undone: Everyone who received the original still has it. Editing again changes the text, not their copies."
+          }
+        ],
+        "undo": "irreversible"
+      },
+      "template": {
+        "effect": "Replaces the text of your message.",
+        "name": "edit",
+        "person": null,
+        "seen_by": "Everyone in this conversation sees the new text, marked (edited).",
+        "server_sees": "An encrypted message in the mailbox.",
+        "undo": {
+          "how": "Everyone who received the original still has it. Editing again changes the text, not their copies.",
+          "kind": "irreversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "react",
+        "preview": "Adds the emoji to that message, or takes it off if you had.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Adds the emoji to that message, or takes it off if you had."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone in this conversation sees it, with your nick."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the mailbox."
+          },
+          {
+            "label": "undo",
+            "text": "undo: the same /react again."
+          }
+        ],
+        "undo": "reversible"
+      },
+      "sample": {
+        "name": "react",
+        "preview": "Adds 🪶 to that message, or takes it off if you had.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Adds 🪶 to that message, or takes it off if you had."
+          },
+          {
+            "label": "who sees what",
+            "text": "Everyone in this conversation sees it, with your nick."
+          },
+          {
+            "label": "what the server sees",
+            "text": "An encrypted message in the mailbox."
+          },
+          {
+            "label": "undo",
+            "text": "undo: the same /react again."
+          }
+        ],
+        "undo": "reversible"
+      },
+      "template": {
+        "effect": "Adds {emoji} to that message, or takes it off if you had.",
+        "name": "react",
+        "person": null,
+        "seen_by": "Everyone in this conversation sees it, with your nick.",
+        "server_sees": "An encrypted message in the mailbox.",
+        "undo": {
+          "how": "the same /react again.",
+          "kind": "reversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "attach",
+        "preview": "Shares a file of up to 64 MB: encrypts it in chunks under a fresh key, uploads them, then posts the message that holds the key.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Shares a file of up to 64 MB: encrypts it in chunks under a fresh key, uploads them, then posts the message that holds the key."
+          },
+          {
+            "label": "who sees what",
+            "text": "Members of this conversation can open it. Others on the network can't find it."
+          },
+          {
+            "label": "what the server sees",
+            "text": "A burst of equal-sized blobs from you, so roughly how big it is, and who downloads them and when. Never the name, type or content. It keeps them for its retention time (14 days by default)."
+          },
+          {
+            "label": "undo",
+            "text": "can't be undone: There is no unsend: whoever opened it keeps it."
+          }
+        ],
+        "undo": "irreversible"
+      },
+      "sample": {
+        "name": "attach",
+        "preview": "Shares a file of up to 64 MB: encrypts it in chunks under a fresh key, uploads them, then posts the message that holds the key.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Shares a file of up to 64 MB: encrypts it in chunks under a fresh key, uploads them, then posts the message that holds the key."
+          },
+          {
+            "label": "who sees what",
+            "text": "Members of this conversation can open it. Others on the network can't find it."
+          },
+          {
+            "label": "what the server sees",
+            "text": "A burst of equal-sized blobs from you, so roughly how big it is, and who downloads them and when. Never the name, type or content. It keeps them for its retention time (14 days by default)."
+          },
+          {
+            "label": "undo",
+            "text": "can't be undone: There is no unsend: whoever opened it keeps it."
+          }
+        ],
+        "undo": "irreversible"
+      },
+      "template": {
+        "effect": "Shares a file of up to 64 MB: encrypts it in chunks under a fresh key, uploads them, then posts the message that holds the key.",
+        "name": "attach",
+        "person": null,
+        "seen_by": "Members of this conversation can open it. Others on the network can't find it.",
+        "server_sees": "A burst of equal-sized blobs from you, so roughly how big it is, and who downloads them and when. Never the name, type or content. It keeps them for its retention time (14 days by default).",
+        "undo": {
+          "how": "There is no unsend: whoever opened it keeps it.",
+          "kind": "irreversible"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "follow",
+        "preview": "Follows the thread: new replies count as for you until you read the thread.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Follows the thread: new replies count as for you until you read the thread."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /unfollow"
+          }
+        ],
+        "undo": "local"
+      },
+      "sample": {
+        "name": "follow",
+        "preview": "Follows the thread: new replies count as for you until you read the thread.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Follows the thread: new replies count as for you until you read the thread."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /unfollow"
+          }
+        ],
+        "undo": "local"
+      },
+      "template": {
+        "effect": "Follows the thread: new replies count as for you until you read the thread.",
+        "name": "follow",
+        "person": null,
+        "seen_by": "Nobody: this stays on this device.",
+        "server_sees": "Nothing.",
+        "undo": {
+          "how": "/unfollow",
+          "kind": "local"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "unfollow",
+        "preview": "Stops following the thread, and stops following it again by itself.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Stops following the thread, and stops following it again by itself."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /follow"
+          }
+        ],
+        "undo": "local"
+      },
+      "sample": {
+        "name": "unfollow",
+        "preview": "Stops following the thread, and stops following it again by itself.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Stops following the thread, and stops following it again by itself."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /follow"
+          }
+        ],
+        "undo": "local"
+      },
+      "template": {
+        "effect": "Stops following the thread, and stops following it again by itself.",
+        "name": "unfollow",
+        "person": null,
+        "seen_by": "Nobody: this stays on this device.",
+        "server_sees": "Nothing.",
+        "undo": {
+          "how": "/follow",
+          "kind": "local"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "notify",
+        "preview": "Sets how loud this buffer is: all, you (only what needs you), or quiet.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Sets how loud this buffer is: all, you (only what needs you), or quiet."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /notify all"
+          }
+        ],
+        "undo": "local"
+      },
+      "sample": {
+        "name": "notify",
+        "preview": "Sets how loud this buffer is: all, you (only what needs you), or quiet.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Sets how loud this buffer is: all, you (only what needs you), or quiet."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /notify all"
+          }
+        ],
+        "undo": "local"
+      },
+      "template": {
+        "effect": "Sets how loud this buffer is: all, you (only what needs you), or quiet.",
+        "name": "notify",
+        "person": null,
+        "seen_by": "Nobody: this stays on this device.",
+        "server_sees": "Nothing.",
+        "undo": {
+          "how": "/notify all",
+          "kind": "local"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "highlight",
+        "preview": "Lines on this network containing the word count as mentioning you.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Lines on this network containing the word count as mentioning you."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /highlight del with the same word"
+          }
+        ],
+        "undo": "local"
+      },
+      "sample": {
+        "name": "highlight",
+        "preview": "Lines on this network containing raven count as mentioning you.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Lines on this network containing raven count as mentioning you."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /highlight del with the same word"
+          }
+        ],
+        "undo": "local"
+      },
+      "template": {
+        "effect": "Lines on this network containing {word} count as mentioning you.",
+        "name": "highlight",
+        "person": null,
+        "seen_by": "Nobody: this stays on this device.",
+        "server_sees": "Nothing.",
+        "undo": {
+          "how": "/highlight del with the same word",
+          "kind": "local"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "verify",
+        "preview": "Marks that you compared this person's fingerprint with them, out of band. If their key ever changes, you'll be told.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Marks that you compared this person's fingerprint with them, out of band. If their key ever changes, you'll be told."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "the person affected",
+            "text": "This person isn't told."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /unverify this person"
+          }
+        ],
+        "undo": "local"
+      },
+      "sample": {
+        "name": "verify",
+        "preview": "Marks that you compared lenore's fingerprint with them, out of band. If their key ever changes, you'll be told.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Marks that you compared lenore's fingerprint with them, out of band. If their key ever changes, you'll be told."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "the person affected",
+            "text": "lenore isn't told."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /unverify lenore"
+          }
+        ],
+        "undo": "local"
+      },
+      "template": {
+        "effect": "Marks that you compared {nick}'s fingerprint with them, out of band. If their key ever changes, you'll be told.",
+        "name": "verify",
+        "person": "{nick} isn't told.",
+        "seen_by": "Nobody: this stays on this device.",
+        "server_sees": "Nothing.",
+        "undo": {
+          "how": "/unverify {nick}",
+          "kind": "local"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "unverify",
+        "preview": "Forgets that you compared this person's fingerprint.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Forgets that you compared this person's fingerprint."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /verify this person"
+          }
+        ],
+        "undo": "local"
+      },
+      "sample": {
+        "name": "unverify",
+        "preview": "Forgets that you compared lenore's fingerprint.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Forgets that you compared lenore's fingerprint."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /verify lenore"
+          }
+        ],
+        "undo": "local"
+      },
+      "template": {
+        "effect": "Forgets that you compared {nick}'s fingerprint.",
+        "name": "unverify",
+        "person": null,
+        "seen_by": "Nobody: this stays on this device.",
+        "server_sees": "Nothing.",
+        "undo": {
+          "how": "/verify {nick}",
+          "kind": "local"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "done",
+        "preview": "Marks everything read on this network (or everywhere), followed threads included.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Marks everything read on this network (or everywhere), followed threads included."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /unread <msgid> in a buffer"
+          }
+        ],
+        "undo": "local"
+      },
+      "sample": {
+        "name": "done",
+        "preview": "Marks everything read on corvidae (or everywhere), followed threads included.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Marks everything read on corvidae (or everywhere), followed threads included."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: /unread <msgid> in a buffer"
+          }
+        ],
+        "undo": "local"
+      },
+      "template": {
+        "effect": "Marks everything read on {network} (or everywhere), followed threads included.",
+        "name": "done",
+        "person": null,
+        "seen_by": "Nobody: this stays on this device.",
+        "server_sees": "Nothing.",
+        "undo": {
+          "how": "/unread <msgid> in a buffer",
+          "kind": "local"
+        }
+      }
+    },
+    {
+      "empty": {
+        "name": "unread",
+        "preview": "Marks that message and everything after it unread.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Marks that message and everything after it unread."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: reading the buffer again"
+          }
+        ],
+        "undo": "local"
+      },
+      "sample": {
+        "name": "unread",
+        "preview": "Marks that message and everything after it unread.",
+        "rows": [
+          {
+            "label": "what happens",
+            "text": "Marks that message and everything after it unread."
+          },
+          {
+            "label": "who sees what",
+            "text": "Nobody: this stays on this device."
+          },
+          {
+            "label": "what the server sees",
+            "text": "Nothing."
+          },
+          {
+            "label": "undo",
+            "text": "only on this device; undo: reading the buffer again"
+          }
+        ],
+        "undo": "local"
+      },
+      "template": {
+        "effect": "Marks that message and everything after it unread.",
+        "name": "unread",
+        "person": null,
+        "seen_by": "Nobody: this stays on this device.",
+        "server_sees": "Nothing.",
+        "undo": {
+          "how": "reading the buffer again",
+          "kind": "local"
+        }
+      }
+    }
+  ],
+  "sample_vars": [
+    [
+      "nick",
+      "lenore"
+    ],
+    [
+      "chan",
+      "#nest~n7edv4"
+    ],
+    [
+      "network",
+      "corvidae"
+    ],
+    [
+      "word",
+      "raven"
+    ],
+    [
+      "emoji",
+      "🪶"
+    ]
+  ]
+}

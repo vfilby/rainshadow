@@ -1,6 +1,11 @@
 # GUI redesign: six proposals and a recommendation
 
-**To compare them visually, open [`compare.html`](compare.html)** (`open docs/design/compare.html`): every
+**Status: built.** The owner asked for all six combined, without the serif channel title. The
+combined spec is [`REDESIGN.md`](REDESIGN.md) and it is implemented in both clients (phase R).
+Screens after the redesign: [`after/`](after/) (same scenes as [`current/`](current/), which is
+now the "before"), plus per-builder screens in [`build/`](build/).
+
+**To compare the original proposals visually, open [`compare.html`](compare.html)** (`open docs/design/compare.html`): every
 proposal's screens side by side, with the table, agreements, conflicts and decisions on one page.
 
 December 2026. The owner asked for a much better desktop GUI and stepped aside, so that the

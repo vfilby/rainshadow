@@ -5,6 +5,14 @@ first-class, both run on `rainshadow-core`, and both parse input with `rainshado
 Anything a user can do in one should be doable in the other. Any new capability is designed in core
 first, then exposed in both clients (TEAM-GUI.md).
 
+> **Phase R (redesign) supersedes §3 Layout, §6 Visual design and the keyboard parts of §5.** The
+> current layout, look, keys and trust surfaces are specified in
+> [`docs/design/REDESIGN.md`](docs/design/REDESIGN.md) (built per `TEAM-REDESIGN.md`; core gaps
+> C14–C21 in its §11). Highlights: no padlock or presence dot, numbered buffers under network bands,
+> a For you list and Catch-up (⌘0), Letter/Log layouts (⌘⇧D), ⌥↑ selects a line in both clients,
+> the Who can read panel (⌘⇧L), Details and What the server sees sheets. The rest of this file still
+> applies.
+
 ## 1. Stack
 
 | Layer | Choice | Notes |
@@ -314,9 +322,9 @@ Not verified on screen: native notifications and the dock badge (decisions are u
 the debug log shows calls succeed), clipboard clearing after 2 minutes (unit-tested on a
 private pasteboard).
 
-Known gaps: others leaving a network or channel without a kick are silent apart from the
-member list; unread/mention counts reset on restart; local state is plaintext (0600 files)
-unless encrypted at rest (SPEC §9.1, optional); top-bar icons could be clearer.
+Known gaps: local state is plaintext (0600 files) unless encrypted at rest (SPEC §9.1,
+optional). Phase R closed the others: leaves are seams in the log (C16), unread and mention
+counts survive restarts (C14, `local.json`), and the top bar has labelled buttons.
 
 ## 11. Offline handling (polish phase)
 

@@ -1,7 +1,7 @@
 //! Optional encryption at rest for the client data dir (SPEC §9.1).
 //!
 //! * A random 32-byte **data key** (DEK) encrypts every private file (`state.json`,
-//!   `openmls.json`, `history/*.jsonl`, `tui-state`) with XChaCha20-Poly1305. Each file is
+//!   `openmls.json`, `local.json`, `history/*.jsonl`, `tui-state`) with XChaCha20-Poly1305. Each file is
 //!   `MAGIC ‖ version ‖ nonce ‖ ciphertext`, and the AAD binds the header and the file's path
 //!   inside the data dir, so files can't be swapped for one another.
 //! * History file names are a hash of the buffer (`store::buffer_key`) that any network
@@ -50,7 +50,7 @@ const MIGRATING_EXT: &str = "migrating";
 
 /// Files in the data dir (relative paths) that hold private data, besides those in
 /// [`PRIVATE_DIRS`]. `tui.conf` (display settings) and `lock` (a pid) stay plaintext on purpose.
-pub const PRIVATE_FILES: &[&str] = &["state.json", "openmls.json", "tui-state"];
+pub const PRIVATE_FILES: &[&str] = &["state.json", "openmls.json", "tui-state", "local.json"];
 
 /// Subdirectories whose files (by extension) are private: buffer histories and the cache of
 /// shared files (SPEC §8.8).

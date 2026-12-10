@@ -228,4 +228,28 @@ describe("dispatch", () => {
     expect(await submit(app, "/buffer 1", here())).toBeNull();
     expect(bufferKey(app.current!.dto.id)).toBe(bufferKey(app.order[0]!.dto.id));
   });
+  it("phase R commands: /notify, /follow and /unfollow, /why, /highlight, /privacy", async () => {
+    const { app, here } = await boot();
+    await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "#general")!.dto.id));
+    const k = app.currentKey;
+    expect(await submit(app, "/notify quiet", here())).toBeNull();
+    expect(app.view(k)!.dto.notify).toBe("quiet");
+    expect(await submit(app, "/notify", here())).toBeNull();
+    expect(app.view(k)!.lines.at(-1)!.text).toMatch(/^notify quiet/);
+
+    const root = app.current!.lines.find((l) => l.reply_count > 0)!;
+    expect(await submit(app, `/unfollow ${shortId(root.id!)}`, here())).toBeNull();
+    expect(app.isFollowing(app.current!.dto.id, root.id!)).toBe(false);
+    expect(await submit(app, `/follow ${shortId(root.id!)}`, here())).toBeNull();
+    expect(app.isFollowing(app.current!.dto.id, root.id!)).toBe(true);
+    expect(await submit(app, "/follow", here())).toMatch(/run it in a thread/);
+
+    expect(await submit(app, `/why ${shortId(root.id!)}`, here())).toBeNull();
+    expect(app.pathRequest).toMatchObject({ key: k, id: root.id });
+
+    expect(await submit(app, "/highlight add rota", here())).toBeNull();
+    expect(app.view(k)!.lines.at(-1)!.text).toContain("rota");
+    expect(await submit(app, "/privacy here", here())).toBeNull();
+    expect(app.dialog).toMatchObject({ kind: "privacy", value: "mac" });
+  });
 });

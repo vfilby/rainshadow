@@ -42,7 +42,6 @@
     opacity: 1;
   }
   .tag {
-    text-transform: uppercase;
     letter-spacing: 0.06em;
   }
   .btn {

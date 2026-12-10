@@ -554,7 +554,7 @@ async fn files_over_http_leak_nothing() {
 
     // Distinctive, non-repeating content.
     let data: Vec<u8> = (0..2 * CHUNK_LEN + 4321)
-        .map(|i| (i as u32).wrapping_mul(2_654_435_761).to_be_bytes()[(i % 4) as usize])
+        .map(|i| (i as u32).wrapping_mul(2_654_435_761).to_be_bytes()[i % 4])
         .collect();
     let id = alice.send_file_bytes(&ch, NAME, data.clone(), CAPTION, None).await.unwrap();
     poll(&[&alice, &bob]).await;

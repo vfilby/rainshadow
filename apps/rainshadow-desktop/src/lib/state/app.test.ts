@@ -77,12 +77,12 @@ describe("AppState", () => {
     const general = app.current!;
     const root = general.lines.find((l) => l.reply_count > 0)!;
     await app.openThread(general.dto.id, root.id!);
-    expect(app.thread?.lines.length).toBe(3);
+    expect(app.thread?.lines.length).toBe(5); // root, corvus, poe, poe's file, muninn (the followed thread's news)
     await be.send(general.dto.id, "late reply", root.id);
     await tick();
     expect(app.thread?.lines.map((l) => l.text)).toContain("late reply");
     // the root's reply count updated via line_updated
-    expect(general.lines.find((l) => l.id === root.id)!.reply_count).toBe(3);
+    expect(general.lines.find((l) => l.id === root.id)!.reply_count).toBe(5);
   });
 
   it("applies reactions and edits from line_updated", async () => {
@@ -122,9 +122,9 @@ describe("AppState", () => {
     await app.updateSettings({ poll_ms: 10, theme: "dark" });
     expect(app.settings.poll_ms).toBe(250);
     expect(app.settings.theme).toBe("dark");
-    app.showNicklist = false;
+    app.showNicklist = true;
     await tick();
-    expect(app.settings.nicklist_visible).toBe(false);
+    expect(app.settings.who_can_read_visible).toBe(true);
   });
 
   it("tells the backend what's on screen (null under a dialog)", async () => {

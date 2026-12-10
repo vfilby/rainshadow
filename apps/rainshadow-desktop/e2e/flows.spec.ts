@@ -1,0 +1,276 @@
+// Getting in and trust flows (REDESIGN §6, §7; audit A1, A6, F1, U2; trust P5–P9), against
+// `vite` + MockBackend.
+import { expect, test, type Page } from "@playwright/test";
+
+const JOIN = "rainshadow://rain.example.org/join?v=3&tls=1&s=ncf6wYThraNp3Hvw6g3zECqKhSQwhfk-zBzUoVwStal&fp=TmUAlDh1NMWtbQSxQ7rctC";
+const JOIN_FP = "4e65 0094 3875 34c5 ad6d 04b1 43ba dcb4";
+const CREATE = "rainshadow://127.0.0.1:7878/create?v=3&tls=0&t=Tk_9-a";
+
+async function shell(page: Page, q = "") {
+  await page.goto(`/?fresh&botdelay=60${q}`);
+  await expect(page.getByTestId("shell")).toBeVisible();
+}
+
+/** Open #nest (a closed channel in the mock world). */
+async function nest(page: Page) {
+  await page.locator('[data-testid^="buf-#nest"]').first().click();
+  await expect(page.getByTestId("buffer-title")).toContainText("#nest");
+}
+
+const corvidae = (page: Page) =>
+  page.evaluate(async () => {
+    const m = (globalThis as unknown as { __rainshadowMock: { networks(): Promise<Array<{ id: string; name: string }>> } }).__rainshadowMock;
+    return (await m.networks()).find((n) => n.name === "corvidae")!.id;
+  });
+
+test.describe("sheets and focus (audit A1)", () => {
+  test("⌘I: the sheet takes focus at once; typing never reaches the composer @webkit", async ({ page }) => {
+    await shell(page);
+    await page.locator('[data-testid^="buf-#general"]').first().click();
+    const composer = page.getByTestId("composer");
+    await composer.click();
+    await page.keyboard.press("ControlOrMeta+i");
+    await page.keyboard.type("oops"); // before anything async could have rendered
+    const dlg = page.getByTestId("invite-dialog");
+    await expect(dlg).toBeVisible();
+    await expect(composer).toHaveValue("");
+    await expect(page.getByTestId("invite-note")).toBeFocused();
+    // everything behind the sheet is inert
+    expect(await page.evaluate(() => !!document.querySelector('[data-testid="shell"]')?.closest("[inert]"))).toBe(true);
+    // Tab stays inside the sheet
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press("Tab");
+      expect(await dlg.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    }
+    // Esc closes and gives focus back
+    await page.keyboard.press("Escape");
+    await expect(dlg).toBeHidden();
+    expect(await page.evaluate(() => !!document.querySelector('[data-testid="shell"]')?.closest("[inert]"))).toBe(false);
+    await expect(composer).toBeFocused();
+  });
+
+  test("reduced motion: sheets appear without animation", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await shell(page);
+    await page.keyboard.press("ControlOrMeta+,");
+    const d = await page
+      .getByTestId("settings-dialog")
+      .evaluate((el) => parseFloat(getComputedStyle(el).animationDuration) * (getComputedStyle(el).animationDuration.endsWith("ms") ? 1 : 1000));
+    expect(d).toBeLessThan(1);
+  });
+});
+
+test.describe("first run (REDESIGN §7)", () => {
+  test("paste → check the fingerprint → waiting room → admitted, all on first run @webkit", async ({ page }) => {
+    await page.goto("/?fresh&empty&joindelay=1500");
+    await expect(page.getByTestId("first-run")).toBeVisible();
+    await expect(page.getByTestId("link-field")).toBeFocused();
+    await page.getByTestId("link-field").fill(JOIN);
+    await page.getByTestId("link-field").dispatchEvent("paste");
+    // the link said what it is: straight to step 2
+    await expect(page.getByTestId("join-nick")).toBeFocused();
+    await expect(page.getByTestId("join-fp-preview")).toHaveText(new RegExp(JOIN_FP.replace(/ /g, "\\s+")));
+    await expect(page.getByTestId("first-run")).toContainText("read it out loud");
+    await page.getByTestId("join-nick").fill("muninn");
+    await expect(page.getByTestId("first-run")).toContainText("How you'll appear");
+    await page.getByTestId("join-submit").click();
+    // F1: first run stays, as a waiting room that names who it waits on
+    await expect(page.getByTestId("join-waiting")).toBeVisible();
+    await expect(page.getByTestId("first-run")).toBeVisible();
+    await expect(page.getByTestId("join-waiting")).toContainText("Inviter's rainshadow admits you");
+    await expect(page.getByTestId("join-fp")).toHaveText(JOIN_FP);
+    await expect(page.getByTestId("join-waiting")).toContainText(/waiting under a minute/);
+    // the inviter admits us: compare with them, then in
+    await expect(page.getByTestId("joined")).toBeVisible();
+    await expect(page.getByTestId("joined-fp")).toHaveText(new RegExp(JOIN_FP.replace(/ /g, "\\s+")));
+    await page.getByTestId("fp-later").click();
+    await expect(page.getByTestId("shell")).toBeVisible();
+    await expect(page.getByTestId("buffer-title")).toHaveText(/^flock-/);
+  });
+
+  test("wait in the background, cancel, and a link that's cut short", async ({ page }) => {
+    await page.goto("/?fresh&empty&joindelay=600000");
+    await page.getByTestId("link-field").fill(JOIN.slice(0, 60));
+    await page.getByTestId("link-next").click();
+    await expect(page.getByTestId("link-problem")).toContainText("cut short");
+    await expect(page.getByTestId("link-field")).toHaveAttribute("aria-invalid", "true");
+    await page.getByTestId("link-field").fill(JOIN);
+    await page.getByTestId("link-next").click();
+    await page.getByTestId("join-nick").fill("muninn");
+    await page.getByTestId("join-submit").click();
+    await expect(page.getByTestId("join-waiting")).toBeVisible();
+    await page.getByTestId("cancel-join").click();
+    await expect(page.getByTestId("join-nick")).toBeVisible();
+    await page.getByTestId("join-submit").click();
+    await page.getByTestId("wait-background").click();
+    await expect(page.getByTestId("shell")).toBeVisible();
+    await expect(page.getByTestId("pending-join")).toBeVisible();
+  });
+
+  test("a creation link goes to naming the network; server help is behind a disclosure", async ({ page }) => {
+    await page.goto("/?fresh&empty");
+    await expect(page.getByTestId("server-explainer")).not.toHaveAttribute("open", "");
+    await page.getByTestId("server-explainer").locator("summary").click();
+    await expect(page.getByTestId("server-explainer")).toContainText("rainshadow-server --db rainshadow.db ticket");
+    await page.getByTestId("link-field").fill(CREATE);
+    await page.getByTestId("link-next").click();
+    await expect(page.getByTestId("network-name")).toBeFocused();
+    await expect(page.getByTestId("create-network-form")).toContainText("127.0.0.1:7878");
+    await page.getByTestId("network-name").fill("ravenmoot");
+    await page.getByTestId("network-nick").fill("alice");
+    await page.getByTestId("create-network-submit").click();
+    await expect(page.getByTestId("shell")).toBeVisible();
+    await expect(page.getByTestId("buffer-title")).toHaveText("ravenmoot");
+  });
+});
+
+test.describe("invite (REDESIGN §7)", () => {
+  test("three steps: who → send and confirm → admitted, compare, invites list", async ({ page }) => {
+    await shell(page);
+    const net = await corvidae(page);
+    await page.keyboard.press("ControlOrMeta+i");
+    const dlg = page.getByTestId("invite-dialog");
+    // nothing is minted until asked (audit U2)
+    await expect(page.getByTestId("invite-link")).toHaveCount(0);
+    await expect(dlg).toContainText("Works once");
+    await page.keyboard.type("lenore");
+    await expect(dlg).toContainText("/network invite lenore");
+    await page.keyboard.press("Enter");
+    await expect(dlg).toContainText("Invite lenore to corvidae");
+    const link = await page.getByTestId("invite-link").inputValue();
+    expect(link).toMatch(/^rainshadow:\/\/127\.0\.0\.1:7878\/join\?v=3&/);
+    await expect(page.getByTestId("invite-fp")).toHaveText(/^\s*([0-9a-f]{4}\s+){7}[0-9a-f]{4}\s*$/);
+    await page.getByTestId("copy-invite").click();
+    await expect(page.getByTestId("copy-invite")).toHaveText(/Copied/);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
+    // someone uses it: the path moves on to comparing
+    await page.evaluate(
+      ([n]) => (globalThis as unknown as { __rainshadowMock: { useInvite(n: string, nick: string): unknown } }).__rainshadowMock.useInvite(n!, "lenore"),
+      [net],
+    );
+    await expect(page.getByTestId("invite-compare")).toBeVisible();
+    await expect(page.getByTestId("invite-path")).toContainText('calling itself "lenore"');
+    await page.getByTestId("invite-matches").click();
+    await expect(page.getByTestId("toast").last()).toContainText(/marked lenore as compared/i);
+    await page.getByTestId("see-invites").click();
+    const row = page.getByTestId("invite-row").filter({ hasText: "lenore" });
+    await expect(row).toContainText("used: someone was admitted");
+  });
+
+  test("cancel mints nothing; unused invites can be revoked", async ({ page }) => {
+    await shell(page);
+    await page.keyboard.press("ControlOrMeta+i");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.keyboard.press("ControlOrMeta+i");
+    await expect(page.getByTestId("see-invites")).toHaveCount(0); // still no invites
+    await page.getByTestId("create-invite").click();
+    await page.getByTestId("see-invites").click();
+    await expect(page.getByTestId("invite-row")).toHaveCount(1);
+    await expect(page.getByTestId("invite-row")).toContainText("(no note)");
+    await page.getByTestId("invite-row").getByRole("button", { name: /Revoke/ }).click();
+    await expect(page.getByTestId("invite-row")).toHaveCount(0);
+  });
+});
+
+test.describe("trust surfaces (REDESIGN §6)", () => {
+  test("Details: who sees what, members with compared marks, tabs by keyboard", async ({ page }) => {
+    await shell(page);
+    await nest(page);
+    await page.getByTestId("open-details").click();
+    const dlg = page.getByTestId("details-dialog");
+    await expect(dlg).toContainText("Who sees what");
+    await expect(page.getByTestId("details-who")).toContainText("Rest of corvidae");
+    await expect(page.getByTestId("details-who")).toContainText("Only that someone got an invitation");
+    await expect(dlg).toContainText("Its tag");
+    await page.getByTestId("tab-who").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByTestId("tab-members")).toBeFocused();
+    await expect(page.getByTestId("details-members")).toBeVisible();
+    await expect(page.getByTestId("compared-muninn")).toHaveText(/not compared/);
+    await page.getByRole("button", { name: "Compare…" }).first().click();
+    await page.getByTestId("mark-compared").click();
+    await expect(page.getByTestId("compared-muninn")).toHaveText(/compared/);
+    await expect(page.getByTestId("compared-muninn")).not.toHaveText(/not compared/);
+    // the old channel settings live on the Settings tab
+    await page.getByTestId("tab-settings").click();
+    await expect(page.getByTestId("channel-settings")).toBeVisible();
+    await expect(page.getByTestId("channel-settings-note")).toContainText("Closed channels can't be renamed");
+  });
+
+  test("Details → Settings saves a listed channel and closes", async ({ page }) => {
+    await shell(page);
+    await page.locator('[data-testid^="buf-#general"]').first().click();
+    await page.getByTestId("open-details").click();
+    await page.getByTestId("tab-settings").click();
+    await page.getByTestId("channel-settings-group").fill("Projects");
+    await expect(page.getByTestId("channel-settings")).toContainText("/group Projects");
+    await page.getByTestId("channel-settings-save").click();
+    await expect(page.getByTestId("details-dialog")).toBeHidden();
+  });
+
+  test("What the server sees: never / can see, your last message, This Mac", async ({ page }) => {
+    await shell(page);
+    await nest(page);
+    await page.getByTestId("open-details").click();
+    await page.getByTestId("open-privacy").click();
+    const dlg = page.getByTestId("privacy-dialog");
+    await expect(dlg).toContainText("it never sees");
+    await expect(dlg).toContainText("who shares a group with whom");
+    await expect(dlg).toContainText("the operator's word, not math");
+    await expect(page.getByTestId("server-view")).toContainText("not a commit");
+    await expect(dlg).toContainText("Based on SPEC §13");
+    await page.getByTestId("tab-mac").click();
+    await expect(page.getByTestId("privacy-mac")).toContainText("Not encrypted at rest");
+    await page.getByTestId("tab-network").click();
+    await expect(page.getByTestId("privacy-network")).toContainText("invitation");
+  });
+
+  test("Add to channel shows the consequences first", async ({ page }) => {
+    await shell(page);
+    await nest(page);
+    await page.getByTestId("open-details").click();
+    await page.getByTestId("details-add").click();
+    const dlg = page.getByTestId("invite-channel-dialog");
+    await expect(dlg).toBeVisible();
+    const first = dlg.getByRole("radio").first();
+    await expect(first).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(dlg.getByRole("radio").nth(1)).toBeFocused();
+    await expect(dlg.getByRole("radio").nth(1)).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("add-preview")).toContainText("won't see");
+    await expect(page.getByTestId("add-preview")).toContainText("can read from here on");
+    await expect(page.getByTestId("add-preview")).toContainText("only that an invitation went to them");
+  });
+
+  test("⌘⇧F searches everything, grouped by network, and says there's no server search", async ({ page }) => {
+    await shell(page);
+    await page.keyboard.press("ControlOrMeta+Shift+f");
+    const dlg = page.getByTestId("search-dialog");
+    await expect(dlg).toContainText("Search everything");
+    await page.getByTestId("search-input").fill("the");
+    await page.getByTestId("search-input").press("Enter");
+    await expect(page.getByTestId("search-group").first()).toBeVisible();
+    await expect(dlg).toContainText("There is no server search.");
+  });
+
+  test("Settings: layout, what opens on launch, highlight words per network", async ({ page }) => {
+    await shell(page);
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByTestId("density-log").click();
+    await expect(page.getByTestId("density-log")).toHaveAttribute("aria-checked", "true");
+    await page.getByTestId("catch-up-on-launch").getByText("Always Catch-up").click();
+    const input = page.getByTestId("highlight-input-corvidae");
+    await input.fill("raven");
+    await input.press("Enter");
+    await expect(page.getByTestId("highlight-words")).toContainText("raven");
+    await page.getByRole("button", { name: "Stop highlighting raven" }).click();
+    await expect(page.getByTestId("highlight-words")).not.toContainText("raven");
+  });
+
+  test("trust copy names the protocol basis and never says verified", async ({ page }) => {
+    await shell(page);
+    await nest(page);
+    await page.getByTestId("open-details").click();
+    await expect(page.getByTestId("details-dialog")).not.toContainText(/verified|trusted/i);
+  });
+});

@@ -1,0 +1,147 @@
+/kick
+  what happens: Removes this person from this channel with a commit (network ops, or the creator of an open channel). Nothing said here from now on reaches this person.
+  who sees what: Everyone in this channel sees that you removed this person; the commit itself says who did it. A reason, if you give one, is sent afterwards as an ordinary message, so this person doesn't see it.
+  the person affected: This person sees they were removed, and by you. They keep everything they saw before.
+  what the server sees: An encrypted commit in the channel's mailbox, after which the channel moves to a new mailbox. Not that it is a removal, nor who was removed.
+  undo: can't be undone: This person keeps what they saw. /invite this person lets them back in, without what was said meanwhile.
+/invite
+  what happens: Adds this person to this channel: claims one of their key packages, commits an Add and leaves a Welcome in their inbox.
+  who sees what: Everyone in this channel sees this person join, added by you. Others on the network can tell that this person was invited to some channel or query, and when, but not which one or by whom.
+  the person affected: This person gets this channel, its name and its members. They see what is said from now on, never what was said before.
+  what the server sees: A key-package claim from this person's store, a commit in the channel's mailbox and an envelope in this person's Welcome inbox. Not the channel, its name or who sent it.
+  undo: can't be undone: This person keeps what they see while in. /kick this person takes them out again (ops or the channel's creator).
+/part
+  what happens: Leaves this channel: sends your reason, then asks to be removed; the next member online commits it. You stop receiving this channel right away.
+  who sees what: Everyone in this channel sees you leave, with your reason. Until your removal is committed (usually seconds) your old membership still counts.
+  what the server sees: Two encrypted messages in the channel's mailbox (your reason and the removal request), then you stop polling it.
+  undo: undo: /join this channel for an open channel, without what was said meanwhile. A closed channel needs a member to /invite you.
+/close
+  what happens: In a direct message: closes it on this device only. In a channel: the same as /part.
+  who sees what: Direct message: nobody is told, and the other person can still write to you. Channel: as /part.
+  what the server sees: Direct message: nothing, you just stop polling its mailbox. Channel: as /part.
+  undo: undo: /query <nick> opens the direct message again; /join this channel for an open channel.
+/join
+  what happens: Joins this channel if it is listed, or creates it if not. With `closed`, always creates a new channel that isn't listed and that only its members can add people to.
+  who sees what: Open: everyone on the network sees this channel in the directory, and its members see you join. Closed: only the people you invite ever learn it exists.
+  what the server sees: Joining: a commit in the channel's mailbox. Creating: a new mailbox, and for an open channel its join information in a slot only network members can find. Never the name.
+  undo: undo: /part
+/query
+  what happens: Opens a direct message with this person: a group of exactly the two of you.
+  who sees what: This person gets the conversation right away. Others on the network can tell that this person was invited to some channel or query, and when, but not by whom.
+  the person affected: This person sees a new direct message from you.
+  what the server sees: A key-package claim from this person's store, a commit and an envelope in this person's Welcome inbox. Not that it is a direct message.
+  undo: only on this device; undo: /close hides it on this device; this person keeps it.
+/network invite
+  what happens: Makes a single-use invite link, valid 7 days, and registers its key on the server. While you're online your client lets in the first person who uses it, by itself.
+  who sees what: Nobody until it's used; then everyone on the network sees the newcomer join under the nick they chose.
+  the person affected: Whoever holds the link can ask to join: share it privately, then compare fingerprints with them.
+  what the server sees: That an invite key was registered for your network, then a join request and the reply in its mailbox. Not who it is for: a note you add stays on this device.
+  undo: undo: /network revoke <id>, while it is unused.
+/network kick
+  what happens: Removes this person from the whole network (ops only). That starts a new generation: the network secret and write key rotate, and members' clients take this person out of every channel within seconds (the cascade).
+  who sees what: Everyone on the network sees that you removed this person; in each channel they were in, "removing this person" until the cascade lands. A reason, if you give one, is sent afterwards as chat in the network buffer.
+  the person affected: This person's client drops the network. They keep what they saw before, and can't read or write anything after.
+  what the server sees: A commit in the network's mailbox and a new write key; the old key stops working after 300 seconds. It never learns who was removed.
+  undo: can't be undone: Only a new invite brings this person back, as a new member with a new key; what was said meanwhile stays out of reach.
+/network leave
+  what happens: Leaves this network: asks to be removed from every channel, direct message and the network itself, then forgets all of it on this device, history included.
+  who sees what: Everyone sees you leave. Once your removal is committed the network's secrets rotate, so you can't read or write anything new.
+  what the server sees: Removal requests in each of your groups' mailboxes, then you stop polling them.
+  undo: can't be undone: Joining again takes a new invite link from an op, as a new member with a new key.
+/mode
+  what happens: /mode invite keeps this channel listed but stops self-joins (members add people with /invite); /mode open lets anyone on the network join again. Creator or op.
+  who sees what: Everyone on the network sees the mode in the directory.
+  what the server sees: An encrypted message in the network's mailbox; then, for invite, a commit in the channel's, or, for open, the channel's join information published again. Not the mode.
+  undo: undo: /mode open, or /mode invite
+/topic
+  what happens: Sets the topic of this channel or direct message.
+  who sees what: Everyone in it. In a listed channel you created, the network's directory shows it too.
+  what the server sees: An encrypted message in the mailbox. Never the topic.
+  undo: undo: /topic <the previous text> (it is in the history).
+/nick
+  what happens: Changes your nick on this network (one nick per network).
+  who sees what: Everyone on the network sees the change. If someone claimed the nick first, you show as nick~abcd.
+  what the server sees: An encrypted message in the network's mailbox. Never a nick.
+  undo: undo: /nick <your old nick>
+/rename
+  what happens: Renames this channel for everyone (listed channels; creator or op). Members and history stay; closed channels can't be renamed.
+  who sees what: Everyone on the network sees the new name in the directory.
+  what the server sees: An encrypted message in the network's mailbox. Never a name.
+  undo: undo: /rename <the old name>, if it is still free.
+/group
+  what happens: Files this channel under a sidebar group, for everyone on the network (creator or op).
+  who sees what: Everyone on the network sees this channel under that group.
+  what the server sees: An encrypted message in the network's mailbox.
+  undo: undo: /ungroup
+/ungroup
+  what happens: Takes this channel out of its sidebar group, for everyone on the network (creator or op).
+  who sees what: Everyone on the network.
+  what the server sees: An encrypted message in the network's mailbox.
+  undo: undo: /group <the old group>
+/op
+  what happens: Makes this person a network op: they can invite people to the network, remove anyone from it or from channels, and manage every listed channel.
+  who sees what: Everyone on the network sees that you gave this person op.
+  the person affected: This person can now also take op away from you.
+  what the server sees: An encrypted message in the network's mailbox.
+  undo: undo: /deop this person
+/deop
+  what happens: Takes network op away from this person.
+  who sees what: Everyone on the network sees it.
+  what the server sees: An encrypted message in the network's mailbox.
+  undo: undo: /op this person
+/edit
+  what happens: Replaces the text of your message.
+  who sees what: Everyone in this conversation sees the new text, marked (edited).
+  what the server sees: An encrypted message in the mailbox.
+  undo: can't be undone: Everyone who received the original still has it. Editing again changes the text, not their copies.
+/react
+  what happens: Adds the emoji to that message, or takes it off if you had.
+  who sees what: Everyone in this conversation sees it, with your nick.
+  what the server sees: An encrypted message in the mailbox.
+  undo: undo: the same /react again.
+/attach
+  what happens: Shares a file of up to 64 MB: encrypts it in chunks under a fresh key, uploads them, then posts the message that holds the key.
+  who sees what: Members of this conversation can open it. Others on the network can't find it.
+  what the server sees: A burst of equal-sized blobs from you, so roughly how big it is, and who downloads them and when. Never the name, type or content. It keeps them for its retention time (14 days by default).
+  undo: can't be undone: There is no unsend: whoever opened it keeps it.
+/follow
+  what happens: Follows the thread: new replies count as for you until you read the thread.
+  who sees what: Nobody: this stays on this device.
+  what the server sees: Nothing.
+  undo: only on this device; undo: /unfollow
+/unfollow
+  what happens: Stops following the thread, and stops following it again by itself.
+  who sees what: Nobody: this stays on this device.
+  what the server sees: Nothing.
+  undo: only on this device; undo: /follow
+/notify
+  what happens: Sets how loud this buffer is: all, you (only what needs you), or quiet.
+  who sees what: Nobody: this stays on this device.
+  what the server sees: Nothing.
+  undo: only on this device; undo: /notify all
+/highlight
+  what happens: Lines on this network containing the word count as mentioning you.
+  who sees what: Nobody: this stays on this device.
+  what the server sees: Nothing.
+  undo: only on this device; undo: /highlight del with the same word
+/verify
+  what happens: Marks that you compared this person's fingerprint with them, out of band. If their key ever changes, you'll be told.
+  who sees what: Nobody: this stays on this device.
+  the person affected: This person isn't told.
+  what the server sees: Nothing.
+  undo: only on this device; undo: /unverify this person
+/unverify
+  what happens: Forgets that you compared this person's fingerprint.
+  who sees what: Nobody: this stays on this device.
+  what the server sees: Nothing.
+  undo: only on this device; undo: /verify this person
+/done
+  what happens: Marks everything read on this network (or everywhere), followed threads included.
+  who sees what: Nobody: this stays on this device.
+  what the server sees: Nothing.
+  undo: only on this device; undo: /unread <msgid> in a buffer
+/unread
+  what happens: Marks that message and everything after it unread.
+  who sees what: Nobody: this stays on this device.
+  what the server sees: Nothing.
+  undo: only on this device; undo: reading the buffer again

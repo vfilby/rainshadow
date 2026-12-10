@@ -12,6 +12,8 @@ mod fake;
 mod format;
 mod help;
 mod palette;
+mod theme;
+mod trust;
 mod ui;
 mod unlock;
 
@@ -77,6 +79,7 @@ impl Args {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    theme::init_from_env();
 
     let fake = args.fake || args.fake_empty;
     let mut data_key = None;

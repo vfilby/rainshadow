@@ -1,12 +1,67 @@
 <!-- Settings (⌘,; GUI.md §4.9) with the About box. Stored by the backend (set_settings). -->
 <script lang="ts">
-  import { copyText, type NotificationDetail, type ThemeDto } from "../../lib/api";
+  import { tick } from "svelte";
+  import { copyText, type CatchUpOnLaunch, type Density, type NotificationDetail, type ThemeDto } from "../../lib/api";
+  import { errText } from "../../lib/state/app.svelte";
   import { useApp } from "../../lib/state/context";
   import Dialog from "../Dialog.svelte";
+  import Icon from "../Icon.svelte";
   import Mountains from "../Mountains.svelte";
   import EncryptionSettings from "./EncryptionSettings.svelte";
 
+  let { section = null }: { section?: string | null } = $props();
   const app = useApp();
+
+  // "Set a passcode…" elsewhere opens Settings at the encryption section
+  $effect(() => {
+    if (section !== "encryption") return;
+    void tick().then(() => {
+      const el = document.querySelector<HTMLElement>('[data-testid="encryption-settings"]');
+      el?.scrollIntoView({ block: "start" });
+      el?.querySelector<HTMLElement>("button, input")?.focus();
+    });
+  });
+
+  // C17: extra words that count as mentions, per network (core keeps them; never sent)
+  let words = $state<Record<string, string[]>>({});
+  let draft = $state<Record<string, string>>({});
+  $effect(() => {
+    for (const n of app.networks) {
+      void app.backend
+        .highlights(n.id)
+        .then((w) => (words[n.id] = w))
+        .catch(() => (words[n.id] = []));
+    }
+  });
+  async function addWord(e: SubmitEvent, network: string) {
+    e.preventDefault();
+    const w = (draft[network] ?? "").trim();
+    if (!w) return;
+    try {
+      words[network] = await app.backend.addHighlight(network, w);
+      draft[network] = "";
+      app.shell.echo(`Highlighting “${w}” on ${app.net(network)?.name}`, `/highlight add ${w}`);
+    } catch (err) {
+      app.toast(errText(err));
+    }
+  }
+  async function removeWord(network: string, w: string) {
+    try {
+      words[network] = await app.backend.removeHighlight(network, w);
+    } catch (err) {
+      app.toast(errText(err));
+    }
+  }
+
+  const LAYOUTS: Array<[Density, string, string]> = [
+    ["letter", "Letter", "Runs under one name and time, a readable measure."],
+    ["log", "Log", "One IRC line per message, time and nick in columns."],
+  ];
+  const LAUNCH: Array<[CatchUpOnLaunch, string, string]> = [
+    ["when_for_you", "Catch-up when something is for you", "Otherwise the buffer you left open."],
+    ["always", "Always Catch-up", "Every launch starts with what's new."],
+    ["never", "The buffer you left open", "Catch-up stays one ⌘0 away."],
+  ];
   // svelte-ignore state_referenced_locally
   let poll = $state(String(app.settings.poll_ms));
 
@@ -38,7 +93,7 @@
 
 <Dialog title="Settings" onclose={() => app.close()} testid="settings-dialog" width={520}>
   <section>
-    <h3>Appearance</h3>
+    <h3>appearance</h3>
     <div class="seg" role="radiogroup" aria-label="Theme">
       {#each THEMES as [v, label] (v)}
         <button
@@ -46,6 +101,7 @@
           aria-checked={app.settings.theme === v}
           class:on={app.settings.theme === v}
           data-testid="theme-{v}"
+          data-autofocus={app.settings.theme === v ? "" : undefined}
           onclick={() => app.updateSettings({ theme: v })}>{label}</button
         >
       {/each}
@@ -96,10 +152,41 @@
   </section>
 
   <section>
-    <h3>Notifications</h3>
+    <h3>messages</h3>
+    <div class="seg" role="radiogroup" aria-label="Message layout">
+      {#each LAYOUTS as [v, label] (v)}
+        <button
+          role="radio"
+          aria-checked={(app.settings.density ?? "letter") === v}
+          class:on={(app.settings.density ?? "letter") === v}
+          data-testid="density-{v}"
+          onclick={() => app.updateSettings({ density: v })}>{label}</button
+        >
+      {/each}
+    </div>
+    <small class="note inline">{LAYOUTS.find(([v]) => v === (app.settings.density ?? "letter"))?.[2]} <kbd>⌘⇧D</kbd> switches; a buffer can keep its own from its ⋯ menu.</small>
+    <fieldset class="detail" data-testid="catch-up-on-launch">
+      <legend>When rainshadow opens</legend>
+      {#each LAUNCH as [v, label, help] (v)}
+        <label class="radio">
+          <input
+            type="radio"
+            name="catch-up-on-launch"
+            value={v}
+            checked={(app.settings.catch_up_on_launch ?? "when_for_you") === v}
+            onchange={() => app.updateSettings({ catch_up_on_launch: v })}
+          />
+          <span><b>{label}</b><small>{help}</small></span>
+        </label>
+      {/each}
+    </fieldset>
+  </section>
+
+  <section>
+    <h3>notifications</h3>
     <label class="check">
       <input type="checkbox" checked={app.settings.notifications} onchange={(e) => app.updateSettings({ notifications: e.currentTarget.checked })} />
-      Notify me about mentions and queries
+      Notify me about what's for you: direct messages, mentions, replies and followed threads
     </label>
     <fieldset class="detail" disabled={!app.settings.notifications} data-testid="notification-detail">
       <legend>What notifications show</legend>
@@ -115,12 +202,31 @@
           <span><b>{label}</b><small>{help}</small></span>
         </label>
       {/each}
+      <small class="note">Each buffer can be set to all, for you or quiet from its ⋯ menu (<code>/notify</code>).</small>
       <small class="note">Notifications are shown by macOS outside rainshadow's encryption: they can appear on the lock screen and in Notification Center history.</small>
     </fieldset>
   </section>
 
+  {#if app.networks.length > 0}
+    <section data-testid="highlight-words">
+      <h3>highlight words</h3>
+      <small class="note inline">Words that count as mentions of you, on top of your nick. Kept on this Mac, per network. Same as <code>/highlight add</code>.</small>
+      {#each app.networks as n (n.id)}
+        <form class="hl" onsubmit={(e) => addWord(e, n.id)}>
+          <span class="hlnet">{n.name}</span>
+          <span class="chips">
+            {#each words[n.id] ?? [] as w (w)}
+              <span class="chip">{w}<button type="button" aria-label="Stop highlighting {w}" onclick={() => removeWord(n.id, w)}><Icon name="close" size={12} /></button></span>
+            {/each}
+            <input class="input" placeholder="add a word" bind:value={draft[n.id]} aria-label="Highlight word for {n.name}" data-testid="highlight-input-{n.name}" />
+          </span>
+        </form>
+      {/each}
+    </section>
+  {/if}
+
   <section>
-    <h3>Network</h3>
+    <h3>network</h3>
     <label class="field">
       <span>Poll interval (ms)</span>
       <div class="row">
@@ -143,7 +249,7 @@
   <EncryptionSettings />
 
   <section>
-    <h3>Developer</h3>
+    <h3>developer</h3>
     <label class="check">
       <input type="checkbox" checked={app.settings.dev_mode} onchange={(e) => app.updateSettings({ dev_mode: e.currentTarget.checked })} data-testid="set-dev-mode" />
       Developer mode
@@ -156,12 +262,17 @@
     <div>
       <div class="brand">rainshadow</div>
       <div class="dim">version {app.version} · {app.backend.kind === "mock" ? "mock backend (no server, no crypto)" : "rainshadow-core"}</div>
-      <div class="dim small">MLS with X-Wing (ML-KEM-768 + X25519). The server stores sealed blobs in anonymous mailboxes; it never sees names.</div>
+      <div class="dim small">The server stores sealed blobs in anonymous mailboxes; it never sees names. <button class="linkish" onclick={() => app.networks[0] && app.open({ kind: "privacy", network: app.networks[0].id })}>What the server sees</button></div>
     </div>
   </section>
 </Dialog>
 
 <style>
+  section :global(input[type="checkbox"]),
+  section :global(input[type="radio"]),
+  section :global(input[type="range"]) {
+    accent-color: var(--accent);
+  }
   section {
     padding: 4px 0 14px;
     border-bottom: 1px solid var(--border);
@@ -174,9 +285,8 @@
   h3 {
     margin: 0 0 10px;
     font-size: 12px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--fg-faint);
+    letter-spacing: var(--tracking-label);
+    color: var(--fg-muted);
   }
   .seg {
     display: inline-flex;
@@ -233,7 +343,7 @@
   }
   .radio small,
   .note {
-    color: var(--fg-faint);
+    color: var(--fg-muted);
   }
   .note {
     display: block;
@@ -258,8 +368,61 @@
   }
   .brand {
     font-size: 16px;
-    letter-spacing: 0.25em;
-    font-weight: 300;
+    font-weight: 600;
+  }
+  .hl {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    margin-top: 8px;
+  }
+  .hlnet {
+    flex: none;
+    width: 96px;
+    color: var(--fg-dim);
+  }
+  .chips {
+    flex: 1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: 24px;
+    padding: 0 2px 0 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-sunk);
+  }
+  .chip button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    background: none;
+    color: var(--fg-muted);
+  }
+  .hl .input {
+    width: 130px;
+    height: 26px;
+  }
+  .note.inline {
+    display: block;
+    margin: 0 0 6px;
+  }
+  .linkish {
+    border: 0;
+    background: none;
+    padding: 0;
+    color: var(--link);
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
   .small {
     font-size: 11.5px;

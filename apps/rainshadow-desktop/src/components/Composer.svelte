@@ -1,29 +1,48 @@
 <!--
-  Composer (GUI.md §3): ↩ sends, ⇧↩ newline. `/` opens command autocomplete; Tab completes
-  nicks (and #channels after `#`); ↑ in an empty composer edits my last message; ↑/↓ walk
-  input history otherwise. Pasting an invite link into a channel shows a join hint and is
-  never sent by accident. Usage errors show inline under the composer.
+  Composer (REDESIGN §4; calm P7, trust P1, keys P4, nav P5). A line to write on, not a box:
+  a hairline that brightens on focus, the `nick@network` prompt chip in the network's colour,
+  and hints underneath. Above it, one slot: the audience line normally, the command receipt
+  while the input starts with `/`.
 
-  Files (SPEC §8.8): 📎 picks, pasting an image or dropping files (anywhere in the window,
-  for the main composer) stages them as chips; ↩ uploads them in order, the typed text
-  going with the first as its caption. The webview reads the bytes; no paths cross over.
+  Keys: ↩ sends, ⇧↩ newline. ↑/↓ walk input history (TUI semantics; edit your last message
+  with ⌥↑ then `e`). ⌥↑/⌥↓ select a line in the list. Tab completes only when the caret follows
+  a word (nicks, #channels) or a `/command` prefix; otherwise Tab moves focus (audit A2).
+  The `/` autocomplete is an ARIA 1.2 combobox (audit A7). While a line is selected, the
+  composer shows the select-mode line (keys P3).
+
+  Pasting an invite link into a channel shows a join hint and is never sent by accident.
+  Files (SPEC §8.8): the clip picks, pasting an image or dropping files stages them as chips;
+  ↩ uploads them in order, the typed text going with the first as its caption.
 -->
 <script lang="ts">
-  import { bufferKey, humanSize, MAX_FILE_SIZE, type BufferRef } from "../lib/api";
+  import { bufferKey, humanSize, MAX_FILE_SIZE, shortId, type BufferRef } from "../lib/api";
+  import { selectKeys } from "../lib/conversation";
   import { submit } from "../lib/dispatch";
   import { pastedName } from "../lib/files";
-  import { cleanLink, hasInviteLink, isCreationLink } from "../lib/format";
+  import { cleanLink, hasInviteLink, hhmm, isCreationLink, nickColorVar } from "../lib/format";
   import { errText } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
+  import AudienceLine from "./AudienceLine.svelte";
+  import CommandReceipt from "./CommandReceipt.svelte";
+  import Icon from "./Icon.svelte";
 
   let {
     buffer,
     threadRoot = null,
     main = false,
     placeholder = "",
-  }: { buffer: BufferRef; threadRoot?: string | null; main?: boolean; placeholder?: string } = $props();
+    hint = null,
+  }: {
+    buffer: BufferRef;
+    threadRoot?: string | null;
+    main?: boolean;
+    placeholder?: string;
+    /** What a send does here (thread: "replies stay here · #general sees the count"). */
+    hint?: string | null;
+  } = $props();
 
   const app = useApp();
+  const uid = Math.random().toString(36).slice(2, 8);
 
   // Input history is shared by all composers (like a shell).
   const history: string[] = (globalThis as { __rkHist?: string[] }).__rkHist ??= [];
@@ -48,17 +67,31 @@
 
   let help = $state<Array<[string, string]>>([]);
   let acIndex = $state(0);
+  let acDismissed = $state(false);
   let tabState: { base: string; start: number; options: string[]; i: number } | null = null;
 
   const nick = $derived(buffer.kind === "status" ? null : app.myNick(buffer.network));
   const net = $derived(buffer.kind === "status" ? null : buffer.network);
+  const netName = $derived(net ? (app.net(net)?.name ?? "") : "");
+  const netColor = $derived(net ? app.shell.netColor(net) : "var(--accent)");
+  const offline = $derived(app.networkOffline(net));
+  const where = $derived(app.view(bufferKey(buffer))?.dto.title ?? "");
+  const density = $derived(app.densityOf(bufferKey(buffer)));
+  const slash = $derived(text.startsWith("/") && !text.startsWith("//") && !editing);
+  /** Select mode in this composer's buffer (main composer only). */
+  const sel = $derived(main && app.selection && app.selection.key === bufferKey(buffer) ? app.selection.line : null);
 
   const ac = $derived.by(() => {
     const m = /^\/(\S*)$/.exec(text);
-    if (!m || editing) return [];
+    if (!m || editing || acDismissed) return [];
     const q = m[1]!.toLowerCase();
-    return help.filter(([n]) => n.startsWith(q)).slice(0, 8);
+    const hits = help.filter(([n]) => n.startsWith(q));
+    // an exact, complete command name needs no list (the receipt takes over)
+    if (hits.length === 1 && hits[0]![0] === q) return [];
+    return hits.slice(0, 8);
   });
+  const acOpen = $derived(ac.length > 0);
+  const optId = (i: number) => `ac-${uid}-${i}`;
 
   $effect(() => {
     void app.backend.commandHelp().then((h) => (help = h)).catch(() => {});
@@ -69,7 +102,9 @@
   // directory) would otherwise move typing out of it.
   $effect(() => {
     if (!main) return;
-    void bufferKey(buffer);
+    // the key, not the object: a buffer_updated replaces `buffer` and mustn't steal focus
+    // from a selected line
+    void bufKey;
     queueMicrotask(() => {
       if (!app.dialog) ta?.focus();
     });
@@ -107,6 +142,7 @@
     editing = null;
     linkHint = false;
     histPos = -1;
+    acDismissed = false;
     queueMicrotask(autosize);
   }
 
@@ -190,9 +226,13 @@
     reset();
   }
 
-  function completeTab(backward: boolean) {
+  /** Nick characters (IRC-ish): what counts as "the caret follows a word" for Tab. */
+  const WORD = /[\p{L}\p{N}_\-[\]\\`^{}|~#]$/u;
+
+  /** Complete the word before the caret. False when there's nothing to complete. */
+  function completeTab(backward: boolean): boolean {
     const el = ta;
-    if (!el) return;
+    if (!el) return false;
     const caret = el.selectionStart ?? text.length;
     if (!tabState) {
       const before = text.slice(0, caret);
@@ -209,7 +249,7 @@
         options = ms.map((x) => x.nick).filter((n) => n !== nick && n.toLowerCase().startsWith(word.toLowerCase()));
         options.sort((a, b) => a.localeCompare(b));
       }
-      if (options.length === 0) return;
+      if (options.length === 0) return false;
       tabState = { base: text, start, options, i: backward ? options.length - 1 : 0 };
     } else {
       const n = tabState.options.length;
@@ -223,22 +263,40 @@
     text = tabState.base.slice(0, tabState.start) + insert + after;
     const pos = tabState.start + insert.length;
     queueMicrotask(() => el.setSelectionRange(pos, pos));
+    return true;
+  }
+
+  function pickAc(i: number) {
+    const pick = ac[Math.min(i, ac.length - 1)];
+    if (pick) text = `/${pick[0]} `;
+    acIndex = 0;
   }
 
   function onkeydown(e: KeyboardEvent) {
     if (e.key !== "Tab") tabState = null;
-    // command autocomplete popup
-    if (ac.length > 0) {
+    // ⌥↑ / ⌥↓ select a line (keys P3), whatever the composer holds.
+    if (main && e.altKey && !e.metaKey && !e.ctrlKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      e.stopPropagation();
+      app.requestSelect(e.key === "ArrowUp" ? -1 : 1);
+      return;
+    }
+    // command autocomplete (combobox)
+    if (acOpen) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         acIndex = (acIndex + (e.key === "ArrowDown" ? 1 : -1) + ac.length) % ac.length;
         return;
       }
-      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && /^\/\S*$/.test(text) && !help.some(([n]) => `/${n}` === text))) {
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !help.some(([n]) => `/${n}` === text))) {
         e.preventDefault();
-        const pick = ac[Math.min(acIndex, ac.length - 1)];
-        if (pick) text = `/${pick[0]} `;
-        acIndex = 0;
+        pickAc(acIndex);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        acDismissed = true;
         return;
       }
     }
@@ -247,9 +305,22 @@
       void send();
       return;
     }
-    if (e.key === "Tab") {
-      e.preventDefault();
-      completeTab(e.shiftKey);
+    if (e.key === "Tab" && !e.altKey && !e.metaKey && !e.ctrlKey) {
+      // Tab completes only after a word or inside a /command; otherwise focus moves on (A2).
+      const caret = ta?.selectionStart ?? text.length;
+      const before = text.slice(0, caret);
+      if (tabState || WORD.test(before)) {
+        if (completeTab(e.shiftKey)) {
+          e.preventDefault();
+          return;
+        }
+        if (slash && !e.shiftKey && caret === text.length) {
+          // no completion inside a command: ⇥ moves to the next argument
+          e.preventDefault();
+          text = `${text} `;
+          return;
+        }
+      }
       return;
     }
     if (e.key === "Escape") {
@@ -265,21 +336,18 @@
         linkHint = false;
         return;
       }
+      if (slash) {
+        e.preventDefault();
+        e.stopPropagation();
+        reset();
+        return;
+      }
       return;
     }
-    if (e.key === "ArrowUp" && !e.altKey && !e.metaKey) {
-      if (text === "" && !editing && histPos < 0) {
-        const last = app.lastMine(bufferKey(buffer));
-        if (last?.id) {
-          e.preventDefault();
-          editing = { id: last.id, original: last.text };
-          text = last.text;
-          queueMicrotask(autosize);
-          return;
-        }
-      }
-      const caretAtStart = (ta?.selectionStart ?? 0) === 0 || !text.includes("\n");
-      if (caretAtStart && history.length > 0 && !editing) {
+    // ↑/↓ walk input history (TUI semantics) from the first / last line.
+    if (e.key === "ArrowUp" && !e.altKey && !e.metaKey && !editing) {
+      const caretOnFirstLine = !text.slice(0, ta?.selectionStart ?? 0).includes("\n");
+      if (caretOnFirstLine && history.length > 0) {
         e.preventDefault();
         if (histPos < 0) {
           stash = text;
@@ -287,6 +355,7 @@
         }
         histPos = Math.max(0, histPos - 1);
         text = history[histPos]!;
+        queueMicrotask(autosize);
       }
       return;
     }
@@ -299,6 +368,7 @@
       } else {
         text = history[histPos]!;
       }
+      queueMicrotask(autosize);
     }
   }
 
@@ -375,112 +445,152 @@
   }
 </script>
 
-<div class="composer" class:thread={!main}>
-  {#if ac.length > 0}
-    <ul class="ac" role="listbox" aria-label="Commands" data-testid="command-ac">
-      {#each ac as [name, usage], i (name)}
-        <li role="option" aria-selected={i === acIndex} class:sel={i === acIndex}>
-          <button
-            tabindex="-1"
-            onmousedown={(e) => {
-              e.preventDefault();
-              text = `/${name} `;
-              ta?.focus();
-            }}
-          >
-            <b>/{name}</b> <span class="dim">{usage}</span>
-          </button>
-        </li>
-      {/each}
-    </ul>
-  {/if}
-
-  {#if linkHint}
-    <div class="hint" role="alert" data-testid="invite-hint">
-      {#if isCreationLink(text)}
-        <span>This is a creation link. Create a network with it instead of posting it here?</span>
-      {:else}
-        <span>This is an invite link. Join that network instead of posting it here?</span>
-      {/if}
-      <span class="hint-actions">
-        <button class="btn primary" onclick={joinFromHint}>{isCreationLink(text) ? "Create network…" : "Join network…"}</button>
-        <button class="btn ghost" onclick={() => { linkHint = false; void send(true); }}>Send anyway</button>
-      </span>
-    </div>
-  {/if}
-
-  {#if editing}
-    <div class="editing-chip">
-      editing message · <kbd>↩</kbd> save · <kbd>esc</kbd> cancel
-    </div>
-  {/if}
-
-  {#if staged.length > 0}
-    <ul class="staged" aria-label="Files to send" data-testid="staged-files">
-      {#each staged as s (s.key)}
-        <li class="chip">
-          <span class="fname" title={s.name}>📎 {s.name}</span>
-          <span class="dim">{humanSize(s.file.size)}</span>
-          <button
-            class="x"
-            aria-label={`Remove ${s.name}`}
-            disabled={busy}
-            onclick={() => (staged = staged.filter((x) => x.key !== s.key))}>✕</button
-          >
-        </li>
-      {/each}
-      <li class="dim hint-line">
-        {#if uploading}Encrypting and uploading {uploading}…{:else}<kbd>↩</kbd> sends{text.trim() ? " with your text as the caption" : ""}{/if}
-      </li>
-    </ul>
-  {/if}
-
-  <input
-    bind:this={picker}
-    type="file"
-    multiple
-    hidden
-    data-testid="file-input"
-    onchange={(e) => {
-      const el = e.currentTarget;
-      stage(el.files ?? []);
-      el.value = "";
-    }}
-  />
-
-  <div class="box" class:err={!!error}>
-    {#if nick && main}<span class="prompt mono" aria-hidden="true">[{nick}]</span>{/if}
-    {#if canAttach}
-      <button
-        class="attach"
-        title="Share a file (or drop one here, or paste an image)"
-        aria-label="Attach a file"
-        data-testid="attach"
-        disabled={busy}
-        onclick={() => picker?.click()}>📎</button
-      >
+<div class="composer {density}" class:thread={!main} class:focusable={true}>
+  <div class="wrap">
+    {#if acOpen}
+      <ul class="ac" role="listbox" id="ac-{uid}" aria-label="Commands" data-testid="command-ac">
+        {#each ac as [name, usage], i (name)}
+          <li role="option" id={optId(i)} aria-selected={i === acIndex} class:sel={i === acIndex}>
+            <button
+              tabindex="-1"
+              onmousedown={(e) => {
+                e.preventDefault();
+                text = `/${name} `;
+                ta?.focus();
+              }}
+            >
+              <b class="mono">/{name}</b> <span class="dim">{usage.replace(/^\/\S+\s*/, "")}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
     {/if}
-    <textarea
-      bind:this={ta}
-      bind:value={text}
-      rows="1"
-      {placeholder}
-      aria-label={main ? "Message" : "Reply in thread"}
-      aria-describedby={error ? "composer-error" : undefined}
-      data-testid={main ? "composer" : "thread-composer"}
-      spellcheck="true"
-      {onkeydown}
-      {onpaste}
-      oninput={() => {
-        autosize();
-        if (!hasInviteLink(text)) linkHint = false;
-        acIndex = 0;
+
+    {#if linkHint}
+      <div class="hint-card" role="alert" data-testid="invite-hint">
+        {#if isCreationLink(text)}
+          <span>This is a creation link. Create a network with it instead of posting it here?</span>
+        {:else}
+          <span>This is an invite link. Join that network instead of posting it here?</span>
+        {/if}
+        <span class="hint-actions">
+          <button class="btn primary" onclick={joinFromHint}>{isCreationLink(text) ? "Create network…" : "Join network…"}</button>
+          <button class="btn ghost" onclick={() => { linkHint = false; void send(true); }}>Send anyway</button>
+        </span>
+      </div>
+    {/if}
+
+    <!-- One slot above the input: the receipt for /commands, else the audience line. -->
+    {#if slash && !acOpen && /^\/\S+/.test(text)}
+      <CommandReceipt {text} {help} {where} />
+    {:else if main && !editing}
+      <AudienceLine {buffer} />
+    {/if}
+
+    {#if editing}
+      <div class="editing-chip">
+        editing your message · <kbd>↩</kbd> save · <kbd>esc</kbd> cancel · everyone who received the original still has it
+      </div>
+    {/if}
+
+    {#if staged.length > 0}
+      <ul class="staged" aria-label="Files to send" data-testid="staged-files">
+        {#each staged as s (s.key)}
+          <li class="chip">
+            <span class="fname" title={s.name}><Icon name="clip" size={12} /> {s.name}</span>
+            <span class="dim">{humanSize(s.file.size)}</span>
+            <button
+              class="x"
+              aria-label={`Remove ${s.name}`}
+              disabled={busy}
+              onclick={() => (staged = staged.filter((x) => x.key !== s.key))}><Icon name="close" size={11} /></button
+            >
+          </li>
+        {/each}
+        <li class="dim hint-line">
+          {#if uploading}Encrypting and uploading {uploading}…{:else}<kbd>↩</kbd> sends{text.trim() ? " with your text as the caption" : ""}{/if}
+        </li>
+      </ul>
+    {/if}
+
+    <input
+      bind:this={picker}
+      type="file"
+      multiple
+      hidden
+      data-testid="file-input"
+      onchange={(e) => {
+        const el = e.currentTarget;
+        stage(el.files ?? []);
+        el.value = "";
       }}
-    ></textarea>
+    />
+
+    <div class="box" class:err={!!error} class:selecting={!!sel}>
+      {#if nick}
+        <span class="prompt mono" style:--chip={netColor} aria-hidden="true" title={netName ? `you are ${nick} on ${netName}` : undefined}>{nick}{#if netName && main}<span class="at">@{netName}</span>{/if}</span>
+      {/if}
+      <textarea
+        bind:this={ta}
+        bind:value={text}
+        rows="1"
+        {placeholder}
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={acOpen}
+        aria-controls={acOpen ? `ac-${uid}` : undefined}
+        aria-activedescendant={acOpen ? optId(Math.min(acIndex, ac.length - 1)) : undefined}
+        aria-label={main ? `Message ${where}` : "Reply in thread"}
+        aria-describedby={error ? `composer-error-${uid}` : `composer-hints-${uid}`}
+        data-testid={main ? "composer" : "thread-composer"}
+        spellcheck="true"
+        {onkeydown}
+        {onpaste}
+        oninput={() => {
+          autosize();
+          if (!hasInviteLink(text)) linkHint = false;
+          acIndex = 0;
+          acDismissed = false;
+        }}
+      ></textarea>
+      {#if canAttach}
+        <button
+          class="attach"
+          title="Share a file (or drop one here, or paste an image)"
+          aria-label="Attach a file"
+          data-testid="attach"
+          disabled={busy}
+          onclick={() => picker?.click()}><Icon name="clip" size={15} /></button
+        >
+      {/if}
+      {#if sel}
+        <div class="mode" data-testid="select-mode" aria-hidden="true">
+          <span class="badge-select">select</span>
+          <b style:color={nickColorVar(sel.nick)}>{sel.nick}</b>
+          <span class="mono t">{hhmm(sel.ts_ms)}</span>
+          {#if sel.id}<span class="mono id">{shortId(sel.id)}</span>{/if}
+          {#each selectKeys(sel) as k (k.key)}
+            <span class="key" class:off={!k.on}><kbd>{k.key}</kbd> {k.word}</span>
+          {/each}
+          <span class="key right"><kbd>↑↓</kbd> move</span>
+          <span class="key"><kbd>esc</kbd> type</span>
+        </div>
+      {/if}
+    </div>
+    {#if error}
+      <div class="error-text err-line" id="composer-error-{uid}" role="alert" data-testid="composer-error">{error}</div>
+    {/if}
+    <div class="hints" id="composer-hints-{uid}" data-testid="composer-hints">
+      {#if offline && main}
+        <span class="offline"><Icon name="rain" size={12} /> offline · sends when the server is back</span>
+      {:else if hint}
+        <span>{hint}</span>
+      {:else}
+        <span><kbd>↩</kbd> send · <kbd>⇧↩</kbd> new line · <kbd>/</kbd> commands</span>
+      {/if}
+      {#if !main}<span class="mono dim">/reply</span>{/if}
+    </div>
   </div>
-  {#if error}
-    <div class="error-text err-line" id="composer-error" role="alert" data-testid="composer-error">{error}</div>
-  {/if}
 </div>
 
 {#if main && dragging}
@@ -499,34 +609,55 @@
 <style>
   .composer {
     position: relative;
-    padding: 6px 14px 12px;
+    padding: 4px 24px 10px;
     background: var(--bg-chat);
+    font-size: 13px;
+  }
+  /* Letter: the composer sits on the reading column */
+  .composer.letter:not(.thread) .wrap {
+    font-size: 14.5px;
+    max-width: calc(66ch + 64px + 32px);
+    margin: 0 auto;
+    padding: 0 8px 0 52px;
+  }
+  .composer.letter:not(.thread) .wrap > * {
+    font-size: 13px;
   }
   .composer.thread {
-    padding: 8px 10px 10px;
-    border-top: 1px solid var(--border);
+    padding: 4px 24px 10px;
   }
+  .wrap {
+    position: relative;
+  }
+  /* calm P7: a hairline, not a box; focus brightens it (and stays visible) */
   .box {
+    position: relative;
     display: flex;
     align-items: flex-start;
-    gap: 8px;
-    padding: 7px 10px;
-    border-radius: var(--radius-lg);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-raised);
+    gap: 10px;
+    padding: 10px 2px 8px;
+    border-top: 1px solid var(--border-strong);
+    transition: border-color var(--dur-quick, 110ms) var(--ease-settle, ease);
   }
   .box:focus-within {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    border-top-color: var(--accent);
+    box-shadow: 0 -1px 0 var(--accent);
   }
   .box.err {
-    border-color: var(--danger);
+    border-top-color: var(--danger);
   }
   .prompt {
-    padding-top: 1px;
-    color: var(--accent);
+    flex: none;
+    padding: 1px 7px;
+    border-radius: var(--radius-sm, 5px);
+    background: color-mix(in srgb, var(--chip, var(--accent)) 14%, transparent);
+    color: var(--chip, var(--accent));
     font-size: 12px;
+    line-height: 18px;
     white-space: nowrap;
+  }
+  .prompt .at {
+    opacity: 0.75;
   }
   textarea {
     flex: 1;
@@ -537,48 +668,88 @@
     background: transparent;
     resize: none;
     font-family: var(--font-msg);
+    font-size: 14px;
     line-height: 20px;
   }
   textarea:focus-visible {
     box-shadow: none;
+    outline: none;
+  }
+  .attach {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    margin-top: -2px;
+    border: 0;
+    border-radius: var(--radius-sm, 5px);
+    background: transparent;
+    color: var(--fg-muted);
+    cursor: pointer;
+  }
+  .attach:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+  .hints {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 2px;
+    font-size: 11.5px;
+    color: var(--fg-muted);
+  }
+  .hints kbd {
+    font-size: 10.5px;
+  }
+  .offline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--rain);
   }
   .err-line {
-    margin: 4px 4px 0;
+    margin: 0 2px 4px;
+    font-size: 12px;
   }
   .ac {
     position: absolute;
-    left: 14px;
-    right: 14px;
-    bottom: calc(100% - 4px);
+    left: 0;
+    right: 0;
+    bottom: calc(100% - 28px);
     z-index: 10;
     margin: 0;
     padding: 4px;
     list-style: none;
-    border-radius: var(--radius);
+    border-radius: var(--radius-lg, 11px);
     border: 1px solid var(--border-strong);
     background: var(--bg-raised);
-    box-shadow: var(--shadow);
+    box-shadow: var(--elev-2, var(--shadow));
   }
   .ac button {
     width: 100%;
-    padding: 4px 8px;
+    min-height: 26px;
+    padding: 3px 8px;
     border: 0;
-    border-radius: 5px;
+    border-radius: var(--radius-sm, 5px);
     background: transparent;
     text-align: left;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    font-size: 12.5px;
   }
   .ac li.sel button {
     background: var(--accent-soft);
   }
-  .hint {
+  .hint-card {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    margin-bottom: 6px;
+    margin-bottom: 8px;
     padding: 8px 10px;
     border-radius: var(--radius);
     background: var(--accent-soft);
@@ -589,21 +760,9 @@
     gap: 6px;
   }
   .editing-chip {
-    margin: 0 0 4px 4px;
+    margin: 0 0 6px 2px;
     font-size: 11.5px;
     color: var(--accent);
-  }
-  .attach {
-    padding: 0 2px;
-    border: 0;
-    background: transparent;
-    font-size: 14px;
-    line-height: 20px;
-    opacity: 0.7;
-    cursor: pointer;
-  }
-  .attach:hover:not(:disabled) {
-    opacity: 1;
   }
   .staged {
     display: flex;
@@ -626,23 +785,28 @@
     font-size: 12px;
   }
   .fname {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     unicode-bidi: isolate;
   }
   .dim {
-    color: var(--fg-faint);
+    color: var(--fg-muted);
   }
   .x {
-    width: 18px;
-    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
     padding: 0;
     border: 0;
-    border-radius: 9px;
+    border-radius: 12px;
     background: transparent;
     color: var(--fg-dim);
-    font-size: 10px;
   }
   .x:hover:not(:disabled) {
     background: var(--bg-hover);
@@ -651,6 +815,44 @@
   .hint-line {
     font-size: 11.5px;
   }
+  /* select mode (keys P3): the mode line covers the input while a line is selected */
+  .mode {
+    position: absolute;
+    inset: 1px 0 0;
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    overflow: hidden;
+    white-space: nowrap;
+    gap: 8px;
+    padding: 0 2px;
+    background: var(--bg-chat);
+    font-size: 12px;
+    color: var(--fg-dim);
+  }
+  .box.selecting {
+    border-top-color: var(--accent);
+  }
+  .badge-select {
+    padding: 1px 6px;
+    border-radius: var(--radius-xs, 3px);
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+  }
+  .mode .t,
+  .mode .id {
+    color: var(--fg-muted);
+    font-size: 11px;
+  }
+  .key.off {
+    opacity: 0.45;
+  }
+  .key.right {
+    margin-left: auto;
+  }
   .drop {
     position: fixed;
     inset: 0;
@@ -658,7 +860,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: rgba(0, 0, 0, 0.35);
+    background: var(--scrim, rgba(0, 0, 0, 0.35));
     pointer-events: none;
   }
   .drop-box {

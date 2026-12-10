@@ -7,7 +7,7 @@
 import type { BufferRef } from "./api";
 import { bufferKey, type Command } from "./api";
 import { chanName, cleanLink, hasInviteLink, isCreationLink } from "./format";
-import { type AppState, errKind, errText } from "./state/app.svelte";
+import { type AppState, errKind, errText, threadRoot } from "./state/app.svelte";
 
 export interface Target {
   /** Buffer the composer belongs to (thread panel → the thread's buffer). */
@@ -359,6 +359,87 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       const h = await be.commandHelp();
       const hit = h.find(([n]) => n === cmd.args!.replace(/^\//, "").toLowerCase());
       app.info(hit ? `usage: ${hit[1]}` : `unknown command /${cmd.args} (try /help)`);
+      return;
+    }
+    // ----- phase R (REDESIGN §5, §6, §11; same words as the TUI) -----
+    case "catch_up":
+      await app.shell.showCatchUp();
+      return;
+    case "done": {
+      if (cmd.args === null && t.buffer.kind === "status") {
+        await app.shell.markAllRead();
+        return;
+      }
+      const want = cmd.args?.toLowerCase();
+      const net = want ? app.networks.find((n) => n.name.toLowerCase() === want || n.id === want)?.id : needNet(t);
+      if (!net) return fail(`no network ${cmd.args}`);
+      await app.shell.doneWith(net);
+      return;
+    }
+    case "next":
+      await app.shell.nextForYou();
+      return;
+    case "back":
+      await app.shell.previousBuffer();
+      return;
+    case "notify": {
+      const b = needChat(t);
+      if (cmd.args === null) {
+        const level = app.shell.notifyOf(app.view(bufferKey(b)));
+        const words = { all: "all: every line", for_you: "you: only what's for you", quiet: "quiet: nothing" }[level];
+        app.info(`notify ${words} (/notify all|you|quiet)`);
+        return;
+      }
+      await app.shell.setNotify(b, cmd.args === "you" ? "for_you" : cmd.args);
+      return;
+    }
+    case "verify":
+    case "unverify": {
+      const net = needNet(t);
+      const m = await be.whois(net, cmd.args);
+      await app.shell.setCompared(net, m, cmd.kind === "verify");
+      return;
+    }
+    case "highlight_add": {
+      const ws = await be.addHighlight(needNet(t), cmd.args);
+      app.info(`highlight words: ${ws.join(", ") || "none"}`);
+      return;
+    }
+    case "highlight_del": {
+      const ws = await be.removeHighlight(needNet(t), cmd.args);
+      app.info(`highlight words: ${ws.join(", ") || "none"}`);
+      return;
+    }
+    case "highlight_list": {
+      const ws = await be.highlights(needNet(t));
+      app.info(ws.length ? `highlight words: ${ws.join(", ")} (they count as mentions)` : "no highlight words; /highlight add <word>");
+      return;
+    }
+    case "privacy": {
+      const value = cmd.args === "here" ? "mac" : (cmd.args ?? "server");
+      app.open({ kind: "privacy", network: t.buffer.kind === "status" ? app.networks[0]?.id : t.buffer.network, value });
+      return;
+    }
+    case "network_invite_note": {
+      const net = needNet(t);
+      await be.createInviteWithNote(net, cmd.args);
+      app.open({ kind: "invite", network: net, value: "list" });
+      return;
+    }
+    case "why": {
+      const b = needChat(t);
+      const id = await resolve(app, b, cmd.args);
+      app.requestPath(b, id);
+      return;
+    }
+    case "follow":
+    case "unfollow": {
+      const b = needChat(t);
+      let root: string | null = t.threadRoot ?? (app.thread && bufferKey(app.thread.buffer) === bufferKey(b) ? app.thread.root : null);
+      if (cmd.args) root = threadRoot(app.view(bufferKey(b))?.lines ?? [], await resolve(app, b, cmd.args));
+      if (!root) return fail(`/${cmd.kind} <msgid>, or run it in a thread`);
+      await app.setFollowing(b, root, cmd.kind === "follow");
+      app.info(cmd.kind === "follow" ? "following that thread: new replies show in For you and Catch-up" : "stopped following that thread");
       return;
     }
     case "quit": {

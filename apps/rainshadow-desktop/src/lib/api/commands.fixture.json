@@ -783,5 +783,213 @@
   {
     "error": "usage",
     "input": "/save"
+  },
+  {
+    "input": "/network invite for poe from the meetup",
+    "ok": {
+      "args": "for poe from the meetup",
+      "kind": "network_invite_note"
+    }
+  },
+  {
+    "input": "/catchup",
+    "ok": {
+      "kind": "catch_up"
+    }
+  },
+  {
+    "input": "/catch-up",
+    "ok": {
+      "kind": "catch_up"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/catchup now"
+  },
+  {
+    "input": "/done",
+    "ok": {
+      "args": null,
+      "kind": "done"
+    }
+  },
+  {
+    "input": "/done corvidae",
+    "ok": {
+      "args": "corvidae",
+      "kind": "done"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/done a b"
+  },
+  {
+    "input": "/follow",
+    "ok": {
+      "args": null,
+      "kind": "follow"
+    }
+  },
+  {
+    "input": "/follow a64a",
+    "ok": {
+      "args": "a64a",
+      "kind": "follow"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/follow xyz"
+  },
+  {
+    "input": "/unfollow a64a",
+    "ok": {
+      "args": "a64a",
+      "kind": "unfollow"
+    }
+  },
+  {
+    "input": "/notify",
+    "ok": {
+      "args": null,
+      "kind": "notify"
+    }
+  },
+  {
+    "input": "/notify all",
+    "ok": {
+      "args": "all",
+      "kind": "notify"
+    }
+  },
+  {
+    "input": "/notify You",
+    "ok": {
+      "args": "you",
+      "kind": "notify"
+    }
+  },
+  {
+    "input": "/notify quiet",
+    "ok": {
+      "args": "quiet",
+      "kind": "notify"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/notify loud"
+  },
+  {
+    "input": "/highlight",
+    "ok": {
+      "kind": "highlight_list"
+    }
+  },
+  {
+    "input": "/highlight list",
+    "ok": {
+      "kind": "highlight_list"
+    }
+  },
+  {
+    "input": "/highlight add raven",
+    "ok": {
+      "args": "raven",
+      "kind": "highlight_add"
+    }
+  },
+  {
+    "input": "/highlight del raven",
+    "ok": {
+      "args": "raven",
+      "kind": "highlight_del"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/highlight add"
+  },
+  {
+    "input": "/hl add caw",
+    "ok": {
+      "args": "caw",
+      "kind": "highlight_add"
+    }
+  },
+  {
+    "input": "/verify muninn",
+    "ok": {
+      "args": "muninn",
+      "kind": "verify"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/verify"
+  },
+  {
+    "input": "/unverify muninn",
+    "ok": {
+      "args": "muninn",
+      "kind": "unverify"
+    }
+  },
+  {
+    "input": "/why a64a",
+    "ok": {
+      "args": "a64a",
+      "kind": "why"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/why"
+  },
+  {
+    "input": "/privacy",
+    "ok": {
+      "args": null,
+      "kind": "privacy"
+    }
+  },
+  {
+    "input": "/privacy server",
+    "ok": {
+      "args": "server",
+      "kind": "privacy"
+    }
+  },
+  {
+    "input": "/privacy network",
+    "ok": {
+      "args": "network",
+      "kind": "privacy"
+    }
+  },
+  {
+    "input": "/privacy here",
+    "ok": {
+      "args": "here",
+      "kind": "privacy"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/privacy elsewhere"
+  },
+  {
+    "input": "/next",
+    "ok": {
+      "kind": "next"
+    }
+  },
+  {
+    "input": "/back",
+    "ok": {
+      "kind": "back"
+    }
   }
 ]

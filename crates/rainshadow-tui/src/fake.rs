@@ -10,11 +10,11 @@ use async_trait::async_trait;
 use rainshadow_core::chantag;
 use rainshadow_core::transport::TransportError;
 use rainshadow_core::{
-    BufferId, BufferInfo, ChannelId, ChannelInfo, ChatLine, ClientError, DevGroup, DevInvite, DevMailbox,
-    DevMember, DevNetworkInfo, Event, Fingerprint, HistoryPage, InviteInfo, KeyStatus, LineKind,
-    LineState, Member,
-    MemberId, MsgId, NetworkId, NetworkInfo, PendingInfo, PendingJoinInfo, Reaction, Result,
-    ServerConnectivity, ServerEntry,
+    BufferCatchUp, BufferId, BufferInfo, CatchUp, ChannelId, ChannelInfo, ChatLine, ClientError, Compared,
+    ComparedMark, DevGroup, DevInvite, DevMailbox, DevMember, DevNetworkInfo, Event, Fingerprint, ForYouItem,
+    ForYouReason, HistoryPage, InviteInfo, KeyStatus, LineKind, LineState, Member, MemberChange,
+    MemberChangeKind, MemberId, MessagePath, MsgId, NetworkId, NetworkInfo, NotifyLevel, PendingInfo,
+    PendingJoinInfo, Reaction, ReadPosition, Result, ServerConnectivity, ServerEntry, ThreadSummary,
 };
 use tokio::sync::broadcast;
 
@@ -202,6 +202,23 @@ struct State {
     outbox: Vec<(MsgId, BufferId)>,
     /// Shared files' bytes, by line.
     files: BTreeMap<MsgId, Vec<u8>>,
+    /// Phase R local state (the core keeps it in `local.json`): read positions, notify
+    /// levels, highlight words, compared marks, followed threads.
+    local: Local,
+}
+
+#[derive(Default)]
+struct Local {
+    read: BTreeMap<BufferId, ReadPosition>,
+    notify: BTreeMap<BufferId, NotifyLevel>,
+    highlights: BTreeMap<NetworkId, Vec<String>>,
+    compared: Vec<ComparedMark>,
+    /// Followed threads → `seq` of the newest reply I've seen.
+    follows: BTreeMap<(BufferId, MsgId), u64>,
+    /// Threads I unfollowed by hand (no auto-follow again).
+    unfollowed: Vec<(BufferId, MsgId)>,
+    /// When I sent my lines (C21), by id.
+    sent: BTreeMap<MsgId, u64>,
 }
 
 /// Canned backend. Cheap to clone.
@@ -236,6 +253,7 @@ fn member(seed: u64, nick: &str, op: bool, me: bool) -> Member {
         op,
         fingerprint: Fingerprint(bytes(seed + 77)),
         is_me: me,
+        compared: Default::default(),
     }
 }
 
@@ -353,6 +371,9 @@ impl State {
             group,
             mentions: 0,
             last_activity_ms: 0,
+            for_you: 0,
+            notify: Default::default(),
+            read: Default::default(),
         };
         self.buffers.push(info.clone());
         self.lines.entry(id).or_default();
@@ -380,7 +401,8 @@ impl State {
         if l.mentions_me {
             b.mentions += 1;
         }
-        Some(b.clone())
+        let b = b.clone();
+        Some(self.decorate(b))
     }
 
     fn mentions_me(&self, buffer: &BufferId, from: &Member, text: &str) -> bool {
@@ -390,13 +412,45 @@ impl State {
         if matches!(buffer, BufferId::Query { .. }) {
             return true;
         }
-        buffer
-            .network()
-            .and_then(|n| self.me(n).ok())
-            .is_some_and(|me| is_highlight(text, &me.nick))
+        let Some(net) = buffer.network() else { return false };
+        let nick = self.me(net).map(|m| m.nick).unwrap_or_default();
+        is_highlight(text, &nick)
+            || self.local.highlights.get(&net).is_some_and(|ws| ws.iter().any(|w| is_highlight(text, w)))
     }
 
     fn notice(&mut self, buffer: &BufferId, marker: &str, text: &str) -> ChatLine {
+        self.notice_with(buffer, marker, text, None)
+    }
+
+    /// A membership seam (C16): the same notice text, plus who, by whom and how many can read.
+    fn seam(
+        &mut self,
+        buffer: &BufferId,
+        text: &str,
+        kind: MemberChangeKind,
+        who: &Member,
+        actor: Option<&Member>,
+        reason: Option<&str>,
+    ) -> ChatLine {
+        let can_read = self.chan(buffer).map(|c| c.members.len());
+        let change = MemberChange {
+            kind,
+            member: Some(who.id),
+            nick: who.nick.clone(),
+            me: who.is_me,
+            actor: actor.map(|a| a.id),
+            actor_nick: actor.map(|a| a.nick.clone()),
+            reason: reason.map(str::to_string),
+            can_read,
+        };
+        let marker = match kind {
+            MemberChangeKind::Created | MemberChangeKind::Joined | MemberChangeKind::Added => "-->",
+            _ => "<--",
+        };
+        self.notice_with(buffer, marker, text, Some(change))
+    }
+
+    fn notice_with(&mut self, buffer: &BufferId, marker: &str, text: &str, change: Option<MemberChange>) -> ChatLine {
         let ts = self.tick();
         self.push_line(ChatLine {
             id: None,
@@ -415,6 +469,8 @@ impl State {
             seq: 0,
             state: Default::default(),
             file: None,
+            change,
+            for_you: None,
         })
     }
 
@@ -447,6 +503,8 @@ impl State {
             seq: 0,
             state: Default::default(),
             file: None,
+            change: None,
+            for_you: None,
         });
         let mut updated = Vec::new();
         let mut cur = reply_to;
@@ -461,6 +519,10 @@ impl State {
                 None => break,
             }
         }
+        self.auto_follow(&line);
+        // Like the core: a new line says why it's for me, while unseen.
+        let mut line = line;
+        line.for_you = self.for_you_lines(buffer).into_iter().find(|(x, _)| x.id == line.id).map(|(_, r)| r);
         (line, updated)
     }
 
@@ -469,6 +531,209 @@ impl State {
             .get_mut(buffer)
             .and_then(|v| v.iter_mut().find(|l| l.id == Some(id)))
             .ok_or_else(|| ClientError::NoSuchMsgId(id.to_hex()[..6].into()))
+    }
+}
+
+// ----- phase R (REDESIGN §11): the local-only state, like the core's -----
+impl State {
+    fn notify_of(&self, b: &BufferId) -> NotifyLevel {
+        self.local.notify.get(b).copied().unwrap_or(match b {
+            BufferId::Status | BufferId::Network(_) => NotifyLevel::ForYou,
+            _ => NotifyLevel::All,
+        })
+    }
+
+    fn next_seq(&self, b: &BufferId) -> u64 {
+        self.lines.get(b).and_then(|v| v.last()).map(|l| l.seq + 1).unwrap_or(0)
+    }
+
+    /// The root of the thread `id` is in (itself if it isn't a reply).
+    fn root_of(&self, b: &BufferId, id: MsgId) -> MsgId {
+        let Some(v) = self.lines.get(b) else { return id };
+        let mut cur = id;
+        for _ in 0..64 {
+            match v.iter().find(|l| l.id == Some(cur)).and_then(|l| l.reply_to) {
+                Some(p) if v.iter().any(|l| l.id == Some(p)) => cur = p,
+                _ => break,
+            }
+        }
+        cur
+    }
+
+    /// Every reply under `root`, oldest first.
+    fn replies(&self, b: &BufferId, root: MsgId) -> Vec<&ChatLine> {
+        let Some(v) = self.lines.get(b) else { return vec![] };
+        let mut ids = vec![root];
+        let mut out = vec![];
+        for l in v {
+            if l.reply_to.is_some_and(|p| ids.contains(&p)) {
+                if let Some(id) = l.id {
+                    ids.push(id);
+                }
+                out.push(l);
+            }
+        }
+        out
+    }
+
+    /// Lines that need me and haven't been seen, oldest first, with the reason.
+    fn for_you_lines(&self, b: &BufferId) -> Vec<(ChatLine, ForYouReason)> {
+        if self.notify_of(b) == NotifyLevel::Quiet {
+            return vec![];
+        }
+        let Some(v) = self.lines.get(b) else { return vec![] };
+        let read = self.local.read.get(b).map(|r| r.seq).unwrap_or(0);
+        let my_ids: Vec<MsgId> = v.iter().filter(|l| l.mine).filter_map(|l| l.id).collect();
+        let me = b.network().and_then(|n| self.me(n).ok());
+        let mut out = vec![];
+        for l in v.iter().filter(|l| !l.mine && l.kind != LineKind::Notice) {
+            let Some(id) = l.id else { continue };
+            if l.reply_to.is_some() {
+                let root = self.root_of(b, id);
+                if let Some(seen) = self.local.follows.get(&(b.clone(), root)) {
+                    if l.seq > *seen {
+                        out.push((l.clone(), ForYouReason::FollowedThread { root }));
+                    }
+                    continue;
+                }
+            }
+            if l.seq < read {
+                continue;
+            }
+            let reason = if matches!(b, BufferId::Query { .. }) {
+                Some(ForYouReason::Direct)
+            } else if l.reply_to.is_some_and(|p| my_ids.contains(&p)) {
+                Some(ForYouReason::ReplyToMe)
+            } else if l.mentions_me {
+                let nick = me.as_ref().map(|m| m.nick.as_str()).unwrap_or("");
+                if is_highlight(&l.text, nick) {
+                    Some(ForYouReason::Mention)
+                } else {
+                    let words = b.network().and_then(|n| self.local.highlights.get(&n)).cloned().unwrap_or_default();
+                    words.into_iter().find(|w| is_highlight(&l.text, w)).map(ForYouReason::Highlight)
+                }
+            } else {
+                None
+            };
+            if let Some(r) = reason {
+                out.push((l.clone(), r));
+            }
+        }
+        out
+    }
+
+    /// A buffer's info with the local fields filled in.
+    fn decorate(&self, mut i: BufferInfo) -> BufferInfo {
+        i.for_you = self.for_you_lines(&i.id).len();
+        i.notify = self.notify_of(&i.id);
+        i.read = self.local.read.get(&i.id).copied().unwrap_or_default();
+        i
+    }
+
+    fn info(&self, b: &BufferId) -> Option<BufferInfo> {
+        self.buffers.iter().find(|x| &x.id == b).cloned().map(|i| self.decorate(i))
+    }
+
+    /// Read up to the end: the position moves, the counters clear.
+    fn read_all(&mut self, b: &BufferId) -> bool {
+        let next = self.next_seq(b);
+        let now = self.now_ms;
+        let Some(info) = self.buffers.iter_mut().find(|x| &x.id == b) else { return false };
+        let had = info.unread > 0;
+        info.unread = 0;
+        info.mentions = 0;
+        let r = self.local.read.entry(b.clone()).or_default();
+        if r.seq == next && !had {
+            return false;
+        }
+        if had {
+            r.prev_seq = r.seq;
+            r.prev_at_ms = r.at_ms;
+        }
+        r.seq = next;
+        r.at_ms = now;
+        true
+    }
+
+    fn thread_summary(&self, b: &BufferId, root: MsgId) -> Option<ThreadSummary> {
+        self.lines.get(b)?.iter().find(|l| l.id == Some(root))?;
+        let replies = self.replies(b, root);
+        let seen = self.local.follows.get(&(b.clone(), root)).copied();
+        let read = self.local.read.get(b).map(|r| r.seq).unwrap_or(0);
+        let mut repliers: Vec<String> = vec![];
+        for r in &replies {
+            if !repliers.contains(&r.nick) {
+                repliers.push(r.nick.clone());
+            }
+        }
+        let new_replies = replies
+            .iter()
+            .filter(|r| !r.mine && seen.map_or(r.seq >= read, |s| r.seq > s))
+            .count();
+        Some(ThreadSummary {
+            buffer: b.clone(),
+            root,
+            replies: replies.len(),
+            repliers,
+            last_reply_ms: replies.last().map(|r| r.ts_ms).unwrap_or(0),
+            new_replies,
+            following: seen.is_some(),
+        })
+    }
+
+    /// Follow (or stop following) the thread `msg` is in; the replies so far count as seen.
+    fn set_following(&mut self, b: &BufferId, msg: MsgId, on: bool) -> Result<ThreadSummary> {
+        let root = self.root_of(b, msg);
+        let last = self.replies(b, root).last().map(|l| l.seq).unwrap_or(0);
+        let key = (b.clone(), root);
+        if on {
+            self.local.unfollowed.retain(|k| *k != key);
+            self.local.follows.insert(key, last);
+        } else {
+            self.local.follows.remove(&key);
+            if !self.local.unfollowed.contains(&key) {
+                self.local.unfollowed.push(key);
+            }
+        }
+        self.thread_summary(b, root).ok_or_else(|| ClientError::NoSuchMsgId(msg.to_hex()[..6].into()))
+    }
+
+    /// Auto-follow (like the core): threads I reply in, and threads under my own lines.
+    fn auto_follow(&mut self, l: &ChatLine) {
+        let (Some(id), Some(_)) = (l.id, l.reply_to) else { return };
+        let root = self.root_of(&l.buffer, id);
+        let key = (l.buffer.clone(), root);
+        if self.local.unfollowed.contains(&key) || self.local.follows.contains_key(&key) {
+            return;
+        }
+        let root_mine = self.lines.get(&l.buffer).and_then(|v| v.iter().find(|x| x.id == Some(root))).is_some_and(|x| x.mine);
+        if l.mine {
+            self.local.follows.insert(key, l.seq);
+        } else if root_mine {
+            self.local.follows.insert(key, l.seq.saturating_sub(1));
+        }
+    }
+
+    fn compared_of(&self, net: NetworkId, m: &Member) -> Compared {
+        if m.is_me {
+            return Compared::Never;
+        }
+        let marks = self.local.compared.iter().filter(|c| c.network == net);
+        for c in marks {
+            if c.member == m.id || c.nick.eq_ignore_ascii_case(&m.nick) {
+                return if c.member == m.id && c.fingerprint == m.fingerprint {
+                    Compared::Yes { at_ms: c.at_ms }
+                } else {
+                    Compared::KeyChanged { at_ms: c.at_ms }
+                };
+            }
+        }
+        Compared::Never
+    }
+
+    fn with_compared(&self, net: NetworkId, mut m: Member) -> Member {
+        m.compared = self.compared_of(net, &m);
+        m
     }
 }
 
@@ -491,6 +756,7 @@ impl FakeBackend {
             offline: false,
             outbox: vec![],
             files: BTreeMap::new(),
+            local: Local::default(),
         };
         st.open_buffer(BufferId::Status, None, false);
 
@@ -534,15 +800,24 @@ impl FakeBackend {
 
         let general = BufferId::Channel { network: corv, id: GENERAL };
         st.open_buffer(general.clone(), Some("Nevermore · be kind to the flock".into()), false);
-        st.notice(&general, "-->", "huginn joined #general");
+        st.seam(&general, "huginn joined #general", MemberChangeKind::Joined, &me, None, None);
+        st.notice(&general, "--", "topic: be kind (set by muninn)");
         st.notice(&general, "--", "topic: Nevermore · be kind to the flock (set by muninn)");
         let (root, _) = st.message(&general, &mun, LineKind::Privmsg, "has anyone seen a stale join slot after an external commit?", None);
         let rid = root.id;
         st.message(&general, &corvus, LineKind::Privmsg, "only when the committer went offline before republishing", rid);
         let (r2, _) = st.message(&general, &poe, LineKind::Privmsg, "quoth the server: 409", rid);
         st.message(&general, &lenore, LineKind::Action, "caws approvingly", None);
+        // I follow the stale-join-slot thread and had seen its replies.
+        let seen = r2.seq;
+        if let Some(rid) = rid {
+            st.local.follows.insert((general.clone(), rid), seen);
+        }
         let (hl, _) = st.message(&general, &mun, LineKind::Privmsg, "huginn: can you look at the GroupInfo republish path?", None);
         st.message(&general, &corvus, LineKind::Privmsg, "mailboxes rotate every epoch, so the server can't link them", None);
+        // ... and since then: one new reply in it.
+        let general_read = st.next_seq(&general);
+        st.message(&general, &corvus, LineKind::Privmsg, "it came back after the next commit, so: stale until then", rid);
         if let Some(id) = r2.id {
             let l = st.find_line_mut(&general, id).expect("line");
             l.reactions.push(Reaction { emoji: "🪶".into(), nicks: vec!["huginn".into(), "lenore".into()] });
@@ -559,6 +834,9 @@ impl FakeBackend {
         st.open_buffer(q.clone(), None, false);
         st.message(&q, &mun, LineKind::Privmsg, "thought and memory, reporting in", None);
         st.message(&q, &me, LineKind::Privmsg, "flying out at dawn", None);
+        let q_read = st.next_seq(&q);
+        st.message(&q, &mun, LineKind::Privmsg, "the drop on the ridge is full again", None);
+        st.message(&q, &mun, LineKind::Privmsg, "can you check it before dawn?", None);
 
         // Second network.
         let nw = NetworkId(bytes(2));
@@ -592,11 +870,29 @@ impl FakeBackend {
         }
         st.message(&w, &sent, LineKind::Privmsg, "all quiet on the wall", None);
 
-        // Something waiting for you: a mention in #general and an unread query.
+        // Everything read, except what's waiting for you: in #general a mention, another
+        // line and a reply in the thread I follow (read from `general_read - 2`); in the
+        // DM with muninn two lines. Read 20 minutes ago.
+        let read_at = st.now_ms.saturating_sub(20 * 60_000);
+        let ids: Vec<BufferId> = st.buffers.iter().map(|b| b.id.clone()).collect();
+        for b in ids {
+            let seq = if b == general {
+                general_read - 2
+            } else if b == q {
+                q_read
+            } else {
+                st.next_seq(&b)
+            };
+            st.local.read.insert(b, ReadPosition { seq, at_ms: read_at, prev_seq: 0, prev_at_ms: 0 });
+        }
         for b in st.buffers.iter_mut() {
             if b.id == general {
-                b.unread = 2;
+                b.unread = 3;
                 b.mentions = 1;
+            }
+            if b.id == q {
+                b.unread = 2;
+                b.mentions = 2;
             }
         }
         let ws = st.now_ms;
@@ -610,8 +906,8 @@ impl FakeBackend {
         st.invites.insert(
             corv,
             vec![
-                InviteInfo { id: "51c2a0e9d3b4f718".into(), created_ms: ws.saturating_sub(86_400_000), used: true },
-                InviteInfo { id: "c0ffee4b1d2a3e5f".into(), created_ms: ws.saturating_sub(3_600_000), used: false },
+                InviteInfo { id: "51c2a0e9d3b4f718".into(), created_ms: ws.saturating_sub(86_400_000), used: true, note: None },
+                InviteInfo { id: "c0ffee4b1d2a3e5f".into(), created_ms: ws.saturating_sub(3_600_000), used: false, note: None },
             ],
         );
 
@@ -639,6 +935,7 @@ impl FakeBackend {
             offline: false,
             outbox: vec![],
             files: BTreeMap::new(),
+            local: Local::default(),
         };
         st.open_buffer(BufferId::Status, None, false);
         FakeBackend { st: Arc::new(Mutex::new(st)), tx, bots }
@@ -676,6 +973,8 @@ impl FakeBackend {
             let q = std::mem::take(&mut st.outbox);
             q.into_iter()
                 .filter_map(|(id, b)| {
+                    let now = st.now_ms;
+                    st.local.sent.insert(id, now);
                     let l = st.find_line_mut(&b, id).ok()?;
                     l.state = LineState::Sent;
                     Some(l.clone())
@@ -732,13 +1031,53 @@ impl FakeBackend {
             let info = st.bump(&line);
             (line, ups, info)
         };
-        self.emit(Event::Line(line));
+        self.emit(Event::Line(line.clone()));
+        self.thread_event(&line);
         for u in ups {
             self.emit(Event::LineUpdated(u));
         }
         if let Some(i) = info {
             self.emit(Event::BufferUpdated(i));
         }
+    }
+
+    /// A reply landed: if its thread is followed, say so (C15 `ThreadUpdated`).
+    fn thread_event(&self, l: &ChatLine) {
+        let (Some(id), Some(_)) = (l.id, l.reply_to) else { return };
+        let t = {
+            let st = self.lock();
+            let root = st.root_of(&l.buffer, id);
+            st.local.follows.contains_key(&(l.buffer.clone(), root)).then(|| st.thread_summary(&l.buffer, root)).flatten()
+        };
+        if let Some(t) = t {
+            self.emit(Event::ThreadUpdated(t));
+        }
+    }
+
+    /// Test hook: `nick` re-joined with a new key (C18: a compared mark goes stale, loudly).
+    #[cfg(test)]
+    pub fn rekey(&self, network: NetworkId, nick: &str) {
+        let ev = {
+            let mut st = self.lock();
+            let Ok(m) = st.member_by_nick(network, nick) else { return };
+            st.counter += 1;
+            let fp = Fingerprint(bytes(0xfeed + st.counter));
+            if let Ok(n) = st.net_mut(network) {
+                for x in n.members.iter_mut().filter(|x| x.id == m.id) {
+                    x.fingerprint = fp;
+                }
+            }
+            st.local.compared.iter().find(|c| c.network == network && c.member == m.id).map(|c| c.at_ms).map(|at| {
+                let text = format!("{}'s key changed since you compared it", m.nick);
+                let note = st.notice(&BufferId::Network(network), "!!", &text);
+                (note, Event::ComparedKeyChanged { network, member: m.id, nick: m.nick.clone(), compared_ms: at })
+            })
+        };
+        if let Some((note, ev)) = ev {
+            self.emit(Event::Line(note));
+            self.emit(ev);
+        }
+        self.emit(Event::MembersChanged(BufferId::Network(network)));
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -764,6 +1103,8 @@ impl FakeBackend {
                 st.outbox.push((id, buffer.clone()));
                 Some(st.outbox.len())
             } else {
+                let now = st.now_ms;
+                st.local.sent.insert(line.id.expect("id"), now);
                 None
             };
             (line, ups, queued)
@@ -813,7 +1154,8 @@ impl FakeBackend {
                 let info = st.bump(&line);
                 (line, ups, info)
             };
-            this.emit(Event::Line(line));
+            this.emit(Event::Line(line.clone()));
+            this.thread_event(&line);
             for u in ups {
                 this.emit(Event::LineUpdated(u));
             }
@@ -891,7 +1233,7 @@ impl Backend for FakeBackend {
         }
         st.counter += 1;
         let (c, now) = (st.counter, st.now_ms);
-        st.invites.entry(network).or_default().push(InviteInfo { id: hex16(8800 + c), created_ms: now, used: false });
+        st.invites.entry(network).or_default().push(InviteInfo { id: hex16(8800 + c), created_ms: now, used: false, note: None });
         let n = st.net(network)?;
         let secret = MsgId(bytes(4242 + st.counter)).to_hex();
         Ok(format!(
@@ -903,7 +1245,7 @@ impl Backend for FakeBackend {
     async fn kick_from_network(&self, network: NetworkId, nick: &str, reason: Option<&str>) -> Result<()> {
         self.need_server("/network kick")?;
         let nb = BufferId::Network(network);
-        let (note, chans, queries) = {
+        let (note, chans, queries, seams) = {
             let mut st = self.lock();
             let me = st.me(network)?;
             if !st.net(network)?.info.i_am_op {
@@ -934,9 +1276,19 @@ impl Backend for FakeBackend {
             let e = st.epochs.entry(network).or_insert((0, 1));
             *e = (e.0 + 1, e.1 + 1);
             let note = st.notice(&nb, "<--", &format!("{} was removed from {name} by {}", target.nick, me.nick));
-            (note, chans, queries)
+            // Each channel they were in says so with a seam (C16): nobody in particular did it.
+            let mut seams = vec![];
+            for c in &chans {
+                let title = st.title_of(c);
+                let text = format!("{} was removed from {title} (no longer on the network)", target.nick);
+                seams.push(st.seam(c, &text, MemberChangeKind::Removed, &target, None, Some("no longer on the network")));
+            }
+            (note, chans, queries, seams)
         };
         self.emit(Event::Line(note));
+        for l in seams {
+            self.emit(Event::Line(l));
+        }
         self.emit(Event::MembersChanged(nb.clone()));
         for c in chans {
             self.emit(Event::MembersChanged(c));
@@ -1150,7 +1502,8 @@ impl Backend for FakeBackend {
             let b = BufferId::Channel { network, id: group };
             let buf = st.open_buffer(b.clone(), None, closed);
             let mode = if closed { " (closed: not listed; members invite others)" } else { "" };
-            let note = st.notice(&b, "-->", &format!("{} created {}{mode}", me.nick, buf.title));
+            let text = format!("{} created {}{mode}", me.nick, buf.title);
+            let note = st.seam(&b, &text, MemberChangeKind::Created, &me, Some(&me), None);
             (b, buf, note)
         };
         self.emit(Event::BufferOpened(buf));
@@ -1189,7 +1542,7 @@ impl Backend for FakeBackend {
             let (topic, io) = (c.info.topic.clone(), c.info.closed);
             let b = BufferId::Channel { network, id: c.group };
             let buf = st.open_buffer(b.clone(), (!topic.is_empty()).then_some(topic), io);
-            let note = st.notice(&b, "-->", &format!("{} joined {name}", me.nick));
+            let note = st.seam(&b, &format!("{} joined {name}", me.nick), MemberChangeKind::Joined, &me, None, None);
             (b, buf, note)
         };
         self.emit(Event::BufferOpened(buf));
@@ -1217,7 +1570,8 @@ impl Backend for FakeBackend {
             }
             c.members.push(target.id);
             c.info.member_count = Some(c.members.len());
-            st.notice(channel, "-->", &format!("{} joined {name} (invited by {})", target.nick, me.nick))
+            let text = format!("{} added {} to {name}", me.nick, target.nick);
+            st.seam(channel, &text, MemberChangeKind::Added, &target, Some(&me), None)
         };
         self.emit(Event::Line(note));
         self.emit(Event::MembersChanged(channel.clone()));
@@ -1466,19 +1820,19 @@ impl Backend for FakeBackend {
     async fn mark_read(&self, buffer: &BufferId) {
         let info = {
             let mut st = self.lock();
-            let Some(b) = st.buffers.iter_mut().find(|b| &b.id == buffer) else { return };
-            if b.unread == 0 && b.mentions == 0 {
+            if !st.read_all(buffer) {
                 return;
             }
-            b.unread = 0;
-            b.mentions = 0;
-            b.clone()
+            st.info(buffer)
         };
-        self.emit(Event::BufferUpdated(info));
+        if let Some(i) = info {
+            self.emit(Event::BufferUpdated(i));
+        }
     }
 
     async fn buffers(&self) -> Vec<BufferInfo> {
-        self.lock().buffers.clone()
+        let st = self.lock();
+        st.buffers.iter().map(|b| st.decorate(b.clone())).collect()
     }
 
     async fn names(&self, buffer: &BufferId) -> Result<Vec<Member>> {
@@ -1488,15 +1842,19 @@ impl Backend for FakeBackend {
         Ok(match buffer {
             BufferId::Channel { id: group, .. } => {
                 let c = n.chans.iter().find(|c| c.group == *group).ok_or(ClientError::NoSuchBuffer)?;
-                n.members.iter().filter(|m| c.members.contains(&m.id)).cloned().collect()
+                n.members.iter().filter(|m| c.members.contains(&m.id)).map(|m| st.with_compared(net, m.clone())).collect()
             }
-            BufferId::Query { peer, .. } => n.members.iter().filter(|m| m.is_me || m.id == *peer).cloned().collect(),
-            _ => n.members.clone(),
+            BufferId::Query { peer, .. } => {
+                n.members.iter().filter(|m| m.is_me || m.id == *peer).map(|m| st.with_compared(net, m.clone())).collect()
+            }
+            _ => n.members.iter().map(|m| st.with_compared(net, m.clone())).collect(),
         })
     }
 
     async fn whois(&self, network: NetworkId, nick: &str) -> Result<Member> {
-        self.lock().member_by_nick(network, nick)
+        let st = self.lock();
+        let m = st.member_by_nick(network, nick)?;
+        Ok(st.with_compared(network, m))
     }
 
     async fn thread(&self, buffer: &BufferId, root: MsgId) -> Result<Vec<ChatLine>> {
@@ -1605,7 +1963,9 @@ impl Backend for FakeBackend {
             c.members.retain(|m| *m != target.id);
             c.info.member_count = Some(c.members.len());
             // Like core: an authenticated removal notice, then the reason as ordinary chat.
-            st.notice(channel, "<--", &format!("{} was removed from {name} by {}", target.nick, me.nick))
+            let text = format!("{} was removed from {name} by {}", target.nick, me.nick);
+            let why = reason.map(str::trim).filter(|r| !r.is_empty());
+            st.seam(channel, &text, MemberChangeKind::Removed, &target, Some(&me), why)
         };
         self.emit(Event::Line(note));
         self.emit(Event::MembersChanged(channel.clone()));
@@ -1757,6 +2117,240 @@ impl Backend for FakeBackend {
         true
     }
 
+    async fn catch_up(&self, limit: usize) -> CatchUp {
+        let st = self.lock();
+        let mut cu = CatchUp::default();
+        for info in &st.buffers {
+            let b = &info.id;
+            let read = st.local.read.get(b).copied().unwrap_or_default();
+            let after: Vec<&ChatLine> =
+                st.lines.get(b).map(|v| v.iter().filter(|l| l.seq >= read.seq).collect()).unwrap_or_default();
+            if after.iter().any(|l| !l.mine) {
+                let quiet = st.notify_of(b) == NotifyLevel::Quiet;
+                let lines = if quiet {
+                    vec![]
+                } else {
+                    after.iter().rev().take(limit).rev().map(|l| (*l).clone()).collect()
+                };
+                cu.buffers.push(BufferCatchUp {
+                    buffer: st.decorate(info.clone()),
+                    since_seq: read.seq,
+                    since_ms: read.at_ms,
+                    new_lines: after.iter().filter(|l| !l.mine && l.kind != LineKind::Notice).count(),
+                    lines,
+                    more: after.len() > limit,
+                });
+            }
+            cu.for_you.extend(st.for_you_lines(b).into_iter().map(|(line, reason)| ForYouItem { line, reason }));
+        }
+        cu.buffers.sort_by(|a, b| b.buffer.last_activity_ms.cmp(&a.buffer.last_activity_ms));
+        cu.for_you.sort_by(|a, b| b.line.ts_ms.cmp(&a.line.ts_ms));
+        cu
+    }
+
+    async fn mark_all_read(&self, network: Option<NetworkId>) {
+        let (infos, threads) = {
+            let mut st = self.lock();
+            let ids: Vec<BufferId> =
+                st.buffers.iter().filter(|b| network.is_none() || b.id.network() == network).map(|b| b.id.clone()).collect();
+            let mut infos = vec![];
+            for b in &ids {
+                if st.read_all(b) {
+                    infos.push(b.clone());
+                }
+            }
+            let keys: Vec<(BufferId, MsgId)> =
+                st.local.follows.keys().filter(|(b, _)| network.is_none() || b.network() == network).cloned().collect();
+            let mut threads = vec![];
+            for (b, root) in keys {
+                let last = st.replies(&b, root).last().map(|l| l.seq).unwrap_or(0);
+                st.local.follows.insert((b.clone(), root), last);
+                threads.extend(st.thread_summary(&b, root));
+                if !infos.contains(&b) {
+                    infos.push(b);
+                }
+            }
+            (infos.iter().filter_map(|b| st.info(b)).collect::<Vec<_>>(), threads)
+        };
+        for i in infos {
+            self.emit(Event::BufferUpdated(i));
+        }
+        for t in threads {
+            self.emit(Event::ThreadUpdated(t));
+        }
+    }
+
+    async fn follow_thread(&self, buffer: &BufferId, msg: MsgId, follow: bool) -> Result<ThreadSummary> {
+        let (t, info) = {
+            let mut st = self.lock();
+            let t = st.set_following(buffer, msg, follow)?;
+            (t, st.info(buffer))
+        };
+        self.emit(Event::ThreadUpdated(t.clone()));
+        if let Some(i) = info {
+            self.emit(Event::BufferUpdated(i));
+        }
+        Ok(t)
+    }
+
+    async fn mark_thread_read(&self, buffer: &BufferId, msg: MsgId) -> Result<()> {
+        let up = {
+            let mut st = self.lock();
+            let root = st.root_of(buffer, msg);
+            let key = (buffer.clone(), root);
+            let last = st.replies(buffer, root).last().map(|l| l.seq).unwrap_or(0);
+            match st.local.follows.get(&key) {
+                Some(seen) if *seen < last => {
+                    st.local.follows.insert(key, last);
+                    Some((st.thread_summary(buffer, root), st.info(buffer)))
+                }
+                _ => None,
+            }
+        };
+        if let Some((t, i)) = up {
+            if let Some(t) = t {
+                self.emit(Event::ThreadUpdated(t));
+            }
+            if let Some(i) = i {
+                self.emit(Event::BufferUpdated(i));
+            }
+        }
+        Ok(())
+    }
+
+    async fn thread_summaries(&self, buffer: &BufferId) -> Result<Vec<ThreadSummary>> {
+        let st = self.lock();
+        let v = st.lines.get(buffer).ok_or(ClientError::NoSuchBuffer)?;
+        let roots: Vec<MsgId> = v
+            .iter()
+            .filter(|l| {
+                l.reply_to.is_none()
+                    && l.id.is_some_and(|id| l.reply_count > 0 || st.local.follows.contains_key(&(buffer.clone(), id)))
+            })
+            .filter_map(|l| l.id)
+            .collect();
+        Ok(roots.into_iter().filter_map(|r| st.thread_summary(buffer, r)).collect())
+    }
+
+    async fn followed_threads(&self) -> Vec<ThreadSummary> {
+        let st = self.lock();
+        let mut v: Vec<ThreadSummary> = st.local.follows.keys().filter_map(|(b, r)| st.thread_summary(b, *r)).collect();
+        v.sort_by(|a, b| b.last_reply_ms.cmp(&a.last_reply_ms));
+        v
+    }
+
+    async fn set_notify(&self, buffer: &BufferId, level: NotifyLevel) -> Result<()> {
+        let info = {
+            let mut st = self.lock();
+            if !st.buffers.iter().any(|b| &b.id == buffer) {
+                return Err(ClientError::NoSuchBuffer);
+            }
+            st.local.notify.insert(buffer.clone(), level);
+            st.info(buffer)
+        };
+        if let Some(i) = info {
+            self.emit(Event::BufferUpdated(i));
+        }
+        Ok(())
+    }
+
+    async fn set_highlight(&self, network: NetworkId, word: &str, add: bool) -> Result<Vec<String>> {
+        let w = word.trim();
+        if w.is_empty() || w.contains(char::is_whitespace) || w.chars().count() > 32 {
+            return Err(ClientError::Invalid("a highlight is one word, up to 32 characters".into()));
+        }
+        let mut st = self.lock();
+        st.net(network)?;
+        let list = st.local.highlights.entry(network).or_default();
+        if add {
+            if !list.iter().any(|x| x.eq_ignore_ascii_case(w)) {
+                list.push(w.to_string());
+            }
+        } else {
+            list.retain(|x| !x.eq_ignore_ascii_case(w));
+        }
+        Ok(list.clone())
+    }
+
+    async fn highlights(&self, network: NetworkId) -> Result<Vec<String>> {
+        let st = self.lock();
+        st.net(network)?;
+        Ok(st.local.highlights.get(&network).cloned().unwrap_or_default())
+    }
+
+    async fn mark_compared(&self, network: NetworkId, nick: &str) -> Result<Member> {
+        let m = {
+            let mut st = self.lock();
+            let m = st.member_by_nick(network, nick)?;
+            if m.is_me {
+                return Err(ClientError::Invalid("that's you: compare with the other person's /whois".into()));
+            }
+            let at_ms = st.now_ms;
+            st.local.compared.retain(|c| !(c.network == network && (c.member == m.id || c.nick.eq_ignore_ascii_case(&m.nick))));
+            st.local.compared.push(ComparedMark { network, member: m.id, nick: m.nick.clone(), fingerprint: m.fingerprint, at_ms });
+            st.with_compared(network, m)
+        };
+        self.emit(Event::MembersChanged(BufferId::Network(network)));
+        Ok(m)
+    }
+
+    async fn unmark_compared(&self, network: NetworkId, nick: &str) -> Result<()> {
+        {
+            let mut st = self.lock();
+            st.net(network)?;
+            let before = st.local.compared.len();
+            st.local.compared.retain(|c| !(c.network == network && c.nick.eq_ignore_ascii_case(nick)));
+            if st.local.compared.len() == before {
+                return Err(ClientError::Invalid(format!("you haven't marked {nick} as compared")));
+            }
+        }
+        self.emit(Event::MembersChanged(BufferId::Network(network)));
+        Ok(())
+    }
+
+    async fn create_invite_with_note(&self, network: NetworkId, note: Option<&str>) -> Result<String> {
+        let link = self.create_invite(network).await?;
+        let note = note.map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+        if let Some(i) = self.lock().invites.get_mut(&network).and_then(|v| v.last_mut()) {
+            i.note = note;
+        }
+        Ok(link)
+    }
+
+    async fn message_path(&self, buffer: &BufferId, id: MsgId) -> Result<MessagePath> {
+        let st = self.lock();
+        let l = st
+            .lines
+            .get(buffer)
+            .and_then(|v| v.iter().find(|l| l.id == Some(id)))
+            .cloned()
+            .ok_or_else(|| ClientError::NoSuchMsgId(id.to_hex()[..6].into()))?;
+        let net = buffer.network().ok_or(ClientError::NoSuchBuffer)?;
+        let n = st.net(net)?;
+        let ttl_secs = st.servers.iter().find(|s| s.url == n.info.server_url).map(|s| s.ttl_secs).unwrap_or(14 * 86_400);
+        let sent_ms = if l.mine && l.state == LineState::Sent { st.local.sent.get(&id).copied() } else { None };
+        let ids: Vec<MemberId> = match buffer {
+            BufferId::Channel { id: g, .. } => n.chans.iter().find(|c| c.group == *g).map(|c| c.members.clone()).unwrap_or_default(),
+            BufferId::Query { peer, .. } => vec![*peer],
+            _ => n.members.iter().map(|m| m.id).collect(),
+        };
+        let mut members_now: Vec<String> =
+            n.members.iter().filter(|m| !m.is_me && ids.contains(&m.id)).map(|m| m.nick.clone()).collect();
+        members_now.sort();
+        Ok(MessagePath {
+            id,
+            buffer: buffer.clone(),
+            mine: l.mine,
+            state: l.state.clone(),
+            written_ms: l.ts_ms,
+            sent_ms,
+            server_url: n.info.server_url.clone(),
+            ttl_secs,
+            held_until_ms: sent_ms.unwrap_or(l.ts_ms) + ttl_secs * 1000,
+            members_now,
+        })
+    }
+
     async fn mark_unread(&self, buffer: &BufferId, from: MsgId) -> Result<()> {
         let info = {
             let mut st = self.lock();
@@ -1766,10 +2360,12 @@ impl Backend for FakeBackend {
                 .position(|l| l.id == Some(from))
                 .ok_or_else(|| ClientError::NoSuchMsgId(from.to_hex()[..6].into()))?;
             let tail: Vec<ChatLine> = v[pos..].iter().filter(|l| !l.mine && l.kind != LineKind::Notice).cloned().collect();
+            let seq = v[pos].seq;
             let b = st.buffers.iter_mut().find(|b| &b.id == buffer).ok_or(ClientError::NoSuchBuffer)?;
             b.unread = tail.len();
             b.mentions = tail.iter().filter(|l| l.mentions_me).count();
-            b.clone()
+            st.local.read.entry(buffer.clone()).or_default().seq = seq;
+            st.info(buffer).ok_or(ClientError::NoSuchBuffer)?
         };
         self.emit(Event::BufferUpdated(info));
         Ok(())

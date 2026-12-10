@@ -86,6 +86,13 @@ pub struct TuiConfig {
     pub threads: Threads,
     /// Dev mode (`/dev on|off`, SPEC §10.1): group IDs and epochs in the title bar.
     pub dev: bool,
+    /// Runs: a message from the same sender moments after their last leaves the nick
+    /// column blank (weechat's `prefix_same_nick`).
+    pub runs: bool,
+    /// Colours for a light terminal background (the light nick ramp and roles).
+    pub light: bool,
+    /// Open catch-up at start when something is for me (else the last buffer).
+    pub catchup: bool,
 }
 
 impl Default for TuiConfig {
@@ -99,6 +106,9 @@ impl Default for TuiConfig {
             history: 500,
             threads: Threads::Panel,
             dev: false,
+            runs: false,
+            light: false,
+            catchup: true,
         }
     }
 }
@@ -113,6 +123,9 @@ pub const KEYS: &[(&str, &str)] = &[
     ("history", "lines loaded per buffer at startup, 50..=5000"),
     ("threads", "panel | inline: replies only in the thread panel, or also inline"),
     ("dev", "on | off, dev mode: group IDs and epochs in the title bar; /dev prints the network's IDs"),
+    ("runs", "on | off, blank nick column when the same person goes on talking"),
+    ("theme", "dark | light, the colours for your terminal's background"),
+    ("catchup", "on | off, open catch-up at start when something is for you"),
 ];
 
 fn parse_bool(v: &str) -> Option<bool> {
@@ -155,6 +168,15 @@ impl TuiConfig {
             },
             "threads" => self.threads = Threads::parse(v).ok_or_else(bad)?,
             "dev" => self.dev = parse_bool(v).ok_or_else(bad)?,
+            "runs" => self.runs = parse_bool(v).ok_or_else(bad)?,
+            "catchup" => self.catchup = parse_bool(v).ok_or_else(bad)?,
+            "theme" => {
+                self.light = match v {
+                    "dark" => false,
+                    "light" => true,
+                    _ => return Err(bad()),
+                }
+            }
             _ => return Err(format!("unknown setting {key:?}; /set lists them")),
         }
         Ok(self.get(key).unwrap_or_default())
@@ -171,6 +193,9 @@ impl TuiConfig {
             "history" => self.history.to_string(),
             "threads" => self.threads.as_str().into(),
             "dev" => onoff(self.dev),
+            "runs" => onoff(self.runs),
+            "catchup" => onoff(self.catchup),
+            "theme" => if self.light { "light" } else { "dark" }.into(),
             _ => return None,
         })
     }
@@ -227,6 +252,16 @@ impl Store {
     pub fn with_key(mut self, key: Option<DataKey>) -> Store {
         self.key = key;
         self
+    }
+
+    /// The data dir is encrypted at rest (we were given its key).
+    pub fn encrypted(&self) -> bool {
+        self.key.is_some()
+    }
+
+    /// Where the data lives, for people to read.
+    pub fn dir_text(&self) -> String {
+        self.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "memory (nothing is saved)".into())
     }
 
     pub fn conf_path(&self) -> Option<PathBuf> {
@@ -300,6 +335,9 @@ mod tests {
         assert_eq!(c.set("mouse", "off"), Ok("off".into()));
         assert_eq!(c.set("bell", "visual"), Ok("visual".into()));
         assert_eq!(c.set("dev", "on"), Ok("on".into()));
+        assert_eq!(c.set("runs", "on"), Ok("on".into()));
+        assert_eq!(c.set("theme", "light"), Ok("light".into()));
+        assert!(c.set("theme", "sepia").is_err());
         assert!(c.set("bell", "loud").is_err());
         assert!(c.set("colour", "red").is_err());
         let (back, warn) = TuiConfig::parse(&c.render());

@@ -36,7 +36,7 @@ use crate::api::{
 };
 use crate::policy::{self, Binding, Bound, CommitSummary, Committer, LeafId, Prop};
 use crate::provider::RProvider;
-use crate::store::{
+use crate::store::{ChangeKind, 
     ChannelRec, GroupRec, Hist, InviteRec, Kind, MailboxCursor, NetworkRec, Paths,
     PendingJoin, QueryRec, ServerRec, State, StoredLine, StoredState, now_ms,
 };
@@ -434,6 +434,14 @@ pub(crate) struct Engine {
     pub(crate) queue_mark: HashSet<MsgId>,
     /// C5: exclusive lock on `<data_dir>/lock`, held for the engine's lifetime.
     _lock: std::fs::File,
+    /// Phase R local-only state (`local.json`, see `local.rs`).
+    pub(crate) local: local::LocalState,
+    pub(crate) local_dirty: bool,
+    /// C21: when the server accepted my messages whose line isn't pushed yet (cleared with
+    /// every batch of events).
+    pub(crate) sent_pending: HashMap<MsgId, u64>,
+    /// C16: my own kick reasons, by kicked member, for the seam of the commit being made.
+    pub(crate) kick_reasons: HashMap<MemberId, String>,
     /// Test hook (adversarial tests): skip the StateSnapshot after the next network add.
     #[cfg(test)]
     pub(crate) t_skip_snapshot: bool,
@@ -458,6 +466,10 @@ impl Engine {
         let mut state = paths.load_state()?;
         check_protocol(&mut state)?;
         check_layout(&paths, &mut state)?;
+        let (local, local_err) = local::load(&paths);
+        let events = local_err
+            .map(|text| vec![Event::Error { buffer: None, text }])
+            .unwrap_or_default();
         Ok(Self {
             cfg,
             paths,
@@ -468,7 +480,7 @@ impl Engine {
             net_seen: HashMap::new(),
             cascade_seen: HashMap::new(),
             prefetch_window: (0, 0),
-            events: Vec::new(),
+            events,
             dirty: false,
             prev_errors: HashSet::new(),
             cur_errors: HashSet::new(),
@@ -478,6 +490,10 @@ impl Engine {
             last_url: None,
             queue_mark: HashSet::new(),
             _lock: lock,
+            local,
+            local_dirty: false,
+            sent_pending: HashMap::new(),
+            kick_reasons: HashMap::new(),
             #[cfg(test)]
             t_skip_snapshot: false,
         })
@@ -489,7 +505,8 @@ impl Engine {
             self.paths.write(crate::store::OPENMLS_FILE, &self.provider.snapshot()?)?;
             self.dirty = false;
         }
-        self.paths.save_histories(&mut self.hist)
+        self.paths.save_histories(&mut self.hist)?;
+        self.save_local()
     }
 
     /// Save, reporting failures as events instead of returning them.
@@ -503,6 +520,7 @@ impl Engine {
     }
 
     pub fn take_events(&mut self) -> Vec<Event> {
+        self.sent_pending.clear();
         std::mem::take(&mut self.events)
     }
 
@@ -840,15 +858,20 @@ impl Engine {
                 self.events.push(Event::Error { buffer: None, text: format!("reading history: {e}") });
                 vec![]
             });
+            let len = lines.len();
             self.hist.insert(
                 b.clone(),
                 Hist {
                     lines,
                     unread: 0,
                     mentions: 0,
+                    for_you: 0,
                     dirty: false,
                 },
             );
+            // C14: counts come from the persisted read position.
+            self.init_read(b, len);
+            self.recount(b);
         }
     }
 
@@ -927,6 +950,9 @@ impl Engine {
                 size: f.size,
                 cached: self.file_is_cached(f),
             }),
+            change: l.change.as_ref().map(|c| self.render_change(b, c)),
+            // Set by `tag_for_you` where lines leave the engine (it needs the whole buffer).
+            for_you: None,
         }
     }
 
@@ -938,7 +964,10 @@ impl Engine {
         if l.state.is_discarded() {
             return None;
         }
-        Some(self.render(b, seq, l, &counts))
+        let mut out = [self.render(b, seq, l, &counts)];
+        self.tag_for_you(b, &mut out);
+        let [cl] = out;
+        Some(cl)
     }
 
     fn push_line(&mut self, b: &BufferId, line: StoredLine) {
@@ -948,25 +977,35 @@ impl Engine {
         {
             return;
         }
+        let mut line = line;
         let reply_to = line.reply_to;
         let id = line.id;
-        let mine = line.mine;
-        let mention = self.mentions_me(b, &line);
+        if line.mine
+            && let Some(t) = id.and_then(|i| self.sent_pending.remove(&i))
         {
+            line.sent_ms = Some(t);
+        }
+        let own_message = line.mine && line.kind != Kind::Notice;
+        let idx = {
             let h = self.hist.get_mut(b).unwrap();
             h.lines.push(line);
-            if !mine {
-                h.unread += 1;
-            }
-            if mention {
-                h.mentions += 1;
-            }
             h.dirty = true;
+            h.lines.len() - 1
+        };
+        if own_message {
+            self.advance_read_over_mine(b, idx);
         }
+        // C15: replying follows the thread; so does a reply to my thread or mentioning me.
+        let followed = self.auto_follow(b, idx);
+        // C14: counts from the read position (unread, mentions, for you).
+        self.recount(b);
         let rendered = {
             let h = &self.hist[b];
             let counts = Self::reply_counts(&h.lines);
-            self.render(b, h.lines.len() - 1, h.lines.last().unwrap(), &counts)
+            let mut out = [self.render(b, h.lines.len() - 1, h.lines.last().unwrap(), &counts)];
+            self.tag_for_you(b, &mut out);
+            let [cl] = out;
+            cl
         };
         self.emit(Event::Line(rendered));
         // Thread ancestors' reply counts changed.
@@ -987,6 +1026,11 @@ impl Engine {
                 }
             }
         }
+        if let Some(root) = followed
+            && let Ok(s) = self.thread_summary(b, root)
+        {
+            self.emit(Event::ThreadUpdated(s));
+        }
     }
 
     fn notice(&mut self, b: &BufferId, marker: &str, text: String) {
@@ -1005,6 +1049,8 @@ impl Engine {
                 mine: true, // notices never count as unread
                 state: StoredState::Sent,
                 file: None,
+                change: None,
+                sent_ms: None,
             },
         );
     }
@@ -1063,11 +1109,13 @@ impl Engine {
                 continue;
             }
             let counts = Self::reply_counts(&h.lines);
+            let from = out.len();
             for (seq, l) in h.lines.iter().enumerate().skip(start) {
                 if touches(l) {
                     out.push(self.render(b, seq, l, &counts));
                 }
             }
+            self.tag_for_you(b, &mut out[from..]);
         }
         for cl in out {
             self.emit(Event::LineUpdated(cl));
@@ -1200,6 +1248,11 @@ impl Engine {
                         }
                         group = self.load_group(&rec.group_id.0)?;
                     }
+                    let me = self.my_member(net)?;
+                    let kicks = group
+                        .pending_commit()
+                        .map(|sc| removals_by_others(&group, sc, &Sender::Member(group.own_leaf_index())))
+                        .unwrap_or_default();
                     group.merge_pending_commit(&self.provider).map_err(mls)?;
                     if new_gen {
                         self.rotate_local(net, &group)?;
@@ -1215,7 +1268,8 @@ impl Engine {
                         gr.cur = MailboxCursor::new(keys);
                     }
                     self.dirty = true;
-                    self.membership_notices(g, &before, &after);
+                    self.membership_notices(g, &before, &after, Some(me), &kicks);
+                    self.kick_reasons.clear();
                     if let GroupRef::Channel(..) = g
                         && let Err(e) = self.publish_join_info(g).await
                     {
@@ -1589,6 +1643,12 @@ impl Engine {
                     return Ok(Outcome::Invalid(format!("rejected commit: {why}")));
                 }
                 let kicks = removals_by_others(&group, &sc, &sender);
+                // C16: who made the change, as the verified commit states it. An external
+                // commit is the joiner's own.
+                let actor = match &sender {
+                    Sender::Member(_) => sender_leaf.as_ref().map(|l| l.member),
+                    _ => None,
+                };
                 let removed = sc.self_removed();
                 let new_gen =
                     matches!(g, GroupRef::Network(_)) && starts_generation(&group, &sc, &sender);
@@ -1597,41 +1657,47 @@ impl Engine {
                 let net = g.net();
                 let me = self.my_member(net).ok();
                 if removed || !group.is_active() {
-                    let why = match kicks.iter().find(|(r, _)| Some(*r) == me) {
-                        Some((_, by)) => format!("you were removed by {}", self.display_nick(net, by)),
+                    let by = kicks.iter().find(|(r, _)| Some(*r) == me).map(|(_, by)| *by);
+                    let why = match by {
+                        Some(by) => format!("you were removed by {}", self.display_nick(net, &by)),
                         None => "you were removed".to_string(),
                     };
-                    self.drop_group_local(g, &why)?;
+                    self.drop_group_local_by(g, &why, by)?;
                     return Ok(Outcome::Removed);
                 }
                 if new_gen {
                     self.rotate_local(net, &group)?;
                 }
-                // Removals by someone else, as the verified commit states them (the commit's
-                // signer is the remover); not forgeable chat text.
-                let where_ = self.where_name(g);
-                for (r, by) in &kicks {
-                    let (who, by) = (self.display_nick(net, r), self.display_nick(net, by));
-                    self.notice(&g.buffer(), "<--", format!("{who} was removed from {where_} by {by}"));
-                }
+                // Removals by someone else are stated by the verified commit (the commit's
+                // signer is the remover), never by forgeable chat text: membership_notices.
                 let after = member_ids(&group);
-                self.membership_notices(g, &before, &after);
+                self.membership_notices(g, &before, &after, actor, &kicks);
                 Ok(Outcome::Advanced(epoch_keys(&group, &self.provider)?))
             }
             _ => Ok(Outcome::Normal),
         }
     }
 
-    fn membership_notices(&mut self, g: &GroupRef, before: &[MemberId], after: &[MemberId]) {
+    /// C16: seams for a merged commit. `actor` made it (None: an external join, or
+    /// unknown); `kicks` are its removals by someone other than the removed member.
+    fn membership_notices(
+        &mut self,
+        g: &GroupRef,
+        before: &[MemberId],
+        after: &[MemberId],
+        actor: Option<MemberId>,
+        kicks: &[(MemberId, MemberId)],
+    ) {
         let joined: Vec<MemberId> = after.iter().filter(|m| !before.contains(m)).copied().collect();
-        let left = before.iter().any(|m| !after.contains(m));
-        if joined.is_empty() && !left {
+        let left: Vec<MemberId> = before.iter().filter(|m| !after.contains(m)).copied().collect();
+        if joined.is_empty() && left.is_empty() {
             return;
         }
         let net = g.net();
         let me = self.my_member(net).ok();
         let b = g.buffer();
         let where_ = self.where_name(g);
+        let count = after.len();
         for m in &joined {
             if Some(*m) == me {
                 continue;
@@ -1647,12 +1713,71 @@ impl Engine {
                 continue;
             }
             let nick = self.display_nick(net, m);
-            self.notice(&b, "-->", format!("{nick} has joined {where_}"));
+            let (kind, by) = match actor {
+                Some(a) if a != *m => (ChangeKind::Added, Some((a, self.display_nick(net, &a)))),
+                _ => (ChangeKind::Joined, None),
+            };
+            let c = local::change(kind, Some(*m), &nick, by, None, Some(count));
+            self.seam(&b, "-->", format!("{nick} has joined {where_}"), c);
+        }
+        let on_network: HashSet<MemberId> = match g {
+            GroupRef::Network(_) => HashSet::new(),
+            _ => self.network_members(net).unwrap_or_default().into_iter().collect(),
+        };
+        for m in &left {
+            if Some(*m) == me {
+                continue;
+            }
+            let who = self.display_nick(net, m);
+            let kicked_by = kicks.iter().find(|(r, _)| r == m).map(|(_, by)| *by);
+            let cascade = kicked_by.is_some() && !matches!(g, GroupRef::Network(_)) && !on_network.contains(m);
+            if cascade {
+                // SPEC §7.4: taken out because they're no longer on the network; whoever's
+                // client committed it is not "the remover".
+                let why = "no longer on the network";
+                let text = format!("{who} was removed from {where_} ({why})");
+                if !self.settle_seam(&b, m, ChangeKind::Removed, Some(text.clone()), count) {
+                    let c = local::change(ChangeKind::Removed, Some(*m), &who, None, Some(why.into()), Some(count));
+                    self.seam(&b, "<--", text, c);
+                }
+            } else if let Some(by) = kicked_by {
+                let reason = self.kick_reasons.remove(m);
+                let byn = self.display_nick(net, &by);
+                let c = local::change(ChangeKind::Removed, Some(*m), &who, Some((by, byn.clone())), reason, Some(count));
+                self.seam(&b, "<--", format!("{who} was removed from {where_} by {byn}"), c);
+            } else if !self.settle_seam(&b, m, ChangeKind::Left, None, count) {
+                // Their own leave, committed by someone (SPEC §8.7).
+                let c = local::change(ChangeKind::Left, Some(*m), &who, None, None, Some(count));
+                self.seam(&b, "<--", format!("{who} has left {where_}"), c);
+            }
+            if let GroupRef::Network(_) = g {
+                self.removing_seams(net, *m, kicked_by);
+            }
         }
         if let GroupRef::Network(_) = g {
             self.members_changed_all(net);
         } else {
             self.emit(Event::MembersChanged(b));
+        }
+    }
+
+    /// C16: `m` is off the network: each channel of mine they're still in says the cascade
+    /// is taking them out (SPEC §7.4) until that commit lands.
+    fn removing_seams(&mut self, net: NetworkId, m: MemberId, by: Option<MemberId>) {
+        let Ok(n) = self.net(net) else { return };
+        let chans: Vec<ChannelId> = n.channels.iter().map(cid).collect();
+        let who = self.display_nick(net, &m);
+        let by = by.map(|b| (b, self.display_nick(net, &b)));
+        for c in chans {
+            let g = GroupRef::Channel(net, c);
+            let Ok(grp) = self.load_gref(&g) else { continue };
+            if !member_ids(&grp).contains(&m) {
+                continue;
+            }
+            let where_ = self.where_name(&g);
+            let why = "no longer on the network";
+            let ch = local::change(ChangeKind::Removing, Some(m), &who, by.clone(), Some(why.into()), None);
+            self.seam(&g.buffer(), "<--", format!("removing {who} from {where_}\u{2026} ({why})"), ch);
         }
     }
 
@@ -1664,6 +1789,11 @@ impl Engine {
 
     /// Forget a channel/query locally (removed, parted, or superseded).
     fn drop_group_local(&mut self, g: &GroupRef, why: &str) -> Result<()> {
+        self.drop_group_local_by(g, why, None)
+    }
+
+    /// [`Self::drop_group_local`], naming who removed me if someone did.
+    fn drop_group_local_by(&mut self, g: &GroupRef, why: &str, by: Option<MemberId>) -> Result<()> {
         let gid = self.grec(g)?.group_id.0.clone();
         if let Ok(mut grp) = self.load_group(&gid) {
             let _ = grp.delete(self.provider.storage());
@@ -1685,7 +1815,16 @@ impl Engine {
             }
         }
         self.dirty = true;
-        self.notice(&b, "<--", format!("left {where_} ({why})"));
+        let net = g.net();
+        let me = self.my_member(net).ok();
+        let nick = me.map(|m| self.display_nick(net, &m)).unwrap_or_default();
+        let c = if why.starts_with("you were removed") {
+            let by = by.map(|b| (b, self.display_nick(net, &b)));
+            local::change(ChangeKind::Removed, me, &nick, by, None, None)
+        } else {
+            local::change(ChangeKind::Left, me, &nick, None, Some(why.to_string()), None)
+        };
+        self.seam(&b, "<--", format!("left {where_} ({why})"), c);
         self.emit(Event::BufferClosed(b));
         // The channel's buffer just closed, so a removal would go unseen: say it where the
         // user still looks.
@@ -1908,6 +2047,8 @@ impl Engine {
                         mine,
                         state,
                         file: None,
+                        change: None,
+                        sent_ms: None,
                     },
                 );
             }
@@ -1990,8 +2131,10 @@ impl Engine {
                 let reason = reason.filter(|r| r.len() <= names::MAX_REASON_LEN);
                 let nick = self.display_nick(net, &sender);
                 let where_ = self.where_name(g);
-                let r = reason.map(|r| format!(" ({r})")).unwrap_or_default();
-                self.notice(&b, "<--", format!("{nick} has left {where_}{r}"));
+                let r = reason.as_ref().map(|r| format!(" ({r})")).unwrap_or_default();
+                // C16: in progress until someone commits their self-remove (SPEC §8.7).
+                let c = local::change(ChangeKind::Leaving, Some(sender), &nick, None, reason, None);
+                self.seam(&b, "<--", format!("{nick} has left {where_}{r}"), c);
             }
             body => {
                 if let GroupRef::Network(_) = g {
@@ -2024,12 +2167,16 @@ impl Engine {
                 let new = self.display_nick(net, &sender);
                 if !had && sender != me {
                     let where_ = self.net(net).map(|n| n.name.clone()).unwrap_or_default();
-                    self.notice(&b, "-->", format!("{new} has joined {where_}"));
+                    let count = self.network_members(net).map(|v| v.len()).ok();
+                    let c = local::change(ChangeKind::Joined, Some(sender), &new, None, None, count);
+                    self.seam(&b, "-->", format!("{new} has joined {where_}"), c);
                 } else if had && old != new {
                     self.notice(&b, "--", format!("{old} is now known as {new}"));
                 }
                 self.refresh_nicks(net, &before);
                 self.members_changed_all(net);
+                // C18: a compared nick with a key I didn't compare.
+                self.check_compared(net, sender);
             }
             AppBody::ChannelAnnounce(a) => {
                 let name = names::normalize_channel(&a.name);
@@ -2579,10 +2726,15 @@ impl Engine {
             i.cursor.my_seqs.insert(seq);
         }
         self.dirty = true;
+        // C20: my note says who the invite was for (local only).
+        let note = self
+            .invite_note(net, &crate::store::secret_handle(secret))
+            .map(|n| format!(" (the invite for {n})"))
+            .unwrap_or_default();
         self.notice(
             &BufferId::Network(net),
             "--",
-            format!("invite accepted: {nick} is joining"),
+            format!("invite accepted: {nick} is joining{note}"),
         );
         Ok(())
     }
@@ -2877,7 +3029,10 @@ impl Engine {
                     self.emit(Event::BufferOpened(bi));
                 }
                 let shown = self.channel_display(net, &id).unwrap_or(name);
-                self.notice(&b, "-->", format!("{by} invited you to {shown}"));
+                let my_nick = self.display_nick(net, &me);
+                let count = self.group_size(&GroupRef::Channel(net, id));
+                let c = local::change(ChangeKind::Added, Some(me), &my_nick, Some((sender, by.clone())), None, count);
+                self.seam(&b, "-->", format!("{by} invited you to {shown}"), c);
                 self.sync_group(&GroupRef::Channel(net, id)).await?;
                 Ok(())
             }
@@ -3361,7 +3516,10 @@ impl Engine {
         }
         let mode = if closed { " (closed: not listed; members invite others)" } else { "" };
         let shown = self.channel_display(net, &id).unwrap_or(name);
-        self.notice(&b, "-->", format!("you have created {shown}{mode}"));
+        let me = self.my_member(net)?;
+        let my_nick = self.display_nick(net, &me);
+        let c = local::change(ChangeKind::Created, Some(me), &my_nick, Some((me, my_nick.clone())), None, Some(1));
+        self.seam(&b, "-->", format!("you have created {shown}{mode}"), c);
         Ok(b)
     }
 
@@ -3546,8 +3704,11 @@ impl Engine {
             if let Some(bi) = self.buffer_info(&b) {
                 self.emit(Event::BufferOpened(bi));
             }
-            let nick = self.display_nick(net, &self.my_member(net)?);
-            self.notice(&b, "-->", format!("{nick} has joined {name}"));
+            let me = self.my_member(net)?;
+            let nick = self.display_nick(net, &me);
+            let count = self.group_size(&g);
+            let c = local::change(ChangeKind::Joined, Some(me), &nick, None, None, count);
+            self.seam(&b, "-->", format!("{nick} has joined {name}"), c);
             if !ann.topic.is_empty() {
                 self.emit(Event::Topic {
                     buffer: b.clone(),
@@ -3743,7 +3904,11 @@ impl Engine {
                     t.append(&rec.cur.mailbox, sealed, false).await?;
                 }
                 self.drop_group_quiet(&g)?;
-                self.notice(buffer, "<--", format!("you have left {name}"));
+                let me = self.my_member(net)?;
+                let nick = self.display_nick(net, &me);
+                let why = reason.map(str::to_string).filter(|r| !r.is_empty());
+                let c = local::change(ChangeKind::Left, Some(me), &nick, None, why, None);
+                self.seam(buffer, "<--", format!("you have left {name}"), c);
                 self.emit(Event::BufferClosed(buffer.clone()));
                 Ok(())
             }
@@ -4004,11 +4169,11 @@ impl Engine {
 
     fn buffer_info(&mut self, b: &BufferId) -> Option<BufferInfo> {
         self.ensure_hist(b);
-        let (unread, mentions, last_activity_ms) = self
+        let (unread, mentions, for_you, last_activity_ms) = self
             .hist
             .get(b)
-            .map(|h| (h.unread, h.mentions, h.lines.last().map(|l| l.ts_ms).unwrap_or(0)))
-            .unwrap_or((0, 0, 0));
+            .map(|h| (h.unread, h.mentions, h.for_you, h.lines.last().map(|l| l.ts_ms).unwrap_or(0)))
+            .unwrap_or((0, 0, 0, 0));
         let mut meta = ChannelMeta::default();
         let (title, topic, closed) = match b {
             BufferId::Status => ("status".to_string(), None, false),
@@ -4043,6 +4208,9 @@ impl Engine {
             group: Some(meta.group).filter(|g| !g.is_empty()),
             mentions,
             last_activity_ms,
+            for_you,
+            notify: self.notify_level(b),
+            read: self.read_position(b),
         })
     }
 
@@ -4075,28 +4243,18 @@ impl Engine {
         ids.iter().filter_map(|b| self.buffer_info(b)).collect()
     }
 
-    pub fn mark_read(&mut self, b: &BufferId) {
-        if let Some(h) = self.hist.get_mut(b)
-            && (h.unread != 0 || h.mentions != 0)
-        {
-            h.unread = 0;
-            h.mentions = 0;
-            if let Some(info) = self.buffer_info(b) {
-                self.emit(Event::BufferUpdated(info));
-            }
-        }
-    }
-
     fn to_member(&self, net: NetworkId, m: &openmls::prelude::Member) -> Option<Member> {
         let id = member_id_of(&m.credential)?;
         let n = self.net(net).ok()?;
-        Some(Member {
-            id,
-            nick: Self::display_nick_in(n, &id),
-            op: n.ops.contains(&id),
-            fingerprint: kdf::fingerprint(&m.signature_key),
-            is_me: id == n.my_member,
-        })
+        let nick = Self::display_nick_in(n, &id);
+        let fingerprint = kdf::fingerprint(&m.signature_key);
+        let is_me = id == n.my_member;
+        let compared = if is_me {
+            crate::api::Compared::Never
+        } else {
+            self.compared_state(net, &id, &fingerprint, &self.claimed_nick(net, &id))
+        };
+        Some(Member { id, op: n.ops.contains(&id), nick, fingerprint, is_me, compared })
     }
 
     pub fn names(&self, buffer: &BufferId) -> Result<Vec<Member>> {
@@ -4138,6 +4296,7 @@ impl Engine {
             .map(|(i, l)| self.render(buffer, i, l, &counts))
             .collect();
         out.reverse();
+        self.tag_for_you(buffer, &mut out);
         Ok(out)
     }
 
@@ -4171,12 +4330,15 @@ impl Engine {
             false
         };
         let counts = Self::reply_counts(&h.lines);
-        Ok(h.lines
+        let mut out: Vec<ChatLine> = h
+            .lines
             .iter()
             .enumerate()
             .filter(|(_, l)| in_thread(l) && !l.state.is_discarded())
             .map(|(i, l)| self.render(buffer, i, l, &counts))
-            .collect())
+            .collect();
+        self.tag_for_you(buffer, &mut out);
+        Ok(out)
     }
 
     pub fn resolve_msgid(&mut self, buffer: &BufferId, prefix: &str) -> Result<MsgId> {
@@ -4206,6 +4368,9 @@ impl Engine {
 
 #[path = "usability.rs"]
 pub(crate) mod usability;
+
+#[path = "local.rs"]
+pub(crate) mod local;
 
 #[path = "rotation.rs"]
 pub(crate) mod rotation;

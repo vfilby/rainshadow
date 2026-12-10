@@ -3,9 +3,9 @@
 
 use async_trait::async_trait;
 use rainshadow_core::{
-    BufferId, BufferInfo, ChannelInfo, ChatLine, Client, DevNetworkInfo, Event, HistoryPage,
-    InviteInfo, KeyStatus, Member, MsgId, NetworkId, NetworkInfo, PendingInfo, PendingJoinInfo,
-    Result, ServerConnectivity, ServerEntry,
+    BufferId, BufferInfo, CatchUp, ChannelInfo, ChatLine, Client, DevNetworkInfo, Event, HistoryPage,
+    InviteInfo, KeyStatus, Member, MessagePath, MsgId, NetworkId, NetworkInfo, NotifyLevel, PendingInfo,
+    PendingJoinInfo, Result, ServerConnectivity, ServerEntry, ThreadSummary,
 };
 use tokio::sync::broadcast;
 
@@ -94,6 +94,35 @@ pub trait Backend: Send + Sync {
     async fn retry_pending(&self, id: MsgId) -> Result<()>;
     /// Per-server reachability, so the offline banner is right from the first frame.
     async fn connectivity(&self) -> Vec<ServerConnectivity>;
+    // ----- phase R (REDESIGN §11): local only, nothing is sent -----
+
+    /// C14: what's new everywhere, and every line that needs me with its reason.
+    async fn catch_up(&self, limit: usize) -> CatchUp;
+    /// C14 `/done [network]`.
+    async fn mark_all_read(&self, network: Option<NetworkId>);
+    /// C15 `/follow`, `/unfollow`.
+    async fn follow_thread(&self, buffer: &BufferId, msg: MsgId, follow: bool) -> Result<ThreadSummary>;
+    /// C15: I've seen this thread's replies.
+    async fn mark_thread_read(&self, buffer: &BufferId, msg: MsgId) -> Result<()>;
+    /// C15: the threads in a buffer.
+    async fn thread_summaries(&self, buffer: &BufferId) -> Result<Vec<ThreadSummary>>;
+    /// C15: threads I follow, everywhere.
+    async fn followed_threads(&self) -> Vec<ThreadSummary>;
+    /// C17 `/notify all|you|quiet`.
+    async fn set_notify(&self, buffer: &BufferId, level: NotifyLevel) -> Result<()>;
+    /// C17 `/highlight add|del <word>`: returns the list.
+    async fn set_highlight(&self, network: NetworkId, word: &str, add: bool) -> Result<Vec<String>>;
+    /// C17 `/highlight list`.
+    async fn highlights(&self, network: NetworkId) -> Result<Vec<String>>;
+    /// C18 `/verify <nick>`.
+    async fn mark_compared(&self, network: NetworkId, nick: &str) -> Result<Member>;
+    /// C18 `/unverify <nick>`.
+    async fn unmark_compared(&self, network: NetworkId, nick: &str) -> Result<()>;
+    /// C20 `/network invite [note]`.
+    async fn create_invite_with_note(&self, network: NetworkId, note: Option<&str>) -> Result<String>;
+    /// C21 `/why <msgid>`.
+    async fn message_path(&self, buffer: &BufferId, id: MsgId) -> Result<MessagePath>;
+
     /// `/fake offline|online`: simulate the server going away. False = not supported.
     fn simulate_offline(&self, _offline: bool) -> bool {
         false
@@ -281,5 +310,52 @@ impl Backend for Client {
     }
     async fn connectivity(&self) -> Vec<ServerConnectivity> {
         Client::connectivity(self).await
+    }
+    async fn catch_up(&self, limit: usize) -> CatchUp {
+        Client::catch_up(self, limit).await
+    }
+    async fn mark_all_read(&self, network: Option<NetworkId>) {
+        Client::mark_all_read(self, network).await
+    }
+    async fn follow_thread(&self, buffer: &BufferId, msg: MsgId, follow: bool) -> Result<ThreadSummary> {
+        if follow {
+            Client::follow_thread(self, buffer, msg).await
+        } else {
+            Client::unfollow_thread(self, buffer, msg).await
+        }
+    }
+    async fn mark_thread_read(&self, buffer: &BufferId, msg: MsgId) -> Result<()> {
+        Client::mark_thread_read(self, buffer, msg).await
+    }
+    async fn thread_summaries(&self, buffer: &BufferId) -> Result<Vec<ThreadSummary>> {
+        Client::thread_summaries(self, buffer).await
+    }
+    async fn followed_threads(&self) -> Vec<ThreadSummary> {
+        Client::followed_threads(self).await
+    }
+    async fn set_notify(&self, buffer: &BufferId, level: NotifyLevel) -> Result<()> {
+        Client::set_notify(self, buffer, level).await
+    }
+    async fn set_highlight(&self, network: NetworkId, word: &str, add: bool) -> Result<Vec<String>> {
+        if add {
+            Client::add_highlight(self, network, word).await
+        } else {
+            Client::remove_highlight(self, network, word).await
+        }
+    }
+    async fn highlights(&self, network: NetworkId) -> Result<Vec<String>> {
+        Client::highlights(self, network).await
+    }
+    async fn mark_compared(&self, network: NetworkId, nick: &str) -> Result<Member> {
+        Client::mark_compared(self, network, nick).await
+    }
+    async fn unmark_compared(&self, network: NetworkId, nick: &str) -> Result<()> {
+        Client::unmark_compared(self, network, nick).await
+    }
+    async fn create_invite_with_note(&self, network: NetworkId, note: Option<&str>) -> Result<String> {
+        Client::create_invite_with_note(self, network, note).await
+    }
+    async fn message_path(&self, buffer: &BufferId, id: MsgId) -> Result<MessagePath> {
+        Client::message_path(self, buffer, id).await
     }
 }

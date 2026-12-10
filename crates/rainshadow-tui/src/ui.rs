@@ -1,11 +1,12 @@
 //! Weechat-style layout:
 //!
 //! ```text
-//! ┌ ⚠ offline banner (only while a server is unreachable) ───────────────────┐
+//! ┌ rain over corvidae … (only after a server has been out of reach for a while) ┐
 //! ┌ title / topic ────────────────────────────────────────────────────────────┐
 //! │ buffers  │ chat                          │ thread (when open)  │ members* │
-//! ├ status bar  [N users ▸] ──────────────────────────────────────────────────┤
-//! │ [nick] input            ([nick → thread] while the thread has the input)  │
+//! ├ status bar  [sealed → …] [N users ▸] [for you: …] ───────────────────────┤
+//! │ receipt / select-mode line (only while typing a /command or selecting)    │
+//! │ [nick@network] input    ([nick@network → thread] while the thread has it) │
 //! ```
 //! `*` the member panel opens with F3, `/names` or a click on `[N users ▸]`.
 //! Ctrl-K floats the command palette over the top of it all.
@@ -17,38 +18,45 @@ use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
-use rainshadow_core::{BufferId, ChatLine, LineState, MsgId};
+use rainshadow_core::{BufferId, ChatLine, Compared, LineKind, LineState, MemberChangeKind, MsgId, NotifyLevel};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Entry, HitMap, PaneHit, RowHit, THREAD_SPLIT_MIN_W};
+use crate::app::{App, BufView, Entry, ForYouKind, HitMap, PaneHit, RowHit, RUN_MS, THREAD_SPLIT_MIN_W};
 use crate::format::{self, LineCtx, nick_color};
+use crate::theme;
 
-pub const BUFLIST_W: u16 = 22;
+pub const BUFLIST_W: u16 = 26;
 pub const NICKLIST_W: u16 = 20;
 
 const BAR_BG: Color = Color::Indexed(236);
 const TITLE_BG: Color = Color::Indexed(24);
-const FLASH_BG: Color = Color::Indexed(125);
 const SEL_BG: Color = Color::Indexed(237);
-const OFFLINE_BG: Color = Color::Indexed(88);
-const ONLINE_BG: Color = Color::Indexed(22);
-const ACCENT: Color = Color::Indexed(105);
-const MENTION: Color = Color::LightMagenta;
+const CUR_BG: Color = Color::Indexed(238);
+const RAIN_BG: Color = Color::Indexed(60);
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     let banner = app.banner();
+    let hint = hint_line(app, area.width as usize);
     let mut cons = vec![];
     if banner.is_some() {
         cons.push(Constraint::Length(1));
     }
-    cons.extend([Constraint::Length(1), Constraint::Min(3), Constraint::Length(1), Constraint::Length(1)]);
+    cons.extend([Constraint::Length(1), Constraint::Min(3), Constraint::Length(1)]);
+    if hint.is_some() {
+        cons.push(Constraint::Length(1));
+    }
+    cons.push(Constraint::Length(1));
     let rows = Layout::default().direction(Direction::Vertical).constraints(cons).split(area);
     let off = banner.is_some() as usize;
-    if let Some((text, offline)) = &banner {
-        draw_banner(f, text, *offline, rows[0]);
+    if let Some(text) = &banner {
+        draw_banner(f, text, rows[0]);
     }
-    let (title_r, main_r, status_r, input_r) = (rows[off], rows[off + 1], rows[off + 2], rows[off + 3]);
+    let (title_r, main_r, status_r) = (rows[off], rows[off + 1], rows[off + 2]);
+    let input_r = rows[rows.len() - 1];
+    if let Some(h) = hint {
+        f.render_widget(Paragraph::new(h), rows[off + 3]);
+    }
 
     let show_nicks = app.show_nicks && app.current().info.id != BufferId::Status;
     let nick_col = show_nicks && main_r.width > BUFLIST_W + NICKLIST_W + 40;
@@ -60,7 +68,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     // The thread pane sits beside the channel on a wide terminal, else replaces it.
     let center = main[1];
-    let (chat_r, thread_r, split) = if app.thread.is_some() && app.search.is_none() {
+    let (chat_r, thread_r, split) = if app.thread.is_some() && app.search.is_none() && app.catchup.is_none() {
         if center.width >= THREAD_SPLIT_MIN_W {
             let p = Layout::default()
                 .direction(Direction::Horizontal)
@@ -104,20 +112,41 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     app.hit = hit;
 }
 
-fn draw_banner(f: &mut Frame, text: &str, offline: bool, area: Rect) {
-    let bg = if offline { OFFLINE_BG } else { ONLINE_BG };
+/// Weather, not an alarm: rain colours, no warning sign.
+fn draw_banner(f: &mut Frame, text: &str, area: Rect) {
     let t = format::truncate(&format::clean(text), area.width as usize);
     let pad = (area.width as usize).saturating_sub(t.width());
-    let p = Paragraph::new(format!("{t}{}", " ".repeat(pad)))
-        .style(Style::default().bg(bg).fg(Color::White).add_modifier(Modifier::BOLD));
+    let p = Paragraph::new(format!("{t}{}", " ".repeat(pad))).style(Style::default().bg(RAIN_BG).fg(Color::White));
     f.render_widget(p, area);
+}
+
+/// The dim line above the input: the select-mode keys while a line is selected, else the
+/// command's receipt while typing a `/command`.
+pub fn hint_line(app: &App, width: usize) -> Option<Line<'static>> {
+    let dim = Style::default().fg(theme::muted());
+    let key = Style::default().fg(theme::accent());
+    if app.input.is_empty()
+        && !app.thread_focused()
+        && let Some(id) = app.sel
+    {
+        let mut spans = vec![Span::styled(format!(" {} ", &id.to_hex()[..format::ID_CHARS]), dim)];
+        for (k, what) in [("r", "reply"), ("t", "thread"), ("+", "react"), ("e", "edit"), ("y", "copy id"), ("u", "unread"), ("i", "why"), ("↑↓", "move"), ("Esc", "")] {
+            spans.push(Span::styled(format!(" {k}"), key));
+            if !what.is_empty() {
+                spans.push(Span::styled(format!(" {what} ·"), dim));
+            }
+        }
+        return Some(Line::from(format::truncate_spans(spans, width)));
+    }
+    let text = app.receipt()?;
+    Some(Line::from(format::truncate_spans(vec![Span::styled(format!(" {text}"), dim)], width)))
 }
 
 fn draw_title(f: &mut Frame, app: &App, area: Rect, split: bool) {
     if let Some(flash) = app.flash_text() {
-        let text = format!(" ◆ mention · {flash}");
+        let text = format!(" mention · {flash}");
         let p = Paragraph::new(format::truncate(&format::clean(&text), area.width as usize))
-            .style(Style::default().bg(FLASH_BG).fg(Color::White).add_modifier(Modifier::BOLD));
+            .style(Style::default().bg(theme::accent()).fg(Color::Black).add_modifier(Modifier::BOLD));
         f.render_widget(p, area);
         return;
     }
@@ -130,6 +159,7 @@ fn draw_title(f: &mut Frame, app: &App, area: Rect, split: bool) {
     };
     // A topic is markdown, like messages (one line of it).
     if app.search.is_none()
+        && app.catchup.is_none()
         && (app.thread.is_none() || split)
         && b.info.id != BufferId::Status
         && let Some(t) = b.info.topic.as_ref().filter(|t| !t.is_empty())
@@ -141,7 +171,9 @@ fn draw_title(f: &mut Frame, app: &App, area: Rect, split: bool) {
         f.render_widget(Paragraph::new(Line::from(spans)).style(bar), area);
         return;
     }
-    let text = if let Some(s) = &app.search {
+    let text = if app.catchup.is_some() {
+        " catch-up · what's new everywhere · Alt-A walks what's for you · /done marks read · Esc closes".to_string()
+    } else if let Some(s) = &app.search {
         let scope = s.scope.as_ref().map(|b| app.title_of(b)).unwrap_or_else(|| "all buffers".into());
         let n = s.results.len();
         let m = if n == 1 { "match" } else { "matches" };
@@ -159,7 +191,7 @@ fn draw_title(f: &mut Frame, app: &App, area: Rect, split: bool) {
         match (&b.info.id, &b.info.topic) {
             (BufferId::Status, _) => format!(" rainshadow v{} · status", env!("CARGO_PKG_VERSION")),
             (_, Some(t)) if !t.is_empty() => format!(" {title}: {t}"),
-            (BufferId::Query { .. }, _) => format!(" query with {title} · end-to-end encrypted (MLS, X-Wing)"),
+            (BufferId::Query { .. }, _) => format!(" {title} · direct · end-to-end encrypted (MLS, X-Wing)"),
             _ => format!(" {title}"),
         }
     };
@@ -168,66 +200,67 @@ fn draw_title(f: &mut Frame, app: &App, area: Rect, split: bool) {
     f.render_widget(p, area);
 }
 
+/// `─ corvidae as huginn @ ──` fitted to `w` columns: the name gives way first, then "as".
+fn band_text(name: &str, nick: &str, op: bool, w: usize) -> String {
+    let at = if op { " @" } else { "" };
+    let tail = format!(" as {nick}{at}");
+    let name_w = name.width();
+    let full = 2 + name_w + tail.width();
+    let body = if full <= w {
+        format!("─ {name}{tail}")
+    } else if 2 + 6.min(name_w) + tail.width() <= w {
+        format!("─ {}{tail}", format::truncate(name, w - 2 - tail.width()))
+    } else {
+        format!("─ {}", format::truncate(name, w.saturating_sub(2)))
+    };
+    let pad = w.saturating_sub(body.width());
+    if pad == 0 {
+        body
+    } else {
+        format!("{body} {}", "─".repeat(pad - 1))
+    }
+}
+
 fn draw_buflist(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
     let inner_w = area.width.saturating_sub(1) as usize;
-    // Rows: one per buffer, plus a "direct messages" divider above each network's DMs.
+    let dim = Style::default().fg(theme::muted());
+    // Rows: one per buffer, plus a "direct messages" divider above each network's DMs and
+    // a faint header above each sidebar group.
     let mut rows: Vec<(Line<'static>, Option<usize>)> = Vec::new();
     for (i, b) in app.bufs.iter().enumerate() {
         let first_dm = matches!(b.info.id, BufferId::Query { .. })
             && !app.bufs.get(i.wrapping_sub(1)).is_some_and(|p| matches!(p.info.id, BufferId::Query { .. }));
         if first_dm {
-            rows.push((
-                Line::styled(format::truncate("     direct messages", inner_w), Style::default().fg(Color::DarkGray)),
-                None,
-            ));
+            rows.push((Line::styled(format::truncate("     direct messages", inner_w), dim), None));
         }
-        // A header above the first channel of each sidebar group.
         if let (BufferId::Channel { .. }, Some(g)) = (&b.info.id, &b.info.group) {
             let prev = app.bufs.get(i.wrapping_sub(1)).map(|p| crate::app::group_key(&p.info));
             if prev.as_deref() != Some(crate::app::group_key(&b.info).as_str()) {
-                let text = format!("     {}", format::clean(g));
-                rows.push((Line::styled(format::truncate(&text, inner_w), Style::default().fg(Color::DarkGray)), None));
+                let text = format!("     {} ", format::clean(g));
+                let pad = inner_w.saturating_sub(text.width());
+                rows.push((Line::styled(format::truncate(&format!("{text}{}", "─".repeat(pad.min(6))), inner_w), dim), None));
             }
         }
-        let indent = match b.info.id {
-            BufferId::Status | BufferId::Network(_) => "",
-            _ => "  ",
+        let num = Span::styled(format!("{i:>2} "), dim);
+        let mut spans = match &b.info.id {
+            BufferId::Network(n) => {
+                // A network is a band across the list in its own colour.
+                let name = format::clean(&b.info.title);
+                let (nick, op) = app.net_info(*n).map(|n| (format::clean(&n.my_nick), n.i_am_op)).unwrap_or_default();
+                let mut st = Style::default().fg(nick_color(&name));
+                if b.for_you > 0 || b.unread > 0 {
+                    st = st.add_modifier(Modifier::BOLD);
+                }
+                vec![num, Span::styled(band_text(&name, &nick, op, inner_w.saturating_sub(3)), st)]
+            }
+            _ => buffer_row(b, num, inner_w),
         };
-        // A closed channel's title carries its tag (`#nest~n7edv4`): that marks it.
-        let mut name = format::clean(&b.info.title);
-        if b.info.invite_only {
-            name.push_str(" (invite)");
-        }
-        let num = format!("{:>2}.", i + 1);
-        let mut name_style = match b.info.id {
-            BufferId::Network(_) => Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
-            BufferId::Status => Style::default().fg(ACCENT),
-            BufferId::Query { .. } => Style::default().fg(Color::LightCyan),
-            BufferId::Channel { .. } => Style::default().fg(Color::Gray),
-        };
-        if b.highlight {
-            name_style = Style::default().fg(MENTION).add_modifier(Modifier::BOLD);
-        } else if b.unread > 0 {
-            name_style = Style::default().fg(Color::Yellow);
-        }
-        // Unread count in yellow, then mentions in magenta: `#general 5 @2`.
-        let unread = if b.unread > 0 { format!(" {}", b.unread) } else { String::new() };
-        let mentions = if b.mentions > 0 { format!(" @{}", b.mentions) } else { String::new() };
-        let badge_w = unread.width() + mentions.width();
-        let body = format::truncate(&format!("{indent}{name}"), inner_w.saturating_sub(4 + badge_w));
-        let mut spans = vec![
-            Span::styled(num, Style::default().fg(Color::DarkGray)),
-            Span::raw(" "),
-            Span::styled(body, name_style),
-            Span::styled(unread, Style::default().fg(Color::Yellow)),
-            Span::styled(mentions, Style::default().fg(MENTION).add_modifier(Modifier::BOLD)),
-        ];
         if i == app.cur {
             for s in spans.iter_mut() {
-                s.style = s.style.bg(Color::Indexed(238));
+                s.style = s.style.bg(CUR_BG);
             }
             let used: usize = spans.iter().map(|s| s.content.width()).sum();
-            spans.push(Span::styled(" ".repeat(inner_w.saturating_sub(used)), Style::default().bg(Color::Indexed(238))));
+            spans.push(Span::styled(" ".repeat(inner_w.saturating_sub(used)), Style::default().bg(CUR_BG)));
         }
         rows.push((Line::from(spans), Some(i)));
     }
@@ -243,6 +276,66 @@ fn draw_buflist(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
     f.render_widget(p, area);
 }
 
+/// A channel, DM or the status buffer in the list. Counts only for what's for me (in the
+/// accent); other unread lines make the name bold with a dot; quiet buffers stay dim.
+fn buffer_row(b: &BufView, num: Span<'static>, inner_w: usize) -> Vec<Span<'static>> {
+    let dim = Style::default().fg(theme::muted());
+    let indent = if b.info.id == BufferId::Status { "" } else { "  " };
+    let quiet = b.info.notify == NotifyLevel::Quiet;
+    let mut base = match &b.info.id {
+        BufferId::Status => Style::default().fg(theme::rain()),
+        // No glyph for a DM, nothing that looks like presence: the nick in its colour.
+        BufferId::Query { .. } => Style::default().fg(nick_color(&b.info.title)),
+        _ => Style::default().fg(Color::Gray),
+    };
+    let for_you = if quiet { 0 } else { b.for_you };
+    let unread = b.unread > 0 || b.highlight;
+    if quiet {
+        base = dim;
+    } else if for_you > 0 || unread {
+        base = base.add_modifier(Modifier::BOLD);
+        if !matches!(b.info.id, BufferId::Query { .. }) {
+            base = base.fg(Color::White);
+        }
+    }
+    // `#nest~n7edv4`: the tag is faint; it marks a closed channel. Invite-only: faint "invite".
+    let title = format::clean(&b.info.title);
+    let (name, tag) = match (&b.info.id, b.info.closed, title.find('~')) {
+        (BufferId::Channel { .. }, true, Some(t)) => (title[..t].to_string(), title[t..].to_string()),
+        _ => (title.clone(), String::new()),
+    };
+    let extra = if b.info.invite_only && !b.info.closed { " invite" } else { "" };
+    let badge = if for_you > 0 {
+        format!(" {for_you}")
+    } else if unread && !quiet {
+        " •".to_string()
+    } else {
+        String::new()
+    };
+    let room = inner_w.saturating_sub(3 + badge.width());
+    let mut spans = vec![num];
+    let head = format::truncate(&format!("{indent}{name}"), room);
+    let left = room.saturating_sub(head.width());
+    spans.push(Span::styled(head, base));
+    if left > 0 && !tag.is_empty() {
+        let t = format::truncate(&tag, left);
+        spans.push(Span::styled(t.clone(), dim));
+        let left = left.saturating_sub(t.width());
+        if left > 0 && !extra.is_empty() {
+            spans.push(Span::styled(format::truncate(extra, left), dim));
+        }
+    } else if left > 0 && !extra.is_empty() {
+        spans.push(Span::styled(format::truncate(extra, left), dim));
+    }
+    let badge_st = if for_you > 0 {
+        Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::White)
+    };
+    spans.push(Span::styled(badge, badge_st));
+    spans
+}
+
 fn line_ctx<'a>(app: &'a App, parent: Option<(&'a str, &'a str)>, error: bool, no_quote: bool) -> LineCtx<'a> {
     LineCtx {
         show_ids: app.show_ids,
@@ -256,19 +349,116 @@ fn line_ctx<'a>(app: &'a App, parent: Option<(&'a str, &'a str)>, error: bool, n
     }
 }
 
-/// Render `lines` into rows, each with what a click on it means.
+/// Folds in a run of weather lines (joins, topic) once there are this many.
+const FOLD_MIN: usize = 2;
+
+/// Is this a weather line: a notice from the backend about joins or the topic, but not a
+/// membership seam (those never fold) and not the client talking?
+fn is_weather(e: &Entry) -> bool {
+    !e.local && !e.error && !e.raw && e.line.kind == LineKind::Notice && e.line.change.is_none() && e.line.nick != "<--"
+}
+
+/// A seam: who joined or left, and what it means for who can read.
+fn seam_rows(e: &Entry, app: &App, width: usize) -> Vec<Line<'static>> {
+    let Some(c) = &e.line.change else { return vec![] };
+    let ctx = line_ctx(app, None, false, true);
+    let mut rows = format::format_line(&e.line, &ctx, width);
+    let who = format::clean(&c.nick);
+    let consequence = match c.kind {
+        MemberChangeKind::Joined | MemberChangeKind::Added => {
+            Some(format!("{who} sees what follows; earlier history is not shared"))
+        }
+        MemberChangeKind::Leaving | MemberChangeKind::Removing => {
+            Some(format!("removing {who}… they can still read until that lands"))
+        }
+        MemberChangeKind::Left | MemberChangeKind::Removed => Some(format!("{who} can't read anything from here on")),
+        MemberChangeKind::Created => None,
+    };
+    let count = c.can_read.map(|n| format!(" · {n} can read from here on")).unwrap_or_default();
+    if let Some(first) = rows.first_mut()
+        && !count.is_empty()
+    {
+        first.spans.push(Span::styled(count, Style::default().fg(theme::muted())));
+    }
+    if let Some(text) = consequence {
+        let gutter = ctx.time_w() + ctx.nick_w;
+        rows.push(Line::from(vec![
+            Span::raw(" ".repeat(gutter)),
+            Span::styled(" │ ", Style::default().fg(Color::DarkGray)),
+            Span::styled(format::truncate(&text, width.saturating_sub(gutter + 3)), Style::default().fg(theme::muted()).add_modifier(Modifier::ITALIC)),
+        ]));
+    }
+    rows
+}
+
+/// What a folded run of weather lines says: `3 changes: huginn joined #general · topic: …`.
+fn fold_row(run: &[&Entry], app: &App, width: usize) -> Line<'static> {
+    let ctx = line_ctx(app, None, false, true);
+    let time = format::fmt_time(run.last().map(|e| e.line.ts_ms).unwrap_or(0), app.tz_offset_secs, &app.cfg.timestamp);
+    let parts: Vec<String> = run.iter().map(|e| format::clean(&e.line.text).replace('\n', " ")).collect();
+    let text = format!("{} changes: {} · Alt-W shows them", run.len(), parts.join(" · "));
+    let dim = Style::default().fg(theme::muted());
+    Line::from(vec![
+        Span::styled(format!("{time} "), dim),
+        Span::styled(format::nick_cell("~~", ctx.nick_w), dim),
+        Span::styled(" │ ", Style::default().fg(Color::DarkGray)),
+        Span::styled(format::truncate(&text, width.saturating_sub(ctx.prefix_w())), dim.add_modifier(Modifier::ITALIC)),
+    ])
+}
+
+/// `── 3 new since 18:20 ──` in the accent (never red).
+fn divider_row(app: &App, count: usize, since_ms: Option<u64>, width: usize) -> Line<'static> {
+    let since = since_ms.map(|t| format!(" since {}", format::fmt_time(t, app.tz_offset_secs, "%H:%M"))).unwrap_or_default();
+    let text = format!("── {count} new{since} ");
+    Line::styled(format!("{text:─<width$}"), Style::default().fg(theme::accent()))
+}
+
+/// Render `lines` into rows, each with what a click on it means. `chan` is the buffer view
+/// (runs, folding, the unread divider and thread hints only apply there).
 fn render_entries<'e>(
     entries: impl Iterator<Item = &'e Entry>,
     lookup: &HashMap<MsgId, (String, String)>,
     app: &App,
     width: usize,
     no_quote: bool,
-    reply_btn: bool,
+    chan: Option<&BufView>,
 ) -> Vec<(Line<'static>, RowHit)> {
+    let entries: Vec<&Entry> = entries.collect();
+    let me_words = app.me_words(chan.and_then(|b| b.info.id.network()));
+    let fold = chan.is_some_and(|b| !b.weather_open);
     let mut out = Vec::new();
-    for e in entries {
+    let mut prev: Option<&ChatLine> = None;
+    let mut k = 0;
+    while k < entries.len() {
+        let e = entries[k];
+        if let Some(d) = chan.and_then(|b| b.divider.as_ref())
+            && !e.local
+            && e.line.seq == d.seq
+        {
+            out.push((divider_row(app, d.count, d.since_ms, width), RowHit::default()));
+        }
         if e.raw {
-            out.push((Line::styled(e.line.text.clone(), Style::default().fg(ACCENT)), RowHit::default()));
+            out.push((Line::styled(e.line.text.clone(), Style::default().fg(theme::rain())), RowHit::default()));
+            prev = None;
+            k += 1;
+            continue;
+        }
+        if fold && is_weather(e) {
+            let mut end = k;
+            while end < entries.len() && is_weather(entries[end]) {
+                end += 1;
+            }
+            if end - k >= FOLD_MIN {
+                out.push((fold_row(&entries[k..end], app, width), RowHit::default()));
+                prev = None;
+                k = end;
+                continue;
+            }
+        }
+        if e.line.change.is_some() {
+            out.extend(seam_rows(e, app, width).into_iter().map(|l| (l, RowHit::default())));
+            prev = None;
+            k += 1;
             continue;
         }
         let parent = e.line.reply_to.and_then(|p| lookup.get(&p)).map(|(n, t)| (n.as_str(), t.as_str()));
@@ -276,11 +466,26 @@ fn render_entries<'e>(
             LineState::Failed(why) => Some(why.as_str()),
             _ => None,
         };
+        let run = app.cfg.runs
+            && chan.is_some()
+            && e.line.kind == LineKind::Privmsg
+            && e.line.reply_to.is_none()
+            && prev.is_some_and(|p| {
+                p.kind == LineKind::Privmsg
+                    && p.from.is_some()
+                    && p.from == e.line.from
+                    && e.line.ts_ms.saturating_sub(p.ts_ms) < RUN_MS
+                    && format::fmt_time(p.ts_ms, app.tz_offset_secs, "%Y%m%d")
+                        == format::fmt_time(e.line.ts_ms, app.tz_offset_secs, "%Y%m%d")
+            });
+        let hint = chan.and(e.line.id).filter(|_| e.line.reply_count > 0).map(|id| app.thread_hint(id));
         let ctx = LineCtx {
             pending: e.line.state == LineState::Pending,
             failed,
-            thread_new: e.line.id.is_some_and(|id| app.thread_new.contains(&id)),
-            reply_btn,
+            thread: hint.as_ref(),
+            reply_btn: chan.is_some(),
+            me_words: &me_words,
+            run,
             ..line_ctx(app, parent, e.error, no_quote)
         };
         let hit = RowHit {
@@ -298,6 +503,8 @@ fn render_entries<'e>(
             }
             out.push((l, hit.clone()));
         }
+        prev = Some(&e.line);
+        k += 1;
     }
     out
 }
@@ -328,12 +535,81 @@ fn window(rows: Vec<(Line<'static>, RowHit)>, height: usize, scroll: usize, top_
         *last = (
             Line::styled(
                 format!(" -- more ({scroll} rows below, PgDn) --"),
-                Style::default().fg(Color::Black).bg(Color::Yellow),
+                Style::default().fg(Color::Black).bg(theme::rain()),
             ),
             RowHit::default(),
         );
     }
     (visible, scroll, start == 0)
+}
+
+/// The catch-up view: per network, what's for me, then what else is new.
+fn catchup_rows(app: &App, width: usize) -> Vec<(Line<'static>, RowHit)> {
+    let dim = Style::default().fg(theme::muted());
+    let acc = Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD);
+    let mut rows: Vec<(Line<'static>, RowHit)> = Vec::new();
+    let cu = app.catchup_data();
+    let only = app.catchup.as_ref().is_some_and(|c| c.for_you_only);
+    if cu.for_you.is_empty() && cu.buffers.is_empty() {
+        rows.push((Line::styled("   nothing new anywhere. ".to_string(), dim), RowHit::default()));
+    }
+    // Networks in buffer-list order, then the status buffer's notices.
+    let mut nets: Vec<Option<rainshadow_core::NetworkId>> = app.nets.iter().map(|n| Some(n.id)).collect();
+    nets.push(None);
+    for net in nets {
+        let fy: Vec<_> = cu.for_you.iter().filter(|f| f.line.buffer.network() == net).collect();
+        let also: Vec<_> = cu.buffers.iter().filter(|b| b.buffer.id.network() == net).collect();
+        if fy.is_empty() && (also.is_empty() || only) {
+            continue;
+        }
+        let name = net.and_then(|n| app.net_info(n)).map(|n| format::clean(&n.name)).unwrap_or_else(|| "status".into());
+        let st = Style::default().fg(nick_color(&name)).add_modifier(Modifier::BOLD);
+        rows.push((Line::styled(format::truncate(&format!("─ {name} {}", "─".repeat(width.saturating_sub(name.width() + 3))), width), st), RowHit::default()));
+        if !fy.is_empty() {
+            rows.push((Line::styled("  for you", acc), RowHit::default()));
+            for f in fy {
+                let title = app.title_of(&f.line.buffer);
+                let why = crate::app::reason_text(&f.reason);
+                let id = f.line.id.map(|i| i.to_hex()[..format::ID_CHARS].to_string()).unwrap_or_default();
+                let text = rainshadow_commands::markdown::plain(&format::clean(&f.line.text)).replace('\n', " ");
+                let head = match f.reason {
+                    rainshadow_core::ForYouReason::Direct => format!("    {title} · direct: "),
+                    _ => format!("    {title} · {why} · {}: ", format::clean(&f.line.nick)),
+                };
+                let line = Line::from(vec![
+                    Span::styled(head.clone(), Style::default().fg(Color::White)),
+                    Span::raw(format::truncate(&text, width.saturating_sub(head.width() + id.len() + 2))),
+                    Span::styled(format!("  {id}"), dim),
+                ]);
+                let hit = RowHit { id: f.line.id, nick: None, buffer: Some(f.line.buffer.clone()), thread_root: None };
+                rows.push((line, hit));
+            }
+        }
+        if !also.is_empty() && !only {
+            rows.push((Line::styled("  also here", dim), RowHit::default()));
+            for b in also {
+                let n = b.new_lines;
+                let what = if n == 0 { "notices".to_string() } else { format!("{n} new") };
+                let quiet = if b.buffer.notify == NotifyLevel::Quiet { " · quiet" } else { "" };
+                let text = format!("    {} · {what}{quiet}", format::clean(&b.buffer.title));
+                let hit = RowHit { id: None, nick: None, buffer: Some(b.buffer.id.clone()), thread_root: None };
+                rows.push((Line::styled(format::truncate(&text, width), Style::default().fg(Color::Gray)), hit));
+            }
+        }
+    }
+    rows.push((Line::raw(""), RowHit::default()));
+    rows.push((
+        Line::styled(
+            format::truncate("  /reply <id> answers from here · click a line to go there · /done [network] marks read", width),
+            dim,
+        ),
+        RowHit::default(),
+    ));
+    rows.push((
+        Line::styled(format::truncate("  reading here marks lines read on this machine only. Nobody is told.", width), dim),
+        RowHit::default(),
+    ));
+    rows
 }
 
 fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, hit: &mut HitMap) {
@@ -342,7 +618,12 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, hit: &mut HitMap) {
     app.chat_height = height;
     let b = app.current();
 
-    let rows: Vec<(Line<'static>, RowHit)> = if let Some(s) = &app.search {
+    let top_down = app.search.is_some() || app.catchup.is_some();
+    let rows: Vec<(Line<'static>, RowHit)> = if app.catchup.is_some() {
+        let mut rows = catchup_rows(app, width);
+        rows.truncate(height);
+        rows
+    } else if let Some(s) = &app.search {
         let mut rows = Vec::new();
         for l in &s.results {
             let title = app.title_of(&l.buffer);
@@ -355,24 +636,23 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, hit: &mut HitMap) {
         rows
     } else {
         let lookup = lookup_of(b.lines.iter().map(|e| &e.line));
-        // Panel mode: replies live in their thread, the root shows `[N replies ▸]`.
+        // Panel mode: replies live in their thread, the root shows the thread's sentence.
         let shown = b.lines.iter().filter(|e| !app.hidden_reply(app.cur, &e.line));
-        let mut rows = render_entries(shown, &lookup, app, width, false, true);
+        let mut rows = render_entries(shown, &lookup, app, width, false, Some(b));
         if b.info.id != BufferId::Status && !b.lines.is_empty() {
-            let marker = if b.exhausted { "── start of history " } else { "── PgUp for older history " };
+            let marker = if b.exhausted { "▁▂▄▂▆█▅▃▄▂▁ start of history " } else { "── PgUp for older history " };
             rows.insert(0, (dim_rule(marker, width), RowHit::default()));
         }
         rows
     };
 
-    let searching = app.search.is_some();
-    let scroll = if searching { 0 } else { b.scroll };
-    let (visible, scroll, at_top) = window(rows, height, scroll, searching);
-    hit.at_top = !searching && at_top;
-    let ctx = LineCtx { reply_btn: !searching, ..line_ctx(app, None, false, false) };
+    let scroll = if top_down { 0 } else { b.scroll };
+    let (visible, scroll, at_top) = window(rows, height, scroll, top_down);
+    hit.at_top = !top_down && at_top;
+    let ctx = LineCtx { reply_btn: !top_down, ..line_ctx(app, None, false, false) };
     let time_w = ctx.time_w() as u16;
     hit.nick_cols = (area.x + time_w, area.x + time_w + app.cfg.nick_width as u16);
-    (hit.id_col_x, hit.reply_col_x) = gutter_xs(&ctx, area);
+    (hit.id_col_x, hit.reply_col_x) = if top_down { (None, None) } else { gutter_xs(&ctx, area) };
     hit.chat_rows = visible.iter().map(|(_, h)| h.clone()).collect();
     let lines: Vec<Line<'static>> = visible.into_iter().map(|(l, _)| l).collect();
     f.render_widget(Paragraph::new(lines), area);
@@ -396,7 +676,7 @@ fn draw_thread(f: &mut Frame, app: &mut App, area: Rect, split: bool, hit: &mut 
     let inner = if split {
         let block = Block::default()
             .borders(Borders::LEFT)
-            .border_style(Style::default().fg(if focused { ACCENT } else { Color::DarkGray }));
+            .border_style(Style::default().fg(if focused { theme::accent() } else { Color::DarkGray }));
         let inner = block.inner(area);
         f.render_widget(block, area);
         inner
@@ -409,6 +689,7 @@ fn draw_thread(f: &mut Frame, app: &mut App, area: Rect, split: bool, hit: &mut 
     let width = inner.width as usize;
     let n = t.lines.len().saturating_sub(1);
     let s = if n == 1 { "reply" } else { "replies" };
+    let following = if app.thread_hint(t.root).following { " · following" } else { "" };
     let hint = if !split {
         "Esc closes".to_string()
     } else if focused {
@@ -417,11 +698,11 @@ fn draw_thread(f: &mut Frame, app: &mut App, area: Rect, split: bool, hit: &mut 
         "Tab to type here · Esc".to_string()
     };
     let head_st = if focused {
-        Style::default().fg(Color::Black).bg(ACCENT).add_modifier(Modifier::BOLD)
+        Style::default().fg(Color::Black).bg(theme::accent()).add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::White).bg(BAR_BG)
     };
-    let head = format::truncate(&format!(" thread · {n} {s} · {hint}"), width);
+    let head = format::truncate(&format!(" thread · {n} {s}{following} · {hint}"), width);
     let pad = width.saturating_sub(head.width());
     f.render_widget(
         Paragraph::new(format!("{head}{}", " ".repeat(pad))).style(head_st),
@@ -431,13 +712,13 @@ fn draw_thread(f: &mut Frame, app: &mut App, area: Rect, split: bool, hit: &mut 
 
     let entries: Vec<Entry> = t.lines.iter().map(|l| Entry::backend(l.clone())).collect();
     let lookup = lookup_of(t.lines.iter());
-    let mut rows = render_entries(entries[..1.min(entries.len())].iter(), &lookup, app, width, true, false);
-    rows.push((dim_rule("── replies ", width), RowHit::default()));
+    let mut rows = render_entries(entries[..1.min(entries.len())].iter(), &lookup, app, width, true, None);
+    rows.push((dim_rule("── replies stay here · the channel sees the count ", width), RowHit::default()));
     if entries.len() > 1 {
-        rows.extend(render_entries(entries[1..].iter(), &lookup, app, width, true, false));
+        rows.extend(render_entries(entries[1..].iter(), &lookup, app, width, true, None));
     } else {
         rows.push((
-            Line::styled("   no replies yet: type to start the thread", Style::default().fg(Color::DarkGray)),
+            Line::styled("   no replies yet: type to start the thread", Style::default().fg(theme::muted())),
             RowHit::default(),
         ));
     }
@@ -463,7 +744,7 @@ fn draw_nicklist(f: &mut Frame, app: &App, area: Rect) {
     let ops = app.nicklist.iter().filter(|m| m.op).count();
     let mut lines = vec![Line::styled(
         format::truncate(&format!("{} users, {ops} ops", app.nicklist.len()), inner_w),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(theme::muted()),
     )];
     for m in &app.nicklist {
         let prefix = if m.op { "@" } else { " " };
@@ -472,9 +753,17 @@ fn draw_nicklist(f: &mut Frame, app: &App, area: Rect) {
         if m.is_me {
             st = st.add_modifier(Modifier::BOLD);
         }
+        // ✓ = I compared their fingerprint with them (on this machine); a changed key is loud.
+        let (mark, mark_st) = match m.compared {
+            Compared::Yes { .. } => (" ✓", Style::default().fg(theme::sage())),
+            Compared::KeyChanged { .. } => (" new key!", Style::default().fg(theme::danger()).add_modifier(Modifier::BOLD)),
+            Compared::Never => ("", Style::default()),
+        };
+        let room = inner_w.saturating_sub(1 + mark.width());
         lines.push(Line::from(vec![
-            Span::styled(prefix, Style::default().fg(Color::LightGreen).add_modifier(Modifier::BOLD)),
-            Span::styled(format::truncate(&nick, inner_w.saturating_sub(1)), st),
+            Span::styled(prefix, Style::default().fg(theme::sage()).add_modifier(Modifier::BOLD)),
+            Span::styled(format::truncate(&nick, room.max(4)), st),
+            Span::styled(mark, mark_st),
         ]));
     }
     let p = Paragraph::new(lines)
@@ -482,18 +771,23 @@ fn draw_nicklist(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(p, area);
 }
 
-/// Hotlist entries for the status bar: buffers with activity, mentions first, then by
-/// buffer number. `(number, title, unread, mentions)`.
-pub fn hotlist(app: &App) -> Vec<(usize, String, usize, usize)> {
-    let mut v: Vec<(usize, String, usize, usize)> = app
-        .bufs
+/// `5 muninn`, `1↳ stale join`, `6 #watch`: one for-you item in the status bar.
+pub fn for_you_label(app: &App, f: &crate::app::ForYou) -> String {
+    let title = format::clean(&app.bufs[f.idx].info.title);
+    match &f.what {
+        ForYouKind::Direct | ForYouKind::Mention => format!("{} {}", f.count, format::truncate(&title, 12)),
+        ForYouKind::Thread { about, .. } => format!("{}↳ {}", f.count, format::truncate(about, 12)),
+    }
+}
+
+/// Buffer numbers with ordinary activity (not for me, not quiet), for the dim tail of the hotlist.
+pub fn activity(app: &App) -> Vec<usize> {
+    app.bufs
         .iter()
         .enumerate()
-        .filter(|(i, b)| *i != app.cur && (b.unread > 0 || b.mentions > 0 || b.highlight))
-        .map(|(i, b)| (i + 1, format::clean(&b.info.title), b.unread, b.mentions.max(b.highlight as usize)))
-        .collect();
-    v.sort_by(|a, b| (b.3 > 0).cmp(&(a.3 > 0)).then(a.0.cmp(&b.0)));
-    v
+        .filter(|(i, b)| *i != app.cur && b.unread > 0 && b.for_you == 0 && b.info.notify != NotifyLevel::Quiet)
+        .map(|(i, _)| i)
+        .collect()
 }
 
 fn draw_status(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
@@ -505,21 +799,50 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
         Span::styled(chrono::Local::now().format("%H:%M").to_string(), dim),
         Span::styled("] ", br),
     ];
-    if let Some(n) = b.info.id.network().and_then(|n| app.net_info(n)) {
-        spans.push(Span::styled("[", br));
-        spans.push(Span::styled(
-            format!("{}{}", if n.i_am_op { "@" } else { "" }, n.my_nick),
-            Style::default().fg(nick_color(&n.my_nick)).bg(BAR_BG),
-        ));
-        spans.push(Span::styled(format!(" on {}", format::clean(&n.name)), dim));
-        spans.push(Span::styled("] ", br));
-    }
     spans.push(Span::styled("[", br));
-    spans.push(Span::styled(
-        format!("{}:{}", app.cur + 1, format::clean(&b.info.title)),
-        Style::default().fg(Color::White).bg(BAR_BG),
-    ));
+    // Catch-up takes the chat area over whatever buffer is current: say so.
+    let here = if app.catchup.is_some() { "catch-up".to_string() } else { format!("{}:{}", app.cur, format::clean(&b.info.title)) };
+    spans.push(Span::styled(here, Style::default().fg(Color::White).bg(BAR_BG)));
     spans.push(Span::styled("] ", br));
+    // Weather: out of reach, waiting, back.
+    let (pending, failed) = app.undelivered();
+    if !app.offline.is_empty() {
+        let w = app.waiting_text().map(|w| format!(" · {w}")).unwrap_or_default();
+        spans.push(Span::styled(format!("[offline{w}] "), Style::default().fg(theme::rain()).bg(BAR_BG).add_modifier(Modifier::BOLD)));
+    } else if let Some(note) = app.online_note() {
+        spans.push(Span::styled(format!("[{note}] "), Style::default().fg(theme::sage()).bg(BAR_BG)));
+    } else if pending > 0 {
+        spans.push(Span::styled(format!("[sending {pending}…] "), Style::default().fg(theme::rain()).bg(BAR_BG)));
+    }
+    if failed > 0 {
+        spans.push(Span::styled(
+            format!("[{failed} not sent: /retry] "),
+            Style::default().fg(Color::White).bg(theme::danger()).add_modifier(Modifier::BOLD),
+        ));
+    }
+    // The hotlist: what's for me with its reason, then plain activity as dim numbers.
+    let fy = app.for_you();
+    if !fy.is_empty() {
+        let acc = Style::default().fg(theme::accent()).bg(BAR_BG).add_modifier(Modifier::BOLD);
+        spans.push(Span::styled("[for you: ", acc));
+        for (k, item) in fy.iter().enumerate() {
+            if k > 0 {
+                spans.push(Span::styled(", ", dim));
+            }
+            spans.push(Span::styled(for_you_label(app, item), Style::default().fg(theme::accent()).bg(BAR_BG)));
+        }
+        spans.push(Span::styled("] ", acc));
+    }
+    let act = activity(app);
+    if !act.is_empty() {
+        let nums: Vec<String> = act.iter().map(|n| n.to_string()).collect();
+        spans.push(Span::styled(format!("[{}] ", nums.join(" ")), Style::default().fg(theme::muted()).bg(BAR_BG)));
+    }
+    // (After what needs me, so a narrow terminal cuts these first.)
+    // Who can read what I type here.
+    if let Some(aud) = app.audience() {
+        spans.push(Span::styled(format!("[{aud}] "), Style::default().fg(theme::sage()).bg(BAR_BG)));
+    }
     // Clickable member count: opens the member panel (F3 / /names do too).
     if b.info.id != BufferId::Status && !app.nicklist.is_empty() {
         let n = app.nicklist.len();
@@ -528,49 +851,18 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
         let text = format!("[{n} {s} {arrow}]");
         let x0 = area.x + spans.iter().map(|s| s.content.width()).sum::<usize>() as u16;
         hit.users_btn = Some((area.y, x0, x0 + text.width() as u16));
-        spans.push(Span::styled(text, Style::default().fg(Color::LightGreen).bg(BAR_BG).add_modifier(Modifier::UNDERLINED)));
+        spans.push(Span::styled(text, Style::default().fg(Color::Gray).bg(BAR_BG).add_modifier(Modifier::UNDERLINED)));
         spans.push(Span::styled(" ", dim));
     }
-    let (pending, failed) = app.undelivered();
-    if failed > 0 {
-        spans.push(Span::styled(
-            format!("[{failed} not sent: /retry] "),
-            Style::default().fg(Color::White).bg(Color::Red).add_modifier(Modifier::BOLD),
-        ));
-    } else if pending > 0 && app.offline.is_empty() {
-        spans.push(Span::styled(format!("[sending {pending}…] "), Style::default().fg(Color::Yellow).bg(BAR_BG)));
-    }
-    let act = hotlist(app);
-    if !act.is_empty() {
-        spans.push(Span::styled("[Act: ", br));
-        for (k, (n, title, unread, mentions)) in act.iter().enumerate() {
-            if k > 0 {
-                spans.push(Span::styled(", ", dim));
-            }
-            let st = if *mentions > 0 {
-                Style::default().fg(MENTION).bg(BAR_BG).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::Yellow).bg(BAR_BG)
-            };
-            let short = format::truncate(title, 12);
-            let count = match (*unread, *mentions) {
-                (_, m) if m > 0 => format!("({m}@)"),
-                (u, _) if u > 0 => format!("({u})"),
-                _ => String::new(),
-            };
-            spans.push(Span::styled(format!("{n}:{short}{count}"), st));
-        }
-        spans.push(Span::styled("] ", br));
-    }
     if app.thread.is_some() {
-        spans.push(Span::styled("[thread] ", Style::default().fg(Color::Yellow).bg(BAR_BG)));
+        spans.push(Span::styled("[thread] ", Style::default().fg(theme::accent()).bg(BAR_BG)));
     }
     if app.search.is_some() {
-        spans.push(Span::styled("[search] ", Style::default().fg(Color::Yellow).bg(BAR_BG)));
+        spans.push(Span::styled("[search] ", Style::default().fg(theme::accent()).bg(BAR_BG)));
     }
     let used: usize = spans.iter().map(|s| s.content.width()).sum();
     spans.push(Span::styled(" ".repeat((area.width as usize).saturating_sub(used)), dim));
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+    f.render_widget(Paragraph::new(Line::from(format::truncate_spans(spans, area.width as usize))), area);
 }
 
 /// The command palette, floating over the top of the window.
@@ -586,8 +878,8 @@ fn draw_palette(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
     f.render_widget(Clear, r);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(ACCENT))
-        .title(Span::styled(" jump to… ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)))
+        .border_style(Style::default().fg(theme::accent()))
+        .title(Span::styled(" jump to… ", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)))
         .title_bottom(Span::styled(
             " ↑↓ move · ↩ open · esc · / commands · # channels · @ people ",
             Style::default().fg(Color::DarkGray),
@@ -601,11 +893,11 @@ fn draw_palette(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
     let q = format::clean(&p.query);
     let shown = if q.is_empty() {
         Line::from(vec![
-            Span::styled(prompt, Style::default().fg(ACCENT)),
+            Span::styled(prompt, Style::default().fg(theme::accent())),
             Span::styled("channel, DM, person or /command", Style::default().fg(Color::DarkGray)),
         ])
     } else {
-        Line::from(vec![Span::styled(prompt, Style::default().fg(ACCENT)), Span::raw(format::truncate(&q, iw.saturating_sub(3)))])
+        Line::from(vec![Span::styled(prompt, Style::default().fg(theme::accent())), Span::raw(format::truncate(&q, iw.saturating_sub(3)))])
     };
     f.render_widget(Paragraph::new(shown), Rect { height: 1, ..inner });
     f.render_widget(Paragraph::new(dim_rule("", iw)), Rect { y: inner.y + 1, height: 1, ..inner });
@@ -631,12 +923,12 @@ fn draw_palette(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
         let hint = format::truncate(&format::clean(&it.hint), hint_w);
         let pad = iw.saturating_sub(2 + label.width() + 2 + hint.width() + badge.width());
         let (bg, label_st, hint_st) = if selected {
-            (ACCENT, Style::default().fg(Color::Black).add_modifier(Modifier::BOLD), Style::default().fg(Color::Black))
+            (theme::accent(), Style::default().fg(Color::Black).add_modifier(Modifier::BOLD), Style::default().fg(Color::Black))
         } else {
             (Color::Reset, Style::default().fg(Color::White).add_modifier(Modifier::BOLD), Style::default().fg(Color::DarkGray))
         };
         let badge_st = if it.mentions > 0 {
-            Style::default().fg(Color::Black).bg(MENTION).add_modifier(Modifier::BOLD)
+            Style::default().fg(Color::Black).bg(theme::accent()).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(Color::Black).bg(Color::Yellow)
         };
@@ -656,12 +948,14 @@ fn draw_palette(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
 }
 
 fn draw_input(f: &mut Frame, app: &App, area: Rect) {
-    let nick = app
-        .my_nick(app.current().info.id.network())
-        .map(str::to_string)
-        .unwrap_or_else(|| "rainshadow".into());
+    // `[huginn@corvidae]`: who I am, and where.
+    let net = app.current().info.id.network().and_then(|n| app.net_info(n));
+    let (nick, who) = match net {
+        Some(n) => (format::clean(&n.my_nick), format!("{}@{}", format::clean(&n.my_nick), format::clean(&n.name))),
+        None => ("rainshadow".to_string(), "rainshadow".to_string()),
+    };
     // Say where Enter goes when a thread is open.
-    let prompt = if app.thread_focused() { format!("[{nick} → thread] ") } else { format!("[{nick}] ") };
+    let prompt = if app.thread_focused() { format!("[{who} → thread] ") } else { format!("[{who}] ") };
     let pw = prompt.width();
     let before: String = app.input.chars().take(app.cursor).collect();
     let cur_x = pw + before.width();
@@ -723,8 +1017,12 @@ mod tests {
         (app, term, rx, fake)
     }
 
+    /// The canned flock, starting in the status buffer (catch-up closed; see
+    /// `catch_up_opens_at_start_when_something_is_for_you`).
     async fn setup() -> (App, Terminal<TestBackend>, tokio::sync::broadcast::Receiver<rainshadow_core::Event>, FakeBackend) {
-        setup_with(FakeBackend::new(T0, false), Store::new(None)).await
+        let (mut app, term, rx, fake) = setup_with(FakeBackend::new(T0, false), Store::new(None)).await;
+        app.catchup = None;
+        (app, term, rx, fake)
     }
 
     async fn render(app: &mut App, term: &mut Terminal<TestBackend>) -> Vec<String> {
@@ -766,11 +1064,13 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "r a i n s h a d o w"), "{}", s.join("\n"));
         assert!(find(&s, "⣾⣿⣿⣿⣿⣿⣿⡄"), "banner moon row: {}", s.join("\n"));
-        assert!(find(&s, " 1. status"));
-        assert!(find(&s, "corvidae"));
-        assert!(find(&s, "  #nest~n7edv4"));
-        assert!(find(&s, "  muninn"));
-        assert!(find(&s, "night-watch"));
+        let all = s.join("\n");
+        // Numbered from 0 (status); networks are bands with who I am there.
+        assert!(find(&s, " 0 status"), "{all}");
+        assert!(find(&s, " 1 ─ corvidae as huginn @"), "{all}");
+        assert!(find(&s, "   #nest~n7edv4"), "{all}");
+        assert!(find(&s, "   muninn 2"), "{all}");
+        assert!(find(&s, " 5 ─ night-wat… as huginn"), "{all}");
         assert!(find(&s, "[rainshadow] "));
         // On a network already: no first-run guide.
         assert!(!find(&s, "first steps"), "{}", s.join("\n"));
@@ -778,17 +1078,53 @@ mod tests {
 
     #[tokio::test]
     async fn buffer_list_and_hotlist_show_unread_and_mentions() {
-        let (mut app, mut term, _rx, _f) = setup().await;
+        let (mut app, mut term, mut _rx, _f) = setup().await;
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        // #general starts with 2 unread, 1 of them a mention.
-        assert!(find(&s, "  #general 2 @1"), "{all}");
-        assert!(find(&s, "[Act: 3:#general(1@)]"), "{all}");
+        // #general: 3 unread, 2 of them for me (a mention, a reply in a thread I follow);
+        // only the for-me count shows. The DM with muninn: 2.
+        assert!(find(&s, "   #general 2 "), "{all}");
+        assert!(find(&s, "   muninn 2 "), "{all}");
+        // The hotlist says why: the thread is its own item, named by its root.
+        assert!(find(&s, "[for you: 1 #general, 1↳ stale join, 2 muninn]"), "{all}");
+        // Plain activity is a dim number; a quiet buffer is dim, with no dot and no count.
+        let w = app.bufs[pos(&app, "#watch")].info.id.clone();
+        _f.inject(&w, "sentinel", "the wall is quiet");
+        app.drain(&mut _rx);
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "   #watch •"), "{}", s.join("\n"));
+        assert!(find(&s, "2 muninn] [6] "), "{}", s.join("\n"));
+        app.switch_to(pos(&app, "#watch"));
+        app.submit("/notify quiet").await;
+        app.switch_to(0);
+        _f.inject(&w, "sentinel", "still quiet");
+        app.drain(&mut _rx);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "   #watch  "), "{all}");
+        assert!(!find(&s, "[6]"), "{all}");
+        // Alt-A walks what's for me, in buffer order; Alt-< goes back.
+        let alt = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
+        app.on_key(alt('a'));
+        assert_eq!(app.current().info.title, "#general");
+        app.on_key(alt('a'));
+        let _ = render(&mut app, &mut term).await;
+        assert!(app.thread.is_some(), "the followed thread opens");
+        app.on_key(alt('a'));
+        assert_eq!(app.current().info.title, "muninn");
+        app.on_key(alt('<'));
+        assert_eq!(app.current().info.title, "#general");
+        // ... and again walks further back, not back and forth.
+        app.submit("/back").await;
+        assert_eq!(app.current().info.title, "status");
+        app.submit("/next").await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "nothing is waiting for you"), "{}", s.join("\n"));
     }
 
     #[tokio::test]
     async fn channel_view_layout() {
-        let (mut app, mut term, _rx, _f) = setup().await;
+        let (mut app, mut term, mut rx, _f) = setup().await;
         app.switch_to(pos(&app, "#general"));
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
@@ -797,20 +1133,39 @@ mod tests {
         // no member column until asked for; the status bar offers it
         assert!(!find(&s, "@muninn"), "{all}");
         assert!(find(&s, "[5 users ▸]"), "{all}");
-        // thread marker on the root; its replies live in the thread panel
-        assert!(find(&s, "[2\u{a0}replies\u{a0}▸]"), "{all}");
+        // the thread as a sentence under its root; its replies live in the thread panel
+        assert!(find(&s, "│ ↳ 3 replies · corvus, poe · 1 new · following"), "{all}");
         assert!(!find(&s, "↳ muninn: has anyone seen"), "{all}");
         assert!(!find(&s, "quoth the server"), "{all}");
         assert!(find(&s, "* │ lenore caws approvingly"), "{all}");
-        assert!(find(&s, "--> │ huginn joined #general"), "{all}");
-        assert!(find(&s, "start of history"), "{all}");
+        // a seam says who can read from here on, and what that means
+        assert!(find(&s, "--> │ huginn joined #general · 5 can read from here on"), "{all}");
+        assert!(find(&s, "│ huginn sees what follows; earlier history is not shared"), "{all}");
+        // the two topic changes fold into one weather line; Alt-W shows them
+        assert!(find(&s, "~~ │ 2 changes: topic: be kind (set by muninn) · topic: Nevermore"), "{all}");
+        assert!(find(&s, "▁▂▄▂▆█▅▃▄▂▁ start of history"), "{all}");
+        // where I left off, in the accent
+        let div = row_of(&s, "── 3 new since ").unwrap_or_else(|| panic!("{all}"));
+        assert!(s[div as usize + 1].contains("huginn: can you look"), "{all}");
         let root = app.current().lines.iter().find(|e| e.line.text.starts_with("has anyone")).unwrap().line.id.unwrap();
         assert!(find(&s, &format!(" {}", &root.to_hex()[..6])), "{all}");
-        // status bar and prompt
-        assert!(find(&s, "[@huginn on corvidae]"), "{all}");
-        assert!(s[29].starts_with("[huginn] "), "{all}");
+        // status bar: who reads what I type, most recent speakers first; the prompt
+        assert!(find(&s, "[2:#general] [for you: 1↳ stale join, 2 muninn] [sealed → corvus muninn lenore poe +you] [5 users ▸]"), "{all}");
+        assert!(s[29].starts_with("[huginn@corvidae] "), "{all}");
         // the mention was cleared by viewing it
-        assert!(find(&s, "  #general  ") || find(&s, "  #general │"), "{all}");
+        assert!(find(&s, "   #general      "), "{all}");
+        app.on_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::ALT));
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "-- │ topic: be kind (set by muninn)"), "{}", s.join("\n"));
+        // runs: a second line from the same sender leaves the nick column blank
+        app.submit("/set runs on").await;
+        app.submit("one").await;
+        app.submit("two").await;
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "huginn │ one"), "{all}");
+        assert!(s.iter().any(|l| l.ends_with("│ two") || l.contains("             │ two")), "{all}");
 
         // /set threads inline: replies come back inline under a quote
         app.submit("/set threads inline").await;
@@ -915,45 +1270,47 @@ mod tests {
         app.submit(&format!("/reply {p} checking now")).await;
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "[3\u{a0}replies\u{a0}▸]"), "{}", s.join("\n"));
+        // my reply doesn't mark corvus's earlier one as seen
+        assert!(find(&s, "↳ 4 replies · corvus, poe, huginn · 1 new · following"), "{}", s.join("\n"));
         assert!(!find(&s, "checking now"), "replies stay in the thread: {}", s.join("\n"));
         app.submit(&format!("/thread {p}")).await;
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         // wide terminal: the thread sits beside the channel, with the input on it
-        assert!(find(&s, "thread · 3 replies · typing here"), "{all}");
-        assert!(find(&s, "── replies"), "{all}");
+        assert!(find(&s, "thread · 4 replies · following · typing"), "{all}");
+        assert!(find(&s, "── replies stay here"), "{all}");
         assert!(find(&s, "checking now"), "{all}");
-        assert!(find(&s, "[huginn → thread] "), "{all}");
+        assert!(find(&s, "[huginn@corvidae → thread] "), "{all}");
         // typing in a thread replies to its root
         app.submit("in thread").await;
         app.drain(&mut rx);
-        assert_eq!(app.thread.as_ref().unwrap().lines.len(), 5);
+        assert_eq!(app.thread.as_ref().unwrap().lines.len(), 6);
         // Tab (nothing to complete) gives the input back to the channel
         app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "[huginn] "), "{}", s.join("\n"));
+        assert!(find(&s, "[huginn@corvidae] "), "{}", s.join("\n"));
         app.submit("back in the channel").await;
         app.drain(&mut rx);
-        assert_eq!(app.thread.as_ref().unwrap().lines.len(), 5);
+        assert_eq!(app.thread.as_ref().unwrap().lines.len(), 6);
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "huginn │ back in the channel"), "{}", s.join("\n"));
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.thread.is_none());
 
         // my own message elsewhere isn't unread; someone else's is
+        let q = pos(&app, "muninn");
+        assert_eq!(app.bufs[q].unread, 2, "two waiting from the start");
         app.submit("/msg muninn ping").await;
         app.drain(&mut rx);
-        let q = pos(&app, "muninn");
-        assert_eq!(app.bufs[q].unread, 0);
+        assert_eq!(app.bufs[q].unread, 2);
         let qid = app.bufs[q].info.id.clone();
         fake.inject(&qid, "muninn", "pong");
         app.drain(&mut rx);
-        assert_eq!(app.bufs[q].unread, 1);
-        // every incoming query line counts as a mention (core semantics)
-        assert_eq!(app.bufs[q].mentions, 1);
+        assert_eq!(app.bufs[q].unread, 3);
+        // every incoming DM line is for me (core semantics)
+        assert_eq!(app.bufs[q].for_you, 3);
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "muninn(1@)"), "{}", s.join("\n"));
+        assert!(find(&s, "3 muninn]"), "{}", s.join("\n"));
     }
 
     #[tokio::test]
@@ -961,15 +1318,17 @@ mod tests {
         let (mut app, mut term, mut rx, fake) = setup().await;
         app.switch_to(pos(&app, "#general"));
         let s = render(&mut app, &mut term).await;
-        // click the [N replies ▸] marker
-        let y = row_of(&s, "[2\u{a0}replies\u{a0}▸]").unwrap();
-        let x = s[y as usize].find("[2\u{a0}replies").unwrap();
+        // click the thread's sentence under its root
+        let y = row_of(&s, "↳ 3 replies").unwrap();
+        let x = s[y as usize].find("↳ 3 replies").unwrap();
         click(&mut app, s[y as usize][..x].chars().count() as u16 + 1, y);
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         assert!(app.thread.is_some(), "{all}");
-        assert!(find(&s, "thread · 2 replies"), "{all}");
-        assert!(find(&s, "quoth the server: 409"), "{all}");
+        assert!(find(&s, "thread · 3 replies · following"), "{all}");
+        assert!(find(&s, "quoth the server:"), "{all}");
+        // typing goes to the thread: no select-mode keys while it has the input
+        assert!(!find(&s, "r reply · t thread"), "{all}");
         // a new reply lands in the open thread, not as "new"
         let root = app.thread.as_ref().unwrap().root;
         let gid = app.current_id();
@@ -977,13 +1336,13 @@ mod tests {
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "one more thing"), "{}", s.join("\n"));
-        assert!(!app.thread_new.contains(&root));
+        assert_eq!(app.thread_hint(root).new, 0);
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        // with the thread closed, a new reply marks the root "new" and bumps the count
+        // with the thread closed, a new reply in this followed thread says "1 new"
         fake.inject_reply(&gid, "poe", "and another", root);
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "[4\u{a0}replies\u{a0}▸\u{a0}new]"), "{}", s.join("\n"));
+        assert!(find(&s, "↳ 5 replies · corvus, poe · 1 new · following"), "{}", s.join("\n"));
         // keyboard: Alt-↑ selects messages, Enter opens the selected one's thread
         for _ in 0..3 {
             app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
@@ -991,15 +1350,16 @@ mod tests {
         assert_eq!(app.sel, Some(root));
         app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "thread · 4 replies"), "{}", s.join("\n"));
-        assert!(!app.thread_new.contains(&root), "opening it clears 'new'");
+        assert!(find(&s, "thread · 5 replies · following"), "{}", s.join("\n"));
+        assert_eq!(app.thread_hint(root).new, 0, "opening it clears 'new'");
         // a narrow terminal gives the thread the whole chat area
+        app.flash = None;
         let mut narrow = Terminal::new(TestBackend::new(90, 24)).unwrap();
         let s = render(&mut app, &mut narrow).await;
         let all = s.join("\n");
         assert!(s[0].contains("thread in #general"), "{all}");
         assert!(!find(&s, "lenore caws"), "{all}");
-        assert!(find(&s, "[huginn → thread] "), "{all}");
+        assert!(find(&s, "[huginn@corvidae → thread] "), "{all}");
     }
 
     #[tokio::test]
@@ -1011,7 +1371,7 @@ mod tests {
         assert!(app.take_bell());
         assert!(!app.take_bell(), "bell is one-shot");
         let s = render(&mut app, &mut term).await;
-        assert!(s[0].contains("◆ mention · corvus in #general: huginn, the drop is full"), "{}", s[0]);
+        assert!(s[0].contains("mention · corvus in #general: huginn, the drop is full"), "{}", s[0]);
         // A plain message: no bell.
         fake.inject(&w, "corvus", "nothing to see");
         app.drain(&mut rx);
@@ -1080,13 +1440,19 @@ mod tests {
     #[tokio::test]
     async fn buffer_keys_and_history() {
         let (mut app, _term, _rx, _f) = setup().await;
+        // Numbered from 0: Alt-3 is buffer 3.
         app.on_key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::ALT));
-        assert_eq!(app.cur, 2);
-        app.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
         assert_eq!(app.cur, 3);
+        app.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        assert_eq!(app.cur, 4);
         app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
         app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
-        assert_eq!(app.cur, 1);
+        assert_eq!(app.cur, 2);
+        // Alt-0 is catch-up; Esc closes it
+        app.on_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::ALT));
+        assert!(app.catchup.is_some());
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.catchup.is_none());
         type_line(&mut app, "/ids");
         app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
         assert_eq!(app.input, "/ids");
@@ -1180,7 +1546,7 @@ mod tests {
         let all = s.join("\n");
         assert_eq!(app.thread.as_ref().map(|t| t.root), Some(mid), "{all}");
         assert!(find(&s, "no replies yet"), "{all}");
-        assert!(find(&s, "[huginn → thread] "), "{all}");
+        assert!(find(&s, "[huginn@corvidae → thread] "), "{all}");
     }
 
     #[tokio::test]
@@ -1207,11 +1573,13 @@ mod tests {
         app.drain(&mut rx);
         app.submit("/mode").await;
         app.drain(&mut rx);
+        // (the rename is weather: Alt-W unfolds it)
+        app.on_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::ALT));
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         assert!(find(&s, "huginn renamed #general to #lobby"), "{all}");
         assert!(find(&s, "has anyone seen a stale join slot"), "history came along: {all}");
-        assert!(find(&s, "#lobby (invite)"), "{all}");
+        assert!(find(&s, "#lobby invite"), "{all}");
         assert!(find(&s, "#lobby is invite-only"), "{all}");
 
         app.submit("/ungroup").await;
@@ -1276,7 +1644,7 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         assert!(!app.nets.iter().any(|n| n.name == "corvidae"));
         assert!(!find(&s, "#general"), "{}", s.join("\n"));
-        assert!(find(&s, "night-watch"));
+        assert!(find(&s, "night-wat…"));
     }
 
     #[tokio::test]
@@ -1309,16 +1677,20 @@ mod tests {
         // Longer than a screen; check the buffer, then that the end is what's shown.
         let texts: Vec<(String, String)> =
             app.current().lines.iter().map(|e| (e.line.nick.clone(), e.line.text.clone())).collect();
-        for g in ["getting started", "channels and queries", "moderation and membership", "client", "keys"] {
+        for g in ["getting started", "channels and queries", "what needs you", "who can read", "moderation and membership", "client", "keys"] {
             assert!(texts.iter().any(|(n, t)| n == "==" && t == g), "group {g}: {texts:?}");
         }
         assert!(texts.iter().any(|(_, t)| t.contains("/set [<key> <value>]")), "{texts:?}");
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "/help <command> shows an example"), "{}", s.join("\n"));
-        assert!(find(&s, "== │ keys"), "{}", s.join("\n"));
+        assert!(texts.iter().any(|(_, t)| t.contains("Alt-A · Alt-<")), "{texts:?}");
+        // /help <command>: the example, then the shared catalog's consequences
         app.submit("/help kick").await;
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "e.g. /kick mallory #general spam"), "{}", s.join("\n"));
+        let all = s.join("\n");
+        assert!(find(&s, "e.g. /kick mallory #general spam"), "{all}");
+        assert!(find(&s, "what the server sees: An encrypted commit"), "{all}");
+        assert!(find(&s, "undo: can't be undone:"), "{all}");
     }
 
     #[tokio::test]
@@ -1335,8 +1707,12 @@ mod tests {
         assert!(find(&s, "removed muninn: too loud"), "{all}");
         assert!(!app.bufs.iter().any(|b| b.info.title == "muninn"), "their query is dropped");
         app.switch_to(pos(&app, "#general"));
-        let _ = render(&mut app, &mut term).await;
+        let s = render(&mut app, &mut term).await;
         assert!(!app.nicklist.iter().any(|m| m.nick == "muninn"), "cascaded out of #general");
+        // ... with a seam there, and what it means
+        let all = s.join("\n");
+        assert!(find(&s, "<-- │ muninn was removed from #general (no longer on the network) · 4 can read"), "{all}");
+        assert!(find(&s, "│ muninn can't read anything from here on"), "{all}");
         // Ops only.
         app.switch_to(pos(&app, "night-watch"));
         app.submit("/network kick sentinel").await;
@@ -1439,8 +1815,19 @@ mod tests {
         app.on_event(rainshadow_core::Event::Connectivity { server_url: url.clone(), online: false, since_ms: 1, queued: 3 });
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        // full-width banner above the title bar
-        assert!(s[0].starts_with(" ⚠ offline: 127.0.0.1:7878 · retrying… · 3 messages queued"), "{all}");
+        // a short outage is weather in the status bar, not a banner
+        assert!(s[0].contains("rainshadow v"), "{all}");
+        assert!(find(&s, "[offline · 3 waiting]"), "{all}");
+        // after a while out of reach, the full-width banner, in rain colours
+        let long_ago = crate::app::now_ms() - crate::app::BANNER_AFTER_MS - 1;
+        app.offline_since.insert(url.clone(), long_ago);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(
+            s[0].starts_with(" rain over corvidae, night-watch · 127.0.0.1:7878 out of reach · trying again · 3 waiting"),
+            "{all}"
+        );
+        assert_eq!(term.backend().buffer()[(1, 0)].bg, RAIN_BG);
         assert!(s[1].contains("rainshadow v"), "{all}");
         // the legacy event for the same server doesn't add a second line
         app.on_event(rainshadow_core::Event::ServerStatus { url: url.clone(), reachable: false, last_ok_ms: None });
@@ -1448,18 +1835,19 @@ mod tests {
         assert_eq!(lost, 1);
         app.on_event(rainshadow_core::Event::Connectivity { server_url: url.clone(), online: true, since_ms: 2, queued: 3 });
         let s = render(&mut app, &mut term).await;
-        assert!(s[0].starts_with(" ✓ back online: 127.0.0.1:7878 · sending 3 queued messages"), "{}", s.join("\n"));
+        assert!(s[0].contains("rainshadow v"), "{}", s.join("\n"));
+        assert!(find(&s, "[back online · sending 3]"), "{}", s.join("\n"));
         assert!(find(&s, "is reachable again"));
-        // the flash goes away by itself
+        // the note goes away by itself
         app.online_flash = Some((1, "old".into()));
         let s = render(&mut app, &mut term).await;
-        assert!(s[0].contains("rainshadow v"), "{}", s.join("\n"));
+        assert!(!find(&s, "[back online"), "{}", s.join("\n"));
         // NetworkUpdated renames the network buffer
         let mut info = app.nets.iter().find(|n| n.name == "night-watch").unwrap().clone();
         info.name = "night-shift".into();
         app.on_event(rainshadow_core::Event::NetworkUpdated(info));
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "night-shift"), "{}", s.join("\n"));
+        assert!(find(&s, "─ night-sh"), "{}", s.join("\n"));
     }
 
     #[tokio::test]
@@ -1473,9 +1861,9 @@ mod tests {
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        assert!(s[0].contains("⚠ offline: 127.0.0.1:7878 · retrying… · 2 messages queued"), "{all}");
-        assert!(find(&s, "huginn │ ⏳  anyone there?  (queued)"), "{all}");
-        assert!(find(&s, "⏳  huginn waits  (queued)"), "{all}");
+        assert!(find(&s, "[offline · 2 waiting]"), "{all}");
+        assert!(find(&s, "huginn │ ◷ anyone there?  (queued)"), "{all}");
+        assert!(find(&s, "◷ huginn waits  (queued)"), "{all}");
         // commands that need the server say so once, plainly
         app.submit("/join #elsewhere").await;
         app.submit("/join #elsewhere").await;
@@ -1497,7 +1885,7 @@ mod tests {
         app.drain(&mut rx);
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        assert!(s[0].contains("✓ back online: 127.0.0.1:7878"), "{all}");
+        assert!(find(&s, "[back online · sending 1]"), "{all}");
         assert!(find(&s, "huginn │ anyone there?"), "{all}");
         assert!(!find(&s, "⏳"), "{all}");
         // /retry puts the failed one back in the outbox: same message, now sent
@@ -1534,12 +1922,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offline_at_launch_shows_banner_immediately() {
+    async fn offline_at_launch_shows_from_the_first_frame() {
         let fake = FakeBackend::new(T0, false);
         crate::backend::Backend::simulate_offline(&fake, true);
         let (mut app, mut term, _rx, _f) = setup_with(fake, Store::new(None)).await;
         let s = render(&mut app, &mut term).await;
-        assert!(s[0].contains("⚠ offline: 127.0.0.1:7878"), "{}", s.join("\n"));
+        assert!(find(&s, "[offline]"), "{}", s.join("\n"));
     }
 
     #[tokio::test]
@@ -1638,14 +2026,282 @@ mod tests {
         assert_eq!(app.current().info.title, "muninn");
     }
 
+    /// §0: start in catch-up when something is for me; it lists it by network with reasons
+    /// and msgids, `/reply` works from it, a click goes there, `/done` clears it.
+    #[tokio::test]
+    async fn catch_up_opens_at_start_when_something_is_for_you() {
+        let (mut app, mut term, mut rx, _f) = setup_with(FakeBackend::new(T0, false), Store::new(None)).await;
+        assert!(app.catchup.is_some());
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(s[0].contains("catch-up · what's new everywhere"), "{all}");
+        assert!(find(&s, "] [catch-up] [for you:"), "{all}");
+        assert!(find(&s, "│─ corvidae ─"), "{all}");
+        assert!(find(&s, "  for you"), "{all}");
+        assert!(find(&s, "    muninn · direct: can you check it before dawn?"), "{all}");
+        assert!(find(&s, "    #general · mentions you · muninn: huginn: can you look"), "{all}");
+        assert!(find(&s, "    #general · a thread you follow · corvus: it came back"), "{all}");
+        assert!(find(&s, "  also here"), "{all}");
+        assert!(find(&s, "    #general · 3 new"), "{all}");
+        assert!(find(&s, "Nobody is told."), "{all}");
+        // /reply <id> from here answers in the line's own buffer
+        let id = app.catchup_data().for_you.iter().find(|f| f.line.text.starts_with("can you check")).unwrap().line.id.unwrap();
+        app.submit(&format!("/reply {} on my way", &id.to_hex()[..6])).await;
+        app.drain(&mut rx);
+        let q = pos(&app, "muninn");
+        assert!(app.bufs[q].lines.iter().any(|e| e.line.text == "on my way" && e.line.reply_to == Some(id)));
+        // a click on a line goes to its buffer
+        let s = render(&mut app, &mut term).await;
+        let y = row_of(&s, "#general · mentions you").unwrap();
+        click(&mut app, 40, y);
+        assert!(app.catchup.is_none());
+        assert_eq!(app.current().info.title, "#general");
+        // /done in catch-up marks everything read, here only
+        app.open_catchup();
+        app.submit("/done").await;
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(app.current().lines.iter().any(|e| e.line.text.ends_with("read, on this machine only; nobody is told")));
+        assert!(!find(&s, "[for you:"), "{all}");
+        assert!(find(&s, "nothing new anywhere"), "{all}");
+        // /set catchup off: start in the last buffer instead
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(crate::config::CONF_FILE), "catchup = off\n").unwrap();
+        let (app2, _t, _r, _f2) = setup_with(FakeBackend::new(T0, false), Store::new(Some(dir.path().into()))).await;
+        assert!(app2.catchup.is_none());
+    }
+
+    /// Select mode: Alt-↑ picks a line, then single letters act on it (same as the app).
+    #[tokio::test]
+    async fn select_mode_letters() {
+        let (mut app, mut term, mut rx, _f) = setup().await;
+        app.switch_to(pos(&app, "#general"));
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        let newest = app.sel.unwrap();
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, &format!(" {}  r reply · t thread · + react · e edit · y copy id · u unread · i why", &newest.to_hex()[..6])), "{all}");
+        // plain ↑ moves the selection (not input history) while selecting
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        let older = app.sel.unwrap();
+        assert_ne!(older, newest);
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.sel, Some(newest));
+        // e on someone else's line says no; + starts a reaction
+        app.on_key(key('e'));
+        app.on_key(key('+'));
+        let short = &newest.to_hex()[..6];
+        assert_eq!(app.input, format!("/react {short} "));
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "you can only edit your own messages"), "{}", s.join("\n"));
+        app.input.clear();
+        app.cursor = 0;
+        // i asks why: the message's path
+        let line = app.on_key(key('i')).unwrap();
+        assert_eq!(line, format!("/why {short}"));
+        app.submit(&line).await;
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, &format!("== │ why {short}")), "{all}");
+        assert!(find(&s, "sealed by its sender for everyone in here at the time"), "{all}");
+        assert!(find(&s, "in the drop on 127.0.0.1:7878, held 14 days"), "{all}");
+        assert!(find(&s, "can't know who read it"), "{all}");
+        // my own line: e puts it in the input to edit; /why says who it was sealed for
+        app.sel = None;
+        app.submit("mine to fix").await;
+        app.drain(&mut rx);
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        app.on_key(key('e'));
+        let mine = app.sel.unwrap();
+        assert_eq!(app.input, format!("/edit {} mine to fix", &mine.to_hex()[..6]));
+        app.input.clear();
+        app.cursor = 0;
+        app.submit(&format!("/why {}", &mine.to_hex()[..6])).await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "sealed at "), "{}", s.join("\n"));
+        assert!(find(&s, "for corvus, lenore, muninn, poe and you"), "{}", s.join("\n"));
+        // t opens its thread with the input staying in the channel; r puts it on the thread
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        app.on_key(key('t'));
+        let _ = render(&mut app, &mut term).await;
+        assert!(app.thread.is_some() && !app.thread_focused());
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.on_key(key('r'));
+        let _ = render(&mut app, &mut term).await;
+        assert!(app.thread_focused());
+        // typing a letter that isn't a key just types
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        app.on_key(key('h'));
+        assert_eq!(app.input, "h");
+        assert!(app.sel.is_none());
+        // u marks unread from it
+        app.input.clear();
+        app.cursor = 0;
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        let sel = app.sel.unwrap();
+        assert_eq!(app.on_key(key('u')), Some(format!("/unread {}", &sel.to_hex()[..6])));
+    }
+
+    /// The one dim line above the input while typing a /command: its signature and the
+    /// shared catalog's sentence with what's typed so far.
+    #[tokio::test]
+    async fn command_receipt_above_the_input() {
+        let (mut app, mut term, _rx, _f) = setup().await;
+        app.switch_to(pos(&app, "#general"));
+        for c in "/kick poe".chars() {
+            app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(s[28].starts_with(" /kick <nick> [#chan] [reason] · can't be undone · Removes poe from #general"), "{all}");
+        assert!(s[29].starts_with("[huginn@corvidae] /kick poe"), "{all}");
+        assert_eq!(s[28].matches("/help kick").count(), 0, "too long for 120 columns: truncated");
+        assert!(app.receipt().unwrap().ends_with(" · /help kick"));
+        // without catalog text: just the signature
+        app.input = "/search".into();
+        let s = render(&mut app, &mut term).await;
+        assert!(s[28].starts_with(" /search <text> · /search -here <text> · search local history"), "{}", s.join("\n"));
+        // nothing above the input otherwise
+        app.input = "hello".into();
+        let s = render(&mut app, &mut term).await;
+        assert!(s[28].starts_with("[") && s[29].starts_with("[huginn@corvidae] hello"), "{}", s.join("\n"));
+        // Tab completes a command name
+        app.input = "/catc".into();
+        app.cursor = 5;
+        app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(app.input, "/catchup ");
+    }
+
+    /// C15, C17, C18, C20 and /privacy from the input line.
+    #[tokio::test]
+    async fn follow_notify_highlight_verify_privacy_invite() {
+        let (mut app, mut term, mut rx, fake) = setup().await;
+        app.switch_to(pos(&app, "#general"));
+        let root = app.current().lines.iter().find(|e| e.line.text.starts_with("has anyone")).unwrap().line.id.unwrap();
+        let p = root.to_hex()[..6].to_string();
+        app.submit(&format!("/unfollow {p}")).await;
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, &format!("stopped following the thread {p}")), "{all}");
+        assert!(!find(&s, "· following"), "{all}");
+        app.submit(&format!("/follow {p}")).await;
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "↳ 3 replies · corvus, poe · following"), "{}", s.join("\n"));
+
+        // highlight words count as mentions and light up
+        app.submit("/highlight add GroupInfo").await;
+        app.submit("/highlight").await;
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "added “GroupInfo”; lines with it count as mentions on corvidae"), "{all}");
+        assert!(find(&s, "highlight words on corvidae: GroupInfo (on this machine only)"), "{all}");
+        let w = app.current_id();
+        app.switch_to(0);
+        fake.inject(&w, "corvus", "the groupinfo slot again");
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "[for you: 1 #general"), "{}", s.join("\n"));
+        app.switch_to(pos(&app, "#general"));
+        app.flash = None;
+        let s = render(&mut app, &mut term).await;
+        let row = row_of(&s, "the groupinfo slot again").unwrap() as usize;
+        let lit = (0..term.backend().buffer().area.width).any(|x| {
+            let c = &term.backend().buffer()[(x, row as u16)];
+            c.symbol() == "g" && c.fg == crate::theme::accent()
+        });
+        assert!(lit, "{}", s[row]);
+
+        // notify levels
+        app.submit("/notify").await;
+        app.submit("/notify you").await;
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "#general notifies on every new line"), "{all}");
+        assert!(find(&s, "#general now notifies only for what's for you"), "{all}");
+
+        // compared marks: ✓ in the member list, loud when the key changes
+        app.submit("/verify muninn").await;
+        app.show_nicks = true;
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "marked muninn as compared: "), "{all}");
+        assert!(find(&s, "@muninn ✓"), "{all}");
+        let net = app.cur_net().unwrap();
+        fake.rekey(net, "muninn");
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "muninn's key is not the one you compared"), "{all}");
+        assert!(find(&s, "@muninn new key!"), "{all}");
+        app.submit("/unverify muninn").await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "forgot that you compared muninn"), "{}", s.join("\n"));
+
+        // /privacy: this buffer, the server, the network, this machine
+        app.show_nicks = false;
+        app.switch_to(pos(&app, "#nest~n7edv4"));
+        app.submit("/privacy").await;
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "who sees what in #nest~n7edv4"), "{all}");
+        assert!(find(&s, "nobody else on corvidae knows #nest~n7edv4 exists"), "{all}");
+        app.submit("/privacy server").await;
+        app.submit("/privacy here").await;
+        let texts: Vec<String> = app.current().lines.iter().map(|e| e.line.text.clone()).collect();
+        assert!(texts.iter().any(|t| t.contains("who is with whom")), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("what this machine keeps")), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("not encrypted at rest")), "{texts:?}");
+
+        // /network invite <note>: the steps, my fingerprint in groups of four, the note kept here
+        app.submit("/network invite poe's sister").await;
+        app.submit("/network invites").await;
+        let texts: Vec<String> = app.current().lines.iter().map(|e| e.line.text.clone()).collect();
+        assert!(texts.iter().any(|t| t == "invite for poe's sister: five steps"), "{texts:?}");
+        assert!(texts.iter().any(|t| t.starts_with("  → 2. send it to them privately")), "{texts:?}");
+        let fp = texts.iter().find(|t| t.starts_with("read this out loud")).unwrap();
+        assert_eq!(fp.matches('\u{a0}').count(), 7, "{fp}");
+        assert!(texts.iter().any(|t| t.contains("open  made") && t.ends_with("for poe's sister")), "{texts:?}");
+    }
+
+    /// Mentions light the nick word, not the line; the divider and folds use the accent.
+    #[tokio::test]
+    async fn mention_lights_the_word_and_the_divider_is_alpenglow() {
+        let (mut app, mut term, _rx, _f) = setup().await;
+        app.switch_to(pos(&app, "#general"));
+        let s = render(&mut app, &mut term).await;
+        let buf = term.backend().buffer().clone();
+        let row = row_of(&s, "huginn: can you look").unwrap();
+        let x0 = s[row as usize].find("huginn: can").unwrap();
+        let x0 = s[row as usize][..x0].chars().count() as u16;
+        assert_eq!(buf[(x0, row)].fg, crate::theme::accent(), "the nick word");
+        assert_ne!(buf[(x0 + 10, row)].fg, crate::theme::accent(), "not the rest of the line");
+        let d = row_of(&s, "── 3 new since").unwrap();
+        assert_eq!(buf[(30, d)].fg, crate::theme::accent());
+        assert_ne!(buf[(30, d)].fg, Color::Red);
+    }
+
     /// `cargo test -p rainshadow-tui dump -- --ignored --nocapture` prints the screens.
     #[tokio::test]
     #[ignore]
     async fn dump() {
-        let (mut app, mut term, mut _rx, _f) = setup().await;
-        println!("{}", render(&mut app, &mut term).await.join("\n"));
+        // 80×24, the smallest terminal it's designed for: catch-up at start, then #general.
+        let (mut app, _term, mut _rx, _f) = setup_with(FakeBackend::new(T0, false), Store::new(None)).await;
+        let mut small = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        println!("{}", render(&mut app, &mut small).await.join("\n"));
         app.switch_to(pos(&app, "#general"));
-        println!("{}", render(&mut app, &mut term).await.join("\n"));
+        println!("{}", render(&mut app, &mut small).await.join("\n"));
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        println!("{}", render(&mut app, &mut small).await.join("\n"));
+        app.sel = None;
+        app.input = "/kick poe".into();
+        println!("{}", render(&mut app, &mut small).await.join("\n"));
+        app.input.clear();
+        let mut term = Terminal::new(TestBackend::new(120, 30)).unwrap();
         app.submit("/list").await;
         println!("{}", render(&mut app, &mut term).await.join("\n"));
         app.submit("**markdown**: _works_ `here`, see [docs](https://ex.org)\n- one\n- two\n> quoted\n```\ncargo test\n```").await;

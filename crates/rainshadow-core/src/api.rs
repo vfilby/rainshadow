@@ -206,6 +206,8 @@ pub struct Member {
     pub op: bool,
     pub fingerprint: Fingerprint,
     pub is_me: bool,
+    /// C18: my local compared mark for them (never for me).
+    pub compared: Compared,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,6 +228,13 @@ pub struct BufferInfo {
     pub mentions: usize,
     /// Timestamp (ms since epoch) of the newest line in the buffer; 0 if empty.
     pub last_activity_ms: u64,
+    /// C14/C17: unseen lines that need me ([`ForYouReason`]); 0 for quiet buffers. Followed
+    /// threads' replies count until the thread is read ([`Client::mark_thread_read`]).
+    pub for_you: usize,
+    /// C17: how loud this buffer is.
+    pub notify: NotifyLevel,
+    /// C14: the read position, persisted across restarts.
+    pub read: ReadPosition,
 }
 
 /// One page of history, oldest first. See [`Client::history_before`].
@@ -336,6 +345,8 @@ pub struct InviteInfo {
     pub created_ms: u64,
     /// A join request on it was admitted; used invites can't be revoked.
     pub used: bool,
+    /// C20: who it's for, as I noted it (local only; never in the link or sent anywhere).
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,6 +396,13 @@ pub struct ChatLine {
     /// A shared file (SPEC §8.8); `text` is then its caption (may be empty). Get the bytes
     /// with [`Client::fetch_file`] or [`Client::save_file`].
     pub file: Option<FileInfo>,
+    /// C16: set on membership notices (seams): who joined or left, who did it and why.
+    /// `text` stays the same human-readable notice as before.
+    pub change: Option<MemberChange>,
+    /// C14/C17: why this line needs me, while it is unseen (after the read position, or in
+    /// a followed thread not read yet). `None` once seen, for my own lines and notices, and
+    /// in quiet buffers. A new `Event::Line` with `Some` is what deserves a notification.
+    pub for_you: Option<ForYouReason>,
 }
 
 /// A file attached to a line.
@@ -440,6 +458,209 @@ pub struct ServerConnectivity {
 }
 
 // ---------------------------------------------------------------------------------------
+// Phase R (REDESIGN §11, C14–C21): local-only state. Nothing here is ever sent to a server
+// or another member; it lives in the data dir's `local.json` (encrypted at rest like the
+// rest of local state) and a data dir from before it starts with all of it empty.
+// ---------------------------------------------------------------------------------------
+
+/// C14: how far a buffer has been read, on this device only. Nobody is told.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadPosition {
+    /// Lines with a [`ChatLine::seq`] below this were read; the unread divider goes above
+    /// the first line from here on that isn't mine.
+    pub seq: u64,
+    /// Local time (ms) of the last [`Client::mark_read`]: "since you stepped away at …"
+    /// while there are unread lines. 0 = never.
+    pub at_ms: u64,
+    /// `seq` and `at_ms` as they were before the last `mark_read` that passed unread lines.
+    /// A UI that marks a buffer read as it opens it draws the divider at `prev_seq` with
+    /// "N new since `prev_at_ms`" until the user moves on.
+    pub prev_seq: u64,
+    pub prev_at_ms: u64,
+}
+
+/// C17: how loud a buffer is (`/notify all|you|quiet`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NotifyLevel {
+    /// Every new line is worth a notification. The default for queries and channels.
+    #[default]
+    All,
+    /// Only for-you lines (mentions, highlights, replies to me, followed threads) are loud;
+    /// ordinary unread lines still show a dot. The default for network and status buffers.
+    ForYou,
+    /// Nothing is loud and nothing counts as for you; the buffer shows in catch-up as a
+    /// count only.
+    Quiet,
+}
+
+/// C14/C15/C17: why a line needs me.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ForYouReason {
+    /// A line from the other person in a query.
+    Direct,
+    /// Mentions my nick (word boundary, case-insensitive).
+    Mention,
+    /// Contains one of my highlight words for that network (the word as I added it).
+    Highlight(String),
+    /// A reply to a line of mine.
+    ReplyToMe,
+    /// A new reply in a thread I follow.
+    FollowedThread { root: MsgId },
+}
+
+/// A line that needs me, with the reason ([`Client::catch_up`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForYouItem {
+    pub line: ChatLine,
+    pub reason: ForYouReason,
+}
+
+/// C14: what is new in one buffer since a read position ([`Client::since`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BufferCatchUp {
+    pub buffer: BufferInfo,
+    /// The position counted from (the buffer's read position unless one was given).
+    pub since_seq: u64,
+    /// When that position was set (ms, local); 0 if unknown.
+    pub since_ms: u64,
+    /// Lines from others after `since_seq` (my own lines and notices don't count).
+    pub new_lines: usize,
+    /// The newest lines after `since_seq` (at most the limit asked for), oldest first,
+    /// notices and my own lines included. Empty for quiet buffers in [`Client::catch_up`].
+    pub lines: Vec<ChatLine>,
+    /// More lines after `since_seq` than `lines` holds.
+    pub more: bool,
+}
+
+/// C14: everything new, for the Catch-up view and the TUI's hotlist ([`Client::catch_up`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CatchUp {
+    /// Buffers with something after their read position (lines from others, or notices),
+    /// newest activity first.
+    pub buffers: Vec<BufferCatchUp>,
+    /// Every line that needs me and hasn't been seen, newest first, across buffers.
+    pub for_you: Vec<ForYouItem>,
+}
+
+/// C15: one thread in a buffer ([`Client::thread_summaries`], [`Event::ThreadUpdated`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadSummary {
+    pub buffer: BufferId,
+    /// The thread's first line (the topmost ancestor in local history).
+    pub root: MsgId,
+    /// Direct and indirect replies known locally.
+    pub replies: usize,
+    /// Nicks of everyone who replied, in order of their first reply, each once.
+    pub repliers: Vec<String>,
+    /// Time of the newest reply (sender-claimed, ms); 0 if none.
+    pub last_reply_ms: u64,
+    /// Replies from others not seen yet: since the thread was last read
+    /// ([`Client::mark_thread_read`]) if I follow it, else since the buffer's read position.
+    pub new_replies: usize,
+    pub following: bool,
+}
+
+/// C16: what a membership seam says happened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MemberChangeKind {
+    /// `actor` made the channel (or network); `member` is them.
+    Created,
+    /// `member` joined on their own (an open channel, or the network by invite link).
+    Joined,
+    /// `actor` added `member` (channel invite).
+    Added,
+    /// `member` asked to leave (`/part`); they can still read until the removal commit
+    /// lands, when this line settles into [`MemberChangeKind::Left`] ([`Event::SeamUpdated`]).
+    Leaving,
+    /// `member` is out.
+    Left,
+    /// `member` is no longer on the network and is being taken out of this channel by the
+    /// cascade (SPEC §7.4); they can still read until that commit lands, when this line
+    /// settles into [`MemberChangeKind::Removed`] ([`Event::SeamUpdated`]).
+    Removing,
+    /// `actor` (if known) removed `member`.
+    Removed,
+}
+
+/// C16: a membership change, carried by its notice line ([`ChatLine::change`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberChange {
+    pub kind: MemberChangeKind,
+    /// Who joined/left; `None` only if unknown.
+    pub member: Option<MemberId>,
+    /// Their nick when it happened.
+    pub nick: String,
+    /// `member` is me.
+    pub me: bool,
+    /// Who did it, as the verified commit states it (`None` when it was the member on their
+    /// own, or nobody in particular: the cascade).
+    pub actor: Option<MemberId>,
+    pub actor_nick: Option<String>,
+    /// The leaver's part reason, my own kick reason, or why (e.g. "no longer on the
+    /// network"). Never taken from chat text.
+    pub reason: Option<String>,
+    /// How many members can read from this line on, when known exactly (the group's size
+    /// after the change); `None` while in progress or when unknown.
+    pub can_read: Option<usize>,
+}
+
+impl MemberChange {
+    /// The change hasn't landed yet ([`MemberChangeKind::Leaving`] / [`MemberChangeKind::Removing`]).
+    pub fn in_progress(&self) -> bool {
+        matches!(self.kind, MemberChangeKind::Leaving | MemberChangeKind::Removing)
+    }
+}
+
+/// C18: whether I compared a member's fingerprint with them (out of band), on this device.
+/// Never say "verified" or "trusted" for this in UI copy: it is only as good as the
+/// comparison.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Compared {
+    #[default]
+    Never,
+    /// Compared on `at_ms` (local), and the key is still the one I compared.
+    Yes { at_ms: u64 },
+    /// I compared someone of this nick (or this member) on `at_ms`, but the key is not the
+    /// one I compared (a re-join gives a new key). Say so loudly; compare again.
+    KeyChanged { at_ms: u64 },
+}
+
+/// C18: a local compared mark ([`Client::compared_marks`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComparedMark {
+    pub network: NetworkId,
+    pub member: MemberId,
+    /// Their nick when I compared.
+    pub nick: String,
+    pub fingerprint: Fingerprint,
+    pub at_ms: u64,
+}
+
+/// C21: what happened to a line on its way ([`Client::message_path`]), for the path popover
+/// and the TUI's `/why`. All of it is local knowledge; rainshadow can't know who read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessagePath {
+    pub id: MsgId,
+    pub buffer: BufferId,
+    pub mine: bool,
+    pub state: LineState,
+    /// Sender-claimed write time (ms).
+    pub written_ms: u64,
+    /// My lines: when it was sealed and the server accepted it (ms, local); `None` while
+    /// queued or failed, for others' lines, and for my lines from before this was recorded.
+    pub sent_ms: Option<u64>,
+    /// The server holding it.
+    pub server_url: String,
+    /// How long that server keeps it (its TTL).
+    pub ttl_secs: u64,
+    /// When the server drops it: `sent_ms` (else `written_ms`, approximately) + TTL.
+    pub held_until_ms: u64,
+    /// Nicks of the group's other members **now** (who can decrypt it if they were members
+    /// when it was sent; seams in the buffer say who joined since). Sorted.
+    pub members_now: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------------------
 
@@ -483,6 +704,15 @@ pub enum Event {
     /// A line was removed from local history for good ([`Client::discard_pending`]).
     /// Drop it from the view; it will not appear in any history, search or thread again.
     LineRemoved { buffer: BufferId, id: MsgId },
+    /// C16: an in-progress seam (no `id`) settled in place: replace the line with the same
+    /// `buffer` and `seq`. Its `change` went from `Leaving`/`Removing` to `Left`/`Removed`.
+    SeamUpdated(ChatLine),
+    /// C15: a thread's follow state, reply count or new-reply count changed (follow,
+    /// unfollow, mark read, or a new reply in a thread I follow).
+    ThreadUpdated(ThreadSummary),
+    /// C18: someone whose fingerprint I compared now has a different key (same member, or
+    /// a member claiming the nick I compared). A notice also goes to the network buffer.
+    ComparedKeyChanged { network: NetworkId, member: MemberId, nick: String, compared_ms: u64 },
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1119,6 +1349,7 @@ impl Client {
     }
 
     /// Reset a buffer's unread counter (call when the user views it). Added by core.
+    /// C14: the read position persists across restarts ([`BufferInfo::read`]).
     pub async fn mark_read(&self, buffer: &BufferId) {
         with_engine!(self, |e| e.mark_read(buffer))
     }
@@ -1250,6 +1481,110 @@ impl Client {
         self.inner
             .poll_ms
             .store(interval.as_millis().max(1) as u64, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    // ----- phase R (REDESIGN §11): local only, nothing is sent -----
+
+    /// C14: what's new in a buffer since `since_seq` (default: its read position), with at
+    /// most `limit` of the newest lines. Doesn't mark anything read.
+    pub async fn since(&self, buffer: &BufferId, since_seq: Option<u64>, limit: usize) -> Result<BufferCatchUp> {
+        self.inner.engine.lock().await.since(buffer, since_seq, limit)
+    }
+
+    /// C14: everything new across buffers, and every unseen for-you line with its reason
+    /// (Catch-up, For you, the TUI hotlist). `limit` caps the lines per buffer.
+    pub async fn catch_up(&self, limit: usize) -> CatchUp {
+        self.inner.engine.lock().await.catch_up(limit)
+    }
+
+    /// C14 `/done [network]`: mark every buffer, and every thread I follow, read in one
+    /// network (or everywhere). Emits `BufferUpdated` / `ThreadUpdated` for what changed.
+    pub async fn mark_all_read(&self, network: Option<NetworkId>) {
+        with_engine!(self, |e| e.mark_all_read(network))
+    }
+
+    /// C15 `/follow [msgid]`: follow the thread `msg` is in (any line of it). New replies
+    /// then count as for you until [`Client::mark_thread_read`].
+    pub async fn follow_thread(&self, buffer: &BufferId, msg: MsgId) -> Result<ThreadSummary> {
+        with_engine!(self, |e| e.set_following(buffer, msg, true))
+    }
+
+    /// C15 `/unfollow [msgid]`: stop following (also stops auto-follow of that thread).
+    pub async fn unfollow_thread(&self, buffer: &BufferId, msg: MsgId) -> Result<ThreadSummary> {
+        with_engine!(self, |e| e.set_following(buffer, msg, false))
+    }
+
+    /// C15: I've seen this thread's replies (call when the thread view shows them).
+    pub async fn mark_thread_read(&self, buffer: &BufferId, msg: MsgId) -> Result<()> {
+        with_engine!(self, |e| e.mark_thread_read(buffer, msg))
+    }
+
+    /// C15: every thread in a buffer (roots with replies, or followed), oldest root first.
+    pub async fn thread_summaries(&self, buffer: &BufferId) -> Result<Vec<ThreadSummary>> {
+        self.inner.engine.lock().await.thread_summaries(buffer)
+    }
+
+    /// C15: one thread, by any of its lines.
+    pub async fn thread_summary(&self, buffer: &BufferId, msg: MsgId) -> Result<ThreadSummary> {
+        self.inner.engine.lock().await.thread_summary(buffer, msg)
+    }
+
+    /// C15: threads I follow, in every buffer, newest reply first.
+    pub async fn followed_threads(&self) -> Vec<ThreadSummary> {
+        self.inner.engine.lock().await.followed_threads()
+    }
+
+    /// C17 `/notify all|you|quiet`.
+    pub async fn set_notify(&self, buffer: &BufferId, level: NotifyLevel) -> Result<()> {
+        with_engine!(self, |e| e.set_notify(buffer, level))
+    }
+
+    /// C17 `/highlight add <word>`: lines containing it (word boundary, case-insensitive)
+    /// count as mentions in that network. Returns the list.
+    pub async fn add_highlight(&self, network: NetworkId, word: &str) -> Result<Vec<String>> {
+        with_engine!(self, |e| e.set_highlight(network, word, true))
+    }
+
+    /// C17 `/highlight del <word>`. Returns the list.
+    pub async fn remove_highlight(&self, network: NetworkId, word: &str) -> Result<Vec<String>> {
+        with_engine!(self, |e| e.set_highlight(network, word, false))
+    }
+
+    /// C17 `/highlight list`.
+    pub async fn highlights(&self, network: NetworkId) -> Result<Vec<String>> {
+        self.inner.engine.lock().await.highlights(network)
+    }
+
+    /// C18 `/verify <nick>`: remember that I compared this member's fingerprint with them,
+    /// on this device only. Returns them with the new mark.
+    pub async fn mark_compared(&self, network: NetworkId, nick: &str) -> Result<Member> {
+        with_engine!(self, |e| e.mark_compared(network, nick))
+    }
+
+    /// C18 `/unverify <nick>`: forget the mark (also a stale one for that nick).
+    pub async fn unmark_compared(&self, network: NetworkId, nick: &str) -> Result<()> {
+        with_engine!(self, |e| e.unmark_compared(network, nick))
+    }
+
+    /// C18: my compared marks on a network.
+    pub async fn compared_marks(&self, network: NetworkId) -> Result<Vec<ComparedMark>> {
+        self.inner.engine.lock().await.compared_marks(network)
+    }
+
+    /// C20 `/network invite [note]`: like [`Client::create_invite`], with a local note
+    /// saying who it's for (shown in [`Client::invites`], never sent).
+    pub async fn create_invite_with_note(&self, network: NetworkId, note: Option<&str>) -> Result<String> {
+        with_engine_net!(self, |e| e.create_invite_with_note(network, note).await)
+    }
+
+    /// C20: change or clear (`None` / empty) an invite's note.
+    pub async fn set_invite_note(&self, network: NetworkId, id: &str, note: Option<&str>) -> Result<()> {
+        with_engine!(self, |e| e.set_invite_note(network, id, note))
+    }
+
+    /// C21 `/why <msgid>`: the path a line took, from local knowledge.
+    pub async fn message_path(&self, buffer: &BufferId, id: MsgId) -> Result<MessagePath> {
+        self.inner.engine.lock().await.message_path(buffer, id)
     }
 }
 

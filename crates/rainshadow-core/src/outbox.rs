@@ -321,6 +321,7 @@ impl Engine {
             AppendOutcome::Appended { seq, .. } => {
                 self.grec_mut(g)?.cur.my_seqs.insert(seq);
                 self.dirty = true;
+                self.note_sent(g, id);
                 Ok(id)
             }
             AppendOutcome::CommitConflict { .. } => {

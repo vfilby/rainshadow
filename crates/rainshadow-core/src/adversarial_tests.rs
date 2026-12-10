@@ -1058,6 +1058,8 @@ async fn line_before_nick_is_refreshed_when_nick_arrives() {
             mine: false,
             state: Default::default(),
             file: None,
+            change: None,
+            sent_ms: None,
         },
     );
     e.push_line(
@@ -1075,6 +1077,8 @@ async fn line_before_nick_is_refreshed_when_nick_arrives() {
             mine: true,
             state: Default::default(),
             file: None,
+            change: None,
+            sent_ms: None,
         },
     );
     let early = e.take_events();
@@ -1590,6 +1594,9 @@ async fn state_from_another_protocol_is_refused() {
 
 #[path = "rotation_tests.rs"]
 mod rotation_tests;
+
+#[path = "seam_tests.rs"]
+mod seam_tests;
 
 #[path = "channel_id_tests.rs"]
 mod channel_ids;

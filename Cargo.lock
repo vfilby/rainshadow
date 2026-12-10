@@ -5021,6 +5021,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 name = "rainshadow-commands"
 version = "0.0.1"
 dependencies = [
+ "rainshadow-proto",
  "serde",
  "ts-rs",
 ]
@@ -5139,6 +5140,7 @@ dependencies = [
  "futures",
  "rainshadow-commands",
  "rainshadow-core",
+ "rainshadow-proto",
  "ratatui",
  "rpassword",
  "tempfile",
