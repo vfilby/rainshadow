@@ -119,7 +119,7 @@ async fn network_kick_rotates_cascades_and_cuts_the_ex_member_off() {
     assert_eq!(info.server_network, sn.to_b64());
     let inner_id = MailboxId::from_b64(&info.network_mailbox.inner).unwrap();
     assert_eq!(info.network_mailbox.stored, kdf::scoped_id(&sn, &inner_id).to_b64());
-    assert!(info.groups.iter().any(|g| g.kind == "closed channel" && g.join_slot.is_none()));
+    assert!(info.groups.iter().any(|g| g.kind == "secret channel" && g.join_slot.is_none()));
     assert!(info.groups.iter().any(|g| g.kind == "channel" && g.join_slot.is_some()));
     let shown = format!("{info:?}");
     for s in [a.1, a.2] {

@@ -14,15 +14,15 @@
   what happens: Leaves this channel: sends your reason, then asks to be removed; the next member online commits it. You stop receiving this channel right away.
   who sees what: Everyone in this channel sees you leave, with your reason. Until your removal is committed (usually seconds) your old membership still counts.
   what the server sees: Two encrypted messages in the channel's mailbox (your reason and the removal request), then you stop polling it.
-  undo: undo: /join this channel for an open channel, without what was said meanwhile. A closed channel needs a member to /invite you.
+  undo: undo: /join this channel for an open channel, without what was said meanwhile. A secret channel needs a member to /invite you.
 /close
   what happens: In a direct message: closes it on this device only. In a channel: the same as /part.
   who sees what: Direct message: nobody is told, and the other person can still write to you. Channel: as /part.
   what the server sees: Direct message: nothing, you just stop polling its mailbox. Channel: as /part.
   undo: undo: /query <nick> opens the direct message again; /join this channel for an open channel.
 /join
-  what happens: Joins this channel if it is listed, or creates it if not. With `closed`, always creates a new channel that isn't listed and that only its members can add people to.
-  who sees what: Open: everyone on the network sees this channel in the directory, and its members see you join. Closed: only the people you invite ever learn it exists.
+  what happens: Joins this channel if it is listed, or creates it if not. With `secret`, always creates a new channel that isn't listed and that only its members can add people to.
+  who sees what: Open: everyone on the network sees this channel in the directory, and its members see you join. Secret: only the people you invite ever learn it exists.
   what the server sees: Joining: a commit in the channel's mailbox. Creating: a new mailbox, and for an open channel its join information in a slot only network members can find. Never the name.
   undo: undo: /part
 /query
@@ -64,7 +64,7 @@
   what the server sees: An encrypted message in the network's mailbox. Never a nick.
   undo: undo: /nick <your old nick>
 /rename
-  what happens: Renames this channel for everyone (listed channels; creator or op). Members and history stay; closed channels can't be renamed.
+  what happens: Renames this channel for everyone (listed channels; creator or op). Members and history stay; secret channels can't be renamed.
   who sees what: Everyone on the network sees the new name in the directory.
   what the server sees: An encrypted message in the network's mailbox. Never a name.
   undo: undo: /rename <the old name>, if it is still free.

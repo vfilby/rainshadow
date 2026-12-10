@@ -3003,7 +3003,7 @@ impl Engine {
                     }
                     Some(_) => {
                         return Err(ClientError::NotPermitted(format!(
-                            "{by} invited you to a closed group posing as a listed one; ignored"
+                            "{by} invited you to a secret group posing as a listed one; ignored"
                         )));
                     }
                 };
@@ -3514,7 +3514,7 @@ impl Engine {
         if let Some(bi) = self.buffer_info(&b) {
             self.emit(Event::BufferOpened(bi));
         }
-        let mode = if closed { " (closed: not listed; members invite others)" } else { "" };
+        let mode = if closed { " (secret: not listed; members invite others)" } else { "" };
         let shown = self.channel_display(net, &id).unwrap_or(name);
         let me = self.my_member(net)?;
         let my_nick = self.display_nick(net, &me);
@@ -3930,7 +3930,7 @@ impl Engine {
         let name = self.channel_display(net, group).unwrap_or_else(|| ch.name.clone());
         if ch.closed {
             return Err(ClientError::NotPermitted(format!(
-                "{name} is closed (not listed): closed channels can't be renamed, regrouped \
+                "{name} is secret (not listed): secret channels can't be renamed, regrouped \
                  or opened yet"
             )));
         }

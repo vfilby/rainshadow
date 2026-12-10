@@ -265,7 +265,7 @@
 
 {#snippet rowIcon(it: Item)}
   {#if it.icon}
-    <Icon name={it.icon as IconName} size={14} />
+    <Icon name={it.icon as IconName} size={14} label={it.icon === "lock" ? "secret channel" : undefined} />
   {:else}
     <span class="ty">{it.glyph === "@" ? "" : it.glyph}</span>
   {/if}

@@ -23,10 +23,11 @@ Shorthand: `calm P1` = proposal calm, item P1. Core gaps continue GUI.md §8's n
 | Tab | Completes only when the caret follows a word character (nick) or a `/command` prefix; otherwise Tab moves focus. F6 cycles sidebar → messages → composer. |
 | Right column | **Closed by default.** ⌘⇧L toggles trust's **Who can read** panel (replaces the nick list). Threads open in the same column at 468px (calm P6). |
 | Above the composer | One slot: trust's **audience line** normally; keys' **command receipt** while the input starts with `/`. |
-| Padlock | None. Closed channels are marked by their faint mono tag (`nest~n7edv4`) and, where there's room, the word *closed*. Invite-only: faint word *invite*. |
+| Padlock | Only for secret channels, **in place of `#`** (see Channel kinds), then their faint mono tag (`nest~n7edv4`); no trailing word. Invite-only: faint word *invite*. |
 | Presence | Nothing that looks like presence. DMs: no glyph (nick colour) in the sidebar; "last spoke" from local history in the nick card. Green only for server reachability, written out. |
 | Leaks | Admit them plainly (trust P6), versioned with SPEC §13. |
 | Composer (owner feedback 2026-12-10) | A roomy rounded box with space around it. **No `nick@network` chip** (the sidebar band says who you are). **No standing hints** (placeholder says "/ for commands"; keys in ⌘/). The audience line shows **only when the audience changed** since you last wrote there; sending acknowledges it. Offline and transient hints still show under the box. |
+| Channel kinds (owner 2026-12-10) | open / invite-only / secret; secret channels show a lock in place of #; `/join #chan secret` (+s; `closed`/+i still accepted) |
 | Sidebar sections (owner feedback 2026-12-10) | Each network keeps **"channels" and "direct messages" headings** (lowercase labels, + on hover), with groups as dividers inside channels. Numbers continue across both. |
 | Who can read: one place (owner feedback 2026-12-10) | The **Details sheet** is the only place. The title bar's kind pill ("open · 5 can read") opens it on Who sees what; ⌘⇧L, the roster's +N, the composer's "who?" and `/names` open it on Members, which now carries the member actions (compare, message, op, remove). **No right-column Who can read panel** and no ⓘ button: the title bar has a **settings icon** (tune) that opens the same sheet, on Settings for channels and on Who sees what for direct conversations (the ⋯ menu no longer repeats it). The right column is for threads only. |
 | Deferred (not this phase) | keys P6 ⌘Z undo, keys P7 split panes, nav "open thread as buffer", calm Cozy density. Echo toasts ("same as typing `/group projects`") are in. |
@@ -78,15 +79,16 @@ Shorthand: `calm P1` = proposal calm, item P1. Core gaps continue GUI.md §8's n
 - **Network bands:** ridge glyph in the network's local colour (picked locally, never sent), name
   (sans, 14/600), right side "as huginn" + `@` if op, rain icon when that server is out of reach.
 - **Buffers:** one flat list per network, numbered in dim mono (numbers = ⌘1–9 order, continuing
-  across networks; ⌘K + `12↩` past 9). Channels `#name`, closed with faint tag, invite-only faint
-  *invite*. DMs after channels, no heading, nick-coloured, no glyph. Groups are a faint inline divider
-  ("projects ────"), foldable only when > 5 channels. Order stable; drag to reorder later (not now).
+  across networks; ⌘K + `12↩` past 9). Channels `#name`, secret with a lock for `#` and faint
+  tag, invite-only faint *invite*. DMs after channels, no heading, nick-coloured, no glyph.
+  Groups are a faint inline divider ("projects ────"), foldable only when > 5 channels. Order
+  stable; drag to reorder later (not now).
 - Unread/count rules per §0. Mentions/for-you counts in alpenglow.
 - **Foot:** horizon + "clear · 2 networks" / "rain over corvidae · 1 waiting", `+ network`, settings.
 
 ### 2.2 Title bar (nav P5, P6; trust P4 pill; audit U3)
 - `corvidae / #general` (network dim, sans), topic below in `--fg-muted`.
-- Kind pill: `open · 5 can read` / `closed · 4 can read` / `direct · muninn`. Click → Who can read.
+- Kind pill: `open · 5 can read` / `secret · 4 can read` / `direct · muninn`. Click → Who can read.
 - Roster: up to 8 nicks in nick colours (ops first), else "corvus, lenore +6". Click a nick → **nick
   card**: fingerprint, compared state, last spoke (local), shared channels, Message / Mention /
   Compare; footer "From this Mac's history. rainshadow has no presence…".
@@ -109,7 +111,7 @@ Shorthand: `calm P1` = proposal calm, item P1. Core gaps continue GUI.md §8's n
 - **Weather line** (calm P5): adjacent joins/parts/nick/topic notices fold into one faint line, click
   expands. Membership changes in *channels* are **seams** instead (trust P2), never folded.
 - **Seams** (trust P2, needs C16): `+ poe  muninn added poe. 5 can read from here on.` with the
-  consequence line; removals show "removing lenore…" until the commit lands; closed channels open with
+  consequence line; removals show "removing lenore…" until the commit lands; secret channels open with
   an origin card (or "You joined here" for late joiners). Counts only when known exactly, else
   "earlier messages".
 - **Unread line** (calm P3, identity colour): "3 new since you stepped away at 18:20" (needs C14 for

@@ -97,8 +97,9 @@ describe("MockBackend v3 networks", () => {
     const general = a.groups.find((g) => g.title === "#general")!;
     expect(general).toMatchObject({ kind: "channel", members: 5 });
     expect(general.join_slot).not.toBeNull();
-    expect(a.groups.find((g) => g.title === "#nest~n7edv4")).toMatchObject({ kind: "closed channel", group_id: "00".repeat(16), join_slot: null });
-    expect(JSON.stringify(a)).not.toMatch(/secret|tok=/i);
+    expect(a.groups.find((g) => g.title === "#nest~n7edv4")).toMatchObject({ kind: "secret channel", group_id: "00".repeat(16), join_slot: null });
+    // No secrets or tokens (the kind name "secret channel" is not one).
+    expect(JSON.stringify(a).replaceAll('"kind":"secret channel"', "")).not.toMatch(/secret|tok=/i);
     expect(await be.devCheckKey(net)).toEqual({ valid: true, expires_in: null });
     const seen: EventDto[] = [];
     await be.onEvent((e) => seen.push(e));
@@ -147,6 +148,8 @@ describe("helpers", () => {
     expect(parseMock("hello")).toEqual({ kind: "say", args: "hello" });
     expect(parseMock("/join lore +i")).toEqual({ kind: "join", args: { channel: "#lore", closed: true } });
     expect(parseMock("/join lore closed")).toEqual({ kind: "join", args: { channel: "#lore", closed: true } });
+    expect(parseMock("/join lore +s")).toEqual({ kind: "join", args: { channel: "#lore", closed: true } });
+    expect(parseMock("/join lore secret")).toEqual({ kind: "join", args: { channel: "#lore", closed: true } });
     expect(parseMock("/network join bob")).toEqual({ kind: "network_join", args: { link: null, nick: "bob" } });
     expect(() => parseMock("/nick")).toThrow();
   });

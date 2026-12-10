@@ -153,7 +153,7 @@
           },
           {
             "label": "undo",
-            "text": "undo: /join this channel for an open channel, without what was said meanwhile. A closed channel needs a member to /invite you."
+            "text": "undo: /join this channel for an open channel, without what was said meanwhile. A secret channel needs a member to /invite you."
           }
         ],
         "undo": "reversible"
@@ -176,7 +176,7 @@
           },
           {
             "label": "undo",
-            "text": "undo: /join #nest~n7edv4 for an open channel, without what was said meanwhile. A closed channel needs a member to /invite you."
+            "text": "undo: /join #nest~n7edv4 for an open channel, without what was said meanwhile. A secret channel needs a member to /invite you."
           }
         ],
         "undo": "reversible"
@@ -188,7 +188,7 @@
         "seen_by": "Everyone in {chan} sees you leave, with your reason. Until your removal is committed (usually seconds) your old membership still counts.",
         "server_sees": "Two encrypted messages in the channel's mailbox (your reason and the removal request), then you stop polling it.",
         "undo": {
-          "how": "/join {chan} for an open channel, without what was said meanwhile. A closed channel needs a member to /invite you.",
+          "how": "/join {chan} for an open channel, without what was said meanwhile. A secret channel needs a member to /invite you.",
           "kind": "reversible"
         }
       }
@@ -255,15 +255,15 @@
     {
       "empty": {
         "name": "join",
-        "preview": "Joins this channel if it is listed, or creates it if not. With `closed`, always creates a new channel that isn't listed and that only its members can add people to.",
+        "preview": "Joins this channel if it is listed, or creates it if not. With `secret`, always creates a new channel that isn't listed and that only its members can add people to.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Joins this channel if it is listed, or creates it if not. With `closed`, always creates a new channel that isn't listed and that only its members can add people to."
+            "text": "Joins this channel if it is listed, or creates it if not. With `secret`, always creates a new channel that isn't listed and that only its members can add people to."
           },
           {
             "label": "who sees what",
-            "text": "Open: everyone on the network sees this channel in the directory, and its members see you join. Closed: only the people you invite ever learn it exists."
+            "text": "Open: everyone on the network sees this channel in the directory, and its members see you join. Secret: only the people you invite ever learn it exists."
           },
           {
             "label": "what the server sees",
@@ -278,15 +278,15 @@
       },
       "sample": {
         "name": "join",
-        "preview": "Joins #nest~n7edv4 if it is listed, or creates it if not. With `closed`, always creates a new channel that isn't listed and that only its members can add people to.",
+        "preview": "Joins #nest~n7edv4 if it is listed, or creates it if not. With `secret`, always creates a new channel that isn't listed and that only its members can add people to.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Joins #nest~n7edv4 if it is listed, or creates it if not. With `closed`, always creates a new channel that isn't listed and that only its members can add people to."
+            "text": "Joins #nest~n7edv4 if it is listed, or creates it if not. With `secret`, always creates a new channel that isn't listed and that only its members can add people to."
           },
           {
             "label": "who sees what",
-            "text": "Open: everyone on the network sees #nest~n7edv4 in the directory, and its members see you join. Closed: only the people you invite ever learn it exists."
+            "text": "Open: everyone on the network sees #nest~n7edv4 in the directory, and its members see you join. Secret: only the people you invite ever learn it exists."
           },
           {
             "label": "what the server sees",
@@ -300,10 +300,10 @@
         "undo": "reversible"
       },
       "template": {
-        "effect": "Joins {chan} if it is listed, or creates it if not. With `closed`, always creates a new channel that isn't listed and that only its members can add people to.",
+        "effect": "Joins {chan} if it is listed, or creates it if not. With `secret`, always creates a new channel that isn't listed and that only its members can add people to.",
         "name": "join",
         "person": null,
-        "seen_by": "Open: everyone on the network sees {chan} in the directory, and its members see you join. Closed: only the people you invite ever learn it exists.",
+        "seen_by": "Open: everyone on the network sees {chan} in the directory, and its members see you join. Secret: only the people you invite ever learn it exists.",
         "server_sees": "Joining: a commit in the channel's mailbox. Creating: a new mailbox, and for an open channel its join information in a slot only network members can find. Never the name.",
         "undo": {
           "how": "/part",
@@ -751,11 +751,11 @@
     {
       "empty": {
         "name": "rename",
-        "preview": "Renames this channel for everyone (listed channels; creator or op). Members and history stay; closed channels can't be renamed.",
+        "preview": "Renames this channel for everyone (listed channels; creator or op). Members and history stay; secret channels can't be renamed.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Renames this channel for everyone (listed channels; creator or op). Members and history stay; closed channels can't be renamed."
+            "text": "Renames this channel for everyone (listed channels; creator or op). Members and history stay; secret channels can't be renamed."
           },
           {
             "label": "who sees what",
@@ -774,11 +774,11 @@
       },
       "sample": {
         "name": "rename",
-        "preview": "Renames #nest~n7edv4 for everyone (listed channels; creator or op). Members and history stay; closed channels can't be renamed.",
+        "preview": "Renames #nest~n7edv4 for everyone (listed channels; creator or op). Members and history stay; secret channels can't be renamed.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Renames #nest~n7edv4 for everyone (listed channels; creator or op). Members and history stay; closed channels can't be renamed."
+            "text": "Renames #nest~n7edv4 for everyone (listed channels; creator or op). Members and history stay; secret channels can't be renamed."
           },
           {
             "label": "who sees what",
@@ -796,7 +796,7 @@
         "undo": "reversible"
       },
       "template": {
-        "effect": "Renames {chan} for everyone (listed channels; creator or op). Members and history stay; closed channels can't be renamed.",
+        "effect": "Renames {chan} for everyone (listed channels; creator or op). Members and history stay; secret channels can't be renamed.",
         "name": "rename",
         "person": null,
         "seen_by": "Everyone on the network sees the new name in the directory.",

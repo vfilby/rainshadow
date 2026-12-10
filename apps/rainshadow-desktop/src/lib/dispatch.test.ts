@@ -53,7 +53,7 @@ describe("dispatch", () => {
     expect(await submit(app, "/join #fresh", here())).toBeNull();
     await tick();
     expect(app.current!.dto.title).toBe("#fresh");
-    expect(await submit(app, "/join #secret closed", here())).toBeNull();
+    expect(await submit(app, "/join #secret secret", here())).toBeNull();
     await tick();
     expect(app.current!.dto.closed).toBe(true);
   });
@@ -211,7 +211,7 @@ describe("dispatch", () => {
   it("channel management is refused where core refuses it", async () => {
     const { app, here } = await boot();
     await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "#nest~n7edv4")!.dto.id));
-    expect(await submit(app, "/rename hideout", here())).toMatch(/closed channels can't be renamed/);
+    expect(await submit(app, "/rename hideout", here())).toMatch(/secret channels can't be renamed/);
     await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "#watch")!.dto.id));
     expect(await submit(app, "/group Night", here())).toMatch(/only #watch's creator or a network op/);
     await app.switchTo(bufferKey(app.bufs.find((b) => b.dto.title === "muninn")!.dto.id));

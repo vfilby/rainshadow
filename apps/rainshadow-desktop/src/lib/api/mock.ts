@@ -591,7 +591,7 @@ export class MockBackend implements Backend {
     const nest = this.chanRef(nid, corv.channels[2]!);
     const nestName = this.shown(corv, corv.channels[2]!);
     this.openBuffer(nest, nestName, "ops only", true);
-    this.notice(nest, "-->", `you have created ${nestName} (closed: not listed; members invite others)`);
+    this.notice(nest, "-->", `you have created ${nestName} (secret: not listed; members invite others)`);
     // Membership seams in a closed channel (trust P2).
     this.push(nest, mun, "muninn", "privmsg", "rota for the long night is up, check your slots", null);
     this.push(nest, corv.members[0]!, "huginn", "privmsg", "second for me. who's asking poe?", null);
@@ -1170,7 +1170,7 @@ export class MockBackend implements Backend {
     const shown = this.shown(n, c);
     this.openBuffer(id, shown, null, closed, c);
     this.retitle(n);
-    this.notice(id, "-->", `you have created ${shown}${closed ? " (closed: not listed; members invite others)" : ""}`);
+    this.notice(id, "-->", `you have created ${shown}${closed ? " (secret: not listed; members invite others)" : ""}`);
     if (!closed) this.emit({ type: "directory_changed", network });
     return id;
   }
@@ -1304,7 +1304,7 @@ export class MockBackend implements Backend {
     const c = this.chan(channel);
     if (!c || !c.joined) throw err("no_such_buffer", "no such buffer");
     if (c.closed) {
-      throw err("not_permitted", `not permitted: ${this.shown(n, c)} is closed (not listed): closed channels can't be renamed, regrouped or opened yet`);
+      throw err("not_permitted", `not permitted: ${this.shown(n, c)} is secret (not listed): secret channels can't be renamed, regrouped or opened yet`);
     }
     this.needOnline(what);
     if (!n.dto.i_am_op && !c.i_created) throw err("not_permitted", `not permitted: only ${c.name}'s creator or a network op can ${what}`);
@@ -1596,7 +1596,7 @@ export class MockBackend implements Backend {
         return {
           buffer: b.id,
           title: b.title,
-          kind: b.id.kind === "query" ? "query" : c?.closed ? "closed channel" : "channel",
+          kind: b.id.kind === "query" ? "query" : c?.closed ? "secret channel" : "channel",
           group_id: c?.gid ?? this.devId(`gid/${k}`, () => hex(32)),
           epoch,
           members: b.id.kind === "query" ? 2 : (c?.member_count ?? 1),
@@ -1914,7 +1914,7 @@ const MOCK_HELP: Array<[string, string]> = [
   ["server", "/server list   (servers come with creation and invite links)"],
   ["network", "/network create [<creation link>] <name> [nick] | invite | join [<link>] <nick> | kick <nick> [reason] | list | leave | pending | cancel <id> | invites | revoke <id>"],
   ["nick", "/nick <nick>"],
-  ["join", "/join #chan [closed]   (closed: not listed; members invite others; +i works too)"],
+  ["join", "/join #chan [secret]   (secret: not listed; members invite others; shown as #chan~tag; +s works too)"],
   ["invite", "/invite <nick> [#chan]"],
   ["kick", "/kick <nick> [#chan] [reason]"],
   ["part", "/part [reason]"],
@@ -1998,8 +1998,9 @@ export function parseMock(input: string): Command {
       return { kind: "me", args };
     case "join": {
       const [c, mode = "", extra] = args.split(/\s+/).filter(Boolean);
-      if (!c || extra !== undefined || !["", "open", "closed", "+i"].includes(mode)) throw usage();
-      return { kind: "join", args: { channel: chan(c), closed: mode === "closed" || mode === "+i" } };
+      if (!c || extra !== undefined || !["", "open", "secret", "+s", "closed", "+i"].includes(mode)) throw usage();
+      // `closed` and `+i` are the old names for secret, still accepted.
+      return { kind: "join", args: { channel: chan(c), closed: mode !== "" && mode !== "open" } };
     }
     case "part":
       return { kind: "part", args: args || null };

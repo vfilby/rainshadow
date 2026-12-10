@@ -150,7 +150,7 @@ export function paletteItems(src: Sources, query: string): Item[] {
         : id.kind === "network"
           ? ["◆", "ridge", "network"]
           : id.kind === "channel"
-            ? ["#", "", b.dto.closed ? `closed · ${b.netName}` : b.netName]
+            ? ["#", b.dto.closed ? "lock" : "", b.dto.closed ? `secret · ${b.netName}` : b.netName]
             : ["@", "", `direct · ${b.netName}`];
     const it: Item = {
       key: `b:${bufferKey(id)}`,

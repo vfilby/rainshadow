@@ -1,8 +1,8 @@
 [
   {
     "name": "join",
-    "usage": "/join #chan [closed]",
-    "what": "join or create a channel (closed = not listed, invite only, shown as #chan~tag)",
+    "usage": "/join #chan [secret]",
+    "what": "join or create a channel (secret = not listed, invite only, shown as #chan~tag)",
     "args": "required"
   },
   {

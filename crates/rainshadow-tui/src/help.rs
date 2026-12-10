@@ -23,9 +23,9 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
     (
         "channels and queries",
         &[
-            e("join", "/join #chan [closed]", "join an open channel, or create one; closed = never listed, members invite others, shown as #chan~tag (+i works too)", "/join #general"),
+            e("join", "/join #chan [secret]", "join an open channel, or create one; secret = never listed, members invite others, shown as #chan~tag (+s works too)", "/join #general"),
             e("list", "/list", "the network's channel directory", "/list"),
-            e("invite-chan", "/invite <nick> [#chan]", "add a network member to a channel you're in; a closed one by its tag (any 6+ characters of it)", "/invite bob #nest~n7edv4"),
+            e("invite-chan", "/invite <nick> [#chan]", "add a network member to a channel you're in; a secret one by its tag (any 6+ characters of it)", "/invite bob #nest~n7edv4"),
             e("query", "/query <nick> · /msg <nick|#chan> <text>", "private conversation (2-member group)", "/query bob"),
             e("part", "/part [reason] · /close", "leave the channel or close the query", "/part flying south"),
             e("topic", "/topic [text]", "show or set the channel topic", "/topic nevermore"),

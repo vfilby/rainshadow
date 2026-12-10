@@ -28,7 +28,7 @@
   const title = $derived(view?.dto.title ?? "");
   const parts = $derived(splitTag(title));
   const kind = $derived<copy.ChannelKind>(
-    buffer.kind === "query" ? "direct" : view?.dto.closed ? "closed" : view?.dto.invite_only ? "invite" : "open",
+    buffer.kind === "query" ? "direct" : view?.dto.closed ? "secret" : view?.dto.invite_only ? "invite" : "open",
   );
 
   let members = $state<MemberDto[]>([]);
@@ -66,7 +66,7 @@
   const contrast = $derived(copy.otherKind(kind, parts.name, network));
   const files = $derived((view?.lines ?? []).filter((l) => l.file));
   const kindWord = $derived(
-    kind === "closed" ? "closed channel" : kind === "invite" ? "invite-only channel" : kind === "open" ? "open channel" : "direct conversation",
+    kind === "secret" ? "secret channel" : kind === "invite" ? "invite-only channel" : kind === "open" ? "open channel" : "direct conversation",
   );
   const subtitle = $derived(`${kindWord} on ${network} · ${members.length} ${members.length === 1 ? "member" : "members"}`);
   const tabs = $derived([
@@ -202,7 +202,7 @@
   {#snippet actions()}
     {#if buffer.kind === "channel"}
       {#if leaving}
-        <span class="confirm">Leave {parts.name}?{kind === "closed" ? " Someone has to add you back." : ""}</span>
+        <span class="confirm">Leave {parts.name}?{kind === "secret" ? " Someone has to add you back." : ""}</span>
         <button class="btn" onclick={() => (leaving = false)}>Stay</button>
         <button class="btn danger" onclick={leave} data-testid="details-leave-confirm">Leave</button>
       {:else}

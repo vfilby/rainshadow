@@ -41,7 +41,9 @@ pub enum Command {
     /// `/network kick <nick> [reason]`: remove someone from the whole network (ops).
     NetworkKick { nick: String, reason: Option<String> },
     Nick(String),
-    /// `/join #chan [closed]` (`+i` is an alias for `closed`, `open` the default).
+    /// `/join #chan [secret]` (`+s` is an alias for `secret`, `open` the default; `closed` and
+    /// `+i` are still accepted, the kind's old names). The field keeps the old name: wire and
+    /// storage say `closed`.
     Join { channel: String, closed: bool },
     Invite { nick: String, channel: Option<String> },
     Part(Option<String>),
@@ -150,7 +152,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("server", "/server list   (servers come with creation and invite links)"),
     ("network", "/network create [<creation link>] <name> [nick] | invite [note] | join [<link>] <nick> | kick <nick> [reason] | list | leave | pending | cancel <id> | invites | revoke <id>"),
     ("nick", "/nick <nick>"),
-    ("join", "/join #chan [closed]   (closed: not listed; members invite others; shown as #chan~tag; +i works too)"),
+    ("join", "/join #chan [secret]   (secret: not listed; members invite others; shown as #chan~tag; +s works too)"),
     ("invite", "/invite <nick> [#chan]"),
     ("part", "/part [reason]"),
     ("topic", "/topic [text]"),
@@ -316,7 +318,7 @@ pub fn parse(input: &str) -> Result<Command, String> {
         "join" | "j" => match word(args) {
             ("", _) => return bad(),
             (c, "" | "open") => Command::Join { channel: chan_name(c), closed: false },
-            (c, "closed" | "+i") => Command::Join { channel: chan_name(c), closed: true },
+            (c, "secret" | "+s" | "closed" | "+i") => Command::Join { channel: chan_name(c), closed: true },
             _ => return bad(),
         },
         "invite" => match word(args) {
@@ -593,9 +595,10 @@ mod tests {
             parse("/join #general open"),
             Ok(Command::Join { channel: "#general".into(), closed: false })
         );
-        for c in ["/join ops +i", "/join #ops closed", "/j ops closed"] {
+        for c in ["/join ops +s", "/join #ops secret", "/j ops secret", "/join ops +i", "/join #ops closed", "/j ops closed"] {
             assert_eq!(parse(c), Ok(Command::Join { channel: "#ops".into(), closed: true }), "{c}");
         }
+        assert!(parse("/join #a secret extra").is_err());
         assert!(parse("/join #a closed extra").is_err());
         assert!(parse("/join #a +x").is_err());
         assert_eq!(
@@ -619,7 +622,7 @@ mod tests {
         assert_eq!(parse("/mode invite"), Ok(Command::Mode(Some(true))));
         assert_eq!(parse("/mode Invite-Only"), Ok(Command::Mode(Some(true))));
         assert_eq!(parse("/mode open"), Ok(Command::Mode(Some(false))));
-        assert!(parse("/mode +i").is_err(), "+i means closed elsewhere; not a mode here");
+        assert!(parse("/mode +i").is_err(), "+i means secret elsewhere (old alias); not a mode here");
         assert_eq!(parse("/group"), Ok(Command::Group(None)));
         assert_eq!(parse("/group  Side projects "), Ok(Command::Group(Some("Side projects".into()))));
         assert_eq!(parse("/ungroup"), Ok(Command::Ungroup));

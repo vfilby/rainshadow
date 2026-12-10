@@ -10,7 +10,8 @@ async function open(page: Page, buffer = "#general", url = APP) {
   await page.goto(url);
   await expect(page.getByTestId("shell")).toBeVisible();
   await page.getByTestId(`buf-${buffer}`).click();
-  await expect(page.getByTestId("buffer-title")).toContainText(buffer.replace(/~.*/, ""));
+  // A secret channel's title draws a lock in place of `#`, then the name and tag.
+  await expect(page.getByTestId("buffer-title")).toContainText(buffer.includes("~") ? buffer.slice(1) : buffer);
 }
 
 const composer = (page: Page) => page.getByTestId("composer");

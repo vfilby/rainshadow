@@ -818,7 +818,7 @@ mod tests {
         assert_eq!(plain(&format_line(&l, &ctx, 80)[0]), "14:02          eve │ bank (https://evil.example)");
 
         // notices are verbatim
-        let l = line("--", "usage: /join #chan [closed] **x**", LineKind::Notice);
+        let l = line("--", "usage: /join #chan [secret] **x**", LineKind::Notice);
         assert!(plain(&format_line(&l, &ctx, 80)[0]).ends_with("**x**"));
         // reply quotes are plain text
         let mut r = line("bob", "yes", LineKind::Privmsg);

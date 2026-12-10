@@ -368,7 +368,7 @@ fingerprint: string, op: boolean, me: boolean, };
 
 export type DevGroupDto = { buffer: BufferRef, title: string, 
 /**
- * `channel`, `closed channel` or `query`.
+ * `channel`, `secret channel` or `query`.
  */
 kind: string, 
 /**

@@ -1,5 +1,5 @@
-<!-- New channel (GUI.md §4.6): name (auto #), open or closed; if an open channel exists, offer to join it.
-     A closed channel is always a new one, even if I'm in closed channels of that name: each shows its tag. -->
+<!-- New channel (GUI.md §4.6): name (auto #), open or secret; if an open channel exists, offer to join it.
+     A secret channel is always a new one, even if I'm in secret channels of that name: each shows its tag. -->
 <script lang="ts">
   import { onMount } from "svelte";
   import type { ChannelDto } from "../../lib/api";
@@ -28,7 +28,7 @@
   });
 
   const full = $derived(chanName(name || ""));
-  // An open channel of that name (in the directory), or closed ones I'm already in.
+  // An open channel of that name (in the directory), or secret ones I'm already in.
   const clash = $derived(name.trim() ? existing.find((c) => c.name === full && !c.closed) : undefined);
   const mine = $derived(name.trim() ? existing.find((c) => c.name === full && c.closed) : undefined);
 
@@ -59,7 +59,7 @@
   }
 </script>
 
-<Dialog title="New channel in {net?.name ?? ''}" onclose={() => app.close()} command="/join {full}{closed ? ' closed' : ''}" testid="new-channel-dialog">
+<Dialog title="New channel in {net?.name ?? ''}" onclose={() => app.close()} command="/join {full}{closed ? ' secret' : ''}" testid="new-channel-dialog">
   <form id="new-channel" onsubmit={create}>
     <label class="field">
       <span>Name</span>
@@ -80,7 +80,7 @@
       <label class="toggle">
         <input type="radio" name="kind" value={true} bind:group={closed} data-testid="channel-closed" />
         <span>
-          <b>Closed</b><br />
+          <b>Secret</b><br />
           <span class="dim"
             >Not listed, and its name stays hidden from everyone outside it, even other network members. Members add
             people with <code>/invite</code>. Equally encrypted either way.</span
@@ -91,7 +91,7 @@
     {#if closed && mine?.buffer}
       {@const b = mine.buffer}
       <div class="clash" role="status" data-testid="closed-exists">
-        You're already in {mine.display}. Creating makes another closed {full}, shown with its own tag.
+        You're already in {mine.display}. Creating makes another secret {full}, shown with its own tag.
         <button type="button" class="btn" onclick={() => (app.close(), app.goTo(b))}>Open {mine.display}</button>
       </div>
     {:else if !closed && clash}

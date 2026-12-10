@@ -3,7 +3,7 @@
 *Gather where the storm doesn't reach. Private communication sheltered from the clouds.*
 
 An end-to-end encrypted, metadata-minimizing chat system with IRC-style naming
-(networks, open and closed `#channels`, queries, nicks, ops). Two equal clients on one core: a
+(networks, open and secret `#channels`, queries, nicks, ops). Two equal clients on one core: a
 weechat-style terminal client and a macOS desktop app. A rain shadow is the dry lee side of a mountain range, where the clouds have already dropped
 their rain; the mountain range is the project mark.
 
@@ -15,12 +15,12 @@ their rain; the mountain range is the project mark.
 Status: prototype. See `SPEC.md` for the protocol, `GUI.md` for the desktop app, and
 `TEAM.md` / `TEAM-GUI.md` for how it was built.
 
-Client protocol **v2** (closed channels): data dirs and invite links from v1 clients don't
+Client protocol **v2** (secret channels): data dirs and invite links from v1 clients don't
 work with this version, and say so. Move the old data dir aside, recreate the network and
 hand out new links. The server is unchanged (an old server keeps working).
 
 Channels are their MLS groups, not their names: any number of channels may share a name, and
-a closed channel always shows a tag derived from its group, like `#nest~n7edv4`, the same for
+a secret channel always shows a tag derived from its group, like `#nest~n7edv4`, the same for
 every member and never depending on which other channels you're in (SPEC §8.2a). Commands take
 `#chan` when that's unambiguous among your channels, or `#chan~tag` (any 6+ characters of the
 tag). Data dirs from before this change are migrated when opened.
@@ -148,10 +148,10 @@ Both clients take the same slash commands (the app's composer uses the shared pa
 | `/network kick <nick> [reason]` | remove someone from the whole network (ops); they're taken out of every channel and query too |
 | `/dev [on\|off]` | dev mode: network and channel IDs, epochs, key generations, mailboxes, fingerprints (no secrets) |
 | `/nick <nick>` | change your nick on the current network |
-| `/list` | channel directory (listed channels with their mode and group, plus closed channels you're in, with their tags) |
-| `/join #chan` | join an open channel, or create it if it doesn't exist (even while you're in closed channels of that name); `/join #chan~tag` switches to one of yours |
-| `/join #chan closed` | create a closed channel: never listed, its name hidden from everyone outside it, shown as `#chan~tag`; members `/invite` others (`+i` works too) |
-| `/invite <nick> [#chan]` | add a network member to a channel you're in (`#chan~tag` for a closed one if the name is ambiguous) |
+| `/list` | channel directory (listed channels with their mode and group, plus secret channels you're in, with their tags) |
+| `/join #chan` | join an open channel, or create it if it doesn't exist (even while you're in secret channels of that name); `/join #chan~tag` switches to one of yours |
+| `/join #chan secret` | create a secret channel: never listed, its name hidden from everyone outside it, shown as `#chan~tag`; members `/invite` others (`+s` works too; so do the old `closed` and `+i`) |
+| `/invite <nick> [#chan]` | add a network member to a channel you're in (`#chan~tag` for a secret one if the name is ambiguous) |
 | `/part [reason]` · `/close` | leave a channel / close a query |
 | `/topic [text]` | show or set the channel topic |
 | `/rename #new` | rename a listed channel (its creator or an op); same buffer, history and unread counts, new name |

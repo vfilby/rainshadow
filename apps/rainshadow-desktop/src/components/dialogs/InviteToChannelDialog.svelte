@@ -87,7 +87,7 @@
 <Dialog
   title="Add to {parts.name}"
   titleTag={parts.tag}
-  subtitle="{closed ? 'closed' : view?.dto.invite_only ? 'invite-only' : 'open'} · {members.length} can read"
+  subtitle="{closed ? 'secret' : view?.dto.invite_only ? 'invite-only' : 'open'} · {members.length} can read"
   onclose={() => app.close()}
   testid="invite-channel-dialog"
   width={760}

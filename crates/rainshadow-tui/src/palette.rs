@@ -39,7 +39,7 @@ pub enum Target {
 
 #[derive(Clone, Debug)]
 pub struct Item {
-    /// Leading glyph column (`#`, `@`, `◆`, `+`, `/`).
+    /// Leading glyph column (`#`, `◘` for a secret channel, `@`, `◆`, `+`, `/`).
     pub glyph: &'static str,
     pub label: String,
     pub hint: String,
@@ -100,7 +100,7 @@ fn buffer_item(b: &BufView, net_name: &str) -> Item {
     let (glyph, hint) = match &b.info.id {
         BufferId::Status => ("◆", "global notices".to_string()),
         BufferId::Network(_) => ("◆", "network".to_string()),
-        BufferId::Channel { .. } if b.info.closed => ("#", format!("closed · {net_name}")),
+        BufferId::Channel { .. } if b.info.closed => (crate::ui::SECRET_GLYPH, format!("secret · {net_name}")),
         BufferId::Channel { .. } => ("#", net_name.to_string()),
         // No dot: nothing here looks like presence.
         BufferId::Query { .. } => ("@", format!("direct · {net_name}")),

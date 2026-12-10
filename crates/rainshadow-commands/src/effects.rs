@@ -83,7 +83,7 @@ pub const EFFECTS: &[Effect] = &[
         "Everyone in {chan} sees you leave, with your reason. Until your removal is committed (usually seconds) your old membership still counts.",
         None,
         "Two encrypted messages in the channel's mailbox (your reason and the removal request), then you stop polling it.",
-        Undo::Reversible("/join {chan} for an open channel, without what was said meanwhile. A closed channel needs a member to /invite you."),
+        Undo::Reversible("/join {chan} for an open channel, without what was said meanwhile. A secret channel needs a member to /invite you."),
     ),
     e(
         "close",
@@ -95,8 +95,8 @@ pub const EFFECTS: &[Effect] = &[
     ),
     e(
         "join",
-        "Joins {chan} if it is listed, or creates it if not. With `closed`, always creates a new channel that isn't listed and that only its members can add people to.",
-        "Open: everyone on the network sees {chan} in the directory, and its members see you join. Closed: only the people you invite ever learn it exists.",
+        "Joins {chan} if it is listed, or creates it if not. With `secret`, always creates a new channel that isn't listed and that only its members can add people to.",
+        "Open: everyone on the network sees {chan} in the directory, and its members see you join. Secret: only the people you invite ever learn it exists.",
         None,
         "Joining: a commit in the channel's mailbox. Creating: a new mailbox, and for an open channel its join information in a slot only network members can find. Never the name.",
         Undo::Reversible("/part"),
@@ -161,7 +161,7 @@ pub const EFFECTS: &[Effect] = &[
     ),
     e(
         "rename",
-        "Renames {chan} for everyone (listed channels; creator or op). Members and history stay; closed channels can't be renamed.",
+        "Renames {chan} for everyone (listed channels; creator or op). Members and history stay; secret channels can't be renamed.",
         "Everyone on the network sees the new name in the directory.",
         None,
         "An encrypted message in the network's mailbox. Never a name.",

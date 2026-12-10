@@ -922,7 +922,7 @@ impl From<&DevMember> for DevMemberDto {
 pub struct DevGroupDto {
     pub buffer: BufferRef,
     pub title: String,
-    /// `channel`, `closed channel` or `query`.
+    /// `channel`, `secret channel` or `query`.
     pub kind: String,
     /// MLS group ID, hex.
     pub group_id: String,
@@ -1533,7 +1533,7 @@ mod tests {
         "/network list", "/network", "/network leave", "/network part", "/network pending",
         "/network cancel 0123456789abcdef", "/network invites", "/network revoke 0123456789abcdef",
         "/network bogus", "/nick huginn", "/nick", "/join #general", "/join general",
-        "/join #Ops +i", "/join #Ops closed", "/join ops open", "/join #ops closed now", "/join #ops +x", "/join", "/invite bob", "/invite bob #ops", "/invite", "/part",
+        "/join #Ops +s", "/join #Ops secret", "/join #Ops +i", "/join #Ops closed", "/join ops open", "/join #ops closed now", "/join #ops +x", "/join", "/invite bob", "/invite bob #ops", "/invite", "/part",
         "/part bye all", "/topic", "/topic new topic here", "/list", "/names", "/whois bob",
         "/whois", "/query muninn", "/query", "/msg bob hi there", "/msg #general hi", "/msg bob",
         "/reply a64a yes", "/reply a64a", "/thread a64a", "/thread", "/edit a64a fixed",

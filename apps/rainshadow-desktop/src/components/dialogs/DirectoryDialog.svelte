@@ -1,5 +1,5 @@
 <!-- Channel directory (/list, GUI.md §4.7): listed channels with topic, members and group, Join
-     buttons (not for invite-only ones I'm not in), plus the closed channels I'm in (only I see
+     buttons (not for invite-only ones I'm not in), plus the secret channels I'm in (only I see
      those). -->
 <script lang="ts">
   import { onMount } from "svelte";
@@ -7,6 +7,7 @@
   import { errText } from "../../lib/state/app.svelte";
   import { useApp } from "../../lib/state/context";
   import Dialog from "../Dialog.svelte";
+  import Sigil from "../Sigil.svelte";
 
   let { network }: { network: string } = $props();
   const app = useApp();
@@ -62,11 +63,11 @@
     <p class="dim">No channels{filter ? " match" : " yet"}. Create one with “New channel”.</p>
   {:else}
     <ul class="chans">
-      {#each shown as c (`${c.closed ? "closed" : "open"}:${c.display}`)}
+      {#each shown as c (`${c.closed ? "secret" : "open"}:${c.display}`)}
         <li>
           <div class="meta">
             <div class="name">
-              {c.display}{#if c.closed}<span class="dim kind"> · closed</span>{:else if c.invite_only}<span class="dim kind"
+              {#if c.closed}<Sigil secret />{c.display.replace(/^#/, "")}{:else}{c.display}{/if}{#if c.closed}<span class="dim kind"> · secret</span>{:else if c.invite_only}<span class="dim kind"
                   > · invite-only</span
                 >{/if}{#if c.member_count !== null}<span class="dim count"> · {c.member_count}</span>{/if}{#if c.group}<span class="group"
                   >{c.group}</span

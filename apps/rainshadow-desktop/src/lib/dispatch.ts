@@ -218,7 +218,7 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
         const shown = d?.title ?? "this channel";
         app.info(
           d?.closed
-            ? `${shown} is closed: not listed; members /invite others`
+            ? `${shown} is secret: not listed; members /invite others`
             : d?.invite_only
               ? `${shown} is invite-only: listed, but only members can add people (/mode open to change)`
               : `${shown} is open: anyone on the network can /join it (/mode invite to change)`,

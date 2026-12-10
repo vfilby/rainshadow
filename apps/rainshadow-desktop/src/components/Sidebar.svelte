@@ -2,9 +2,9 @@
   Sidebar (REDESIGN §2.1; nav P2, P3; keys P1; trust P10). Top to bottom: Jump (⌘K), Catch-up
   (⌘0, the GUI's buffer 0), For you (what needs me, with why), then one band per network ("as
   huginn @", local colour, rain when its server is out of reach) over a flat numbered list:
-  channels (closed ones with their faint tag), groups as a faint inline divider, then DMs in
-  nick colour. Counts only for what's for you; ordinary unread is bold + a dot; quiet is dim.
-  The horizon at the foot is the connection indicator.
+  channels (secret ones with a lock in place of `#`, and their faint tag), groups as a faint
+  inline divider, then DMs in nick colour. Counts only for what's for you; ordinary unread is
+  bold + a dot; quiet is dim. The horizon at the foot is the connection indicator.
 -->
 <script lang="ts">
   import { bufferKey } from "../lib/api";
@@ -14,6 +14,8 @@
   import { forYouRows, NETWORK_PALETTE, reasonText, sidebarMark, whenText, type ForYouItem } from "../lib/state/shell";
   import Horizon from "./Horizon.svelte";
   import Icon from "./Icon.svelte";
+  import ChanTitle from "./ChanTitle.svelte";
+  import Sigil from "./Sigil.svelte";
 
   const app = useApp();
   const shell = app.shell;
@@ -83,7 +85,7 @@
     onclick={() => select(b)}
   >
     <span class="num" aria-hidden="true">{numbers.get(k) ?? ""}</span>
-    {#if isChan}<span class="hash" aria-hidden="true">#</span>{/if}
+    {#if isChan}<span class="hash" aria-hidden="true"><Sigil secret={b.dto.closed} /></span>{/if}
     <span class="title">
       {#if b.dto.id.kind === "query"}
         <span class="nick" style:color={nickColorVar(b.dto.title)}>{t.name}</span>
@@ -91,7 +93,7 @@
         <span class="name">{t.name}</span>{#if t.tag}<span class="tag">{t.tag}</span>{/if}
       {/if}
     </span>
-    {#if b.dto.closed}<span class="sr-only">, closed channel</span>{/if}
+    {#if b.dto.closed}<span class="sr-only">, secret channel</span>{/if}
     {#if mark.kind === "count"}
       <span class="count" aria-label="{mark.n} for you">{mark.n}</span>
     {:else if mark.kind === "dot"}
@@ -100,8 +102,6 @@
       <span class="word">quiet</span>
     {:else if b.dto.invite_only}
       <span class="word" title="invite-only: listed, but only members can add people" data-testid="invite-only-{b.dto.title}">invite</span>
-    {:else if b.dto.closed}
-      <span class="word" title="closed: not listed; only members know it exists">closed</span>
     {/if}
   </button>
 {/snippet}
@@ -138,7 +138,7 @@
           <button class="fy" style:--network-color={shell.netColor(it.network)} onclick={() => openForYou(it)} data-testid="for-you-row">
             <span class="fy-top">
               <span class="fy-title" style:color={it.reason === "direct" ? nickColorVar(it.title) : undefined}>
-                {#if it.root}<Icon name="thread" size={12} />{/if}{it.title}
+                {#if it.root}<Icon name="thread" size={12} />{it.title}{:else}<ChanTitle buffer={it.buffer} title={it.title} />{/if}
               </span>
               <span class="fy-where">· {it.where}</span>
               <span class="fy-time">{whenText(it.ts_ms)}</span>

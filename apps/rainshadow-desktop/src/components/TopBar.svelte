@@ -1,8 +1,9 @@
 <!--
   Title bar (REDESIGN §2.2; nav P5, P6; trust P4; audit U3). Line one: `corvidae / #general`
-  (sans; the network dim), the kind pill (`open · 5 can read`, `closed · 4 can read`,
-  `direct · muninn`; click → Who can read), labelled tools (Find, Details, ⋯). Line two: the
-  topic (click to change) and the roster in nick colours; a nick opens its card.
+  (sans; the network dim; a secret channel's lock in place of `#`), the kind pill (`open · 5
+  can read`, `secret · 4 can read`, `direct · muninn`; click → Who can read), labelled tools
+  (Find, Details, ⋯). Line two: the topic (click to change) and the roster in nick colours; a
+  nick opens its card.
 -->
 <script lang="ts">
   import { tick } from "svelte";
@@ -12,6 +13,7 @@
   import { useApp } from "../lib/state/context";
   import { kindPill, rosterNames } from "../lib/state/shell";
   import Icon from "./Icon.svelte";
+  import Sigil from "./Sigil.svelte";
   import Markdown from "./Markdown.svelte";
 
   const app = useApp();
@@ -145,7 +147,7 @@
           <button class="crumb" style:--network-color={shell.netColor(net.id)} onclick={() => app.goTo({ kind: "network", network: net.id })} title="{net.name}: network notices and commands">{net.name}</button>
           <span class="slash" aria-hidden="true">/</span>
         {/if}
-        <h1 data-testid="buffer-title">{titleParts.name}{#if titleParts.tag}<span class="tag">{titleParts.tag}</span>{/if}</h1>
+        <h1 data-testid="buffer-title">{#if v?.dto.closed && titleParts.tag}<Sigil secret label="secret channel" />{titleParts.name.slice(1)}{:else}{titleParts.name}{/if}{#if titleParts.tag}<span class="tag">{titleParts.tag}</span>{/if}</h1>
         {#if pill}
           <button
             class="pill"

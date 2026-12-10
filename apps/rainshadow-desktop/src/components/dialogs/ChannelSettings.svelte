@@ -1,6 +1,6 @@
 <!-- Details → Settings (REDESIGN §6: "today's channel settings unchanged"): rename, open vs
      invite-only, sidebar group (listed channels; their creator or a network op, i.e.
-     `can_manage`). Everyone else sees the same facts read-only. Closed channels can't be
+     `can_manage`). Everyone else sees the same facts read-only. Secret channels can't be
      changed yet (core refuses). -->
 <script lang="ts">
   import type { BufferRef, ChannelDto } from "../../lib/api";
@@ -22,7 +22,7 @@
   let group = $state("");
   let filled = false;
 
-  // By buffer (its group), never by name: names change and a closed channel may share one.
+  // By buffer (its group), never by name: names change and a secret channel may share one.
   const info = $derived(all?.find((c) => c.buffer !== null && bufferKey(c.buffer) === bufferKey(channel)));
   const shown = $derived(dto?.title ?? info?.display ?? "channel");
   const canManage = $derived(!!info?.can_manage);
@@ -96,9 +96,9 @@
   {#if all === null}
     <p class="dim">loading…</p>
   {:else if closed}
-    <p class="facts"><b>Closed</b> · not listed in the directory; members add people with <code>/invite</code>.</p>
+    <p class="facts"><b>Secret</b> · not listed in the directory; members add people with <code>/invite</code>.</p>
     <p class="dim note" data-testid="channel-settings-note">
-      Closed channels can't be renamed, regrouped or opened yet.
+      Secret channels can't be renamed, regrouped or opened yet.
     </p>
   {:else if info && !canManage}
     <dl class="facts">

@@ -20,8 +20,9 @@ test("sidebar: Catch-up row, For you with reasons, numbered buffers, network ban
   await expect(page.getByTestId("buf-#general")).toContainText("1");
   await expect(page.getByTestId("buf-muninn")).toContainText("4");
   await expect(page.getByTestId("sub-direct-corvidae")).toBeVisible();
-  // closed channels show their tag and the word, no padlock
+  // secret channels show a lock in place of `#`, then their tag
   await expect(page.getByTestId("buf-#nest~n7edv4")).toContainText("~n7edv4");
+  await expect(page.getByTestId("buf-#nest~n7edv4").locator('.hash [data-icon="lock"]')).toBeVisible();
   // bands say who you are there
   await expect(page.getByTestId("net-corvidae")).toContainText("as huginn");
   // counts only for what's for you; ordinary unread is a dot
@@ -104,7 +105,7 @@ test("title bar: breadcrumb, kind pill, roster → nick card; who can read lives
   await expect(sheet).toHaveCount(0);
   // the kind pill opens it on Who sees what
   await page.getByTestId("buf-#nest~n7edv4").click();
-  await expect(page.getByTestId("kind-pill")).toContainText("closed");
+  await expect(page.getByTestId("kind-pill")).toContainText("secret");
   await page.getByTestId("kind-pill").click();
   await expect(sheet.getByTestId("details-who")).toBeVisible();
 });

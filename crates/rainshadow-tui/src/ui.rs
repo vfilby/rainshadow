@@ -276,6 +276,13 @@ fn draw_buflist(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
     f.render_widget(p, area);
 }
 
+/// Drawn in place of `#` for a secret channel (not listed; only members know it exists).
+/// U+25D8 INVERSE BULLET, a plate with a keyhole: in CP437/WGL4, so every common terminal
+/// font has it, and East Asian width "neutral", so it is one cell even in CJK locales (🔒 is
+/// two cells and would push the name out of line with the `#` rows; ⚿ and ◆ are "ambiguous"
+/// width, and ◆ already means status/network in the palette).
+pub const SECRET_GLYPH: &str = "\u{25d8}";
+
 /// A channel, DM or the status buffer in the list. Counts only for what's for me (in the
 /// accent); other unread lines make the name bold with a dot; quiet buffers stay dim.
 fn buffer_row(b: &BufView, num: Span<'static>, inner_w: usize) -> Vec<Span<'static>> {
@@ -298,10 +305,14 @@ fn buffer_row(b: &BufView, num: Span<'static>, inner_w: usize) -> Vec<Span<'stat
             base = base.fg(Color::White);
         }
     }
-    // `#nest~n7edv4`: the tag is faint; it marks a closed channel. Invite-only: faint "invite".
+    // `◘nest~n7edv4`: a secret channel has the lock glyph in place of `#` and a faint tag.
+    // Invite-only: faint "invite".
     let title = format::clean(&b.info.title);
     let (name, tag) = match (&b.info.id, b.info.closed, title.find('~')) {
-        (BufferId::Channel { .. }, true, Some(t)) => (title[..t].to_string(), title[t..].to_string()),
+        (BufferId::Channel { .. }, true, Some(t)) => {
+            let name = &title[..t];
+            (format!("{SECRET_GLYPH}{}", name.strip_prefix('#').unwrap_or(name)), title[t..].to_string())
+        }
         _ => (title.clone(), String::new()),
     };
     let extra = if b.info.invite_only && !b.info.closed { " invite" } else { "" };
@@ -1068,7 +1079,8 @@ mod tests {
         // Numbered from 0 (status); networks are bands with who I am there.
         assert!(find(&s, " 0 status"), "{all}");
         assert!(find(&s, " 1 ─ corvidae as huginn @"), "{all}");
-        assert!(find(&s, "   #nest~n7edv4"), "{all}");
+        // A secret channel: the lock glyph in place of `#`, then its tag.
+        assert!(find(&s, "   ◘nest~n7edv4"), "{all}");
         assert!(find(&s, "   muninn 2"), "{all}");
         assert!(find(&s, " 5 ─ night-wat… as huginn"), "{all}");
         assert!(find(&s, "[rainshadow] "));
@@ -1412,7 +1424,7 @@ mod tests {
     async fn same_name_channels_by_tag() {
         let (mut app, mut term, mut rx, _f) = setup().await;
         app.switch_to(pos(&app, "#general"));
-        app.submit("/join #nest closed").await;
+        app.submit("/join #nest secret").await;
         app.drain(&mut rx);
         app.sync().await;
         let second = app.current().info.title.clone();
@@ -1563,7 +1575,7 @@ mod tests {
         // The header sits right above the grouped channel, after the ungrouped ones.
         let h = row_of(&s, "     flock").expect("group header");
         assert!(s[h as usize + 1].contains("#general"), "{all}");
-        assert!(row_of(&s, "#nest~n7edv4").unwrap() < h, "{all}");
+        assert!(row_of(&s, "◘nest~n7edv4").unwrap() < h, "{all}");
 
         app.submit("/rename Lobby").await;
         app.drain(&mut rx);
@@ -1591,7 +1603,7 @@ mod tests {
         app.switch_to(pos(&app, "#nest~n7edv4"));
         app.submit("/rename #den").await;
         let s = render(&mut app, &mut term).await;
-        assert!(find(&s, "#nest~n7edv4 is closed (not listed)"), "{}", s.join("\n"));
+        assert!(find(&s, "#nest~n7edv4 is secret (not listed)"), "{}", s.join("\n"));
     }
 
     #[tokio::test]
@@ -1603,7 +1615,7 @@ mod tests {
         let all = s.join("\n");
         assert!(find(&s, "channels on corvidae (4):"), "{all}");
         assert!(find(&s, "    channel       kind   users  topic"), "{all}");
-        assert!(find(&s, "* #nest~n7edv4  closed     2  ops only"), "{all}");
+        assert!(find(&s, "* #nest~n7edv4  secret     2  ops only"), "{all}");
         assert!(find(&s, "* #general      open       5"), "{all}");
         assert!(find(&s, "  #roost        invite     -  [flock] fledglings"), "{all}");
         app.submit("/join #roost").await;
@@ -1757,7 +1769,7 @@ mod tests {
             "c0ffee4b1d2a3e5f  mailbox",
             "members (5):",
             "(me)",
-            "#nest~n7edv4  closed channel  gid 00000000000000000000000000000000  epoch 4  2 members",
+            "#nest~n7edv4  secret channel  gid 00000000000000000000000000000000  epoch 4  2 members",
             "join slot",
             "muninn  query  gid",
             "server says  write key valid",
@@ -2018,7 +2030,7 @@ mod tests {
         let all = s.join("\n");
         let div = row_of(&s, "direct messages").unwrap_or_else(|| panic!("{all}"));
         let dm = row_of(&s, "  muninn").unwrap();
-        assert!(row_of(&s, "  #nest").unwrap() < div && div + 1 == dm, "{all}");
+        assert!(row_of(&s, "  ◘nest").unwrap() < div && div + 1 == dm, "{all}");
         // the divider isn't a buffer; the row below it still is
         click(&mut app, 3, div);
         assert_eq!(app.cur, 0);

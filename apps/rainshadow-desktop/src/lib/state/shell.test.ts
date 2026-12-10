@@ -78,7 +78,7 @@ describe("sidebar rules", () => {
   });
 
   it("title bar pill and roster", () => {
-    expect(kindPill({ kind: "channel", closed: true, inviteOnly: false, members: 4 })).toBe("closed · 4 can read");
+    expect(kindPill({ kind: "channel", closed: true, inviteOnly: false, members: 4 })).toBe("secret · 4 can read");
     expect(kindPill({ kind: "channel", closed: false, inviteOnly: false, members: 5 })).toBe("open · 5 can read");
     expect(kindPill({ kind: "query", closed: false, inviteOnly: false, members: 2, peer: "muninn" })).toBe("direct · muninn");
     const ms = ["poe", "corvus", "lenore", "muninn", "a", "b", "c", "d", "e"].map((nick) => ({ nick, op: nick === "muninn" }));

@@ -270,7 +270,7 @@ async fn ops_manage_others_channels_and_closed_ones_are_refused() {
     // Closed channels have no directory entry to change.
     let secret = n.bob.create_channel(n.net, "#hush", true).await.unwrap();
     let m = not_permitted(n.bob.rename_channel(&secret, "#quiet").await);
-    assert!(m.contains("closed"), "{m}");
+    assert!(m.contains("secret"), "{m}");
 }
 
 /// A listed channel may be renamed to the name of a closed channel someone is in: the two

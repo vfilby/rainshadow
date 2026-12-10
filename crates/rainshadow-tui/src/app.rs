@@ -2516,7 +2516,7 @@ impl App {
                 let kind = match &b {
                     BufferId::Query { .. } => crate::trust::Kind::Direct,
                     BufferId::Network(_) => crate::trust::Kind::Network,
-                    _ if info.closed => crate::trust::Kind::Closed,
+                    _ if info.closed => crate::trust::Kind::Secret,
                     _ if info.invite_only => crate::trust::Kind::InviteOnly,
                     _ => crate::trust::Kind::Open,
                 };
@@ -3040,7 +3040,7 @@ impl App {
                 let b = self.need_channel("/mode")?;
                 let info = &self.bufs[self.idx_of(&b).expect("current")].info;
                 let mode = if info.closed {
-                    "closed: not listed; members /invite others"
+                    "secret: not listed; members /invite others"
                 } else if info.invite_only {
                     "invite-only: listed, but only members can add people (/invite)"
                 } else {
@@ -3084,7 +3084,7 @@ impl App {
                     for c in chans {
                         let joined = if c.joined { "*" } else { " " };
                         let kind = if c.closed {
-                            "closed"
+                            "secret"
                         } else if c.invite_only {
                             "invite"
                         } else {
@@ -3099,7 +3099,7 @@ impl App {
                     self.info(
                         "* = joined · /join #name joins (or creates) an open channel · \
                          invite = listed, but members /invite others · \
-                         /join #name closed creates a closed one: never listed to non-members, \
+                         /join #name secret creates a secret one: never listed to non-members, \
                          members /invite others; it shows as #name~tag, and any number may share \
                          a name",
                     );

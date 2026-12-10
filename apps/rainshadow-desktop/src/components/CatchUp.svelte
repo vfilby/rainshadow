@@ -15,7 +15,9 @@
   import { useApp } from "../lib/state/context";
   import type { BufView } from "../lib/state/app.svelte";
   import { reasonText, whenText, type ForYouItem } from "../lib/state/shell";
+  import ChanTitle from "./ChanTitle.svelte";
   import Icon from "./Icon.svelte";
+  import Sigil from "./Sigil.svelte";
   import ridge from "../assets/mark-ridge.svg?raw";
 
   const app = useApp();
@@ -193,7 +195,7 @@
                 <div class="card" class:sel={selKey === k} data-key={k} onclick={() => (selKey = k)} data-testid="catchup-card">
                   <div class="card-head">
                     <span class="ct" style:color={it.reason === "direct" ? nickColorVar(it.title) : undefined}>
-                      {#if it.root}<Icon name="thread" size={12} />{/if}{it.title}
+                      {#if it.root}<Icon name="thread" size={12} />{it.title}{:else}<ChanTitle buffer={it.buffer} title={it.title} />{/if}
                     </span>
                     {#if it.reason !== "direct"}<span class="where">in {it.where}</span>{/if}
                     <span class="why">{reasonText(it)}</span>
@@ -235,7 +237,7 @@
               {#each c.also as a (bufferKey(a.view.dto.id))}
                 {@const k = `a:${bufferKey(a.view.dto.id)}`}
                 <button class="also" class:sel={selKey === k} class:quiet={a.quiet} data-key={k} onclick={() => void shell.go(bufferKey(a.view.dto.id))} onfocus={() => (selKey = k)} data-testid="catchup-also">
-                  <span class="ab">{#if a.view.dto.id.kind === "channel"}<span class="hash">#</span>{a.view.dto.title.replace(/^#/, "")}{:else}{a.view.dto.title}{/if}</span>
+                  <span class="ab">{#if a.view.dto.id.kind === "channel"}<span class="hash"><Sigil secret={a.view.dto.closed} label={a.view.dto.closed ? "secret channel" : undefined} /></span>{a.view.dto.title.replace(/^#/, "")}{:else}{a.view.dto.title}{/if}</span>
                   <span class="al">
                     {#if a.quiet}quiet buffer{#if a.speakers.length} · {a.speakers.join(", ")}{/if}
                     {:else if a.last}<span style:color={nickColorVar(a.last.nick)}>{a.last.nick}:</span> {lineText(a.last)}{/if}

@@ -240,6 +240,26 @@
     }
   },
   {
+    "input": "/join #Ops +s",
+    "ok": {
+      "args": {
+        "channel": "#ops",
+        "closed": true
+      },
+      "kind": "join"
+    }
+  },
+  {
+    "input": "/join #Ops secret",
+    "ok": {
+      "args": {
+        "channel": "#ops",
+        "closed": true
+      },
+      "kind": "join"
+    }
+  },
+  {
     "input": "/join #Ops +i",
     "ok": {
       "args": {

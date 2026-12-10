@@ -324,7 +324,7 @@
   );
 
   const kindWord = $derived(
-    kind === "channel" ? (view.dto.closed ? "closed channel" : view.dto.invite_only ? "invite-only channel" : "open channel") : "",
+    kind === "channel" ? (view.dto.closed ? "secret channel" : view.dto.invite_only ? "invite-only channel" : "open channel") : "",
   );
 </script>
 
@@ -429,7 +429,7 @@
             <p><b>{t.head}</b> {t.after}</p>
             {#if row.seam.action === "created" && view.dto.closed}
               <p class="dim">
-                It's a closed channel: the rest of {netName} can't see its name, topic or who is in it. The tag
+                It's a secret channel: the rest of {netName} can't see its name, topic or who is in it. The tag
                 <code>~{view.dto.title.split("~")[1] ?? ""}</code> comes from the channel itself and is the same on every member's screen.
               </p>
             {/if}

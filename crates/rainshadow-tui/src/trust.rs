@@ -11,7 +11,7 @@ pub const CHECKED_AGAINST: u32 = 3;
 pub enum Kind {
     Open,
     InviteOnly,
-    Closed,
+    Secret,
     Direct,
     /// The network buffer.
     Network,
@@ -41,10 +41,10 @@ pub fn network(name: &str) -> Vec<String> {
         format!("what others on {name} can learn (SPEC §13.1)"),
         "  open channels are public on the network: their names, topics and who joins are visible to".into(),
         "    every member, and any member can join and read from then on.".into(),
-        "  closed channels and direct messages: another member can tell that someone was added to".into(),
+        "  secret channels and direct messages: another member can tell that someone was added to".into(),
         "    some group, when, and roughly how big it is (2–3, 4–7, 8–15 people).".into(),
         "    They can't tell its name, whether it's a channel or a DM, who is in it, or what is said.".into(),
-        "  someone removed from a closed channel keeps what they saw while in it, and reads nothing after.".into(),
+        "  someone removed from a secret channel keeps what they saw while in it, and reads nothing after.".into(),
     ]
 }
 
@@ -70,7 +70,7 @@ pub fn here(kind: Kind, title: &str, net: &str, readers: &[String]) -> Vec<Strin
                 v.push(format!("  listed on {net}, but only members can add people (/invite)"));
             }
         }
-        Kind::Closed => {
+        Kind::Secret => {
             row(&mut v, "members", "yes", "yes", "yes");
             row(&mut v, &format!("rest of {net}"), "no", "no", "no");
             row(&mut v, "earlier members", "yes", "partly", "what they saw while in it");
@@ -160,7 +160,7 @@ mod tests {
 
     #[test]
     fn words_not_symbols() {
-        let h = here(Kind::Closed, "#nest~n7edv4", "corvidae", &["muninn".into()]);
+        let h = here(Kind::Secret, "#nest~n7edv4", "corvidae", &["muninn".into()]);
         assert!(h.iter().any(|l| l.contains("nobody else on corvidae knows #nest~n7edv4 exists")));
         assert!(h.iter().all(|l| !l.contains('●')));
         let s = server("mini:7878", 14);

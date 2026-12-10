@@ -11,10 +11,10 @@ async function shell(page: Page, q = "") {
   await expect(page.getByTestId("shell")).toBeVisible();
 }
 
-/** Open #nest (a closed channel in the mock world). */
+/** Open #nest (a secret channel in the mock world). */
 async function nest(page: Page) {
   await page.locator('[data-testid^="buf-#nest"]').first().click();
-  await expect(page.getByTestId("buffer-title")).toContainText("#nest");
+  await expect(page.getByTestId("buffer-title")).toContainText("nest~");
 }
 
 const corvidae = (page: Page) =>
@@ -195,7 +195,7 @@ test.describe("trust surfaces (REDESIGN §6)", () => {
     // the old channel settings live on the Settings tab
     await page.getByTestId("tab-settings").click();
     await expect(page.getByTestId("channel-settings")).toBeVisible();
-    await expect(page.getByTestId("channel-settings-note")).toContainText("Closed channels can't be renamed");
+    await expect(page.getByTestId("channel-settings-note")).toContainText("Secret channels can't be renamed");
   });
 
   test("Details → Settings saves a listed channel and closes", async ({ page }) => {

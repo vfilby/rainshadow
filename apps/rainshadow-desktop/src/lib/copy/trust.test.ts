@@ -36,7 +36,7 @@ describe("trust copy is keyed to the protocol", () => {
 
   it("was reviewed against this text of SPEC §13", () => {
     const h = hex(sha256(new TextEncoder().encode(section13()))).slice(0, 16);
-    expect(h, "SPEC §13 changed: review src/lib/copy/trust.ts, then update this hash").toBe("b0e6d9c035b60482");
+    expect(h, "SPEC §13 changed: review src/lib/copy/trust.ts, then update this hash").toBe("e1576408ea9e5098");
   });
 });
 
@@ -63,7 +63,7 @@ describe("trust copy wording", () => {
   });
 
   it("matrix never relies on dots alone", () => {
-    for (const kind of ["open", "invite", "closed", "direct"] as const) {
+    for (const kind of ["open", "invite", "secret", "direct"] as const) {
       for (const row of trust.whoSeesWhat({ kind, network: "n", server: "s", members: ["a"], others: [] }))
         for (const c of row.cells) expect(c.text.length).toBeGreaterThan(1);
     }

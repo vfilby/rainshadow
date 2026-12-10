@@ -205,12 +205,15 @@ test.describe("rainshadow desktop", () => {
     await page.getByTestId("channel-name").fill("plans");
     await expect(page.getByTestId("channel-open")).toBeChecked(); // open is the default
     await page.getByTestId("channel-closed").check();
-    await expect(page.getByTestId("new-channel-dialog")).toContainText("/join #plans closed");
+    await expect(page.getByTestId("new-channel-dialog")).toContainText("/join #plans secret");
     await page.getByTestId("create-channel").click();
-    // A closed channel always shows its tag (from its group ID).
-    await expect(page.getByTestId("buffer-title")).toContainText(/#plans~[a-z2-7]{6}$/);
-    // no padlock: the faint tag and the word "closed" (REDESIGN §0)
-    await expect(page.locator('[data-testid^="buf-#plans~"]')).toContainText("closed");
+    // A secret channel always shows its tag (from its group ID), and a lock in place of `#`.
+    await expect(page.getByTestId("buffer-title")).toContainText(/^plans~[a-z2-7]{6}$/);
+    await expect(page.getByTestId("buffer-title").getByRole("img", { name: "secret channel" })).toBeVisible();
+    const row = page.locator('[data-testid^="buf-#plans~"]');
+    await expect(row.locator('[data-icon="lock"]')).toBeVisible();
+    await expect(row).toContainText("secret channel"); // for screen readers
+    await expect(row.locator(".word")).toHaveCount(0); // the lock says it; no trailing word
 
     await send(page, "/join #rainshadow");
     await expect(page.getByTestId("buffer-title")).toHaveText("#rainshadow");
@@ -233,23 +236,23 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("member-count")).toHaveText("4 can read");
   });
 
-  test("channels sharing a name: closed ones by tag, bare name is the open one", async ({ page }) => {
+  test("channels sharing a name: secret ones by tag, bare name is the open one", async ({ page }) => {
     await open(page);
-    // In closed #nest~n7edv4 already: a bare /join creates the open #nest next to it.
+    // In secret #nest~n7edv4 already: a bare /join creates the open #nest next to it.
     await send(page, "/join #nest");
     await expect(page.getByTestId("buffer-title")).toHaveText("#nest");
     await expect(page.getByTestId("buf-#nest~n7edv4")).toBeVisible();
-    // A second closed #nest is another channel with its own tag.
-    await send(page, "/join #nest closed");
-    await expect(page.getByTestId("buffer-title")).toContainText(/#nest~[a-z2-7]{6}$/);
+    // A second secret #nest is another channel with its own tag.
+    await send(page, "/join #nest secret");
+    await expect(page.getByTestId("buffer-title")).toContainText(/^nest~[a-z2-7]{6}$/);
     await expect(page.locator('[data-testid^="buf-#nest~"]')).toHaveCount(2);
-    // The bare name still means the open one; a tag prefix picks a closed one.
+    // The bare name still means the open one; a tag prefix picks a secret one.
     await send(page, "/msg #nest to the open one");
     await page.getByTestId("buf-#nest").click();
     await expect(page.getByTestId("messages")).toContainText("to the open one");
-    await send(page, "/msg #nest~n7edv4 to the first closed one");
+    await send(page, "/msg #nest~n7edv4 to the first secret one");
     await page.getByTestId("buf-#nest~n7edv4").click();
-    await expect(page.getByTestId("messages")).toContainText("to the first closed one");
+    await expect(page.getByTestId("messages")).toContainText("to the first secret one");
     // Leave the open one: now the bare name is ambiguous, and the error lists both.
     await page.getByTestId("buf-#nest").click();
     await send(page, "/part");
@@ -304,7 +307,7 @@ test.describe("rainshadow desktop", () => {
     await page.keyboard.press("Escape");
     await page.getByTestId("buf-#nest~n7edv4").click();
     await page.getByTestId("open-channel-settings").click();
-    await expect(page.getByTestId("channel-settings-note")).toContainText("Closed channels can't be renamed");
+    await expect(page.getByTestId("channel-settings-note")).toContainText("Secret channels can't be renamed");
   });
 
   test("quick switcher, ⌘1..9 and ⌘[ ⌘]", async ({ page }) => {

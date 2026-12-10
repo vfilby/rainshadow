@@ -374,7 +374,7 @@ impl Engine {
                     id: cid(c),
                 },
                 title,
-                kind: if c.closed { "closed channel" } else { "channel" }.into(),
+                kind: if c.closed { "secret channel" } else { "channel" }.into(),
                 group_id: hex(&c.group.group_id.0),
                 epoch: g.as_ref().map(|g| g.epoch().as_u64()).unwrap_or(0),
                 members: g.as_ref().map(|g| g.members().count()).unwrap_or(0),

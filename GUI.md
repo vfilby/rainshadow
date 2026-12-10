@@ -76,9 +76,9 @@ channel you're in and sums its badges on the header (folds are kept in the GUI s
 `collapsed_groups`). The network row opens its network buffer (network status, joins, nick
 changes). Markers:
 - `@` after the network name if I'm an op;
-- closed channels get a small lock glyph (it means "not listed, invitation only", not "more
-  encrypted") and, like everywhere, their tag: `#nest~n7edv4` (SPEC §8.2a; the TUI shows
-  just the tagged name);
+- secret channels get the lock icon in place of `#` (it means "not listed, only members know
+  it exists", not "more encrypted"; no trailing word) and, like everywhere, their tag:
+  `🔒nest~n7edv4` (SPEC §8.2a; the TUI draws `◘` in place of `#`);
 - invite-only channels (listed, but `/join` is refused; members `/invite`) get a faint `✉︎`
   after the name, also in the title bar (the TUI writes `(invite)`);
 - unread count badge (dim), mention count badge (accent `--mention`), bold title if unread.
@@ -167,20 +167,20 @@ its footer ("or type `/network join <link> <nick>`").
    fingerprint from the link and keeps waiting in the background until `network_joined`.
    Duplicate joins show the core's "you're already on X" error inline.
 6. **New channel**: name (auto `#`), then **Open** (listed in the directory, anyone on the
-   network can join; the default) or **Closed** 🔒 (not listed, its name hidden from everyone
+   network can join; the default) or **Secret** 🔒 (not listed, its name hidden from everyone
    outside it; members add people with /invite), then create. The footer shows the command
-   (`/join #name` / `/join #name closed`). Open: if an open channel with that name exists →
-   offer "Join it instead". Closed: always a new channel (it gets its own tag); if I'm already
-   in closed ones of that name the dialog says so and offers "Open it" too.
+   (`/join #name` / `/join #name secret`). Open: if an open channel with that name exists →
+   offer "Join it instead". Secret: always a new channel (it gets its own tag); if I'm already
+   in secret ones of that name the dialog says so and offers "Open it" too.
 7. **Channel directory** (`/list`): a sheet listing open channels with topic, member
-   count and group, plus Join buttons, and the closed channels I'm in (🔒, "closed", shown
-   with their tags; only I see them). Invite-only channels I'm not in say "invite-only"
+   count and group, plus Join buttons, and the secret channels I'm in (🔒 in place of `#`,
+   "secret", shown with their tags; only I see them). Invite-only channels I'm not in say "invite-only"
    instead of Join (core refuses the join; the ⌘K palette leaves them out too).
 8. **Invite to channel**: nick picker (network members not in the channel).
 12. **Channel settings** (title bar ⚙): name, **Open** / **Invite-only** and a free-text
    group with suggestions from the network's other groups. Editable when `list_channels`
    says `can_manage` (I'm in it and created it or I'm an op); otherwise read-only with "Only
-   the channel's creator or a network op can change these". Closed channels can't be changed
+   the channel's creator or a network op can change these". Secret channels can't be changed
    yet (the sheet says so). Save runs `set_channel_group`, `set_channel_invite_only`, then
    `rename_channel` (a rename keeps the buffer, only its title changes); the footer shows the slash forms
    (`/rename #new`, `/mode invite|open`, `/group <name>`, `/ungroup`; `/mode` and `/group`
@@ -203,7 +203,7 @@ its footer ("or type `/network join <link> <nick>`").
 
 - **Notifications** (tauri-plugin-notification): on `line` events that mention me or
   arrive in a query, when the window is unfocused or another buffer is current. Title
-  `nick in #chan` (`#chan~tag` for a closed channel) / `nick (query)`, body = text (setting to hide body). Click → focus the window,
+  `nick in #chan` (`#chan~tag` for a secret channel) / `nick (query)`, body = text (setting to hide body). Click → focus the window,
   switch buffer. Mention detection moves to core (gap C3) so the TUI's highlight and the
   GUI's notifications agree.
 - **Dock badge**: total mentions + query unreads (not all unreads, IRC channels are noisy).
@@ -349,7 +349,7 @@ counts survive restarts (C14, `local.json`), and the top bar has labelled button
 - Verified against the real `.app` (debug build, stdin driver) with a real server: encrypt
   from Settings (files become ciphertext, history file names change, a scan of the data dir
   finds no names, message text or token), restart → unlock screen with no connection to the
-  server, wrong passcode → inline error, right passcode → the closed channel and its history
+  server, wrong passcode → inline error, right passcode → the secret channel and its history
   are back; change passcode in Settings (the TUI then accepts only the new one). Touch ID:
   only the unsigned path (Settings shows why it's unavailable); the signed path is untested.
 

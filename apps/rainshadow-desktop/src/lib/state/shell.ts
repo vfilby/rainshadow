@@ -346,11 +346,11 @@ export function horizonText(o: { networks: number; down: string[]; queued: numbe
 // ---------------------------------------------------------------------------------------
 // Title bar (nav P6, trust P4).
 
-/** `open · 5 can read`, `closed · 4 can read`, `direct · muninn`. */
+/** `open · 5 can read`, `secret · 4 can read`, `direct · muninn`. */
 export function kindPill(o: { kind: BufferRef["kind"]; closed: boolean; inviteOnly: boolean; members: number | null; peer?: string }): string | null {
   if (o.kind === "query") return `direct · ${o.peer ?? ""}`;
   if (o.kind !== "channel") return null;
-  const word = o.closed ? "closed" : o.inviteOnly ? "invite" : "open";
+  const word = o.closed ? "secret" : o.inviteOnly ? "invite" : "open";
   return o.members === null ? word : `${word} · ${o.members} can read`;
 }
 

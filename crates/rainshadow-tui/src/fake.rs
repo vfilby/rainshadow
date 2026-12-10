@@ -332,7 +332,7 @@ impl State {
         let c = self.chan(b).ok_or(ClientError::NoSuchBuffer)?;
         if c.info.closed {
             return Err(ClientError::NotPermitted(format!(
-                "{} is closed (not listed): closed channels can't be renamed, regrouped or opened yet",
+                "{} is secret (not listed): secret channels can't be renamed, regrouped or opened yet",
                 self.title_of(b)
             )));
         }
@@ -827,8 +827,8 @@ impl FakeBackend {
         let nest = BufferId::Channel { network: corv, id: NEST };
         st.open_buffer(nest.clone(), Some("ops only".into()), true);
         let shown = st.title_of(&nest);
-        st.notice(&nest, "-->", &format!("huginn created {shown} (closed: not listed; members invite others)"));
-        st.message(&nest, &mun, LineKind::Privmsg, "closed: not listed in the directory, server sees only a random mailbox", None);
+        st.notice(&nest, "-->", &format!("huginn created {shown} (secret: not listed; members invite others)"));
+        st.message(&nest, &mun, LineKind::Privmsg, "secret: not listed in the directory, server sees only a random mailbox", None);
 
         let q = BufferId::Query { network: corv, peer: mun.id };
         st.open_buffer(q.clone(), None, false);
@@ -1330,7 +1330,7 @@ impl Backend for FakeBackend {
                 DevGroup {
                     buffer: BufferId::Channel { network, id: c.group },
                     title,
-                    kind: if c.info.closed { "closed channel" } else { "channel" }.into(),
+                    kind: if c.info.closed { "secret channel" } else { "channel" }.into(),
                     group_id: c.group.to_hex(),
                     epoch: e,
                     members: c.members.len(),
@@ -1501,7 +1501,7 @@ impl Backend for FakeBackend {
             n.chans.push(Chan::new(group, name, "", closed, vec![me.id], Some(me.id)).creator(me.id));
             let b = BufferId::Channel { network, id: group };
             let buf = st.open_buffer(b.clone(), None, closed);
-            let mode = if closed { " (closed: not listed; members invite others)" } else { "" };
+            let mode = if closed { " (secret: not listed; members invite others)" } else { "" };
             let text = format!("{} created {}{mode}", me.nick, buf.title);
             let note = st.seam(&b, &text, MemberChangeKind::Created, &me, Some(&me), None);
             (b, buf, note)

@@ -95,9 +95,9 @@ export function networkInfers(network: string): Claim[] {
 
 export function networkNeverLearns(network: string): Claim[] {
   return [
-    { lead: "A closed channel's name", rest: ", or that it is a channel and not a direct conversation" },
+    { lead: "A secret channel's name", rest: ", or that it is a channel and not a direct conversation" },
     { lead: "Who sent an invitation", rest: " or who else is in that group" },
-    { lead: "Anything said", rest: ` in a closed channel or a direct conversation, by anyone on ${network} outside it` },
+    { lead: "Anything said", rest: ` in a secret channel or a direct conversation, by anyone on ${network} outside it` },
   ];
 }
 
@@ -142,7 +142,7 @@ export type MatrixRow = { who: string; names: string; cells: [Cell, Cell, Cell] 
 export const matrixColumns = ["Name, topic, that it exists", "Who is in it", "Messages and files"] as const;
 export const reachWord: Record<Reach, string> = { yes: "sees it", partly: "partly, as described", no: "can't" };
 
-export type ChannelKind = "open" | "invite" | "closed" | "direct";
+export type ChannelKind = "open" | "invite" | "secret" | "direct";
 
 export function whoSeesWhat(o: {
   kind: ChannelKind;
@@ -202,14 +202,14 @@ export function whoSeesWhat(o: {
 
 /** The grey box that teaches the other kind by contrast. */
 export function otherKind(kind: ChannelKind, name: string, network: string): { lead: string; rest: string } | null {
-  if (kind === "closed")
+  if (kind === "secret")
     return {
       lead: `If ${name} were listed instead:`,
-      rest: ` everyone on ${network} would see its name, topic and who joins, and could join it. The kind is fixed when a channel is made: closed stays closed.`,
+      rest: ` everyone on ${network} would see its name, topic and who joins, and could join it. The kind is fixed when a channel is made: secret stays secret.`,
     };
   if (kind === "open" || kind === "invite")
     return {
-      lead: `If ${name} were closed instead:`,
+      lead: `If ${name} were secret instead:`,
       rest: ` nobody else on ${network} would know it exists, and only members could add someone. The kind is fixed when a channel is made.`,
     };
   return null;
@@ -218,7 +218,7 @@ export function otherKind(kind: ChannelKind, name: string, network: string): { l
 export function kindSentence(kind: ChannelKind, network: string, count: number): string {
   const people = `${count} ${count === 1 ? "person" : "people"}, you included.`;
   switch (kind) {
-    case "closed":
+    case "secret":
       return `${people} Only they can add someone; nobody else on ${network} knows it exists.`;
     case "invite":
       return `${people} Listed on ${network}, but only members can add someone.`;
@@ -230,7 +230,7 @@ export function kindSentence(kind: ChannelKind, network: string, count: number):
 }
 
 export const tagExplain = (name: string) =>
-  `Closed channels can share a name; the tag tells them apart. If someone mentions a ${name} with a different tag, it's a different channel with different people.`;
+  `Secret channels can share a name; the tag tells them apart. If someone mentions a ${name} with a different tag, it's a different channel with different people.`;
 
 export function lasts(ttlSecs: number | null | undefined, encrypted: boolean): Array<[string, string]> {
   return [
@@ -359,7 +359,7 @@ export const waiting = {
 export const joined = {
   canSee: (members: number) =>
     `The ${members} members, the listed channels and what's said in channels you join, from now on.`,
-  cantSee: "Anything said before you arrived, and closed channels, until a member adds you.",
+  cantSee: "Anything said before you arrived, and secret channels, until a member adds you.",
   compare: (inviter: string) =>
     `The link could have been copied on its way to you. Hearing the same code from ${inviter} rules that out.`,
 };
