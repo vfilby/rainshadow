@@ -231,6 +231,8 @@ export class AppState {
   composerRequest = $state<{ text?: string; edit?: { id: string; text: string }; pick?: boolean; n: number } | null>(null);
   /** Inline image previews: msgid → blob URL (or the failure), fetched once per session. */
   private previews = new Map<string, Promise<string>>();
+  /** Files saved this session: msgid → the path written (the card's Open and Show in Finder). */
+  savedFiles = $state<Record<string, string>>({});
 
   private pendingSwitch: string | null = null;
   private offs: Array<() => void> = [];
@@ -1186,8 +1188,21 @@ export class AppState {
   async saveFile(buffer: BufferRef, id: string): Promise<string> {
     try {
       const path = await this.backend.saveFile(buffer, id);
+      this.savedFiles[id] = path;
       this.toast(`saved to ${path.replace(/^\/Users\/[^/]+/, "~")}`);
       return path;
+    } catch (e) {
+      this.toast(errText(e));
+      throw e;
+    }
+  }
+
+  /** Open a shared file with its default app: saves it to Downloads first (once), then opens
+   *  that copy. Apps and scripts are refused by the bridge (toasted). */
+  async openFile(buffer: BufferRef, id: string): Promise<void> {
+    const path = this.savedFiles[id] ?? (await this.saveFile(buffer, id));
+    try {
+      await this.backend.openFile(path);
     } catch (e) {
       this.toast(errText(e));
       throw e;

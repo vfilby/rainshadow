@@ -226,6 +226,19 @@ describe("select mode keys", () => {
     expect(selectAction({ key: "r", code: "KeyR", metaKey: true }, theirs)).toBeNull();
     expect(selectAction({ key: "r", code: "KeyR" }, { mine: false, id: null, hasThread: false })).toBeNull();
   });
+  it("s saves and o opens, only on a line with a file", () => {
+    const file = { ...theirs, hasFile: true };
+    expect(selectAction({ key: "s", code: "KeyS" }, file)).toBe("save");
+    expect(selectAction({ key: "o", code: "KeyO" }, file)).toBe("open");
+    expect(selectAction({ key: "s", code: "KeyS" }, theirs)).toBeNull();
+    expect(selectAction({ key: "o", code: "KeyO" }, mine)).toBeNull();
+    expect(selectAction({ key: "S", code: "KeyS", shiftKey: true }, file)).toBeNull();
+    expect(selectKeys({ ...theirs, file: {} }).slice(-2)).toEqual([
+      { key: "s", word: "save", on: true },
+      { key: "o", word: "open", on: true },
+    ]);
+    expect(selectKeys({ ...theirs, file: null }).map((k) => k.key)).not.toContain("s");
+  });
   it("mode line dims keys that don't apply", () => {
     const on = selectKeys(theirs).filter((k) => k.on).map((k) => k.key);
     expect(on).toEqual(["r", "t", "+", "y", "u", "i"]);

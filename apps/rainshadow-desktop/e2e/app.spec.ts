@@ -129,8 +129,9 @@ test.describe("rainshadow desktop", () => {
     await expect(box).toHaveValue("teh raven");
     await box.fill("the raven");
     await box.press("Enter");
-    const edited = lines(page).filter({ hasText: "the raven" });
-    await expect(edited).toContainText("(edited)");
+    // by id: a bot's reply may say "quoth the raven" too
+    await expect(mine).toContainText("the raven");
+    await expect(mine).toContainText("(edited)");
     await expect(lines(page).filter({ hasText: "teh raven" })).toHaveCount(0);
   });
 

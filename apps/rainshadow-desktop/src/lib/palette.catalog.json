@@ -133,9 +133,15 @@
   },
   {
     "name": "save",
-    "usage": "/save <msgid> [path]",
+    "usage": "/save [msgid] [path]",
     "what": "save a shared file (default ~/Downloads)",
-    "args": "required"
+    "args": "optional"
+  },
+  {
+    "name": "open",
+    "usage": "/open [msgid]",
+    "what": "save a shared file, then open it",
+    "args": "optional"
   },
   {
     "name": "unread",

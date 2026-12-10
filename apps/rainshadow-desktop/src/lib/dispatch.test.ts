@@ -252,4 +252,32 @@ describe("dispatch", () => {
     expect(await submit(app, "/privacy here", here())).toBeNull();
     expect(app.dialog).toMatchObject({ kind: "privacy", value: "mac" });
   });
+
+  it("/save and /open with no id take the selected line's file, else the latest one here", async () => {
+    const { be, app, here } = await boot();
+    const trace = app.current!.lines.find((l) => l.file?.name === "join-slot-trace.log")!;
+    expect(await submit(app, "/save", here())).toBeNull();
+    expect(be.saved).toEqual(["/Users/mock/Downloads/join-slot-trace.log"]);
+    expect(app.savedFiles[trace.id!]).toBe(be.saved[0]);
+    // /open reuses the copy already saved
+    expect(await submit(app, "/open", here())).toBeNull();
+    expect(be.saved).toHaveLength(1);
+    expect(be.opened).toEqual(["/Users/mock/Downloads/join-slot-trace.log"]);
+    // a selected file line wins
+    const sent = await be.sendFile(app.current!.dto.id, "later.txt", new TextEncoder().encode("x"), "", null);
+    await tick();
+    app.selection = { key: bufferKey(app.current!.dto.id), line: trace };
+    await submit(app, "/save", here());
+    expect(be.saved.at(-1)).toBe("/Users/mock/Downloads/join-slot-trace (1).log");
+    app.selection = null;
+    await submit(app, "/save", here());
+    expect(be.saved.at(-1)).toBe("/Users/mock/Downloads/later.txt");
+    expect(app.savedFiles[sent]).toBe("/Users/mock/Downloads/later.txt");
+  });
+
+  it("/save with no file in the buffer says how to name one", async () => {
+    const { app } = await boot();
+    const q = app.bufs.find((b) => b.dto.title === "muninn")!.dto.id;
+    expect(await submit(app, "/save", { buffer: q, threadRoot: null })).toMatch(/no file here/);
+  });
 });

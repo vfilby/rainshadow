@@ -70,8 +70,13 @@ pub enum Command {
     /// backslash-escaped spaces (as a file dragged into a terminal gives); `~` is the
     /// client's to expand.
     Attach { path: String, caption: Option<String> },
-    /// `/save <msgid-prefix> [path]`: save a shared file (default: the Downloads folder).
-    Save { prefix: String, path: Option<String> },
+    /// `/save [msgid-prefix] [path]`: save a shared file (default: the Downloads folder).
+    /// No prefix means the selected line's file, else the latest file in the buffer; a
+    /// path without a prefix must look like one (`~`, `.` or `/`).
+    Save { prefix: Option<String>, path: Option<String> },
+    /// `/open [msgid-prefix]`: save a shared file (as `/save`), then open it with the OS's
+    /// default app.
+    Open(Option<String>),
     Op(String),
     Deop(String),
     /// `/kick <nick> [#chan] [reason]`.
@@ -171,7 +176,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("edit", "/edit <msgid-prefix> <text>"),
     ("react", "/react <msgid-prefix> <emoji>   (again to remove)"),
     ("attach", "/attach <path> [caption]   (share a file, up to 64 MB)"),
-    ("save", "/save <msgid-prefix> [path]   (save a shared file; default ~/Downloads)"),
+    ("save", "/save [msgid-prefix] [path]   (save a shared file; default ~/Downloads; no id: the selected or latest file)"),
+    ("open", "/open [msgid-prefix]   (save a shared file, then open it)"),
     ("op", "/op <nick>"),
     ("deop", "/deop <nick>"),
     ("kick", "/kick <nick> [#chan] [reason]"),
@@ -386,6 +392,7 @@ pub fn parse(input: &str) -> Result<Command, String> {
             None => return bad(),
         },
         "save" => match word(args) {
+            ("", _) => Command::Save { prefix: None, path: None },
             (p, rest) if p.len() >= 4 && is_hex(p) => {
                 let path = match rest.trim() {
                     "" => None,
@@ -394,8 +401,19 @@ pub fn parse(input: &str) -> Result<Command, String> {
                         _ => return bad(),
                     },
                 };
-                Command::Save { prefix: p.to_lowercase(), path }
+                Command::Save { prefix: Some(p.to_lowercase()), path }
             }
+            // No id, just a path: only if it looks like one, so a mistyped id isn't a file name.
+            _ => match path_word(args) {
+                Some((path, "")) if path.starts_with(['~', '.', '/']) => {
+                    Command::Save { prefix: None, path: Some(path) }
+                }
+                _ => return bad(),
+            },
+        },
+        "open" => match word(args) {
+            ("", _) => Command::Open(None),
+            (p, "") if p.len() >= 4 && is_hex(p) => Command::Open(Some(p.to_lowercase())),
             _ => return bad(),
         },
         "op" => match word(args) {
@@ -666,13 +684,23 @@ mod tests {
         assert_eq!(parse("/upload 'a b.txt'"), attach("a b.txt", None));
         assert!(parse("/attach").is_err());
         assert!(parse(r#"/attach "unclosed"#).is_err());
-        assert_eq!(parse("/save A1B2"), Ok(Command::Save { prefix: "a1b2".into(), path: None }));
-        assert_eq!(
-            parse(r"/save a1b2 ~/Desktop/x\ y.pdf"),
-            Ok(Command::Save { prefix: "a1b2".into(), path: Some("~/Desktop/x y.pdf".into()) })
-        );
+        let save = |p: Option<&str>, path: Option<&str>| {
+            Ok(Command::Save { prefix: p.map(Into::into), path: path.map(Into::into) })
+        };
+        assert_eq!(parse("/save A1B2"), save(Some("a1b2"), None));
+        assert_eq!(parse(r"/save a1b2 ~/Desktop/x\ y.pdf"), save(Some("a1b2"), Some("~/Desktop/x y.pdf")));
         assert!(parse("/save a1b2 two words").is_err());
         assert!(parse("/save xyz").is_err());
+        // No id: the selected line's file, else the latest one.
+        assert_eq!(parse("/save"), save(None, None));
+        assert_eq!(parse("/save  "), save(None, None));
+        assert_eq!(parse("/save ~/Desktop"), save(None, Some("~/Desktop")));
+        assert_eq!(parse(r#"/save "./out dir""#), save(None, Some("./out dir")));
+        assert!(parse("/save ~/a b").is_err());
+        assert_eq!(parse("/open"), Ok(Command::Open(None)));
+        assert_eq!(parse("/open A1B2"), Ok(Command::Open(Some("a1b2".into()))));
+        assert!(parse("/open xyz").is_err());
+        assert!(parse("/open a1b2 extra").is_err());
     }
 
     #[test]

@@ -325,6 +325,8 @@ export type SelectAction =
   | "copy"
   | "unread"
   | "why"
+  | "save"
+  | "open"
   | "exit";
 
 /**
@@ -333,7 +335,7 @@ export type SelectAction =
  */
 export function selectAction(
   e: { key: string; code?: string; altKey?: boolean; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean },
-  line: { mine: boolean; id: string | null; hasThread: boolean },
+  line: { mine: boolean; id: string | null; hasThread: boolean; hasFile?: boolean },
 ): SelectAction | null {
   if (e.metaKey || e.ctrlKey) return null;
   if (e.key === "ArrowUp") return "up";
@@ -359,6 +361,10 @@ export function selectAction(
       return line.mine ? null : "unread";
     case "i":
       return line.id ? "why" : null;
+    case "s":
+      return line.hasFile ? "save" : null;
+    case "o":
+      return line.hasFile ? "open" : null;
   }
   return null;
 }
@@ -366,9 +372,15 @@ export function selectAction(
 /** A select-mode key aimed at one line (MessageList → MessageLine); `n` makes repeats distinct. */
 export type LineCommand = { action: "react" | "edit" | "why" | "copy" | "unread"; n: number };
 
-/** The composer's mode line while selecting: which keys apply to this line. */
-export function selectKeys(line: { mine: boolean; id: string | null }): Array<{ key: string; word: string; on: boolean }> {
+/** The composer's mode line while selecting: which keys apply to this line (s and o only
+ *  on a line with a file). */
+export function selectKeys(line: {
+  mine: boolean;
+  id: string | null;
+  file?: unknown;
+}): Array<{ key: string; word: string; on: boolean }> {
   const id = !!line.id;
+  const file = id && !!line.file;
   return [
     { key: "r", word: "reply", on: id },
     { key: "t", word: "thread", on: id },
@@ -377,5 +389,11 @@ export function selectKeys(line: { mine: boolean; id: string | null }): Array<{ 
     { key: "y", word: "copy id", on: id },
     { key: "u", word: "unread", on: id && !line.mine },
     { key: "i", word: "info", on: id },
+    ...(file
+      ? [
+          { key: "s", word: "save", on: true },
+          { key: "o", word: "open", on: true },
+        ]
+      : []),
   ];
 }

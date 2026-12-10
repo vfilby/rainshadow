@@ -73,6 +73,20 @@ async function resolve(app: AppState, b: BufferRef, prefix: string): Promise<str
   return /^[0-9a-f]{64}$/.test(prefix) ? prefix : app.backend.resolveMsgid(b, prefix);
 }
 
+/** The line whose file `/save` or `/open` means: the given id, else the selected line's file,
+ *  else the most recent file here (in the thread, when typing in the thread panel). */
+async function fileLine(app: AppState, b: BufferRef, t: Target, prefix: string | null): Promise<string> {
+  if (prefix) return resolve(app, b, prefix);
+  const sel = app.selection;
+  if (sel && sel.key === bufferKey(b) && sel.line.file && sel.line.id) return sel.line.id;
+  const lines = t.threadRoot && app.thread?.root === t.threadRoot ? app.thread.lines : (app.view(bufferKey(b))?.lines ?? []);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i]!;
+    if (l.file && l.id) return l.id;
+  }
+  return fail("no file here; give its id: /save <id> or /open <id>");
+}
+
 export async function exec(app: AppState, cmd: Command, t: Target): Promise<void> {
   const be = app.backend;
   switch (cmd.kind) {
@@ -305,9 +319,14 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
     }
     case "save": {
       const b = needChat(t);
-      const id = await resolve(app, b, cmd.args.prefix);
+      const id = await fileLine(app, b, t, cmd.args.prefix);
       if (cmd.args.path) app.info("the app saves to your Downloads folder");
       await app.saveFile(b, id);
+      return;
+    }
+    case "open": {
+      const b = needChat(t);
+      await app.openFile(b, await fileLine(app, b, t, cmd.args));
       return;
     }
     case "mark_unread": {

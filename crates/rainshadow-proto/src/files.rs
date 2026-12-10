@@ -129,6 +129,9 @@ pub fn mime_for_name(name: &str) -> &'static str {
         "mp3" => "audio/mpeg",
         "m4a" => "audio/mp4",
         "wav" => "audio/wav",
+        "aac" => "audio/aac",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
         "mp4" => "video/mp4",
         "mov" => "video/quicktime",
         _ => "application/octet-stream",
@@ -157,6 +160,52 @@ pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// If `bytes` start like audio a viewer may play (MP3, AAC/M4A, Ogg, WAV, FLAC), its media
+/// type. By magic bytes only, like [`sniff_image`]; MP4 *video* brands are not audio.
+pub fn sniff_audio(bytes: &[u8]) -> Option<&'static str> {
+    let b = |i: usize| bytes.get(i).copied().unwrap_or(0);
+    if bytes.starts_with(b"ID3") {
+        Some("audio/mpeg")
+    } else if bytes.starts_with(b"fLaC") {
+        Some("audio/flac")
+    } else if bytes.starts_with(b"OggS") {
+        Some("audio/ogg")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        Some("audio/wav")
+    } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && matches!(&bytes[8..12], b"M4A " | b"M4B ") {
+        Some("audio/mp4")
+    } else if b(0) == 0xFF && b(1) & 0xF6 == 0xF0 {
+        // ADTS (raw AAC): sync, layer 00
+        Some("audio/aac")
+    } else if b(0) == 0xFF && b(1) & 0xE0 == 0xE0 && b(1) & 0x18 != 0x08 && b(1) & 0x06 != 0 && b(2) & 0xF0 != 0xF0 {
+        // an MPEG audio frame without a tag: sync, valid version, layer and bitrate
+        Some("audio/mpeg")
+    } else {
+        None
+    }
+}
+
+/// `bytes` start like a PDF (`%PDF-`): the only test a viewer needs before handing them to a
+/// sandboxed renderer. Never by the claimed type.
+pub fn sniff_pdf(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"%PDF-")
+}
+
+/// Kinds of file a client may hand to the OS's default app (open / `o`): documents,
+/// pictures, audio and video. Not apps, scripts, installers, shortcuts or archives: a file
+/// from someone else must never run because a key was pressed. Lower case, no dot.
+pub const OPENABLE_EXTS: &[&str] = &[
+    "pdf", "txt", "md", "csv", "json", "log", "rtf", "epub", "docx", "xlsx", "pptx", "odt", "ods", "odp", "png", "jpg",
+    "jpeg", "gif", "webp", "heic", "bmp", "tif", "tiff", "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "mp4",
+    "mov", "m4v", "webm", "mkv",
+];
+
+/// `name` (a sanitized file name or a path's last part) has an extension in [`OPENABLE_EXTS`].
+pub fn openable_name(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(stem, e)| !stem.is_empty() && OPENABLE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 /// `1.2 MB`, `340 KB`, `12 B` (decimal units, like Finder).
@@ -227,6 +276,22 @@ mod tests {
         assert!(valid_mime("image/png") && !valid_mime("image png") && !valid_mime("x"));
         assert_eq!(sniff_image(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
         assert_eq!(sniff_image(b"<svg xmlns="), None);
+        assert_eq!(sniff_audio(b"ID3\x04\0"), Some("audio/mpeg"));
+        assert_eq!(sniff_audio(&[0xFF, 0xFB, 0x90, 0x00]), Some("audio/mpeg"));
+        assert_eq!(sniff_audio(&[0xFF, 0xF1, 0x50, 0x80]), Some("audio/aac"));
+        assert_eq!(sniff_audio(b"RIFF\0\0\0\0WAVEfmt "), Some("audio/wav"));
+        assert_eq!(sniff_audio(b"RIFF\0\0\0\0WEBPVP8 "), None);
+        assert_eq!(sniff_audio(b"\0\0\0\x20ftypM4A \0"), Some("audio/mp4"));
+        assert_eq!(sniff_audio(b"\0\0\0\x20ftypisom\0"), None, "mp4 video");
+        assert_eq!(sniff_audio(b"OggS\0\x02"), Some("audio/ogg"));
+        assert_eq!(sniff_audio(b"fLaC\0"), Some("audio/flac"));
+        assert_eq!(sniff_audio(&[0xFF, 0xD8, 0xFF, 0xE0]), None, "jpeg");
+        assert_eq!(sniff_audio(b"%PDF-1.7"), None);
+        assert!(openable_name("Q3 report.PDF") && openable_name("oak-call.mp3"));
+        for bad in ["Installer.app", "run.command", "x.sh", "setup.pkg", "a.dmg", "Makefile", "a.webloc", "a.zip", ".pdf"] {
+            assert!(!openable_name(bad), "{bad}");
+        }
+        assert!(sniff_pdf(b"%PDF-1.7\n") && !sniff_pdf(b" %PDF-1.7") && !sniff_pdf(b"%PD"));
         assert_eq!(human_size(999), "999 B");
         assert_eq!(human_size(1_234_567), "1.2 MB");
         assert_eq!(human_size(340_000), "340 KB");

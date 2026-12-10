@@ -31,7 +31,8 @@ import type { Backend, Unsubscribe } from "./backend";
 import { bufferKey, MAX_FILE_SIZE } from "./backend";
 import * as chantag from "../chantag";
 import { commandEffect } from "../effects";
-import { mimeFor, sniffImage } from "../files";
+import { mediaKind, mimeFor, openableName, sniffAudio, sniffImage, sniffPdf } from "../files";
+import { SCHEMATICS_PDF, toneWav } from "./fixtures";
 import type {
   AppEventDto,
   AppInfoDto,
@@ -580,6 +581,8 @@ export class MockBackend implements Backend {
         size: 38_211,
         cached: false,
         previewable: false,
+        media: null,
+        openable: true,
       });
       this.files.set(trace.id!, bytes);
     }
@@ -607,6 +610,31 @@ export class MockBackend implements Backend {
     this.openBuffer(roost, "#roost", "where the flock builds things", false, corv.channels[3]);
     this.notice(roost, "-->", "huginn joined #roost");
     this.push(roost, corvus, "corvus", "privmsg", "the new nest schematics are up", null);
+    {
+      // A PDF and a voice note (files: page preview, player), real bytes so both render.
+      const pdf = SCHEMATICS_PDF();
+      const p = this.push(roost, corvus, "corvus", "privmsg", "", null, {
+        name: "nest-schematics.pdf",
+        mime: "application/pdf",
+        size: pdf.length,
+        cached: false,
+        previewable: false,
+        media: "pdf",
+        openable: true,
+      });
+      this.files.set(p.id!, pdf);
+      const wav = toneWav();
+      const a = this.push(roost, lenore, "lenore", "privmsg", "the call I heard at the old oak:", null, {
+        name: "oak-call.wav",
+        mime: "audio/wav",
+        size: wav.length,
+        cached: false,
+        previewable: false,
+        media: "audio",
+        openable: true,
+      });
+      this.files.set(a.id!, wav);
+    }
 
     const q: BufferRef = { kind: "query", network: nid, peer: mun.id };
     this.openBuffer(q, "muninn", null, false);
@@ -1433,6 +1461,8 @@ export class MockBackend implements Backend {
       size: bytes.length,
       cached: true,
       previewable: /^image\/(png|jpeg|gif|webp)$/.test(mime) && bytes.length <= 16 * 1024 * 1024,
+      media: mediaKind(clean, mime),
+      openable: openableName(clean),
     };
     const line = this.push(buffer, this.me(n), n.dto.my_nick, "privmsg", caption, replyTo, file);
     this.files.set(line.id!, bytes.slice());
@@ -1463,6 +1493,32 @@ export class MockBackend implements Backend {
 
   async revealFile(path: string) {
     if (!this.saved.includes(path)) throw err("invalid", "invalid input: only files saved from rainshadow can be shown");
+  }
+
+  /** How often each file's bytes were asked for (e2e: audio loads only on play). */
+  fetches: Record<string, number> = {};
+
+  async fileMedia(buffer: BufferRef, id: string) {
+    const b = this.fileOf(buffer, id);
+    this.fetches[id] = (this.fetches[id] ?? 0) + 1;
+    if (!sniffAudio(b)) throw err("not_media", "not audio that can be played here");
+    return b.slice().buffer as ArrayBuffer;
+  }
+
+  async filePdf(buffer: BufferRef, id: string) {
+    const b = this.fileOf(buffer, id);
+    this.fetches[id] = (this.fetches[id] ?? 0) + 1;
+    if (b.length > 16 * 1024 * 1024 || !sniffPdf(b)) throw err("not_pdf", "not a PDF that can be previewed");
+    return b.slice().buffer as ArrayBuffer;
+  }
+
+  /** What openFile "opened" (tests read it). */
+  opened: string[] = [];
+
+  async openFile(path: string) {
+    if (!this.saved.includes(path)) throw err("invalid", "invalid input: only files saved from rainshadow can be opened");
+    if (!openableName(path)) throw err("not_permitted", "not opened: rainshadow only opens documents, pictures, audio and video from others; it's saved, use Show in Finder");
+    this.opened.push(path);
   }
 
   // ----- local state -----
@@ -1934,7 +1990,8 @@ const MOCK_HELP: Array<[string, string]> = [
   ["edit", "/edit <msgid-prefix> <text>"],
   ["react", "/react <msgid-prefix> <emoji>"],
   ["attach", "/attach <path> [caption]   (share a file, up to 64 MB)"],
-  ["save", "/save <msgid-prefix> [path]   (save a shared file; default ~/Downloads)"],
+  ["save", "/save [msgid-prefix] [path]   (save a shared file; default ~/Downloads; no id: the selected or latest file)"],
+  ["open", "/open [msgid-prefix]   (save a shared file, then open it)"],
   ["unread", "/unread <msgid-prefix>"],
   ["search", "/search <text>"],
   ["op", "/op <nick>"],
@@ -2069,15 +2126,27 @@ export function parseMock(input: string): Command {
       return { kind: "attach", args: { path: p[0], caption: p[1].trim() || null } };
     }
     case "save": {
-      const m = /^(\S+)\s*(.*)$/.exec(args);
-      if (!m || m[1]!.length < 4 || !/^[0-9a-f]+$/i.test(m[1]!)) throw usage();
-      let path: string | null = null;
-      if (m[2]!.trim()) {
-        const p = pathWord(m[2]!);
-        if (!p || p[1]) throw usage();
-        path = p[0];
+      const m = /^(\S*)\s*(.*)$/.exec(args.trim())!;
+      if (!m[1]) return { kind: "save", args: { prefix: null, path: null } };
+      if (m[1].length >= 4 && /^[0-9a-f]+$/i.test(m[1])) {
+        let path: string | null = null;
+        if (m[2]!.trim()) {
+          const p = pathWord(m[2]!);
+          if (!p || p[1]) throw usage();
+          path = p[0];
+        }
+        return { kind: "save", args: { prefix: m[1].toLowerCase(), path } };
       }
-      return { kind: "save", args: { prefix: m[1]!.toLowerCase(), path } };
+      // No id, just a path: only if it looks like one, so a mistyped id isn't a file name.
+      const p = pathWord(args);
+      if (!p || p[1] || !/^[~./]/.test(p[0])) throw usage();
+      return { kind: "save", args: { prefix: null, path: p[0] } };
+    }
+    case "open": {
+      const w = args.trim();
+      if (!w) return { kind: "open", args: null };
+      if (/\s/.test(w) || w.length < 4 || !/^[0-9a-f]+$/i.test(w)) throw usage();
+      return { kind: "open", args: w.toLowerCase() };
     }
     case "invite": {
       const [nick, c] = args.split(/\s+/);

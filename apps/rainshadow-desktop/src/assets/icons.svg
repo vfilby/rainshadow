@@ -39,4 +39,7 @@
   <symbol id="i-sidebar" viewBox="0 0 16 16"><rect x="2.25" y="3.25" width="11.5" height="9.5" rx="1.5"/><path d="M6.25 3.25v9.5"/></symbol>
   <symbol id="i-follow" viewBox="0 0 16 16"><path d="M4 2.75v5.5A3.25 3.25 0 0 0 7.25 11.5h2"/><path d="M10.5 11.5l1.5 1.5 2.5-3"/></symbol>
   <symbol id="i-at" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.5"/><path d="M10.5 8v1a1.75 1.75 0 0 0 3.5 0V8a6 6 0 1 0-2.4 4.8"/></symbol>
+  <!-- files: the audio card's player -->
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="M5.5 3.75v8.5L12.25 8z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 16 16"><path d="M5.75 4v8M10.25 4v8"/></symbol>
 </svg>

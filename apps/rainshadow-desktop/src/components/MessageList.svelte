@@ -264,7 +264,7 @@
     const k = t.parentElement?.dataset.k;
     const l = selectable.find((x) => x._k === k);
     if (!l) return;
-    const a = selectAction(e, { mine: l.mine, id: l.id, hasThread: l.reply_count > 0 });
+    const a = selectAction(e, { mine: l.mine, id: l.id, hasThread: l.reply_count > 0, hasFile: !!l.file });
     if (!a) return;
     e.preventDefault();
     e.stopPropagation();
@@ -285,6 +285,12 @@
       case "reply":
       case "thread":
         return openThread(l, a === "reply" ? "reply" : "key");
+      case "save":
+        if (l.id) void app.saveFile(view.dto.id, l.id).catch(() => {}); // toasted
+        return;
+      case "open":
+        if (l.id) void app.openFile(view.dto.id, l.id).catch(() => {});
+        return;
       case "copy":
         if (l.id) void copyText(app.backend, l.id).then((ok) => ok && app.toast(`copied message id ${l.id!.slice(0, 6)}`));
         return;

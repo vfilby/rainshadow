@@ -151,6 +151,12 @@ export interface Backend {
   saveFile(buffer: BufferRef, id: string): Promise<string>;
   /** Show a path `saveFile` returned in Finder. */
   revealFile(path: string): Promise<void>;
+  /** Bytes of a playable audio file (sniffed MP3/AAC/M4A/Ogg/WAV/FLAC); rejects `not_media`. Only on play. */
+  fileMedia(buffer: BufferRef, id: string): Promise<ArrayBuffer>;
+  /** Bytes of a PDF to preview (sniffed `%PDF-`, ≤ 16 MB); rejects `not_pdf`. */
+  filePdf(buffer: BufferRef, id: string): Promise<ArrayBuffer>;
+  /** Open a path `saveFile` returned with its default app; rejects `not_permitted` for apps/scripts. */
+  openFile(path: string): Promise<void>;
 
   // local state
   buffers(): Promise<BufferDto[]>;

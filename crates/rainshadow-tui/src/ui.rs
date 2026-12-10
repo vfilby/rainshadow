@@ -13,7 +13,10 @@
 
 use std::collections::HashMap;
 
+use std::num::NonZeroU16;
+
 use ratatui::Frame;
+use ratatui::buffer::{Buffer, CellDiffOption};
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -110,6 +113,60 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_input(f, app, input_r);
     draw_palette(f, app, area, &mut hit);
     app.hit = hit;
+    if app.cfg.links {
+        link_paths(f.buffer_mut(), &app.saved_links());
+    }
+}
+
+/// Make each on-screen occurrence of a saved file's path (as `saved …` shows it) a
+/// terminal hyperlink (OSC 8) to its `file://` URL, so ⌘/Ctrl-click opens it. Ratatui has
+/// no hyperlinks, so this rewrites the drawn cells: each cell of the path carries its own
+/// open and close sequence, with its width forced to the glyph's (the escape bytes would
+/// otherwise count as width). A cell redrawn on its own is still a complete link, so a link
+/// can never bleed into other text; the shared `id` makes terminals treat the cells as one
+/// link. Terminals without OSC 8 ignore it (`/set links off` if one doesn't).
+fn link_paths(buf: &mut Buffer, links: &[(String, String)]) {
+    let area = buf.area;
+    for (text, url) in links {
+        // FNV-1a of the URL: the same link keeps the same id from frame to frame.
+        let n = url.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+        let chars: Vec<String> = text.chars().map(String::from).collect();
+        if chars.is_empty() {
+            continue;
+        }
+        for y in area.top()..area.bottom() {
+            let mut x = area.left();
+            while x < area.right() {
+                let Some(cells) = match_cells(buf, x, y, &chars) else {
+                    x += 1;
+                    continue;
+                };
+                for &cx in &cells {
+                    let cell = &mut buf[(cx, y)];
+                    let sym = cell.symbol().to_string();
+                    let w = NonZeroU16::new(sym.width().max(1) as u16).expect("non-zero");
+                    cell.set_symbol(&format!("\x1b]8;id=rs{n:x};{url}\x1b\\{sym}\x1b]8;;\x1b\\"));
+                    cell.set_diff_option(CellDiffOption::ForcedWidth(w));
+                }
+                x = cells.last().map_or(x, |l| l + 1);
+            }
+        }
+    }
+}
+
+/// The cells at `(x, y)` onwards that show `chars`, one per char (wide ones skip a cell).
+fn match_cells(buf: &Buffer, x: u16, y: u16, chars: &[String]) -> Option<Vec<u16>> {
+    let right = buf.area.right();
+    let mut cx = x;
+    let mut out = Vec::with_capacity(chars.len());
+    for c in chars {
+        if cx >= right || buf[(cx, y)].symbol() != c {
+            return None;
+        }
+        out.push(cx);
+        cx += c.width().max(1) as u16;
+    }
+    Some(out)
 }
 
 /// Weather, not an alarm: rain colours, no warning sign.
@@ -130,7 +187,9 @@ pub fn hint_line(app: &App, width: usize) -> Option<Line<'static>> {
         && let Some(id) = app.sel
     {
         let mut spans = vec![Span::styled(format!(" {} ", &id.to_hex()[..format::ID_CHARS]), dim)];
-        for (k, what) in [("r", "reply"), ("t", "thread"), ("+", "react"), ("e", "edit"), ("y", "copy id"), ("u", "unread"), ("i", "why"), ("↑↓", "move"), ("Esc", "")] {
+        let file: &[(&str, &str)] = if app.sel_has_file() { &[("s", "save"), ("o", "open")] } else { &[] };
+        let keys = [("r", "reply"), ("t", "thread"), ("+", "react"), ("e", "edit"), ("y", "copy id"), ("u", "unread"), ("i", "info"), ("↑↓", "move"), ("Esc", "")];
+        for &(k, what) in file.iter().chain(keys.iter()) {
             spans.push(Span::styled(format!(" {k}"), key));
             if !what.is_empty() {
                 spans.push(Span::styled(format!(" {what} ·"), dim));
@@ -497,6 +556,7 @@ fn render_entries<'e>(
             reply_btn: chan.is_some(),
             me_words: &me_words,
             run,
+            saved: e.line.file.is_some() && e.line.id.is_some_and(|id| app.saved_copy(id).is_some()),
             ..line_ctx(app, parent, e.error, no_quote)
         };
         let hit = RowHit {
@@ -504,15 +564,20 @@ fn render_entries<'e>(
             nick: (e.line.from.is_some()).then(|| e.line.nick.clone()),
             buffer: Some(e.line.buffer.clone()),
             thread_root: e.line.id.filter(|_| e.line.reply_count > 0),
+            file_cols: None,
         };
         let selected = e.line.id.is_some() && e.line.id == app.sel;
         for mut l in format::format_line(&e.line, &ctx, width) {
+            let mut hit = hit.clone();
+            if e.line.file.is_some() && e.line.id.is_some() {
+                hit.file_cols = format::file_cols(&l);
+            }
             if selected {
                 for sp in l.spans.iter_mut() {
                     sp.style = sp.style.bg(SEL_BG);
                 }
             }
-            out.push((l, hit.clone()));
+            out.push((l, hit));
         }
         prev = Some(&e.line);
         k += 1;
@@ -592,7 +657,7 @@ fn catchup_rows(app: &App, width: usize) -> Vec<(Line<'static>, RowHit)> {
                     Span::raw(format::truncate(&text, width.saturating_sub(head.width() + id.len() + 2))),
                     Span::styled(format!("  {id}"), dim),
                 ]);
-                let hit = RowHit { id: f.line.id, nick: None, buffer: Some(f.line.buffer.clone()), thread_root: None };
+                let hit = RowHit { id: f.line.id, nick: None, buffer: Some(f.line.buffer.clone()), thread_root: None, file_cols: None };
                 rows.push((line, hit));
             }
         }
@@ -603,7 +668,7 @@ fn catchup_rows(app: &App, width: usize) -> Vec<(Line<'static>, RowHit)> {
                 let what = if n == 0 { "notices".to_string() } else { format!("{n} new") };
                 let quiet = if b.buffer.notify == NotifyLevel::Quiet { " · quiet" } else { "" };
                 let text = format!("    {} · {what}{quiet}", format::clean(&b.buffer.title));
-                let hit = RowHit { id: None, nick: None, buffer: Some(b.buffer.id.clone()), thread_root: None };
+                let hit = RowHit { id: None, nick: None, buffer: Some(b.buffer.id.clone()), thread_root: None, file_cols: None };
                 rows.push((Line::styled(format::truncate(&text, width), Style::default().fg(Color::Gray)), hit));
             }
         }
@@ -639,7 +704,7 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, hit: &mut HitMap) {
         for l in &s.results {
             let title = app.title_of(&l.buffer);
             let ctx = LineCtx { tag: Some(&title), no_quote: true, ..line_ctx(app, None, false, true) };
-            let h = RowHit { id: l.id, nick: None, buffer: Some(l.buffer.clone()), thread_root: None };
+            let h = RowHit { id: l.id, nick: None, buffer: Some(l.buffer.clone()), thread_root: None, file_cols: None };
             rows.extend(format::format_line(l, &ctx, width).into_iter().map(|x| (x, h.clone())));
         }
         // Newest first reads top-down, so no bottom anchoring games: show from the top.
@@ -1014,11 +1079,34 @@ mod tests {
             .map(|y| {
                 let mut s = String::new();
                 for x in 0..buf.area.width {
-                    s.push_str(buf[(x, y)].symbol());
+                    s.push_str(&strip_links(buf[(x, y)].symbol()));
                 }
                 s
             })
             .collect()
+    }
+
+    /// A cell's text without the OSC 8 link around it.
+    fn strip_links(sym: &str) -> String {
+        let mut out = String::new();
+        let mut rest = sym;
+        while let Some(i) = rest.find("\x1b]8;") {
+            out.push_str(&rest[..i]);
+            let tail = &rest[i..];
+            let end = tail.find("\x1b\\").map_or(tail.len(), |j| j + 2);
+            rest = &tail[end..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// The link a screen cell carries, if any.
+    fn link_at(term: &Terminal<TestBackend>, x: u16, y: u16) -> Option<String> {
+        let sym = term.backend().buffer()[(x, y)].symbol().to_string();
+        let start = sym.find("\x1b]8;")?;
+        let params = &sym[start + 4..];
+        let end = params.find("\x1b\\")?;
+        params[..end].split_once(';').map(|(_, url)| url.to_string())
     }
 
     async fn setup_with(fake: FakeBackend, store: Store) -> (App, Terminal<TestBackend>, tokio::sync::broadcast::Receiver<rainshadow_core::Event>, FakeBackend) {
@@ -1250,8 +1338,9 @@ mod tests {
         assert!(find(&s, "sending field notes.txt (11 B)…"), "{all}");
         // (📎 is two cells wide; the scraped screen pads it with a blank cell.)
         assert!(find(&s, "huginn │ 📎"), "{all}");
-        assert!(find(&s, "field notes.txt · 11 B  /save "), "{all}");
-        assert!(find(&s, "the notes"), "{all}");
+        // the hint teaches the easy way (select it, s), not a command to type
+        assert!(find(&s, "field notes.txt · 11 B  s save  the notes"), "{all}");
+        assert!(!find(&s, "/save "), "{all}");
 
         let id = app.current().lines.iter().rev().find_map(|e| e.line.file.as_ref().and(e.line.id)).unwrap();
         let out = tempfile::tempdir().unwrap();
@@ -1259,10 +1348,183 @@ mod tests {
         let r = jobs.recv().await.unwrap();
         assert!(r.as_ref().is_ok_and(|t| t.contains("field notes.txt")), "{r:?}");
         assert_eq!(std::fs::read(out.path().join("field notes.txt")).unwrap(), b"crows count");
+        app.on_job(r);
+        // (wide enough for the temp dir's path on one row: a wrapped path isn't a link)
+        let mut term = Terminal::new(TestBackend::new(240, 30)).unwrap();
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        // saved: the line says so, and the path in the notice is a file:// link
+        assert!(find(&s, "field notes.txt · 11 B  saved ✓  the notes"), "{all}");
+        let saved = out.path().join("field notes.txt");
+        let notice = format!("saved {}", crate::app::tilde(&saved));
+        let y = row_of(&s, &notice).unwrap_or_else(|| panic!("{all}"));
+        let x = s[y as usize][..s[y as usize].find(&notice).unwrap()].width() as u16 + "saved ".len() as u16;
+        let url = crate::app::file_url(&std::path::absolute(&saved).unwrap());
+        assert!(url.ends_with("/field%20notes.txt"), "{url}");
+        assert_eq!(link_at(&term, x, y).as_deref(), Some(url.as_str()));
+        assert_eq!(link_at(&term, x + crate::app::tilde(&saved).width() as u16 - 1, y).as_deref(), Some(url.as_str()));
+        assert_eq!(link_at(&term, x - 1, y), None, "the link is the path only");
+        assert_eq!(link_at(&term, x + crate::app::tilde(&saved).width() as u16, y), None);
+        // /set links off: plain text
+        app.submit("/set links off").await;
+        render(&mut app, &mut term).await;
+        assert_eq!(link_at(&term, x, y), None);
 
         app.submit("/attach /no/such/file.png").await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "/no/such/file.png: "), "{}", s.join("\n"));
+    }
+
+    /// #general with its files, a fresh save dir and a recording opener; jobs come back on
+    /// the receiver. The terminal is wide enough for a temp dir's path on one row.
+    async fn files_setup() -> (
+        App,
+        Terminal<TestBackend>,
+        tokio::sync::mpsc::UnboundedReceiver<Result<String, String>>,
+        tempfile::TempDir,
+        Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>,
+        tokio::sync::broadcast::Receiver<rainshadow_core::Event>,
+    ) {
+        let (mut app, _term, rx, _f) = setup().await;
+        let term = Terminal::new(TestBackend::new(240, 30)).unwrap();
+        app.switch_to(pos(&app, "#general"));
+        let dir = tempfile::tempdir().unwrap();
+        app.save_dir = Some(dir.path().to_path_buf());
+        let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let o = opened.clone();
+        app.opener = Arc::new(move |p: &std::path::Path| {
+            o.lock().unwrap().push(p.to_path_buf());
+            Ok(())
+        });
+        let jobs = app.jobs_rx.take().unwrap();
+        (app, term, jobs, dir, opened, rx)
+    }
+
+    fn file_id(app: &App, name: &str) -> MsgId {
+        app.current().lines.iter().find(|e| e.line.file.as_ref().is_some_and(|f| f.name == name)).and_then(|e| e.line.id).unwrap()
+    }
+
+    /// Select mode on a file line: `s` saves it, `o` saves and opens it; the hint line says so.
+    #[tokio::test]
+    async fn select_mode_saves_and_opens_files() {
+        let (mut app, mut term, mut jobs, dir, opened, _rx) = files_setup().await;
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        // not a file line: no s/o, and s just starts typing
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "  r reply · t thread · + react · e edit · y copy id · u unread · i info · ↑↓ move · Esc"), "{all}");
+        assert!(!find(&s, "s save · o open"), "{all}");
+        // up to the pdf
+        let pdf = file_id(&app, "guest-wifi-quarter.pdf");
+        while app.sel != Some(pdf) {
+            app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        }
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        let short = &pdf.to_hex()[..6];
+        assert!(find(&s, &format!(" {short}  s save · o open · r reply · t thread")), "{all}");
+        assert!(find(&s, "📎  guest-wifi-quarter.pdf · 26 KB  s save  new guest wifi"), "{all}");
+        let line = app.on_key(key('s')).unwrap();
+        assert_eq!(line, format!("/save {short}"));
+        app.submit(&line).await;
+        let r = jobs.recv().await.unwrap();
+        let path = dir.path().join("guest-wifi-quarter.pdf");
+        assert_eq!(r, Ok(format!("saved {}", crate::app::tilde(&path))));
+        assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF"));
+        app.on_job(r);
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "guest-wifi-quarter.pdf · 26 KB  saved ✓"), "{}", s.join("\n"));
+        assert_eq!(app.sel, Some(pdf), "the selection stays");
+        // o: already saved, so it opens that copy (no second one)
+        let line = app.on_key(key('o')).unwrap();
+        assert_eq!(line, format!("/open {short}"));
+        app.submit(&line).await;
+        assert_eq!(*opened.lock().unwrap(), vec![path.clone()]);
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, &format!("opening {}", crate::app::tilde(&path))), "{}", s.join("\n"));
+        // o on a file not saved yet: saved, then opened
+        let mp3 = file_id(&app, "raven-call.mp3");
+        app.sel = Some(mp3);
+        let line = app.on_key(key('o')).unwrap();
+        app.submit(&line).await;
+        let mp3_path = dir.path().join("raven-call.mp3");
+        assert_eq!(jobs.recv().await.unwrap(), Ok(format!("saved {}", crate::app::tilde(&mp3_path))));
+        assert_eq!(jobs.recv().await.unwrap(), Ok(format!("opening {}", crate::app::tilde(&mp3_path))));
+        assert_eq!(opened.lock().unwrap().last(), Some(&mp3_path));
+    }
+
+    /// `/open` never hands the OS something that could run.
+    #[tokio::test]
+    async fn open_refuses_runnable_files() {
+        let (mut app, _term, mut jobs, dir, opened, mut rx) = files_setup().await;
+        let src = tempfile::tempdir().unwrap();
+        let sh = src.path().join("fix-wifi.command");
+        std::fs::write(&sh, b"#!/bin/sh\necho hi\n").unwrap();
+        app.submit(&format!("/attach {}", sh.display())).await;
+        assert_eq!(jobs.recv().await.unwrap(), Ok(String::new()));
+        app.drain(&mut rx);
+        app.submit("/open").await;
+        let saved = dir.path().join("fix-wifi.command");
+        assert_eq!(jobs.recv().await.unwrap(), Ok(format!("saved {}", crate::app::tilde(&saved))));
+        let r = jobs.recv().await.unwrap();
+        assert!(r.as_ref().is_err_and(|e| e.contains("not opening that kind of file")), "{r:?}");
+        assert!(opened.lock().unwrap().is_empty());
+    }
+
+    /// `/save` with no msgid: the selected line's file, else the newest file here.
+    #[tokio::test]
+    async fn save_without_id() {
+        let (mut app, _term, mut jobs, dir, _opened, _rx) = files_setup().await;
+        app.submit("/save").await;
+        let mp3 = dir.path().join("raven-call.mp3");
+        assert_eq!(jobs.recv().await.unwrap(), Ok(format!("saved {}", crate::app::tilde(&mp3))));
+        assert!(mp3.is_file());
+        // again: it's already there, nothing new is written
+        app.submit("/save").await;
+        let s = app.current().lines.last().unwrap().line.text.clone();
+        assert_eq!(s, format!("saved {} (already)", crate::app::tilde(&mp3)));
+        // a selected file line wins; a path without an id is the destination
+        app.sel = Some(file_id(&app, "guest-wifi-quarter.pdf"));
+        let other = tempfile::tempdir().unwrap();
+        app.submit(&format!("/save {}", other.path().display())).await;
+        assert!(jobs.recv().await.unwrap().is_ok());
+        assert!(other.path().join("guest-wifi-quarter.pdf").is_file());
+        // a selected line without a file: the newest file instead
+        app.sel = app.current().lines.iter().rev().find_map(|e| e.line.file.is_none().then_some(e.line.id).flatten());
+        app.submit(&format!("/save {}", other.path().display())).await;
+        assert!(jobs.recv().await.unwrap().is_ok());
+        assert!(other.path().join("raven-call.mp3").is_file());
+        // nowhere to look
+        app.switch_to(pos(&app, "#nest~n7edv4"));
+        app.submit("/save").await;
+        let last = app.current().lines.last().unwrap();
+        assert!(last.error && last.line.text.contains("no file in here to save"), "{:?}", last.line.text);
+    }
+
+    /// Clicking a file's name or its save hint saves it.
+    #[tokio::test]
+    async fn click_file_name_to_save() {
+        let (mut app, mut term, mut jobs, dir, _opened, _rx) = files_setup().await;
+        let pdf = file_id(&app, "guest-wifi-quarter.pdf");
+        for needle in ["guest-wifi-quarter.pdf", "s save"] {
+            let s = render(&mut app, &mut term).await;
+            let y = row_of(&s, "guest-wifi-quarter.pdf").unwrap();
+            let row = &s[y as usize];
+            let x = row[..row.find(needle).unwrap()].width() as u16 + 1;
+            click(&mut app, x, y);
+            let line = app.take_queued_line().unwrap_or_else(|| panic!("{needle}: {}", s.join("\n")));
+            assert_eq!(line, format!("/save {}", &pdf.to_hex()[..6]));
+        }
+        // the caption isn't a save button
+        let s = render(&mut app, &mut term).await;
+        let y = row_of(&s, "guest-wifi-quarter.pdf").unwrap();
+        let row = &s[y as usize];
+        click(&mut app, row[..row.find("new guest wifi").unwrap()].width() as u16 + 2, y);
+        assert_eq!(app.take_queued_line(), None);
+        app.submit(&format!("/save {}", &pdf.to_hex()[..6])).await;
+        assert!(jobs.recv().await.unwrap().is_ok());
+        assert!(dir.path().join("guest-wifi-quarter.pdf").is_file());
     }
 
     #[tokio::test]
@@ -2094,7 +2356,7 @@ mod tests {
         let newest = app.sel.unwrap();
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
-        assert!(find(&s, &format!(" {}  r reply · t thread · + react · e edit · y copy id · u unread · i why", &newest.to_hex()[..6])), "{all}");
+        assert!(find(&s, &format!(" {}  r reply · t thread · + react · e edit · y copy id · u unread · i info", &newest.to_hex()[..6])), "{all}");
         // plain ↑ moves the selection (not input history) while selecting
         app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
         let older = app.sel.unwrap();

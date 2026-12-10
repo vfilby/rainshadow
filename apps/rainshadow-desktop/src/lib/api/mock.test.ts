@@ -178,6 +178,28 @@ describe("MockBackend files", () => {
     await expect(be.revealFile("/etc/passwd")).rejects.toMatchObject({ kind: "invalid" });
   });
 
+  it("plays only real audio, previews only real PDFs, opens only what it saved", async () => {
+    const be = new MockBackend({ botDelayMs: 0 });
+    const roost = (await be.buffers()).find((b) => b.title === "#roost")!.id;
+    const h = await be.history(roost, 100);
+    const pdf = h.find((l) => l.file?.media === "pdf")!;
+    const wav = h.find((l) => l.file?.media === "audio")!;
+    expect(pdf.file).toMatchObject({ name: "nest-schematics.pdf", openable: true });
+    expect(new TextDecoder().decode(new Uint8Array(await be.filePdf(roost, pdf.id!)).slice(0, 5))).toBe("%PDF-");
+    expect(new Uint8Array(await be.fileMedia(roost, wav.id!)).slice(8, 12)).toEqual(new TextEncoder().encode("WAVE"));
+    await expect(be.fileMedia(roost, pdf.id!)).rejects.toMatchObject({ kind: "not_media" });
+    await expect(be.filePdf(roost, wav.id!)).rejects.toMatchObject({ kind: "not_pdf" });
+    expect(be.fetches[wav.id!]).toBe(2);
+    await expect(be.openFile("/Users/mock/Downloads/nest-schematics.pdf")).rejects.toMatchObject({ kind: "invalid" });
+    const p = await be.saveFile(roost, pdf.id!);
+    await be.openFile(p);
+    expect(be.opened).toEqual([p]);
+    // an app is saved but never opened
+    const app = await be.sendFile(roost, "Installer.app", new Uint8Array(4), "", null);
+    expect((await be.history(roost, 100)).find((l) => l.id === app)!.file!.openable).toBe(false);
+    await expect(be.openFile(await be.saveFile(roost, app))).rejects.toMatchObject({ kind: "not_permitted" });
+  });
+
   it("needs the server and a channel or query", async () => {
     const be = new MockBackend({ botDelayMs: 0, offline: true });
     const bufs = await be.buffers();

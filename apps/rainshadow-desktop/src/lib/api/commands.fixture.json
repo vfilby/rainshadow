@@ -801,8 +801,60 @@
     "input": "/save xyz"
   },
   {
+    "input": "/save",
+    "ok": {
+      "args": {
+        "path": null,
+        "prefix": null
+      },
+      "kind": "save"
+    }
+  },
+  {
+    "input": "/save ~/Desktop",
+    "ok": {
+      "args": {
+        "path": "~/Desktop",
+        "prefix": null
+      },
+      "kind": "save"
+    }
+  },
+  {
+    "input": "/save \"./out dir\"",
+    "ok": {
+      "args": {
+        "path": "./out dir",
+        "prefix": null
+      },
+      "kind": "save"
+    }
+  },
+  {
     "error": "usage",
-    "input": "/save"
+    "input": "/save x.pdf"
+  },
+  {
+    "input": "/open",
+    "ok": {
+      "args": null,
+      "kind": "open"
+    }
+  },
+  {
+    "input": "/open A64A",
+    "ok": {
+      "args": "a64a",
+      "kind": "open"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/open a64a b"
+  },
+  {
+    "error": "usage",
+    "input": "/open xyz"
   },
   {
     "input": "/network invite for poe from the meetup",

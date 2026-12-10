@@ -60,7 +60,7 @@ pub struct AppState {
     /// The data dir is encrypted and waiting for `unlock` (SPEC §9.1); inside: the Keychain
     /// account of its Touch ID unlock, if it has one.
     locked: Mutex<Option<Option<String>>>,
-    /// Files `save_file` wrote this session: the only paths `reveal_file` will show.
+    /// Files `save_file` wrote this session: the only paths `reveal_file` shows and `open_file` opens.
     saved_files: Mutex<std::collections::HashSet<PathBuf>>,
 }
 
@@ -806,6 +806,45 @@ pub async fn file_preview(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// The bytes of an audio file on a line, for the card's player: only if they really are
+/// MP3/AAC/M4A/Ogg/WAV/FLAC (sniffed, whatever the sender claimed). Fetched when the user
+/// presses play, never on render. Errors with kind `not_media` otherwise.
+#[tauri::command]
+pub async fn file_media(
+    state: State<'_, AppState>,
+    buffer: BufferRef,
+    id: String,
+) -> R<tauri::ipc::Response> {
+    let b = buf(&buffer)?;
+    let id = msgid_from_str(&id)?;
+    let client = state.client().await?;
+    let bytes = client.fetch_file(&b, id).await?;
+    if rainshadow_core::files::sniff_audio(&bytes).is_none() {
+        return Err(ErrorDto { kind: "not_media".into(), message: "not audio that can be played here".into() });
+    }
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// The bytes of a PDF on a line, for the card's page preview (rendered by pdf.js in the
+/// webview, scripting and forms off): only if they start `%PDF-` and are at most
+/// `PREVIEW_MAX`. Errors with kind `not_pdf` otherwise.
+#[tauri::command]
+pub async fn file_pdf(state: State<'_, AppState>, buffer: BufferRef, id: String) -> R<tauri::ipc::Response> {
+    let b = buf(&buffer)?;
+    let id = msgid_from_str(&id)?;
+    let client = state.client().await?;
+    let info = client.file_info(&b, id).await?;
+    let not_pdf = || ErrorDto { kind: "not_pdf".into(), message: "not a PDF that can be previewed".into() };
+    if info.size > PREVIEW_MAX {
+        return Err(not_pdf());
+    }
+    let bytes = client.fetch_file(&b, id).await?;
+    if !rainshadow_core::files::sniff_pdf(&bytes) {
+        return Err(not_pdf());
+    }
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 /// Save the file on a line to the Downloads folder under its own name (never overwriting:
 /// `name (1).ext`…). Returns the path written; `reveal_file` can show it in Finder.
 #[tauri::command]
@@ -835,6 +874,30 @@ pub async fn reveal_file(state: State<'_, AppState>, path: String) -> R<()> {
         .arg(&p)
         .status()
         .map_err(|e| ErrorDto { kind: "io".into(), message: format!("showing {path}: {e}") })
+        .map(|_| ())
+}
+
+/// Open a file `save_file` wrote with its default app (macOS `open`). Other paths are refused,
+/// and so is anything but documents, pictures, audio and video (`OPENABLE_EXTS`, as the
+/// TUI's `o`): a file from someone else never runs. Show in Finder still works for those.
+#[tauri::command]
+pub async fn open_file(state: State<'_, AppState>, path: String) -> R<()> {
+    let p = PathBuf::from(&path);
+    if !state.saved_files.lock().expect("saved files lock").contains(&p) {
+        return Err(ErrorDto::invalid("only files saved from rainshadow can be opened"));
+    }
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if !crate::dto::openable_name(name) || !p.is_file() {
+        return Err(ErrorDto {
+            kind: "not_permitted".into(),
+            message: "not opened: rainshadow only opens documents, pictures, audio and video from others; it's saved, use Show in Finder".into(),
+        });
+    }
+    std::process::Command::new("/usr/bin/open")
+        .arg("--")
+        .arg(&p)
+        .status()
+        .map_err(|e| ErrorDto { kind: "io".into(), message: format!("opening {path}: {e}") })
         .map(|_| ())
 }
 
@@ -1216,6 +1279,9 @@ macro_rules! bridge_handlers {
             $crate::bridge::file_preview,
             $crate::bridge::save_file,
             $crate::bridge::reveal_file,
+            $crate::bridge::file_media,
+            $crate::bridge::file_pdf,
+            $crate::bridge::open_file,
             $crate::bridge::edit,
             $crate::bridge::react,
             $crate::bridge::buffers,

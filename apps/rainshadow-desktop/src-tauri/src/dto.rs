@@ -518,7 +518,8 @@ impl From<&MemberChange> for MemberChangeDto {
     }
 }
 
-/// A file shared on a line (SPEC §8.8). Bytes: `file_preview` (images) or `save_file`.
+/// A file shared on a line (SPEC §8.8). Bytes: `file_preview` (images), `file_media` (audio),
+/// `file_pdf` (PDFs) or `save_file`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct FileDto {
     /// Sanitized (no path separators, control or bidi characters).
@@ -531,15 +532,55 @@ pub struct FileDto {
     /// Claimed to be a PNG/JPEG/GIF/WebP small enough to show inline. `file_preview` checks
     /// the real bytes and refuses anything else.
     pub previewable: bool,
+    /// Claimed (by type or name) to be audio or a PDF: the card offers a player or a page
+    /// preview. `file_media` / `file_pdf` sniff the real bytes and refuse anything else.
+    pub media: Option<FileMediaDto>,
+    /// `open_file` will hand it to its default app once saved: a document, picture, audio or
+    /// video (`rainshadow_core::files::OPENABLE_EXTS`, as the TUI's `o`). Anything else is only
+    /// saved and shown in Finder.
+    pub openable: bool,
 }
 
-/// Largest image shown inline (fetched automatically when its line is shown).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum FileMediaDto {
+    Audio,
+    Pdf,
+}
+
+/// Largest image shown inline (fetched automatically when its line is shown), and largest
+/// PDF previewed.
 pub const PREVIEW_MAX: u64 = 16 * 1024 * 1024;
+
+/// The extension of a (sanitized) file name, lower case.
+fn ext(name: &str) -> String {
+    name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// `open_file` hands it to the default app: documents, pictures, audio and video only (the
+/// same list as the TUI's `o`: `rainshadow_core::files::OPENABLE_EXTS`).
+pub fn openable_name(name: &str) -> bool {
+    rainshadow_core::files::openable_name(name)
+}
+
+fn media_kind(name: &str, mime: &str) -> Option<FileMediaDto> {
+    let e = ext(name);
+    if mime == "application/pdf" || e == "pdf" {
+        Some(FileMediaDto::Pdf)
+    } else if mime.starts_with("audio/") || matches!(e.as_str(), "mp3" | "m4a" | "aac" | "ogg" | "oga" | "opus" | "wav" | "flac") {
+        Some(FileMediaDto::Audio)
+    } else {
+        None
+    }
+}
 
 impl From<&rainshadow_core::FileInfo> for FileDto {
     fn from(f: &rainshadow_core::FileInfo) -> Self {
+        let name = clean(&f.name);
         FileDto {
-            name: clean(&f.name),
+            media: media_kind(&name, &f.mime),
+            openable: openable_name(&name),
+            name,
             mime: f.mime.clone(),
             size: f.size,
             cached: f.cached,
@@ -1381,6 +1422,7 @@ pub fn bindings() -> String {
         ReactionDto::decl(&cfg),
         LineStateDto::decl(&cfg),
         FileDto::decl(&cfg),
+        FileMediaDto::decl(&cfg),
         MemberChangeKindDto::decl(&cfg),
         MemberChangeDto::decl(&cfg),
         ChatLineDto::decl(&cfg),
@@ -1434,6 +1476,19 @@ pub fn bindings() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_media_and_openable() {
+        assert_eq!(media_kind("a.pdf", "application/octet-stream"), Some(FileMediaDto::Pdf));
+        assert_eq!(media_kind("a.bin", "application/pdf"), Some(FileMediaDto::Pdf));
+        assert_eq!(media_kind("tone.OPUS", "application/octet-stream"), Some(FileMediaDto::Audio));
+        assert_eq!(media_kind("a.m4a", "audio/mp4"), Some(FileMediaDto::Audio));
+        assert_eq!(media_kind("a.png", "image/png"), None);
+        assert!(openable_name("notes.PDF") && openable_name("song.mp3") && openable_name("a.docx"));
+        for bad in ["Installer.app", "run.command", "x.SH", "setup.pkg", "a.dmg", "Makefile", "link.webloc", "a.zip"] {
+            assert!(!openable_name(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn bindings_are_up_to_date() {
@@ -1546,7 +1601,8 @@ mod tests {
         "/group", "/group  Side projects ", "/ungroup", "/dev", "/dev on", "/dev OFF", "/dev maybe",
         "/attach ~/a.png", "/attach ~/a.png look at this", "/attach \"My Report.pdf\" q3",
         "/attach /Users/v/My\\ Report.pdf", "/upload a.txt", "/attach", "/save a64a",
-        "/save a64a ~/x.pdf", "/save a64a two words", "/save xyz", "/save",
+        "/save a64a ~/x.pdf", "/save a64a two words", "/save xyz", "/save", "/save ~/Desktop",
+        "/save \"./out dir\"", "/save x.pdf", "/open", "/open A64A", "/open a64a b", "/open xyz",
         // phase R (REDESIGN §5, §12)
         "/network invite for poe from the meetup", "/catchup", "/catch-up", "/catchup now", "/done",
         "/done corvidae", "/done a b", "/follow", "/follow a64a", "/follow xyz", "/unfollow a64a",

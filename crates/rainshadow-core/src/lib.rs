@@ -20,5 +20,6 @@ pub use rainshadow_proto::ids::{Fingerprint, MemberId, MsgId};
 pub use rainshadow_proto::names::{is_format_char, strip_unsafe};
 /// Closed-channel tags and display names (SPEC §8.2a), for UIs and test backends.
 pub use rainshadow_proto::chantag;
-/// Shared-file helpers for UIs: `human_size`, `sniff_image`, `MAX_FILE_SIZE` (SPEC §8.8).
+/// Shared-file helpers for UIs: `human_size`, `sniff_image`/`sniff_audio`/`sniff_pdf`,
+/// `MAX_FILE_SIZE` (SPEC §8.8).
 pub use rainshadow_proto::files;

@@ -3,7 +3,8 @@
 //! the loop.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
@@ -143,6 +144,9 @@ pub struct RowHit {
     pub buffer: Option<BufferId>,
     /// Clicking this row opens the thread rooted here (it has replies).
     pub thread_root: Option<MsgId>,
+    /// Columns (from the pane's left edge, end exclusive) of a file's name and save hint:
+    /// a click there saves the file.
+    pub file_cols: Option<(u16, u16)>,
 }
 
 /// One message pane of the last frame (channel or thread).
@@ -276,7 +280,17 @@ pub struct App {
     pub dev: HashMap<NetworkId, (u64, DevNetworkInfo)>,
     /// Refetch the current network's dev info on the next `sync`.
     dev_dirty: bool,
+    /// Files saved this session, by line: the line says `saved ✓`, `o` opens this copy
+    /// instead of saving another, and the path in `saved …` is a link. Save tasks fill it.
+    pub saved: Arc<Mutex<HashMap<MsgId, PathBuf>>>,
+    /// Opens a saved file with the OS's default app (tests swap it out).
+    pub opener: Opener,
+    /// Where files are saved when no path is given (`None`: `~/Downloads`, else here).
+    pub save_dir: Option<PathBuf>,
 }
+
+/// Opens a file with the OS's default app; must not block.
+pub type Opener = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
 
 /// What a key did in select mode.
 enum SelKey {
@@ -414,6 +428,52 @@ fn expand_home(p: &str) -> std::path::PathBuf {
 fn downloads_dir() -> std::path::PathBuf {
     let d = expand_home("~/Downloads");
     if d.is_dir() { d } else { std::path::PathBuf::from(".") }
+}
+
+/// A path as shown to the user: under the home directory as `~/…`.
+pub fn tilde(p: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| !h.as_os_str().is_empty());
+    match home.as_deref().and_then(|h| p.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => p.display().to_string(),
+    }
+}
+
+/// `file://` URL of an absolute path (percent-encoded), for OSC 8 links.
+pub fn file_url(p: &Path) -> String {
+    let mut out = String::from("file://");
+    for b in p.to_string_lossy().bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Kinds of file `o` / `/open` hands to the OS: documents, pictures, audio and video only
+/// (`rainshadow_core::files::OPENABLE_EXTS`, shared with the desktop app). A file from
+/// someone else must never run because a key was pressed.
+pub fn openable(p: &Path) -> bool {
+    p.file_name().and_then(|n| n.to_str()).is_some_and(rainshadow_core::files::openable_name)
+}
+
+/// Open `path` with the OS's default app (`open` on macOS, `xdg-open` elsewhere): spawned
+/// directly with the path as its one argument (no shell), reaped on a thread. Never under
+/// `cargo test`.
+fn os_open(path: &Path) -> std::io::Result<()> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    use std::process::{Command, Stdio};
+    let prog = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    // Absolute, so it can't be taken for an option.
+    let path = std::path::absolute(path)?;
+    let mut child = Command::new(prog).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// Stable on-disk name of a buffer (for "reopen where I left off").
@@ -573,6 +633,9 @@ impl App {
             queued_line: None,
             dev: HashMap::new(),
             dev_dirty: true,
+            saved: Arc::default(),
+            opener: Arc::new(os_open),
+            save_dir: None,
         };
         app.reload().await;
         // Already offline at launch? Banner from the first frame, not the first event.
@@ -1889,6 +1952,11 @@ impl App {
         }
     }
 
+    /// The selected line shares a file.
+    pub fn sel_has_file(&self) -> bool {
+        self.sel.is_some_and(|id| self.bufs[self.cur].lines.iter().any(|e| e.line.id == Some(id) && e.line.file.is_some()))
+    }
+
     /// Alt-↑ / Alt-↓: move the selection through the channel's messages.
     fn move_sel(&mut self, up: bool) {
         let ids = self.selectable();
@@ -1910,8 +1978,8 @@ impl App {
         self.sel = Some(ids[next]);
     }
 
-    /// Mouse: click a buffer to switch, `[reply]` to open a message's thread, a msgid to
-    /// start a `/reply`, a nick to insert it, a
+    /// Mouse: click a buffer to switch, `[reply]` to open a message's thread, a file's name
+    /// to save it, a msgid to start a `/reply`, a nick to insert it, a
     /// thread root to open its thread, a search result to jump to its buffer, the
     /// `[N users]` indicator to show members; the wheel scrolls the pane under it.
     pub fn on_mouse(&mut self, m: MouseEvent) {
@@ -1969,7 +2037,11 @@ impl App {
                     self.focus = Focus::Thread;
                     let row = (y - p.area.y) as usize;
                     let Some(h) = p.rows.get(row).cloned() else { return };
-                    if let (Some(id), Some(ix)) = (h.id, p.id_col_x)
+                    if let (Some(id), Some((x0, x1))) = (h.id, h.file_cols)
+                        && (x0..x1).contains(&(x - p.area.x))
+                    {
+                        self.queued_line = Some(format!("/save {}", &id.to_hex()[..crate::format::ID_CHARS]));
+                    } else if let (Some(id), Some(ix)) = (h.id, p.id_col_x)
                         && x >= ix
                     {
                         // In the thread, a reply goes to the thread anyway: quote it.
@@ -1993,6 +2065,12 @@ impl App {
                         {
                             self.switch_to(i);
                         }
+                    } else if let (Some(id), Some((x0, x1))) = (h.id, h.file_cols)
+                        && (x0..x1).contains(&(x - self.hit.chat.x))
+                    {
+                        // The file's name or save hint: save it.
+                        self.sel = Some(id);
+                        self.queued_line = Some(format!("/save {}", &id.to_hex()[..crate::format::ID_CHARS]));
                     } else if let (Some(id), Some(rx)) = (h.id, self.hit.reply_col_x)
                         && x >= rx
                     {
@@ -2187,7 +2265,8 @@ impl App {
 
     /// Keys while a line is selected and the input is empty (same letters as the desktop
     /// app): ↑↓ move, `r` reply in its thread, `t` open the thread, `+` react, `e` edit,
-    /// `y` copy its id, `u` mark unread from it, `i` why (its path).
+    /// `y` copy its id, `u` mark unread from it, `i` info (why: its path); on a file line
+    /// `s` saves the file and `o` saves and opens it.
     fn select_key(&mut self, code: KeyCode) -> SelKey {
         let Some(id) = self.sel else { return SelKey::Pass };
         let hex = id.to_hex();
@@ -2227,6 +2306,8 @@ impl App {
                 return SelKey::Done(Some(format!("/unread {short}")));
             }
             KeyCode::Char('i') => return SelKey::Done(Some(format!("/why {short}"))),
+            KeyCode::Char('s') if self.sel_has_file() => return SelKey::Done(Some(format!("/save {short}"))),
+            KeyCode::Char('o') if self.sel_has_file() => return SelKey::Done(Some(format!("/open {short}"))),
             KeyCode::Char(_) => {
                 // Anything else starts typing.
                 self.sel = None;
@@ -2784,6 +2865,76 @@ impl App {
         }
     }
 
+    /// The file line `/save` and `/open` act on: the one named by `prefix`, else the
+    /// selected line's, else the newest in the current buffer.
+    async fn file_target(&self, b: &BufferId, prefix: Option<String>) -> Result<MsgId, ClientError> {
+        if let Some(p) = prefix {
+            return self.backend.resolve_msgid(b, &p).await;
+        }
+        let lines = &self.bufs[self.cur].lines;
+        let has_file = |id: MsgId| lines.iter().any(|e| e.line.id == Some(id) && e.line.file.is_some());
+        if let Some(id) = self.sel.filter(|id| has_file(*id)) {
+            return Ok(id);
+        }
+        lines
+            .iter()
+            .rev()
+            .find_map(|e| e.line.file.as_ref().and(e.line.id))
+            .ok_or_else(|| ClientError::Invalid("no file in here to save; /save <msgid> names one".into()))
+    }
+
+    /// Paths of the files saved this session, as shown (`~/…`) and as `file://` URLs.
+    pub fn saved_links(&self) -> Vec<(String, String)> {
+        let Ok(m) = self.saved.lock() else { return vec![] };
+        m.values().map(|p| (tilde(p), file_url(&std::path::absolute(p).unwrap_or_else(|_| p.clone())))).collect()
+    }
+
+    /// Where this session saved a line's file, if it's still there.
+    pub fn saved_copy(&self, id: MsgId) -> Option<PathBuf> {
+        self.saved.lock().ok()?.get(&id).filter(|p| p.is_file()).cloned()
+    }
+
+    /// Save a line's file (to `dest`, else the Downloads folder) as a task that reports
+    /// `saved <path>`; with `open`, then open it with the OS's default app. A file already
+    /// saved this session isn't saved again unless `dest` asks for another copy.
+    fn save_file(&mut self, b: BufferId, id: MsgId, dest: Option<PathBuf>, open: bool) {
+        let opener = self.opener.clone();
+        let open_it = move |p: &Path| -> Result<String, String> {
+            let shown = tilde(p);
+            if !openable(p) {
+                return Err(format!("saved {shown}; not opening that kind of file from here (it could run something)"));
+            }
+            opener(p).map(|()| format!("opening {shown}")).map_err(|e| format!("saved {shown}, but couldn't open it: {e}"))
+        };
+        if dest.is_none()
+            && let Some(p) = self.saved_copy(id)
+        {
+            let r = if open { open_it(&p) } else { Ok(format!("saved {} (already)", tilde(&p))) };
+            self.on_job(r);
+            return;
+        }
+        let dest = dest.or_else(|| self.save_dir.clone()).unwrap_or_else(downloads_dir);
+        let (be, tx, saved) = (self.backend.clone(), self.jobs_tx.clone(), self.saved.clone());
+        tokio::spawn(async move {
+            let r = match be.save_file(&b, id, &dest).await {
+                Ok(p) => {
+                    if let Ok(mut m) = saved.lock() {
+                        m.insert(id, p.clone());
+                    }
+                    if open {
+                        // Report the save first; the opener's outcome follows.
+                        let _ = tx.send(Ok(format!("saved {}", tilde(&p))));
+                        open_it(&p)
+                    } else {
+                        Ok(format!("saved {}", tilde(&p)))
+                    }
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send(r);
+        });
+    }
+
     fn need_chat(&self) -> Result<BufferId, ClientError> {
         match self.target_buffer() {
             BufferId::Status => Err(ClientError::Invalid(
@@ -3183,16 +3334,13 @@ impl App {
             }
             Command::Save { prefix, path } => {
                 let b = self.need_chat()?;
-                let id = be.resolve_msgid(&b, &prefix).await?;
-                let dest = match path {
-                    Some(p) => expand_home(&p),
-                    None => downloads_dir(),
-                };
-                let tx = self.jobs_tx.clone();
-                tokio::spawn(async move {
-                    let r = be.save_file(&b, id, &dest).await;
-                    let _ = tx.send(r.map(|p| format!("saved {}", p.display())).map_err(|e| e.to_string()));
-                });
+                let id = self.file_target(&b, prefix).await?;
+                self.save_file(b, id, path.map(|p| expand_home(&p)), false);
+            }
+            Command::Open(prefix) => {
+                let b = self.need_chat()?;
+                let id = self.file_target(&b, prefix).await?;
+                self.save_file(b, id, None, true);
             }
             Command::Search(q) => {
                 let (scope, q) = match q.strip_prefix("-here") {

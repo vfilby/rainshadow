@@ -25,6 +25,12 @@ pub const TIME_FMT: &str = "%H:%M";
 pub const ID_CHARS: usize = 6;
 /// The clickable button in the right-hand gutter that opens a message's thread.
 pub const REPLY_BTN: &str = "[reply]";
+/// After a shared file's name: how to save it (select the line, `s`; or click), and once
+/// it's saved this session, that it is.
+pub const SAVE_HINT: &str = "s save";
+pub const SAVED_HINT: &str = "saved ✓";
+/// Colour of a shared file's name (clicks look for it).
+pub const FILE_FG: Color = Color::LightCyan;
 
 /// Remote strings (nicks, text, topics, reactions, network names) as safe to draw:
 /// no control characters and no bidi/zero-width tricks (security review L2). Ratatui
@@ -153,6 +159,8 @@ pub struct LineCtx<'a> {
     pub me_words: &'a [String],
     /// Same sender as the line above, moments later: leave the nick column blank.
     pub run: bool,
+    /// The line's file was saved this session.
+    pub saved: bool,
 }
 
 /// What the line under a thread root says: `↳ 3 replies · corvus, poe · 1 new · following`.
@@ -182,6 +190,7 @@ impl Default for LineCtx<'_> {
             reply_btn: false,
             me_words: &[],
             run: false,
+            saved: false,
         }
     }
 }
@@ -294,10 +303,10 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
     if let Some(f) = &l.file {
         let mut spans = vec![Span::styled(
             format!("📎 {} · {}", clean(&f.name), rainshadow_core::files::human_size(f.size)),
-            Style::default().fg(Color::LightCyan).add_modifier(Modifier::BOLD),
+            Style::default().fg(FILE_FG).add_modifier(Modifier::BOLD),
         )];
-        if let Some(id) = l.id {
-            spans.push(Span::styled(format!("  /save {}", &id.to_hex()[..ID_CHARS]), dim));
+        if l.id.is_some() {
+            spans.push(Span::styled(format!("  {}", if ctx.saved { SAVED_HINT } else { SAVE_HINT }), dim));
         }
         if !text.is_empty() {
             spans.push(Span::raw("  "));
@@ -405,6 +414,25 @@ pub fn thread_hint(count: usize, h: &ThreadHint, w: usize) -> Vec<Span<'static>>
         spans.push(Span::styled(follow, muted));
     }
     spans
+}
+
+/// Columns of a shared file's name and its save hint in a formatted row (end exclusive),
+/// for clicks: from the first span in the file colour through the hint after it.
+pub fn file_cols(row: &Line<'_>) -> Option<(u16, u16)> {
+    let is_file = |sp: &Span<'_>| sp.style.fg == Some(FILE_FG);
+    let start = row.spans.iter().position(is_file)?;
+    let x0: usize = row.spans[..start].iter().map(|s| s.content.width()).sum();
+    let mut end = start;
+    while end + 1 < row.spans.len() && is_file(&row.spans[end + 1]) {
+        end += 1;
+    }
+    if let Some(next) = row.spans.get(end + 1)
+        && matches!(next.content.trim(), SAVE_HINT | SAVED_HINT)
+    {
+        end += 1;
+    }
+    let x1 = x0 + row.spans[start..=end].iter().map(|s| s.content.width()).sum::<usize>();
+    Some((x0 as u16, x1 as u16))
 }
 
 /// Re-style every whole-word, ASCII-case-insensitive occurrence of `words` in `spans`.

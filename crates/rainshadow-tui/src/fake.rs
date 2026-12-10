@@ -474,6 +474,22 @@ impl State {
         })
     }
 
+    /// Someone shares a file (seed data): a message with `caption` carrying `bytes`.
+    fn file_message(&mut self, buffer: &BufferId, from: &Member, name: &str, bytes: Vec<u8>, caption: &str) {
+        let (line, _) = self.message(buffer, from, LineKind::Privmsg, caption, None);
+        let Some(id) = line.id else { return };
+        let info = rainshadow_core::FileInfo {
+            name: name.into(),
+            mime: rainshadow_core::files::mime_for_name(name).into(),
+            size: bytes.len() as u64,
+            cached: false,
+        };
+        if let Ok(l) = self.find_line_mut(buffer, id) {
+            l.file = Some(info);
+        }
+        self.files.insert(id, bytes);
+    }
+
     /// Append a message; bumps reply counts up the thread. Returns the line and updated ancestors.
     fn message(
         &mut self,
@@ -737,6 +753,13 @@ impl State {
     }
 }
 
+/// `len` bytes of a fake file starting with `magic` (enough for the OS to know its kind).
+fn fake_bytes(magic: &[u8], len: usize) -> Vec<u8> {
+    let mut v = magic.to_vec();
+    v.resize(len.max(magic.len()), b' ');
+    v
+}
+
 impl FakeBackend {
     /// A flock with two networks, channels, a query, a thread, reactions and a highlight.
     /// `start_ms` anchors timestamps (tests pass a constant).
@@ -807,6 +830,9 @@ impl FakeBackend {
         let rid = root.id;
         st.message(&general, &corvus, LineKind::Privmsg, "only when the committer went offline before republishing", rid);
         let (r2, _) = st.message(&general, &poe, LineKind::Privmsg, "quoth the server: 409", rid);
+        // Shared files (`s` / `o` on a selected one, or click its name).
+        st.file_message(&general, &mun, "guest-wifi-quarter.pdf", fake_bytes(b"%PDF-1.4\n", 26_412), "new guest wifi, valid through March");
+        st.file_message(&general, &poe, "raven-call.mp3", fake_bytes(b"ID3\x04\x00", 418_304), "");
         st.message(&general, &lenore, LineKind::Action, "caws approvingly", None);
         // I follow the stale-join-slot thread and had seen its replies.
         let seen = r2.seq;

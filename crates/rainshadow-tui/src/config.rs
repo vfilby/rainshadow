@@ -93,6 +93,8 @@ pub struct TuiConfig {
     pub light: bool,
     /// Open catch-up at start when something is for me (else the last buffer).
     pub catchup: bool,
+    /// Paths of saved files are terminal hyperlinks (OSC 8, ⌘-click to open).
+    pub links: bool,
 }
 
 impl Default for TuiConfig {
@@ -109,6 +111,7 @@ impl Default for TuiConfig {
             runs: false,
             light: false,
             catchup: true,
+            links: true,
         }
     }
 }
@@ -126,6 +129,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("runs", "on | off, blank nick column when the same person goes on talking"),
     ("theme", "dark | light, the colours for your terminal's background"),
     ("catchup", "on | off, open catch-up at start when something is for you"),
+    ("links", "on | off, saved files' paths as terminal links (OSC 8; off if your terminal prints junk)"),
 ];
 
 fn parse_bool(v: &str) -> Option<bool> {
@@ -170,6 +174,7 @@ impl TuiConfig {
             "dev" => self.dev = parse_bool(v).ok_or_else(bad)?,
             "runs" => self.runs = parse_bool(v).ok_or_else(bad)?,
             "catchup" => self.catchup = parse_bool(v).ok_or_else(bad)?,
+            "links" => self.links = parse_bool(v).ok_or_else(bad)?,
             "theme" => {
                 self.light = match v {
                     "dark" => false,
@@ -195,6 +200,7 @@ impl TuiConfig {
             "dev" => onoff(self.dev),
             "runs" => onoff(self.runs),
             "catchup" => onoff(self.catchup),
+            "links" => onoff(self.links),
             "theme" => if self.light { "light" } else { "dark" }.into(),
             _ => return None,
         })
@@ -336,6 +342,7 @@ mod tests {
         assert_eq!(c.set("bell", "visual"), Ok("visual".into()));
         assert_eq!(c.set("dev", "on"), Ok("on".into()));
         assert_eq!(c.set("runs", "on"), Ok("on".into()));
+        assert_eq!(c.set("links", "off"), Ok("off".into()));
         assert_eq!(c.set("theme", "light"), Ok("light".into()));
         assert!(c.set("theme", "sepia").is_err());
         assert!(c.set("bell", "loud").is_err());

@@ -44,7 +44,9 @@
     | "link"
     | "sidebar"
     | "follow"
-    | "at";
+    | "at"
+    | "play"
+    | "pause";
 
   /** Every icon the sprite defines (tests check the type and the sprite agree). */
   export const iconNames = (): string[] => [...symbols.keys()];
