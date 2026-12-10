@@ -1,0 +1,232 @@
+//! Through the C ABI, the way Swift uses it: `rs_init` + `rs_call` with real callbacks,
+//! against an in-process `rainshadow-server` over HTTP.
+
+use std::ffi::{CString, c_void};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rainshadow_server::{AppState, Clock, Db, ServerConfig, SystemClock};
+use serde_json::{Value, json};
+
+use super::*;
+
+const PASSCODE: &str = "nevermore, quoth the raven";
+
+type Reply = (bool, Vec<u8>);
+
+extern "C" fn on_done(ctx: *mut c_void, ok: bool, data: *const u8, len: usize) {
+    let tx = unsafe { Box::from_raw(ctx as *mut mpsc::Sender<Reply>) };
+    let bytes = if len == 0 { vec![] } else { unsafe { std::slice::from_raw_parts(data, len) }.to_vec() };
+    let _ = tx.send((ok, bytes));
+}
+
+extern "C" fn on_event(ctx: *mut c_void, _ok: bool, data: *const u8, len: usize) {
+    let events = unsafe { &*(ctx as *const Mutex<Vec<Value>>) };
+    let v = serde_json::from_slice(unsafe { std::slice::from_raw_parts(data, len) }).unwrap();
+    events.lock().unwrap().push(v);
+}
+
+struct App {
+    h: *const Handle,
+    events: &'static Mutex<Vec<Value>>,
+    _dir: tempfile::TempDir,
+}
+
+impl App {
+    fn new() -> App {
+        let dir = tempfile::tempdir().unwrap();
+        let data = CString::new(dir.path().join("data").to_str().unwrap()).unwrap();
+        let events: &'static Mutex<Vec<Value>> = Box::leak(Box::new(Mutex::new(vec![])));
+        let h = unsafe { rs_init(data.as_ptr(), 100, on_event, events as *const _ as *mut c_void) };
+        assert!(!h.is_null());
+        App { h, events, _dir: dir }
+    }
+
+    fn raw(&self, method: &str, args: Value, body: &[u8]) -> Reply {
+        let (tx, rx) = mpsc::channel::<Reply>();
+        let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
+        let m = CString::new(method).unwrap();
+        let a = serde_json::to_vec(&args).unwrap();
+        unsafe { rs_call(self.h, m.as_ptr(), a.as_ptr(), a.len(), body.as_ptr(), body.len(), on_done, ctx) };
+        rx.recv_timeout(Duration::from_secs(30)).expect("callback")
+    }
+
+    fn call(&self, method: &str, args: Value) -> Value {
+        let (ok, b) = self.raw(method, args, &[]);
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert!(ok, "{method} failed: {v}");
+        v
+    }
+
+    fn err(&self, method: &str, args: Value) -> Value {
+        let (ok, b) = self.raw(method, args, &[]);
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert!(!ok, "{method} should have failed, got {v}");
+        v
+    }
+
+    fn wait_event(&self, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(v) = self.events.lock().unwrap().iter().find(|e| pred(e)) {
+                return v.clone();
+            }
+            assert!(Instant::now() < end, "no {what} event; got {:?}", self.events.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// A server on its own runtime thread (the FFI runs its own runtime).
+fn start_server() -> String {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Db::open(dir.path().join("s.db").to_str().unwrap()).unwrap();
+            let ticket = rainshadow_server::mint_ticket(&db, SystemClock.now()).unwrap();
+            let state = AppState::new(
+                db,
+                ServerConfig {
+                    ttl_secs: rainshadow_server::DEFAULT_TTL_SECS,
+                    network_idle_days: rainshadow_server::DEFAULT_NETWORK_IDLE_DAYS,
+                    debug_log_ids: false,
+                },
+                SystemClock,
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let link = rainshadow_proto::invite::CreateLink::new(&url, &ticket).unwrap().to_url();
+            tx.send(link).unwrap();
+            axum::serve(listener, rainshadow_server::router(state)).await.unwrap();
+            drop(dir);
+        });
+    });
+    rx.recv().unwrap()
+}
+
+#[test]
+fn lifecycle_setup_lock_unlock_erase() {
+    let app = App::new();
+    assert_eq!(app.call("app_info", json!({}))["phase"], "setup");
+    // Nothing runs before setup.
+    assert_eq!(app.err("networks", json!({}))["kind"], "locked");
+    assert_eq!(app.err("setup", json!({"passcode": "short"}))["kind"], "invalid");
+    let info = app.call("setup", json!({"passcode": PASSCODE}));
+    assert_eq!(info["phase"], "running");
+    assert_eq!(app.call("networks", json!({})), json!([]));
+    // Setting up twice is refused.
+    assert_eq!(app.err("setup", json!({"passcode": PASSCODE}))["kind"], "invalid");
+
+    assert_eq!(app.call("lock", json!({}))["phase"], "locked");
+    assert_eq!(app.err("networks", json!({}))["kind"], "locked");
+    assert_eq!(app.err("unlock", json!({"passcode": "wrong passcode"}))["kind"], "wrong_passcode");
+    assert_eq!(app.call("unlock", json!({"passcode": PASSCODE}))["phase"], "running");
+
+    // Typos in argument names fail loudly; unknown methods too.
+    assert_eq!(app.err("set_nick", json!({"network": "00", "nik": "x"}))["kind"], "invalid");
+    assert_eq!(app.err("no_such_method", json!({}))["kind"], "invalid");
+    // Biometric unlock isn't available off iOS, and says so.
+    assert_eq!(app.err("set_biometric", json!({"enabled": true}))["kind"], "biometric");
+
+    // Erasing needs the passcode.
+    assert_eq!(app.err("erase_all", json!({"passcode": "wrong passcode"}))["kind"], "wrong_passcode");
+    assert_eq!(app.call("app_info", json!({}))["phase"], "running");
+    assert_eq!(app.call("erase_all", json!({"passcode": PASSCODE}))["phase"], "setup");
+}
+
+#[test]
+fn nothing_private_is_written_in_plaintext() {
+    let app = App::new();
+    app.call("setup", json!({"passcode": PASSCODE}));
+    let link = start_server();
+    app.call("create_network", json!({"link": link, "name": "plaintextcanary", "nick": "canarynick"}));
+    app.call("lock", json!({}));
+    let mut stack = vec![app._dir.path().join("data")];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            let bytes = std::fs::read(&p).unwrap();
+            for needle in ["plaintextcanary", "canarynick"] {
+                assert!(
+                    !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()),
+                    "{} contains {needle}",
+                    p.display()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn two_apps_talk_through_a_real_server() {
+    let link = start_server();
+    let alice = App::new();
+    let bob = App::new();
+    alice.call("setup", json!({"passcode": PASSCODE}));
+    bob.call("setup", json!({"passcode": PASSCODE}));
+
+    let net = alice.call("create_network", json!({"link": link, "name": "ravenmoot", "nick": "alice"}));
+    let net = net.as_str().unwrap().to_string();
+    let chan = alice.call("create_channel", json!({"network": net, "name": "#general", "closed": false}));
+    assert_eq!(chan["kind"], "channel");
+
+    let invite = alice.call("create_invite", json!({"network": net, "note": "for bob"}));
+    let invite = invite.as_str().unwrap();
+    assert!(invite.starts_with("rainshadow://"));
+    // Pasted with junk around it, the way phones mangle links.
+    bob.call("join_network", json!({"link": format!("  {invite}\n"), "nick": "bob"}));
+    bob.wait_event("network_joined", |e| e["type"] == "network_joined");
+    let bob_net = bob.call("networks", json!({}))[0]["id"].as_str().unwrap().to_string();
+    let bob_chan = bob.call("join_channel", json!({"network": bob_net, "name": "#general"}));
+
+    let id = bob.call("send", json!({"buffer": bob_chan, "text": "hello from **bob**"}));
+    assert_eq!(id.as_str().unwrap().len(), 64);
+    alice.wait_event("line from bob", |e| e["type"] == "line" && e["line"]["text"] == "hello from **bob**");
+
+    let page = alice.call("history_before", json!({"buffer": chan, "limit": 50}));
+    assert!(page["lines"].as_array().unwrap().iter().any(|l| l["nick"] == "bob"));
+
+    // A file: bytes in as the body, bytes out from fetch_file; a PNG previews, text doesn't.
+    let png: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R'];
+    let (ok, fid) = alice.raw("send_file", json!({"buffer": chan, "name": "dot.png", "caption": "a dot"}), png);
+    assert!(ok, "{}", String::from_utf8_lossy(&fid));
+    let fid: String = serde_json::from_slice(&fid).unwrap();
+    bob.wait_event("file line", |e| e["type"] == "line" && e["line"]["file"]["name"] == "dot.png");
+    let (ok, bytes) = bob.raw("fetch_file", json!({"buffer": bob_chan, "id": fid}), &[]);
+    assert!(ok);
+    assert_eq!(bytes, png);
+    let (ok, tid) = alice.raw("send_file", json!({"buffer": chan, "name": "a.txt", "caption": ""}), b"plain text");
+    assert!(ok);
+    let tid: String = serde_json::from_slice(&tid).unwrap();
+    assert_eq!(alice.err("file_preview", json!({"buffer": chan, "id": tid}))["kind"], "not_image");
+}
+
+#[test]
+fn concurrent_calls_all_answer() {
+    let app = App::new();
+    app.call("setup", json!({"passcode": PASSCODE}));
+    let app = Arc::new(app);
+    // `App` holds a raw handle; it's only read, and the FFI is thread-safe.
+    struct Send_(Arc<App>);
+    unsafe impl Send for Send_ {}
+    let threads: Vec<_> = (0..16)
+        .map(|i| {
+            let a = Send_(app.clone());
+            std::thread::spawn(move || {
+                let a = a;
+                let m = if i % 2 == 0 { "buffers" } else { "networks" };
+                a.0.call(m, json!({}));
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+}

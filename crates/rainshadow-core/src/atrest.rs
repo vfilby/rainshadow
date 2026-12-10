@@ -568,6 +568,27 @@ pub fn unlock(dir: &Path, passcode: &str) -> Result<DataKey> {
     v.unlock_passcode(passcode)
 }
 
+/// Start a new data dir that is encrypted from the first byte: a vault with a fresh data key
+/// wrapped under `passcode`, before any client has written identity keys or state in
+/// plaintext (`Client::enable_encryption` rewrites an existing dir instead, which leaves the
+/// old plaintext to the filesystem). The result goes into `ClientConfig::data_key`. Refuses a
+/// dir that already has a vault or state.
+pub fn create_encrypted(dir: &Path, passcode: &str, params: KdfParams) -> Result<DataKey> {
+    check_new_passcode(passcode)?;
+    let lock = crate::store::lock_data_dir(dir)?;
+    recover(dir)?;
+    if Vault::load(dir)?.is_some() || !private_files(dir)?.is_empty() {
+        return Err(ClientError::Invalid(format!(
+            "{} already has rainshadow data",
+            dir.display()
+        )));
+    }
+    let dek = new_key();
+    enable_with(dir, &dek, passcode, params)?;
+    drop(lock);
+    Ok(dek)
+}
+
 /// Unlock with the Keychain-held wrapping key (after Touch ID). `None` if the vault has no
 /// Keychain wrapping or the key doesn't fit it.
 pub fn unlock_with_keychain_key(dir: &Path, kek: &[u8; 32]) -> Result<Option<DataKey>> {
@@ -942,6 +963,27 @@ mod tests {
 
     fn contains(hay: &[u8], needle: &[u8]) -> bool {
         hay.windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[test]
+    fn create_encrypted_starts_with_a_vault_and_refuses_existing_state() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("new");
+        assert!(matches!(
+            create_encrypted(&dir, "short", P),
+            Err(ClientError::Invalid(_))
+        ));
+        let k = create_encrypted(&dir, "correct horse", P).unwrap();
+        assert_eq!(inspect(&dir).unwrap(), AtRest::Encrypted { keychain: None });
+        assert!(unlock(&dir, "correct horse").unwrap() == k);
+        // A second time, or over a plaintext dir with state: refused, nothing changed.
+        assert!(matches!(
+            create_encrypted(&dir, "correct horse", P),
+            Err(ClientError::Invalid(_))
+        ));
+        let p = plain_dir();
+        assert!(create_encrypted(p.path(), "correct horse", P).is_err());
+        assert_eq!(inspect(p.path()).unwrap(), AtRest::Plaintext);
     }
 
     #[test]

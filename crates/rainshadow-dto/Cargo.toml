@@ -1,0 +1,15 @@
+[package]
+name = "rainshadow-dto"
+description = "Display DTOs shared by the rainshadow GUI clients (desktop bridge, iOS FFI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rainshadow-core.workspace = true
+rainshadow-proto.workspace = true
+rainshadow-commands = { workspace = true, features = ["ts"] }
+serde.workspace = true
+serde_json.workspace = true
+ts-rs = "12"

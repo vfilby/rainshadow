@@ -7,6 +7,8 @@ members = [
     "crates/rainshadow-tui",
     "crates/rainshadow-e2e",
     "crates/rainshadow-commands",
+    "crates/rainshadow-dto",
+    "crates/rainshadow-ffi",
     "apps/rainshadow-desktop/src-tauri",
 ]
 
@@ -22,6 +24,7 @@ license = "AGPL-3.0-or-later"
 rainshadow-proto = { path = "crates/rainshadow-proto" }
 rainshadow-core = { path = "crates/rainshadow-core" }
 rainshadow-commands = { path = "crates/rainshadow-commands" }
+rainshadow-dto = { path = "crates/rainshadow-dto" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 postcard = { version = "1", features = ["use-std"] }

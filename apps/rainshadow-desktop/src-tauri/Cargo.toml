@@ -21,6 +21,7 @@ tauri-build = { version = "2.8", features = [] }
 rainshadow-core.workspace = true
 rainshadow-proto.workspace = true
 rainshadow-commands = { workspace = true, features = ["ts"] }
+rainshadow-dto.workspace = true
 tauri = { version = "2.13", features = [] }
 tauri-plugin-notification = "2.8"
 tauri-plugin-clipboard-manager = "2.5"

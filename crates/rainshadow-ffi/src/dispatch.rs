@@ -1,0 +1,384 @@
+//! Method dispatch: `(method, JSON args, body bytes)` → a core call → JSON or bytes.
+//!
+//! Method names and argument names are the desktop bridge's (`bridge.rs`): snake_case
+//! methods, camelCase arguments, DTOs from `rainshadow-dto`. Thin, like the bridge: no
+//! business logic here. Unknown arguments are refused, so a typo on the Swift side fails
+//! loudly instead of silently using a default.
+
+use rainshadow_core::BufferId;
+use rainshadow_dto::*;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use zeroize::Zeroizing;
+
+use crate::state::{R, State};
+
+pub enum Out {
+    Json(Value),
+    Bytes(Vec<u8>),
+}
+
+fn ok<T: serde::Serialize>(v: T) -> R<Out> {
+    serde_json::to_value(v).map(Out::Json).map_err(|e| ErrorDto::invalid(e.to_string()))
+}
+
+fn parse<T: DeserializeOwned>(args: &[u8]) -> R<T> {
+    let args = if args.is_empty() { b"{}".as_slice() } else { args };
+    serde_json::from_slice(args).map_err(|e| ErrorDto::invalid(format!("bad arguments: {e}")))
+}
+
+fn buf(b: &BufferRef) -> R<BufferId> {
+    BufferId::try_from(b)
+}
+
+fn net(s: &str) -> R<rainshadow_core::NetworkId> {
+    network_from_str(s)
+}
+
+/// Images shown inline are at most this big (the desktop's limit).
+pub const PREVIEW_MAX: u64 = 16 * 1024 * 1024;
+
+/// Declares the argument struct for one method and parses `args` into it.
+macro_rules! args {
+    ($args:expr, { $($f:ident : $t:ty),* $(,)? }) => {{
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        #[allow(dead_code, non_snake_case)]
+        struct A { $($f: $t),* }
+        parse::<A>($args)?
+    }};
+}
+
+/// Passcode-bearing arguments: zeroized as soon as they're used.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Passcode {
+    passcode: String,
+}
+
+pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out> {
+    match method {
+        // ----- lifecycle and encryption at rest (SPEC §9.1) -----
+        "app_info" => ok(st.app_info().await),
+        "setup" => {
+            let p = parse::<Passcode>(args)?;
+            st.setup(Zeroizing::new(p.passcode)).await?;
+            ok(st.app_info().await)
+        }
+        "unlock" => {
+            let p = parse::<Passcode>(args)?;
+            st.unlock(Zeroizing::new(p.passcode)).await?;
+            ok(st.app_info().await)
+        }
+        "unlock_biometric" => {
+            st.unlock_biometric().await?;
+            ok(st.app_info().await)
+        }
+        "lock" => {
+            st.lock().await;
+            ok(st.app_info().await)
+        }
+        "retry_startup" => {
+            st.retry().await;
+            ok(st.app_info().await)
+        }
+        "change_passcode" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                old: String,
+                new: String,
+            }
+            let a = parse::<A>(args)?;
+            st.change_passcode(Zeroizing::new(a.old), Zeroizing::new(a.new)).await?;
+            ok(st.app_info().await)
+        }
+        "set_biometric" => {
+            let a = args!(args, { enabled: bool });
+            st.set_biometric(a.enabled).await?;
+            ok(st.app_info().await)
+        }
+        "erase_all" => {
+            let p = parse::<Passcode>(args)?;
+            st.erase_all(Zeroizing::new(p.passcode)).await?;
+            ok(st.app_info().await)
+        }
+        "set_poll_ms" => {
+            let a = args!(args, { ms: u64 });
+            ok(st.set_poll_ms(a.ms).await?)
+        }
+
+        // ----- commands (shared parser) -----
+        "parse_command" => {
+            let a = args!(args, { input: String });
+            match rainshadow_commands::parse(&a.input) {
+                Ok(c) => ok(c),
+                Err(m) => Err(ErrorDto { kind: if m.is_empty() { "empty" } else { "usage" }.into(), message: m }),
+            }
+        }
+        "command_help" => ok(rainshadow_commands::HELP.iter().map(|(n, u)| (n.to_string(), u.to_string())).collect::<Vec<_>>()),
+        "clean_link" => {
+            let a = args!(args, { link: String });
+            ok(rainshadow_commands::clean_link(&a.link))
+        }
+        "poll_now" => {
+            st.client().await?.poll_once().await?;
+            ok(())
+        }
+
+        // ----- servers and networks -----
+        "servers" => ok(st.client().await?.servers().await.iter().map(ServerDto::from).collect::<Vec<_>>()),
+        "networks" => ok(st.client().await?.networks().await.iter().map(NetworkDto::from).collect::<Vec<_>>()),
+        "create_network" => {
+            let a = args!(args, { link: String, name: String, nick: String });
+            let link = rainshadow_commands::clean_link(&a.link);
+            let id = st.client().await?.create_network(&link, a.name.trim(), a.nick.trim()).await?;
+            ok(network_to_str(&id))
+        }
+        "create_invite" => {
+            let a = args!(args, { network: String, note: Option<String> });
+            ok(st.client().await?.create_invite_with_note(net(&a.network)?, a.note.as_deref()).await?)
+        }
+        "join_network" => {
+            let a = args!(args, { link: String, nick: String });
+            let link = rainshadow_commands::clean_link(&a.link);
+            st.client().await?.join_network(&link, a.nick.trim()).await?;
+            ok(())
+        }
+        "leave_network" => {
+            let a = args!(args, { network: String });
+            st.client().await?.leave_network(net(&a.network)?).await?;
+            ok(())
+        }
+        "pending_joins" => ok(st.client().await?.pending_joins().await.iter().map(PendingJoinDto::from).collect::<Vec<_>>()),
+        "cancel_join" => {
+            let a = args!(args, { id: String });
+            st.client().await?.cancel_join(&a.id).await?;
+            ok(())
+        }
+        "invites" => {
+            let a = args!(args, { network: String });
+            ok(st.client().await?.invites(net(&a.network)?).await?.iter().map(InviteDto::from).collect::<Vec<_>>())
+        }
+        "revoke_invite" => {
+            let a = args!(args, { network: String, id: String });
+            st.client().await?.revoke_invite(net(&a.network)?, &a.id).await?;
+            ok(())
+        }
+        "kick_from_network" => {
+            let a = args!(args, { network: String, nick: String, reason: Option<String> });
+            st.client().await?.kick_from_network(net(&a.network)?, &a.nick, a.reason.as_deref()).await?;
+            ok(())
+        }
+        "set_nick" => {
+            let a = args!(args, { network: String, nick: String });
+            st.client().await?.set_nick(net(&a.network)?, a.nick.trim()).await?;
+            ok(())
+        }
+        "set_op" => {
+            let a = args!(args, { network: String, nick: String, grant: bool });
+            st.client().await?.set_op(net(&a.network)?, &a.nick, a.grant).await?;
+            ok(())
+        }
+
+        // ----- channels and queries -----
+        "list_channels" => {
+            let a = args!(args, { network: String });
+            ok(st.client().await?.list_channels(net(&a.network)?).await?.iter().map(ChannelDto::from).collect::<Vec<_>>())
+        }
+        "create_channel" => {
+            let a = args!(args, { network: String, name: String, closed: bool });
+            ok(BufferRef::from(&st.client().await?.create_channel(net(&a.network)?, &a.name, a.closed).await?))
+        }
+        "join_channel" => {
+            let a = args!(args, { network: String, name: String });
+            ok(BufferRef::from(&st.client().await?.join_channel(net(&a.network)?, &a.name).await?))
+        }
+        "resolve_channel" => {
+            let a = args!(args, { network: String, input: String });
+            ok(BufferRef::from(&st.client().await?.resolve_channel(net(&a.network)?, &a.input).await?))
+        }
+        "invite" => {
+            let a = args!(args, { channel: BufferRef, nick: String });
+            st.client().await?.invite(&buf(&a.channel)?, &a.nick).await?;
+            ok(())
+        }
+        "kick" => {
+            let a = args!(args, { channel: BufferRef, nick: String, reason: Option<String> });
+            st.client().await?.kick(&buf(&a.channel)?, &a.nick, a.reason.as_deref()).await?;
+            ok(())
+        }
+        "part" => {
+            let a = args!(args, { buffer: BufferRef, reason: Option<String> });
+            st.client().await?.part(&buf(&a.buffer)?, a.reason.as_deref()).await?;
+            ok(())
+        }
+        "set_topic" => {
+            let a = args!(args, { channel: BufferRef, topic: String });
+            st.client().await?.set_topic(&buf(&a.channel)?, &a.topic).await?;
+            ok(())
+        }
+        "rename_channel" => {
+            let a = args!(args, { channel: BufferRef, newName: String });
+            ok(BufferRef::from(&st.client().await?.rename_channel(&buf(&a.channel)?, &a.newName).await?))
+        }
+        "set_channel_invite_only" => {
+            let a = args!(args, { channel: BufferRef, inviteOnly: bool });
+            st.client().await?.set_channel_invite_only(&buf(&a.channel)?, a.inviteOnly).await?;
+            ok(())
+        }
+        "set_channel_group" => {
+            let a = args!(args, { channel: BufferRef, group: Option<String> });
+            st.client().await?.set_channel_group(&buf(&a.channel)?, a.group.as_deref()).await?;
+            ok(())
+        }
+        "open_query" => {
+            let a = args!(args, { network: String, nick: String });
+            ok(BufferRef::from(&st.client().await?.open_query(net(&a.network)?, &a.nick).await?))
+        }
+
+        // ----- messages -----
+        "send" | "send_action" => {
+            let a = args!(args, { buffer: BufferRef, text: String, replyTo: Option<String> });
+            let reply_to = a.replyTo.as_deref().map(msgid_from_str).transpose()?;
+            let c = st.client().await?;
+            let b = buf(&a.buffer)?;
+            let id = if method == "send" {
+                c.send(&b, &a.text, reply_to).await?
+            } else {
+                c.send_action(&b, &a.text, reply_to).await?
+            };
+            ok(id.to_hex())
+        }
+        "edit" => {
+            let a = args!(args, { buffer: BufferRef, target: String, text: String });
+            st.client().await?.edit(&buf(&a.buffer)?, msgid_from_str(&a.target)?, &a.text).await?;
+            ok(())
+        }
+        "react" => {
+            let a = args!(args, { buffer: BufferRef, target: String, emoji: String, remove: bool });
+            st.client().await?.react(&buf(&a.buffer)?, msgid_from_str(&a.target)?, &a.emoji, a.remove).await?;
+            ok(())
+        }
+
+        // ----- files (SPEC §8.8): bytes travel as the call's body, never as a path -----
+        "send_file" => {
+            let a = args!(args, { buffer: BufferRef, name: String, caption: String, replyTo: Option<String> });
+            let reply_to = a.replyTo.as_deref().map(msgid_from_str).transpose()?;
+            let id = st.client().await?.send_file_bytes(&buf(&a.buffer)?, &a.name, body, &a.caption, reply_to).await?;
+            ok(id.to_hex())
+        }
+        "file_preview" => {
+            let a = args!(args, { buffer: BufferRef, id: String });
+            let (b, id) = (buf(&a.buffer)?, msgid_from_str(&a.id)?);
+            let c = st.client().await?;
+            let not_image = || ErrorDto { kind: "not_image".into(), message: "not an image that can be shown inline".into() };
+            if c.file_info(&b, id).await?.size > PREVIEW_MAX {
+                return Err(not_image());
+            }
+            let bytes = c.fetch_file(&b, id).await?;
+            if rainshadow_core::files::sniff_image(&bytes).is_none() {
+                return Err(not_image());
+            }
+            Ok(Out::Bytes(bytes))
+        }
+        "fetch_file" => {
+            let a = args!(args, { buffer: BufferRef, id: String });
+            Ok(Out::Bytes(st.client().await?.fetch_file(&buf(&a.buffer)?, msgid_from_str(&a.id)?).await?))
+        }
+
+        // ----- local state -----
+        "buffers" => ok(st.client().await?.buffers().await.iter().map(BufferDto::from).collect::<Vec<_>>()),
+        "mark_read" => {
+            let a = args!(args, { buffer: BufferRef });
+            st.client().await?.mark_read(&buf(&a.buffer)?).await;
+            ok(())
+        }
+        "mark_unread" => {
+            let a = args!(args, { buffer: BufferRef, from: String });
+            st.client().await?.mark_unread(&buf(&a.buffer)?, msgid_from_str(&a.from)?).await?;
+            ok(())
+        }
+        "mark_all_read" => {
+            let a = args!(args, { network: Option<String> });
+            let n = a.network.as_deref().map(net).transpose()?;
+            st.client().await?.mark_all_read(n).await;
+            ok(())
+        }
+        "names" => {
+            let a = args!(args, { buffer: BufferRef });
+            ok(st.client().await?.names(&buf(&a.buffer)?).await?.iter().map(MemberDto::from).collect::<Vec<_>>())
+        }
+        "whois" => {
+            let a = args!(args, { network: String, nick: String });
+            ok(MemberDto::from(&st.client().await?.whois(net(&a.network)?, &a.nick).await?))
+        }
+        "history_before" => {
+            let a = args!(args, { buffer: BufferRef, before: Option<u64>, limit: usize });
+            ok(HistoryPageDto::from(&st.client().await?.history_before(&buf(&a.buffer)?, a.before, a.limit.min(500)).await?))
+        }
+        "search" => {
+            let a = args!(args, { query: String, buffer: Option<BufferRef>, limit: usize });
+            let b = a.buffer.as_ref().map(buf).transpose()?;
+            ok(st.client().await?.search(&a.query, b.as_ref(), a.limit.min(500)).await?.iter().map(ChatLineDto::from).collect::<Vec<_>>())
+        }
+        "thread" => {
+            let a = args!(args, { buffer: BufferRef, root: String });
+            ok(st.client().await?.thread(&buf(&a.buffer)?, msgid_from_str(&a.root)?).await?.iter().map(ChatLineDto::from).collect::<Vec<_>>())
+        }
+        "mark_thread_read" => {
+            let a = args!(args, { buffer: BufferRef, msg: String });
+            st.client().await?.mark_thread_read(&buf(&a.buffer)?, msgid_from_str(&a.msg)?).await?;
+            ok(())
+        }
+        "catch_up" => {
+            let a = args!(args, { limit: usize });
+            ok(CatchUpDto::from(&st.client().await?.catch_up(a.limit.min(200)).await))
+        }
+        "set_notify" => {
+            let a = args!(args, { buffer: BufferRef, level: NotifyLevelDto });
+            st.client().await?.set_notify(&buf(&a.buffer)?, a.level.into()).await?;
+            ok(())
+        }
+        "mark_compared" => {
+            let a = args!(args, { network: String, nick: String });
+            ok(MemberDto::from(&st.client().await?.mark_compared(net(&a.network)?, &a.nick).await?))
+        }
+        "unmark_compared" => {
+            let a = args!(args, { network: String, nick: String });
+            st.client().await?.unmark_compared(net(&a.network)?, &a.nick).await?;
+            ok(())
+        }
+        "message_path" => {
+            let a = args!(args, { buffer: BufferRef, id: String });
+            ok(MessagePathDto::from(&st.client().await?.message_path(&buf(&a.buffer)?, msgid_from_str(&a.id)?).await?))
+        }
+
+        // ----- offline handling -----
+        "outbox" => ok(st.client().await?.outbox().await.iter().map(PendingDto::from).collect::<Vec<_>>()),
+        "connectivity" => ok(st.client().await?.connectivity().await.iter().map(ConnectivityDto::from).collect::<Vec<_>>()),
+        "retry_now" => {
+            st.client().await?.retry_now().await;
+            ok(())
+        }
+        "discard_pending" => {
+            let a = args!(args, { id: String });
+            st.client().await?.discard_pending(msgid_from_str(&a.id)?).await?;
+            ok(())
+        }
+        "retry_pending" => {
+            let a = args!(args, { id: String });
+            st.client().await?.retry_pending(msgid_from_str(&a.id)?).await?;
+            ok(())
+        }
+
+        // ----- dev mode (SPEC §10.1): IDs, epochs, fingerprints; never a secret -----
+        "dev_info" => {
+            let a = args!(args, { network: String });
+            ok(DevNetworkDto::from(&st.client().await?.dev_info(net(&a.network)?).await?))
+        }
+
+        _ => Err(ErrorDto { kind: "invalid".into(), message: format!("unknown method {method:?}") }),
+    }
+}

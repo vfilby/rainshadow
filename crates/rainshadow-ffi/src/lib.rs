@@ -1,0 +1,139 @@
+//! rainshadow-ffi: the C ABI the iOS app (SwiftUI) uses to run `rainshadow-core` in-process.
+//!
+//! Same contract as the desktop's Tauri bridge (GUI.md §7), over plain C: keys, MLS state and
+//! passcodes stay in Rust; Swift gets display DTOs (`rainshadow-dto`) as JSON, and file bytes.
+//! The header is `include/rainshadow_ffi.h`.
+//!
+//! * [`rs_init`] once at launch: the data dir and an event callback. Returns a handle that
+//!   lives for the rest of the process.
+//! * [`rs_call`]: `method` + JSON args (+ a byte body for `send_file`). The completion is
+//!   called exactly once, on a Rust worker thread, with `ok` and either the JSON result
+//!   (or raw bytes for `file_preview` / `fetch_file`) or an `ErrorDto` JSON.
+//! * Events arrive on the event callback, also on a worker thread: `EventDto` JSON.
+//!
+//! Buffers handed to callbacks are only valid during the call; Swift copies them.
+
+mod dispatch;
+mod keychain;
+mod state;
+
+use std::ffi::{CStr, c_char, c_void};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+
+use rainshadow_dto::ErrorDto;
+
+pub use state::{AppInfo, State};
+
+/// `(ctx, ok, data, len)`. `data` is valid only during the call.
+pub type RsCallback = extern "C" fn(ctx: *mut c_void, ok: bool, data: *const u8, len: usize);
+
+/// An opaque pointer Swift gave us, handed back to its callback. Swift's side is
+/// thread-safe (it hops to the main actor), so moving it across threads is fine.
+#[derive(Clone, Copy)]
+struct Ctx(*mut c_void);
+unsafe impl Send for Ctx {}
+unsafe impl Sync for Ctx {}
+
+pub struct Handle {
+    state: Arc<State>,
+}
+
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("rainshadow")
+            .enable_all()
+            .build()
+            .expect("tokio runtime")
+    })
+}
+
+/// Start the bridge. `data_dir`: UTF-8 path of the app's data dir (created if missing).
+/// `on_event` gets every core event as `EventDto` JSON (`ok` is always true).
+/// Returns null if `data_dir` isn't valid UTF-8. Call once; the handle is never freed.
+///
+/// # Safety
+/// `data_dir` must be a NUL-terminated string. `on_event` must be callable from any thread
+/// for the life of the process, with `ctx`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rs_init(
+    data_dir: *const c_char,
+    poll_ms: u64,
+    on_event: RsCallback,
+    ctx: *mut c_void,
+) -> *const Handle {
+    if data_dir.is_null() {
+        return std::ptr::null();
+    }
+    let Ok(dir) = unsafe { CStr::from_ptr(data_dir) }.to_str() else {
+        return std::ptr::null();
+    };
+    let ctx = Ctx(ctx);
+    let sink: state::EventSink = Arc::new(move |json: &[u8]| {
+        let c = ctx;
+        on_event(c.0, true, json.as_ptr(), json.len());
+    });
+    let h = Box::new(Handle { state: Arc::new(State::new(PathBuf::from(dir), poll_ms, sink)) });
+    Box::into_raw(h)
+}
+
+/// Call `method` with JSON `args` (may be empty = `{}`) and an optional byte `body`.
+/// `done(ctx, ok, data, len)` is called exactly once, from a worker thread.
+///
+/// # Safety
+/// `h` must come from [`rs_init`]. `method` must be NUL-terminated; `args`/`body` must
+/// point to `args_len`/`body_len` readable bytes (or be null with length 0). They're copied
+/// before this returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rs_call(
+    h: *const Handle,
+    method: *const c_char,
+    args: *const u8,
+    args_len: usize,
+    body: *const u8,
+    body_len: usize,
+    done: RsCallback,
+    ctx: *mut c_void,
+) {
+    let ctx = Ctx(ctx);
+    let fail = move |e: ErrorDto| {
+        let json = serde_json::to_vec(&e).unwrap_or_default();
+        let c = ctx;
+        done(c.0, false, json.as_ptr(), json.len());
+    };
+    if h.is_null() || method.is_null() {
+        return fail(ErrorDto::invalid("rs_call: null handle or method"));
+    }
+    let state = unsafe { &*h }.state.clone();
+    let Ok(method) = unsafe { CStr::from_ptr(method) }.to_str().map(str::to_owned) else {
+        return fail(ErrorDto::invalid("rs_call: method isn't UTF-8"));
+    };
+    let copy = |p: *const u8, n: usize| -> Vec<u8> {
+        if p.is_null() || n == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(p, n) }.to_vec() }
+    };
+    // Args can hold a passcode: wiped once the call is over.
+    let args = zeroize::Zeroizing::new(copy(args, args_len));
+    let body = copy(body, body_len);
+    let rt = runtime();
+    rt.spawn(async move {
+        // The inner task may panic; the outer one still answers, so Swift's continuation
+        // always resumes.
+        let inner = tokio::spawn(async move { dispatch::call(&state, &method, &args, body).await });
+        let c = ctx;
+        match inner.await {
+            Ok(Ok(dispatch::Out::Json(v))) => {
+                let json = serde_json::to_vec(&v).unwrap_or_else(|_| b"null".to_vec());
+                done(c.0, true, json.as_ptr(), json.len());
+            }
+            Ok(Ok(dispatch::Out::Bytes(b))) => done(c.0, true, b.as_ptr(), b.len()),
+            Ok(Err(e)) => fail(e),
+            Err(e) => fail(ErrorDto { kind: "internal".into(), message: format!("rainshadow failed: {e}") }),
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests;
