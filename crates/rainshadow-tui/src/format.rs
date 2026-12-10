@@ -21,6 +21,8 @@ pub const NICK_W: usize = 12;
 pub const TIME_FMT: &str = "%H:%M";
 /// Hex chars of the msgid shown for `/reply` etc.
 pub const ID_CHARS: usize = 6;
+/// The clickable button in the right-hand gutter that opens a message's thread.
+pub const REPLY_BTN: &str = "[reply]";
 
 const PALETTE: [Color; 12] = [
     Color::Cyan,
@@ -163,6 +165,8 @@ pub struct LineCtx<'a> {
     pub failed: Option<&'a str>,
     /// The thread under this root has replies I haven't seen.
     pub thread_new: bool,
+    /// Give messages a `[reply]` button in the right-hand gutter (channel pane).
+    pub reply_btn: bool,
 }
 
 impl Default for LineCtx<'_> {
@@ -179,6 +183,7 @@ impl Default for LineCtx<'_> {
             pending: false,
             failed: None,
             thread_new: false,
+            reply_btn: false,
         }
     }
 }
@@ -192,16 +197,27 @@ impl LineCtx<'_> {
     pub fn prefix_w(&self) -> usize {
         self.time_w() + self.nick_w + 3
     }
+    /// Widths of the right-hand gutter columns in a `width`-wide pane, each including its
+    /// leading space: (msgid, `[reply]`). Zero when hidden or there isn't room.
+    pub fn gutter_w(&self, width: usize) -> (usize, usize) {
+        let min = self.prefix_w() + 30;
+        let id = if self.show_ids && width >= min { ID_CHARS + 1 } else { 0 };
+        let reply = if self.reply_btn && width > min + id + REPLY_BTN.width() { REPLY_BTN.width() + 1 } else { 0 };
+        (id, reply)
+    }
 }
 
 /// Format one chat line into display lines that fit `width` columns.
 pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'static>> {
-    // Right-hand msgid column (` 3fa9c1`), only if there is room for it.
+    // Right-hand gutter (` 3fa9c1 [reply]`), each column only if there is room for it.
+    // Lines without a msgid (client notices, unsent lines) have nothing there: full width.
     let prefix_w = ctx.prefix_w();
     let gutter = ctx.time_w() + ctx.nick_w;
     let nick_w = ctx.nick_w;
-    let id_col = if ctx.show_ids && width >= prefix_w + 30 { ID_CHARS + 1 } else { 0 };
-    let text_w = width.saturating_sub(prefix_w + id_col).max(10);
+    let (id_col, reply_col) = if l.id.is_some() { ctx.gutter_w(width) } else { (0, 0) };
+    let text_w = width.saturating_sub(prefix_w + id_col + reply_col).max(10);
+    // Only sent messages can be replied to; notices are the client talking.
+    let can_reply = l.id.is_some() && l.kind != LineKind::Notice && !ctx.pending && ctx.failed.is_none();
     let dim = Style::default().fg(Color::DarkGray);
     let sep = Span::styled(" │ ", dim);
     let time = Span::styled(format!("{} ", fmt_time(l.ts_ms, ctx.tz_offset_secs, ctx.time_fmt)), dim);
@@ -329,8 +345,9 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
         body.push(Span::styled(" (edited)", dim));
     }
     for r in &l.reactions {
+        // Non-breaking space: a reaction never wraps between its emoji and count.
         body.push(Span::styled(
-            format!(" [{} {}]", clean(&r.emoji), r.nicks.len()),
+            format!(" [{}\u{a0}{}]", clean(&r.emoji), r.nicks.len()),
             Style::default().fg(Color::LightMagenta),
         ));
     }
@@ -360,11 +377,17 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
             let used: usize = pw + chunk.iter().map(|s| s.content.width()).sum::<usize>();
             row.extend(chunk);
             if first
-                && id_col > 0
+                && id_col + reply_col > 0
                 && let Some(id) = l.id
             {
                 row.push(Span::raw(" ".repeat(text_w.saturating_sub(used))));
-                row.push(Span::styled(format!(" {}", &id.to_hex()[..ID_CHARS]), dim));
+                if id_col > 0 {
+                    row.push(Span::styled(format!(" {}", &id.to_hex()[..ID_CHARS]), dim));
+                }
+                if reply_col > 0 && can_reply {
+                    row.push(Span::raw(" "));
+                    row.push(Span::styled(REPLY_BTN, Style::default().fg(Color::Gray)));
+                }
             }
             first = false;
             out.push(Line::from(row));
@@ -610,12 +633,34 @@ mod tests {
         let out = format_line(&l, &ctx, 80);
         assert_eq!(out.len(), 2);
         assert_eq!(plain(&out[0]).trim_end(), "                   │ ↳ alice: is the slot stale?");
-        assert_eq!(plain(&out[1]), "14:02          bob │ yes (edited) [+1 2]  [2\u{a0}replies\u{a0}▸]");
+        assert_eq!(plain(&out[1]), "14:02          bob │ yes (edited) [+1\u{a0}2]  [2\u{a0}replies\u{a0}▸]");
         // Unseen replies, and the marker stays whole when it would wrap.
         let ctx = LineCtx { thread_new: true, no_quote: true, ..Default::default() };
         let out = format_line(&l, &ctx, ctx.prefix_w() + 24);
         let p: Vec<String> = out.iter().map(plain).collect();
         assert_eq!(p[1].trim(), "│ [2\u{a0}replies\u{a0}▸\u{a0}new]", "{p:?}");
+        // A reaction wraps whole, never between its emoji and count.
+        let mut l = line("bob", "upload test?", LineKind::Privmsg);
+        l.reactions = vec![Reaction { emoji: "❤\u{fe0f}".into(), nicks: vec!["a".into()] }];
+        let ctx = LineCtx::default();
+        let out = format_line(&l, &ctx, ctx.prefix_w() + 17);
+        let p: Vec<String> = out.iter().map(plain).collect();
+        assert_eq!(p[1].trim(), "│ [❤\u{fe0f}\u{a0}1]", "{p:?}");
+    }
+
+    #[test]
+    fn reply_button_in_gutter() {
+        let l = line("bob", "hello", LineKind::Privmsg);
+        let ctx = LineCtx { reply_btn: true, show_ids: true, ..Default::default() };
+        let p = plain(&format_line(&l, &ctx, 80)[0]);
+        assert!(p.ends_with(" ababab [reply]"), "{p:?}");
+        assert_eq!(p.width(), 80);
+        // notices have no button, and no msgid means no gutter at all
+        let p = plain(&format_line(&line("--", "joined", LineKind::Notice), &ctx, 80)[0]);
+        assert!(p.ends_with(" ababab"), "{p:?}");
+        let mut n = line("--", "joined", LineKind::Notice);
+        n.id = None;
+        assert_eq!(plain(&format_line(&n, &ctx, 80)[0]).trim_end(), "14:02           -- │ joined");
     }
 
     #[test]

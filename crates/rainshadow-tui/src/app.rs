@@ -145,6 +145,8 @@ pub struct HitMap {
     pub chat_rows: Vec<RowHit>,
     /// First x of the msgid column, when it's shown.
     pub id_col_x: Option<u16>,
+    /// First x of the `[reply]` column, when it's shown.
+    pub reply_col_x: Option<u16>,
     /// x range of the nick column.
     pub nick_cols: (u16, u16),
     /// The chat view is scrolled to the top of what's loaded.
@@ -1398,7 +1400,8 @@ impl App {
         self.sel = Some(ids[next]);
     }
 
-    /// Mouse: click a buffer to switch, a msgid to start a reply, a nick to insert it, a
+    /// Mouse: click a buffer to switch, `[reply]` to open a message's thread, a msgid to
+    /// start a `/reply`, a nick to insert it, a
     /// thread root to open its thread, a search result to jump to its buffer, the
     /// `[N users]` indicator to show members; the wheel scrolls the pane under it.
     pub fn on_mouse(&mut self, m: MouseEvent) {
@@ -1480,6 +1483,13 @@ impl App {
                         {
                             self.switch_to(i);
                         }
+                    } else if let (Some(id), Some(rx)) = (h.id, self.hit.reply_col_x)
+                        && x >= rx
+                    {
+                        // `[reply]`: open the message's thread with the input on it.
+                        let root = self.thread_root_in(self.cur, id).unwrap_or(id);
+                        self.sel = Some(id);
+                        self.request_thread(root);
                     } else if let (Some(id), Some(ix)) = (h.id, self.hit.id_col_x)
                         && x >= ix
                     {

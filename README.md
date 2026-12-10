@@ -161,7 +161,7 @@ Both clients take the same slash commands (the app's composer uses the shared pa
 | `/query <nick>` · `/msg <nick\|#chan> <text>` | DM (its own 2-member MLS group) · one-off message |
 | `/me <text>` | action |
 | `/reply <msgid> <text>` | threaded reply (msgid prefix from the right-hand column; `/ids` or F2 toggles it) |
-| `/thread <msgid>` | open the thread panel (TUI: also click `[N replies ▸]` or Enter on a selected message; typing replies in-thread, Tab/F4 switches pane, Esc closes; `/set threads inline` for inline replies) |
+| `/thread <msgid>` | open the thread panel (TUI: also click a message's `[reply]` or `[N replies ▸]`, or Enter on a selected message; typing replies in-thread, Tab/F4 switches pane, Esc closes; `/set threads inline` for inline replies) |
 | `/edit <msgid> <text>` · `/react <msgid> <emoji>` | edit your own message · toggle a reaction |
 | `/op <nick>` · `/deop <nick>` | grant/revoke network op |
 | `/kick <nick> [#chan] [reason]` | remove someone from a channel (ops, or the channel's creator) |

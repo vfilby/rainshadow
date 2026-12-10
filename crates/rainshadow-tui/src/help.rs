@@ -40,7 +40,7 @@ pub const GROUPS: &[(&str, &[Entry])] = &[
         &[
             e("me", "/me <text>", "action line", "/me caws"),
             e("reply", "/reply <msgid> <text>", "reply in a thread (msgids are the dim hex at the right; click one)", "/reply 3fa9 agreed"),
-            e("thread", "/thread <msgid>", "open a thread in its panel (or click [N replies ▸]; Tab switches the input; Esc closes)", "/thread 3fa9"),
+            e("thread", "/thread <msgid>", "open a thread in its panel (or click [reply] or [N replies ▸]; Tab switches the input; Esc closes)", "/thread 3fa9"),
             e("edit", "/edit <msgid> <text>", "edit your own message", "/edit 77b0 fixed typo"),
             e("react", "/react <msgid> <emoji>", "toggle a reaction", "/react 3fa9 🪶"),
             e("attach", "/attach <path> [caption]", "share a file, up to 64 MB (drag a file into the terminal to type its path); end-to-end encrypted", "/attach ~/Desktop/map.png the route"),

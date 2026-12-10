@@ -263,6 +263,7 @@ fn render_entries<'e>(
     app: &App,
     width: usize,
     no_quote: bool,
+    reply_btn: bool,
 ) -> Vec<(Line<'static>, RowHit)> {
     let mut out = Vec::new();
     for e in entries {
@@ -279,6 +280,7 @@ fn render_entries<'e>(
             pending: e.line.state == LineState::Pending,
             failed,
             thread_new: e.line.id.is_some_and(|id| app.thread_new.contains(&id)),
+            reply_btn,
             ..line_ctx(app, parent, e.error, no_quote)
         };
         let hit = RowHit {
@@ -355,7 +357,7 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, hit: &mut HitMap) {
         let lookup = lookup_of(b.lines.iter().map(|e| &e.line));
         // Panel mode: replies live in their thread, the root shows `[N replies ▸]`.
         let shown = b.lines.iter().filter(|e| !app.hidden_reply(app.cur, &e.line));
-        let mut rows = render_entries(shown, &lookup, app, width, false);
+        let mut rows = render_entries(shown, &lookup, app, width, false, true);
         if b.info.id != BufferId::Status && !b.lines.is_empty() {
             let marker = if b.exhausted { "── start of history " } else { "── PgUp for older history " };
             rows.insert(0, (dim_rule(marker, width), RowHit::default()));
@@ -367,15 +369,23 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, hit: &mut HitMap) {
     let scroll = if searching { 0 } else { b.scroll };
     let (visible, scroll, at_top) = window(rows, height, scroll, searching);
     hit.at_top = !searching && at_top;
-    let ctx = line_ctx(app, None, false, false);
+    let ctx = LineCtx { reply_btn: !searching, ..line_ctx(app, None, false, false) };
     let time_w = ctx.time_w() as u16;
     hit.nick_cols = (area.x + time_w, area.x + time_w + app.cfg.nick_width as u16);
-    hit.id_col_x = (app.show_ids && width >= ctx.prefix_w() + 30)
-        .then(|| area.x + area.width.saturating_sub(format::ID_CHARS as u16));
+    (hit.id_col_x, hit.reply_col_x) = gutter_xs(&ctx, area);
     hit.chat_rows = visible.iter().map(|(_, h)| h.clone()).collect();
     let lines: Vec<Line<'static>> = visible.into_iter().map(|(l, _)| l).collect();
     f.render_widget(Paragraph::new(lines), area);
     app.bufs[app.cur].scroll = scroll;
+}
+
+/// First x of the msgid and `[reply]` gutter columns in `area`, when they're shown.
+fn gutter_xs(ctx: &LineCtx<'_>, area: Rect) -> (Option<u16>, Option<u16>) {
+    let (id_w, reply_w) = ctx.gutter_w(area.width as usize);
+    let right = area.x + area.width;
+    let reply_x = (reply_w > 0).then(|| right - format::REPLY_BTN.width() as u16);
+    let id_x = (id_w > 0).then(|| right - (reply_w + format::ID_CHARS) as u16);
+    (id_x, reply_x)
 }
 
 /// The open thread: its root, then every reply, with its own scroll and input focus.
@@ -421,10 +431,10 @@ fn draw_thread(f: &mut Frame, app: &mut App, area: Rect, split: bool, hit: &mut 
 
     let entries: Vec<Entry> = t.lines.iter().map(|l| Entry::backend(l.clone())).collect();
     let lookup = lookup_of(t.lines.iter());
-    let mut rows = render_entries(entries[..1.min(entries.len())].iter(), &lookup, app, width, true);
+    let mut rows = render_entries(entries[..1.min(entries.len())].iter(), &lookup, app, width, true, false);
     rows.push((dim_rule("── replies ", width), RowHit::default()));
     if entries.len() > 1 {
-        rows.extend(render_entries(entries[1..].iter(), &lookup, app, width, true));
+        rows.extend(render_entries(entries[1..].iter(), &lookup, app, width, true, false));
     } else {
         rows.push((
             Line::styled("   no replies yet: type to start the thread", Style::default().fg(Color::DarkGray)),
@@ -438,8 +448,7 @@ fn draw_thread(f: &mut Frame, app: &mut App, area: Rect, split: bool, hit: &mut 
     hit.thread = Some(PaneHit {
         area: body,
         rows: visible.iter().map(|(_, h)| h.clone()).collect(),
-        id_col_x: (app.show_ids && width >= ctx.prefix_w() + 30)
-            .then(|| body.x + body.width.saturating_sub(format::ID_CHARS as u16)),
+        id_col_x: gutter_xs(&ctx, body).0,
         nick_cols: (body.x + time_w, body.x + time_w + app.cfg.nick_width as u16),
     });
     let lines: Vec<Line<'static>> = visible.into_iter().map(|(l, _)| l).collect();
@@ -810,7 +819,7 @@ mod tests {
         assert!(find(&s, "↳ muninn: has anyone seen"), "{all}");
         assert!(find(&s, "quoth the server: 409"), "{all}");
         // (wide glyphs occupy two cells in the test buffer)
-        assert!(find(&s, "[🪶") && find(&s, " 2]"), "{all}");
+        assert!(find(&s, "[🪶") && find(&s, "\u{a0}2]"), "{all}");
     }
 
     #[tokio::test]
@@ -1160,6 +1169,18 @@ mod tests {
         let nx = s[ny as usize].find("corvus").unwrap();
         click(&mut app, s[ny as usize][..nx].chars().count() as u16 + 1, ny);
         assert_eq!(app.input, "corvus: ");
+        // click [reply] (right-hand gutter) on a message with no replies: its thread opens,
+        // empty, with the input on it
+        app.input.clear();
+        app.cursor = 0;
+        let mid = app.current().lines.iter().find(|e| e.line.text.starts_with("mailboxes")).unwrap().line.id.unwrap();
+        assert!(s[ny as usize].trim_end().ends_with("[reply]"), "{}", s[ny as usize]);
+        click(&mut app, term.size().unwrap().width - 3, ny);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert_eq!(app.thread.as_ref().map(|t| t.root), Some(mid), "{all}");
+        assert!(find(&s, "no replies yet"), "{all}");
+        assert!(find(&s, "[huginn → thread] "), "{all}");
     }
 
     #[tokio::test]
