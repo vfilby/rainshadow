@@ -14,7 +14,7 @@ name: rainshadow-push
 
 services:
   push:
-    image: ${RAINSHADOW_PUSH_IMAGE:-git.l.filby.co/vfilby/rainshadow-push}:${RAINSHADOW_TAG:-latest}
+    image: ${RAINSHADOW_PUSH_IMAGE:-ghcr.io/vfilby/rainshadow-push}:${RAINSHADOW_TAG:-latest}
     build:
       context: ..
       dockerfile: docker/push.Dockerfile

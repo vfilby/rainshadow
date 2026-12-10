@@ -6,7 +6,7 @@ still worth keeping to yourself, so put it where only the people you invite can 
 
 ## The image
 
-`git.l.filby.co/vfilby/rainshadow-server`, for amd64 and arm64.
+`ghcr.io/vfilby/rainshadow-server`, for amd64 and arm64.
 
 * A static binary on `distroless/static`: no shell, no package manager.
 * Runs as UID/GID 65532, works with a read-only root filesystem and no capabilities.
@@ -109,7 +109,7 @@ recreate their networks.
 
 ## Push relay
 
-`git.l.filby.co/vfilby/rainshadow-push` (`docker/push.Dockerfile`) runs the push relay for the
+`ghcr.io/vfilby/rainshadow-push` (`docker/push.Dockerfile`) runs the push relay for the
 iOS app's notifications (SPEC §8.9). It is separate from any rainshadow server: one relay per
 app build, because it needs that app's APNs key, serving users on every server. Same shape as
 the server image: static binary on distroless, UID 65532, read-only root, a health check
@@ -133,7 +133,7 @@ docker compose -f docker/push.compose.yaml up -d
 * Rotating the key: `key new` adds one (the app seals to the newest it was built with); retire
   the old one with `key retire <id>` once no build uses it and 30 days have passed.
 * For development without Apple: `docker run --rm -p 127.0.0.1:7979:7979 -v push-data:/data
-  git.l.filby.co/vfilby/rainshadow-push` logs pushes instead of sending them.
+  ghcr.io/vfilby/rainshadow-push` logs pushes instead of sending them.
 
 ## Building and publishing
 
@@ -145,7 +145,7 @@ scripts/publish-image.sh 0.1.0                                  # release: amd64
 ```
 
 `publish-image.sh` builds both images from the release tag (not your checkout) and needs
-`docker login git.l.filby.co` once. CI (`.forgejo/workflows/images.yml`) runs the server-side
+`docker login ghcr.io` once. CI (`.github/workflows/images.yml`) runs the server-side
 tests (`docker/test.Dockerfile`) and builds both images on every push to main (tags `main`,
-`sha-…`) and on release tags (`X.Y.Z`, `X.Y`, `latest`), once a Forgejo runner labelled
-`docker` and a `REGISTRY_TOKEN` secret exist.
+`sha-…`) and on release tags (`X.Y.Z`, `X.Y`, `latest`), pushing to GHCR with the workflow's own
+token. Run it by hand with a `tag` input to publish a release that predates the workflow.

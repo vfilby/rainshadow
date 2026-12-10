@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Build and push the container images for a release tag, for amd64 and arm64:
 #
-#   docker login git.l.filby.co          # once
+#   docker login ghcr.io          # once
 #   scripts/publish-image.sh 0.2.0
 #
 # Images: rainshadow-server (docker/Dockerfile) and rainshadow-push (docker/push.Dockerfile,
 # skipped for tags from before it existed). Each gets NAME:X.Y.Z, NAME:X.Y and NAME:latest.
 # Builds from the tag's tree (a clean worktree), never from whatever is checked out.
-# REGISTRY defaults to the Forgejo registry; IMAGES="server" (or "push") builds just one.
+# REGISTRY defaults to GHCR (ghcr.io); IMAGES="server" (or "push") builds just one.
 set -euo pipefail
 
 VERSION="${1:-}"
@@ -17,7 +17,7 @@ if [[ ! "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]]; then
 fi
 MINOR="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
 TAG="v$VERSION"
-REGISTRY="${REGISTRY:-git.l.filby.co/vfilby}"
+REGISTRY="${REGISTRY:-ghcr.io/vfilby}"
 IMAGES="${IMAGES:-server push}"
 PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

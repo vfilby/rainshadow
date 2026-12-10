@@ -28,7 +28,7 @@ LABEL org.opencontainers.image.title="rainshadow-push" \
       org.opencontainers.image.description="rainshadow push relay: opens wake capabilities and sends content-free APNs pushes" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later" \
-      org.opencontainers.image.source="https://git.l.filby.co/vfilby/rainshadow"
+      org.opencontainers.image.source="https://github.com/vfilby/rainshadow"
 COPY --from=build /out/rainshadow-push /usr/local/bin/rainshadow-push
 COPY --from=build --chown=65532:65532 /out/data /data
 USER 65532:65532

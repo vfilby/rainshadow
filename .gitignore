@@ -2,3 +2,4 @@ target/
 .demo/
 .claude/
 docker/.env
+.DS_Store

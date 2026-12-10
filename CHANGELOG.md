@@ -5,6 +5,13 @@ Releases are tagged `vX.Y.Z`; container images are tagged `X.Y.Z`, `X.Y` and `la
 
 ## Unreleased
 
+### Moved to GitHub
+
+- The repository is now https://github.com/vfilby/rainshadow (AGPL-3.0-or-later, `LICENSE`)
+  and images are on GHCR: `ghcr.io/vfilby/rainshadow-server`, `ghcr.io/vfilby/rainshadow-push`.
+  Existing Homebrew taps: `brew untap vfilby/rainshadow` and tap the new URL. Docker: update
+  `RAINSHADOW_IMAGE` if you set it.
+
 ### Notifications
 
 - iOS notifications, off until turned on in Settings: mentions and direct messages (or every
@@ -16,7 +23,7 @@ Releases are tagged `vX.Y.Z`; container images are tagged `X.Y.Z`, `X.Y` and `la
   `docker/push.compose.yaml`) and Homebrew formula (`rainshadow-push`, `--HEAD` until this
   release). `scripts/publish-image.sh` builds both images.
 - The TUI and desktop app wake people only through relays in `RAINSHADOW_PUSH_RELAYS`.
-- CI: `.forgejo/workflows/images.yml` tests and builds both images.
+- CI: `.github/workflows/images.yml` tests and builds both images.
 
 ## 0.1.0 (2026-12-10)
 

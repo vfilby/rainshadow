@@ -1,16 +1,16 @@
 # Homebrew formula for rainshadow-push, the push relay for notifications (SPEC.md §8.9). This
 # repository is its own tap:
 #
-#   brew tap vfilby/rainshadow https://git.l.filby.co/vfilby/rainshadow.git
+#   brew tap vfilby/rainshadow https://github.com/vfilby/rainshadow.git
 #   brew install --HEAD rainshadow-push      # until the first release that contains it
 #
 # scripts/release.sh adds (and then moves) `url … tag: … revision:` at each release, like
 # rainshadow.rb's; after that a plain `brew install rainshadow-push` builds the release.
 class RainshadowPush < Formula
   desc "Push relay for rainshadow: opens wake capabilities and sends content-free APNs pushes"
-  homepage "https://git.l.filby.co/vfilby/rainshadow"
+  homepage "https://github.com/vfilby/rainshadow"
   license "AGPL-3.0-or-later"
-  head "https://git.l.filby.co/vfilby/rainshadow.git", branch: "main"
+  head "https://github.com/vfilby/rainshadow.git", branch: "main"
 
   depends_on "cmake" => :build
   depends_on "rust" => :build

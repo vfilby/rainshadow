@@ -12,7 +12,7 @@ name: rainshadow
 
 services:
   rainshadow:
-    image: ${RAINSHADOW_IMAGE:-git.l.filby.co/vfilby/rainshadow-server}:${RAINSHADOW_TAG:-0.1}
+    image: ${RAINSHADOW_IMAGE:-ghcr.io/vfilby/rainshadow-server}:${RAINSHADOW_TAG:-0.1}
     build:
       context: ..
       dockerfile: docker/Dockerfile

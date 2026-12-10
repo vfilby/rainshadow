@@ -79,7 +79,7 @@ pub fn is_offline_err(e: &ClientError) -> bool {
     }
 }
 
-/// `mini.l.filby.co:7878` from `http://mini.l.filby.co:7878/`.
+/// `chat.example.net:7878` from `http://chat.example.net:7878/`.
 pub fn host_of(url: &str) -> String {
     let s = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
     s.trim_end_matches('/').to_string()

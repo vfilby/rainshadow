@@ -1,18 +1,18 @@
 # Homebrew formula for the rainshadow terminal client and relay server. This repository is
 # its own tap:
 #
-#   brew tap vfilby/rainshadow https://git.l.filby.co/vfilby/rainshadow.git
+#   brew tap vfilby/rainshadow https://github.com/vfilby/rainshadow.git
 #   brew install rainshadow
 #
 # scripts/release.sh moves `tag:` and `revision:` to each release.
 class Rainshadow < Formula
   desc "End-to-end encrypted, metadata-minimizing chat: terminal client and relay server"
-  homepage "https://git.l.filby.co/vfilby/rainshadow"
-  url "https://git.l.filby.co/vfilby/rainshadow.git",
+  homepage "https://github.com/vfilby/rainshadow"
+  url "https://github.com/vfilby/rainshadow.git",
       tag:      "v0.1.0",
       revision: "25712281854d4c209f90e10ef5a531fbd41d28f5"
   license "AGPL-3.0-or-later"
-  head "https://git.l.filby.co/vfilby/rainshadow.git", branch: "main"
+  head "https://github.com/vfilby/rainshadow.git", branch: "main"
 
   depends_on "cmake" => :build
   depends_on "rust" => :build

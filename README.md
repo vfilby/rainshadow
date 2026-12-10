@@ -53,13 +53,13 @@ your machine.
 | `docker/` | container images and compose files: server (optional Tailscale) and push relay; see its README |
 | `HomebrewFormula/` | Homebrew formulas (`rainshadow`, `rainshadow-push`): this repo is its own tap |
 | `scripts/release.sh`, `scripts/publish-image.sh` | cut a release; build and push the image |
-| `.forgejo/workflows/images.yml` | CI: server-side tests, then the server and push relay images |
+| `.github/workflows/images.yml` | CI: server-side tests, then the server and push relay images |
 
 ## Install
 
 ```sh
 # terminal client and server (builds from source)
-brew tap vfilby/rainshadow https://git.l.filby.co/vfilby/rainshadow.git
+brew tap vfilby/rainshadow https://github.com/vfilby/rainshadow.git
 brew install rainshadow            # brew upgrade rainshadow for new releases
 
 # server, the usual way
@@ -137,7 +137,7 @@ be an environment variable (`RAINSHADOW_PUSH_LISTEN`, `RAINSHADOW_PUSH_KEYS`,
 `RAINSHADOW_PUSH_APNS_KEY`, `…_KEY_ID`, `…_TEAM_ID`, `…_TOPIC`) or a line in a TOML file given
 with `--config` (`listen = "…"`, `keys = "…"`, `apns_key = "…"`, …). Phones reach it from
 anywhere, so it needs public HTTPS in front of it. Running it in Docker (the image
-`git.l.filby.co/vfilby/rainshadow-push`, `docker/push.compose.yaml`): `docker/README.md`,
+`ghcr.io/vfilby/rainshadow-push`, `docker/push.compose.yaml`): `docker/README.md`,
 "Push relay". With Homebrew: `brew install --HEAD rainshadow-push` from this tap (a plain
 `brew install` once a release contains it), then `brew services start rainshadow-push`.
 

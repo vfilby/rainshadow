@@ -63,7 +63,7 @@ for f in HomebrewFormula/*.rb; do
   if grep -qE 'tag:[[:space:]]+"' "$f"; then
     perl -pi -e 's/(tag:\s+")[^"]*(")/${1}'"$TAG"'${2}/; s/(revision:\s+")[^"]*(")/${1}'"$REV"'${2}/' "$f"
   else
-    perl -0pi -e 's/(\n\s*homepage [^\n]*\n)/$1  url "https:\/\/git.l.filby.co\/vfilby\/rainshadow.git",\n      tag:      "'"$TAG"'",\n      revision: "'"$REV"'"\n/' "$f"
+    perl -0pi -e 's/(\n\s*homepage [^\n]*\n)/$1  url "https:\/\/github.com\/vfilby\/rainshadow.git",\n      tag:      "'"$TAG"'",\n      revision: "'"$REV"'"\n/' "$f"
   fi
   grep -q "tag:      \"$TAG\"" "$f" || die "couldn't point $f at $TAG"
   "$GIT" add "$f"

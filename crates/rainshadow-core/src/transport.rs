@@ -301,7 +301,7 @@ impl HttpTransport {
 }
 
 fn net_err(e: reqwest::Error) -> TransportError {
-    // Hostnames count too: `mini.l.filby.co` may resolve to a LAN address.
+    // Hostnames count too: `chat.example.net` may resolve to a LAN address.
     let lan = e
         .url()
         .and_then(|u| u.host_str())
@@ -380,7 +380,7 @@ mod net_err_tests {
         for h in ["10.0.1.199", "192.168.1.2", "172.16.0.1", "169.254.1.1", "syl.local", "[fd00::1]"] {
             assert!(is_lan_host(h), "{h}");
         }
-        for h in ["127.0.0.1", "8.8.8.8", "mini.l.filby.co", "example.com"] {
+        for h in ["127.0.0.1", "8.8.8.8", "chat.example.net", "example.com"] {
             assert!(!is_lan_host(h), "{h}");
         }
     }

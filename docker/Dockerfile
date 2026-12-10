@@ -31,7 +31,7 @@ LABEL org.opencontainers.image.title="rainshadow-server" \
       org.opencontainers.image.description="rainshadow dead-drop relay: stores sealed, anonymous blobs for end-to-end encrypted chat" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later" \
-      org.opencontainers.image.source="https://git.l.filby.co/vfilby/rainshadow"
+      org.opencontainers.image.source="https://github.com/vfilby/rainshadow"
 COPY --from=build /out/rainshadow-server /usr/local/bin/rainshadow-server
 COPY --from=build --chown=65532:65532 /out/data /data
 USER 65532:65532

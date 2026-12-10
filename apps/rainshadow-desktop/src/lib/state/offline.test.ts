@@ -15,12 +15,12 @@ async function boot(opts: ConstructorParameters<typeof MockBackend>[0] = {}) {
 }
 
 const RAW =
-  "transport: network error: error sending request for url (http://mini.l.filby.co:7878/v1/info): client error (Connect): tcp connect error: No route to host (os error 65) (macOS may be blocking local network access for this app: System Settings → Privacy & Security → Local Network, allow your terminal or rainshadow.app, then restart it)";
+  "transport: network error: error sending request for url (http://chat.example.net:7878/v1/info): client error (Connect): tcp connect error: No route to host (os error 65) (macOS may be blocking local network access for this app: System Settings → Privacy & Security → Local Network, allow your terminal or rainshadow.app, then restart it)";
 
 describe("friendly errors", () => {
   it("never shows raw transport errors; keeps them as detail", () => {
     const i = errInfo({ kind: "transport", message: RAW });
-    expect(i.text).toMatch(/^Can't reach mini\.l\.filby\.co\./);
+    expect(i.text).toMatch(/^Can't reach chat\.example\.net\./);
     expect(i.text).toMatch(/local network/i);
     expect(i.text).not.toMatch(/transport:/);
     expect(i.detail).toBe(RAW);
