@@ -33,8 +33,10 @@ echo "release: $TAG"
 
 # 1. version everywhere
 perl -0pi -e 's/(\[workspace\.package\]\nversion = ")[^"]*"/${1}'"$VERSION"'"/' Cargo.toml
-perl -pi -e 's/^(\s*"version": ")[^"]*(",?)$/${1}'"$VERSION"'${2}/ if $. <= 5' \
-  apps/rainshadow-desktop/src-tauri/tauri.conf.json apps/rainshadow-desktop/package.json
+for f in apps/rainshadow-desktop/src-tauri/tauri.conf.json apps/rainshadow-desktop/package.json; do
+  # The top-level "version" (in the first lines; nested objects may have their own).
+  perl -pi -e 's/^(\s*"version": ")[^"]*(",?)$/${1}'"$VERSION"'${2}/ if $. <= 5' "$f"
+done
 perl -pi -e 's/^(\s*MARKETING_VERSION: ")[^"]*"/${1}'"$VERSION"'"/; s/^(\s*CURRENT_PROJECT_VERSION: ")(\d+)"/$1.($2+1).q{"}/e' \
   apps/rainshadow-ios/project.yml
 cargo update --workspace --quiet
