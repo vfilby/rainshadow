@@ -190,15 +190,6 @@
     margin-bottom: 4px;
     border-bottom: 1px solid var(--border);
   }
-  .root.mention::before {
-    content: "";
-    position: absolute;
-    left: -10px;
-    top: 30px;
-    bottom: 18px;
-    width: 2px;
-    background: var(--mention);
-  }
   .root-head {
     display: flex;
     align-items: baseline;

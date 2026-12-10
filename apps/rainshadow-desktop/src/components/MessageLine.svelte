@@ -517,25 +517,9 @@
     font-style: normal;
     font-weight: 600;
   }
-  .mention::before {
-    content: "";
-    position: absolute;
-    top: 3px;
-    bottom: 3px;
-    left: calc(var(--gutter, 64px) - 10px);
-    width: 2px;
-    border-radius: 1px;
-    background: var(--mention);
-  }
-  .log.mention::before {
-    left: 4px;
-  }
-  .letter.head.mention::before {
-    top: 38px;
-  }
-  .in-thread.mention::before {
-    left: -10px;
-  }
+  /* No margin bar for mentions (owner feedback 2026-12-10: bars nested and confused, and in a
+     direct conversation every line was "for you"). The nick word is marked instead; the only
+     left bar is the selected or focused line's. */
   .reply-mark {
     padding-right: 4px;
     color: var(--fg-muted);

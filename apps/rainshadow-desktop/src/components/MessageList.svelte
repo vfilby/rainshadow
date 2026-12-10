@@ -665,15 +665,13 @@
     position: relative;
     transition: background var(--dur-clear, 700ms) var(--ease-drift, ease);
   }
-  /* calm P3: a faint wash and a hairline in the margin, fading once read */
+  /* calm P3: a faint wash, fading once read (no margin bar: the selected line owns that) */
   .row.wash {
     background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 6%, transparent), transparent 55%);
-    box-shadow: inset 1px 0 0 color-mix(in srgb, var(--accent) 35%, transparent);
   }
   .letter .row.wash {
     background-position: calc(var(--gutter) - 12px) 0;
     background-repeat: no-repeat;
-    box-shadow: none;
   }
 
   /* weather line (calm P5) */
