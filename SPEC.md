@@ -1,4 +1,4 @@
-# rainshadow: POC specification (client protocol v2)
+# rainshadow: POC specification (client protocol v3)
 
 rainshadow is an end-to-end encrypted, metadata-minimizing chat system with IRC-style naming and
 a weechat-style terminal client. A rain shadow is the dry lee side of a mountain range; the range is the project mark.
@@ -34,6 +34,25 @@ channels by group ID (buffers, history files, the outbox), any number of channel
 name, and closed channels always show a tag derived from the group ID, `#name~k3f9qa` (§8.2a).
 Data dirs keyed by name are migrated when opened (§9).
 
+**v3** (per-network write keys; review M2, M5) replaces the single server-wide write token,
+which every member and ex-member of every network held, with access scoped to one network:
+* **Networks are admitted by the server owner** with single-use **creation tickets**
+  (`rainshadow-server ticket`), handed out as a creation link (§7.1). Nothing else needs the
+  owner: there is no server-side membership, moderation or deletion.
+* **Writes need the network's write key** and land in mailboxes **scoped to that network**:
+  the server stores `H(server network ID ‖ inner ID)` and forgets both inputs (§6). A key for
+  one network can't touch another network's objects, and the stored data doesn't say which
+  objects belong together.
+* **Removal rotates everything an ex-member could still use** (§7.4): the network secret
+  (Welcome inboxes, KP stores, open-channel join slots) and the write key, both derived from
+  the new MLS epoch, so remaining members get them without any message and the removed
+  member never does; and the removed member is cascaded out of every channel and query.
+  `/network kick` removes someone from the whole network (§7.5).
+* Invite links carry no token (`v=3`): a single-use **invite key** derived from the link's
+  secret is good for the invite mailbox only, and the network key arrives inside MLS (§7.2).
+The server API moved to `/v2` (the old one is gone), and v2 data dirs holding networks are
+refused like v1 ones (§9). Dev mode in both clients shows the IDs this involves (§10.1).
+
 ---
 
 ## 0. Properties (do not trade these away)
@@ -43,7 +62,8 @@ Data dirs keyed by name are migrated when opened (§9).
 2. **No user IDs on the server.** The server sees only random-looking 32-byte mailbox IDs,
    sealed blobs of bucketed size, a commit flag, and timing. It never learns nicks, network or
    channel names, member lists, group IDs, epochs or who-talks-to-whom beyond what IP/timing
-   leak (out of scope for the POC; see §12).
+   leak (out of scope for the POC; see §12). Since v3 it does learn, *while handling a
+   write*, which opaque network the write belongs to (§6.3); it doesn't store that.
 3. **Post-quantum confidentiality.** MLS ciphersuite `MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519`
    (0x004D; X25519 + ML-KEM-768 hybrid KEM). Signatures stay Ed25519 (classical) for now.
 4. **FS + PCS** from MLS. Epoch secrets rotate on every commit; mailboxes rotate with them.
@@ -98,8 +118,13 @@ add-commit ~7.9 KB, Welcome ~8.1 KB.
 * **Group IDs**: 16 random bytes. For networks it doubles as the local `NetworkId`.
   Channel group IDs are published in the directory (`ChannelAnnouncement.group_id`), which
   binds each open channel name to exactly one group.
-* **Network secret**: 32 random bytes chosen by the founder and distributed in `StateSnapshot`.
-  Root for per-member KeyPackage stores and Welcome inboxes (§4).
+* **Network secret** and **write key**: 32 bytes each, derived from the network group's
+  epoch at creation and again at every removal (§7.4), numbered by a **generation** (0 at
+  creation). Distributed to joiners in `StateSnapshot`. The network secret is the root for
+  per-member KeyPackage stores, Welcome inboxes and open-channel join slots (§4); the write
+  key authorizes writes on the server (§6.3).
+* **Server network ID**: 16 random bytes the server assigns when the network is created
+  (§7.1). Not the MLS group ID, which the server never sees.
 
 ### 3.1 Identity binding
 
@@ -143,6 +168,26 @@ Every server object is addressed by a `MailboxId` (32 bytes) and sealed with a `
 | Member KeyPackage store | `network_secret` | `rainshadow/v1/mailbox/kp`‖member / `rainshadow/v1/seal/kp`‖member | kp store |
 | Member Welcome inbox | `network_secret` | `rainshadow/v1/mailbox/welcome`‖member / `rainshadow/v1/seal/welcome`‖member | append log |
 
+These are **inner** IDs, which clients use everywhere (cursors, seal AAD, `JoinInfo`). Every
+object except invite mailboxes lives in its network's scope on the server, under the
+**outer** ID `SHA-256("rainshadow/v3/scoped" || server network ID (16) || inner ID (32))`
+(`kdf::scoped_id`); reads use the outer ID, writes send the network ID and the inner ID
+(§6.2). An invite mailbox is stored under its inner ID as is: a joiner isn't in any scope yet.
+
+v3 derivations (`kdf`):
+
+| Value | Derivation |
+|---|---|
+| rotation root `R` (generation *g*) | `export_secret("rainshadow/v3/rotate", b"", 32)` of the network group in the epoch that starts generation *g* (its creation, or the commit with the removal) |
+| `network_secret` | HKDF-Expand(`R`, `rainshadow/v3/network-secret`) |
+| write key | HKDF-Expand(`R`, `rainshadow/v3/write-key`) |
+| channel `join_secret` | HKDF-Expand(static PRK of `network_secret`, `rainshadow/v3/join-secret` ‖ channel group ID) |
+| invite key | HKDF-Expand(static PRK of `invite_secret`, `rainshadow/v3/invite-key`) |
+| key hash (what the server stores) | `SHA-256("rainshadow/v3/key-hash" || key)` |
+
+Because the join secret is derived from the network secret, rotating the network secret moves
+every open channel's join slot too; `ChannelAnnouncement` no longer carries a join secret.
+
 Message ID = `SHA-256("rainshadow/v1/msgid" || 0x00 || u16be(len gid) || gid || sender member ID || app bytes)`.
 
 ## 5. Outer envelope (seal)
@@ -162,7 +207,9 @@ clear (stable group linkage). External commits, GroupInfo, KeyPackages and Welco
 group-encrypted at all, and they contain credentials (member IDs) and signature keys.
 
 `Payload` variants and where they appear (see `wire.rs`): `Mls` (epoch mailboxes),
-`JoinInfo` (join slot), `JoinRequest`/`JoinAccept` (invite mailbox), `KeyPackage` (kp store),
+`JoinInfo` (join slot), `JoinRequest`/`JoinAccept{welcome, network}` (invite mailbox;
+`network` is the server network ID, so the joiner can read its scope before the snapshot
+arrives), `KeyPackage` (kp store),
 `GroupWelcome{welcome}` (welcome inbox; v1 also had a plaintext `kind` here, see §8.2).
 
 ## 6. Server
@@ -176,25 +223,48 @@ group-encrypted at all, and they contain credentials (member IDs) and signature 
 
 These are three separate namespaces, even when the same 32-byte ID appears in more than one.
 Unknown IDs behave as empty: a fetch returns `[]` and a slot or claim returns 404. Nothing is
-pre-registered; the first write creates the object.
+pre-registered; the first write creates the object. Objects are stored under their **outer**
+ID (§4): `scoped_id(network, inner)` for everything a network writes, the raw ID for invite
+mailboxes.
+
+Besides those, the server keeps only:
+* **tickets**: `SHA-256(ticket)` and when it was minted; deleted when used, or unused after
+  30 days;
+* **networks**: the 16-byte server network ID and the day it was last written to (UTC day
+  number, no finer); deleted after `--network-idle-days` (default 365) without a write,
+  with its keys;
+* **network keys**: (network, key hash, expiry). A key may write until it has a successor
+  and its grace period (300 s) has run out; it may still register a successor for 7 days
+  after that (the rekey window, §7.4), then it is deleted;
+* **invite keys**: (invite mailbox, key hash, expiry ≤ 30 days).
+
+No IPs, no request logs (§6.5), no mapping from objects to networks, no member anything.
 
 ### 6.2 HTTP API (JSON, bytes as base64url without padding)
 
-Types and paths: `rainshadow_proto::api`.
+Types and paths: `rainshadow_proto::api`. `{net}` is the server network ID (16 bytes, b64),
+`{id}` a mailbox ID (32 bytes, b64): inner under `/n/{net}/…`, outer (or raw) elsewhere.
 
 | Method | Path | Auth | Request → Response |
 |---|---|---|---|
-| GET | `/v1/info` | – | → `ServerInfo{software:"rainshadow", protocol:"v1", ttl_secs, max_payload}` |
-| POST | `/v1/mailbox/{id}` | write | `AppendRequest{payload, commit}` → 200 `AppendResponse{seq, first_commit_seq?}` / **409** `CommitConflict{error:"commit_conflict", commit_seq}` / **507** `mailbox_full` |
-| GET | `/v1/mailbox/{id}?after=N&limit=M` | – | → `FetchResponse{entries:[Entry{seq,payload,commit}], more}` (seq > after, ascending, limit default 100, max 500, at most 4 MiB of payload but always ≥ 1 entry) |
-| PUT | `/v1/slot/{id}` | write | `SlotBody{payload}` → 204 |
-| GET | `/v1/slot/{id}` | – | → 200 `SlotBody` / 404 |
-| POST | `/v1/kp/{id}` | write | `KpDepositRequest{payloads}` (≤32) → `KpCountResponse{count}` |
-| POST | `/v1/kp/{id}/claim` | write | → 200 `SlotBody` (removed atomically) / 404 |
-| GET | `/v1/kp/{id}/count` | – | → `KpCountResponse` |
+| GET | `/v2/info` | – | → `ServerInfo{software:"rainshadow", protocol:"v2", ttl_secs, max_payload}` |
+| POST | `/v2/networks` | ticket in body | `CreateNetworkRequest{ticket, key_hash}` → `CreateNetworkResponse{network}` / 403 `bad_ticket` |
+| GET | `/v2/n/{net}/key` | network key (also in its rekey window) | → `KeyStatus{valid, expires_in?}` (§7.4) |
+| POST | `/v2/n/{net}/key` | network key (also in its rekey window) | `RotateKeyRequest{next_hash}` → 204 (§7.4) |
+| POST | `/v2/n/{net}/mailbox/{id}` | network key | `AppendRequest{payload, commit}` → 200 `AppendResponse{seq, first_commit_seq?}` / **409** `CommitConflict` / **507** `mailbox_full` |
+| PUT | `/v2/n/{net}/slot/{id}` | network key | `SlotBody{payload}` → 204 |
+| POST | `/v2/n/{net}/kp/{id}` | network key | `KpDepositRequest{payloads}` (≤32) → `KpCountResponse{count}` |
+| POST | `/v2/n/{net}/kp/{id}/claim` | network key | → 200 `SlotBody` (removed atomically) / 404 |
+| PUT | `/v2/n/{net}/invite/{id}` | network key | `RegisterInviteRequest{key_hash, ttl_secs}` → 204: the invite key may append to mailbox `{id}` (raw) |
+| POST | `/v2/invite/{id}` | invite key | `AppendRequest` (`commit` must be false) → 200 `AppendResponse` |
+| DELETE | `/v2/invite/{id}` | invite key | → 204 (the key stops working; entries stay until TTL) |
+| GET | `/v2/mailbox/{id}?after=N&limit=M` | – | → `FetchResponse{entries:[Entry{seq,payload,commit}], more}` (seq > after, ascending, limit default 100, max 500, at most 4 MiB of payload but always ≥ 1 entry) |
+| GET | `/v2/slot/{id}` | – | → 200 `SlotBody` / 404 |
+| GET | `/v2/kp/{id}/count` | – | → `KpCountResponse` |
 
-Errors other than 409 return `ErrorBody{error}` with status 400 (bad ID or body),
-401 (write token), 413 (payload > 1 MiB), or 507 (the mailbox holds 16384 live entries).
+Errors other than 409 return `ErrorBody{error}` with status 400 (bad ID or body), 401 (no or
+wrong key, or a key for another network), 403 (bad ticket), 413 (payload > 1 MiB), or 507
+(the mailbox holds 16384 live entries).
 
 **Commit ordering (v1: first *valid* commit wins).** The server can't tell a real commit
 from junk, so it must not let the first writer decide. A mailbox keeps up to **16** live
@@ -207,77 +277,110 @@ costs a validation. Epoch mailboxes are per epoch, so this totally orders commit
 without the server learning about groups or epochs. Non-commit appends are always accepted
 (up to the entry cap).
 
-### 6.3 Auth (POC stub)
+### 6.3 Auth
 
-Every POST/PUT needs `Authorization: Bearer <write-token>`. The token is one per server, set
-with `--write-token` (or generated and printed on first start, then persisted). Clients get it
-from `/server add` or from an invite link. Reads are unauthenticated: knowing a 32-byte
-mailbox ID is the read capability. **Later:** replace the token with Privacy Pass-style
-anonymous, rate-limited tokens, so writes are unlinkable even to the token issuer.
+`Authorization: Bearer <key b64>` on every authenticated request; the server compares
+`SHA-256("rainshadow/v3/key-hash" || key)` with what it stored. Reads are unauthenticated:
+knowing a 32-byte outer ID is the read capability, and outer IDs can only be computed by
+someone who knows the inner ID, i.e. a member who holds the secret it's derived from.
+
+* **Creating a network** needs a ticket. The owner mints one with
+  `rainshadow-server --db <path> ticket --url <public url>`, which prints a creation link
+  (§7.1); the server keeps only the ticket's hash, not who it was given to. Redeeming it
+  registers the founder's write-key hash and returns a fresh random network ID. The two are
+  linked only by timing.
+* **Network writes** go to `/v2/n/{net}/…` with that network's key, which every current
+  member holds and nobody else does once removals have rotated it (§7.4). The server computes
+  the outer ID from `{net}` and the inner ID, stores under it, and keeps neither. A key for
+  one network is refused under another's `{net}`, and can't produce another network's outer
+  IDs, so it can't write into another network at all.
+* **Invite mailboxes** take writes only with the invite key registered for them (by a
+  network member, with the network key), so a leaked or used link is worthless once revoked
+  or expired, and is never a write capability for the network.
+
+What the owner (or anyone with the database) can see is in §13. **Later:** Privacy
+Pass-style rate-limited anonymous tokens per network (ARC), so writes are unlinkable to a
+network even while being handled.
 
 ### 6.4 Retention
 
 TTL defaults to 14 days (`--ttl-secs`). Entries expire `ttl` after they are appended, slots
-`ttl` after their last put, and KPs `ttl` after deposit. A sweeper runs every 60 s. The
-per-mailbox seq counter must survive until the mailbox has had no entries for `ttl`, so
-cursors never go backwards.
+`ttl` after their last put, and KPs `ttl` after deposit. A sweeper runs every 60 s and also
+drops expired tickets, network keys past their grace, expired invite keys and idle networks
+(§6.1). The per-mailbox seq counter must survive until the mailbox has had no entries for
+`ttl`, so cursors never go backwards.
 
 ### 6.5 Operational rules
 
-* Bind address `--listen 127.0.0.1:7878` by default, and `--db <path>` (SQLite; `:memory:` for tests).
+* `rainshadow-server [--listen 127.0.0.1:7878] [--db rainshadow.db] [--ttl-secs N]
+  [--network-idle-days N]` serves; `rainshadow-server --db <path> ticket [--url <public
+  url>]` mints a creation link and exits (it may run while the server is up: SQLite WAL with
+  a busy timeout). `:memory:` is for tests.
 * Caps: 16 live commits and 16384 live entries per mailbox; 4 MiB of payload per fetch.
-* **No request logging of mailbox IDs or client IPs** at info level. Debug logging may print
-  them only behind an explicit `--debug-log-ids` flag.
+* **No request logging of mailbox IDs, network IDs or client IPs** at info level. Debug
+  logging may print them only behind an explicit `--debug-log-ids` flag.
 * No per-client state, sessions or cookies.
 * Body limit 1 MiB plus JSON/base64 overhead (≈1.4 MiB raw).
 
 ## 7. Networks
 
-### 7.1 Create (`/network create <name>`)
+### 7.1 Create (`/network create <creation link> <name> [nick]`)
 
-1. Generate a member ID, a signature key and the network secret. Create the MLS group with a
-   random group ID.
-2. Send app messages into the network group: `Nick{nick}` and a `StateSnapshot` (so
+The server owner mints a single-use ticket and hands out the link it prints:
+
+```
+rainshadow://<host[:port]>/create?v=3&tls=<0|1>&t=<ticket>
+```
+
+1. Generate a member ID and a signature key. Create the MLS group with a random group ID.
+2. Derive generation 0 from the new group's epoch (§4): `network_secret` and write key.
+3. `POST /v2/networks {ticket, key_hash}` → the server network ID. If the ticket is refused
+   nothing is kept locally.
+4. Send app messages into the network group: `Nick{nick}` and a `StateSnapshot` (so
    later-added devices and the log are self-describing). Record myself as op locally.
-3. Deposit 8 KeyPackages into my KP store (§4) and start polling my Welcome inbox.
+5. Deposit 8 KeyPackages into my KP store (§4) and start polling my Welcome inbox.
 
 ### 7.2 Invite (`/network invite`, ops only) and join (`/network join <link> <nick>`)
 
 ```
-rainshadow://<host[:port]>/join?v=2&tls=<0|1>&tok=<write-token>&s=<invite_secret b64>&fp=<op fingerprint b64>
+rainshadow://<host[:port]>/join?v=3&tls=<0|1>&s=<invite_secret b64>&fp=<op fingerprint b64>
 ```
 
-`v` is the client protocol (2). Links with another `v` are refused with "this link is from an
-older/newer rainshadow".
+`v` is the client protocol (3). Links with another `v` are refused with "this link is from an
+older/newer rainshadow". The link carries no server credential.
 
-1. **Op:** generate `invite_secret` and derive the invite mailbox (§4). Store the invite
-   locally (single-use) and poll that mailbox.
-2. **Joiner:** parse the link, add the server, and create a member ID, signature key and a
-   **last-resort** KeyPackage (so staging a bogus Welcome doesn't consume it). Append
-   `JoinRequest{key_package, nick}` to the invite mailbox and poll it.
+1. **Op:** generate `invite_secret`, derive the invite mailbox and the invite key (§4), and
+   register the key for that mailbox with the network key (`PUT /v2/n/{net}/invite/{id}`,
+   7 days). Store the invite locally (single-use) and poll that mailbox.
+2. **Joiner:** parse the link and create a member ID, signature key and a **last-resort**
+   KeyPackage (so staging a bogus Welcome doesn't consume it). Append
+   `JoinRequest{key_package, nick}` to the invite mailbox with the invite key, and poll it.
 3. **Op client (automatic while online):** on the first `JoinRequest`:
    * validate the KeyPackage (its member ID must be new to the network: §8.4a rejects a
      second leaf with an existing member ID, e.g. an op's);
    * `add_members` → commit to the network epoch mailbox with `commit=true` (§8.4);
    * merge, then send a `StateSnapshot` as the **first app message of the new epoch**;
-   * append `JoinAccept{welcome}` to the invite mailbox and mark the invite used.
-   Later requests are ignored.
+   * append `JoinAccept{welcome, network}` to the invite mailbox, mark the invite used and
+     revoke its key on the server (`DELETE /v2/invite/{id}`).
+   Later requests are ignored. Expired invites (7 days) are dropped.
 4. **Joiner:** on `JoinAccept`, stage the Welcome and **check that
    `fingerprint(welcome_sender().signature_key) == fp`** from the link and that the group
    uses 0x004D. Anyone holding the link can post a `JoinAccept`, so on a mismatch the joiner
    **ignores it and keeps waiting**. Then join and remember the Welcome sender as
    `snapshot_from`: **only that member's `StateSnapshot` is accepted** (another member racing
-   a forged snapshot into the new epoch is ignored). Until the snapshot is applied the joiner
-   can't judge network commits (it doesn't know the ops), so it first processes the epoch's
-   non-commit entries ("prescan") and holds back commits until the snapshot is in. Then send
-   `Nick{nick}`, deposit 8 KPs, start polling the Welcome inbox and emit
-   `Event::NetworkJoined`. Other members announce the newcomer when its `Nick` arrives
-   (`--> bob has joined net`).
+   a forged snapshot into the new epoch is ignored). The `network` from the `JoinAccept` gives
+   the scope to read (it is not secret: it's useless without the write key). Until the
+   snapshot is applied the joiner can't judge network commits (it doesn't know the ops) and
+   has no write key, so it first processes the epoch's non-commit entries ("prescan") and
+   holds back commits until the snapshot is in. Then send `Nick{nick}`, deposit 8 KPs, start
+   polling the Welcome inbox and emit `Event::NetworkJoined`. Other members announce the
+   newcomer when its `Nick` arrives (`--> bob has joined net`).
 
 ### 7.3 Network state
 
 The state is built by applying network-group app messages in log order. A newcomer starts
-from the `StateSnapshot`:
+from the `StateSnapshot{network_name, server_network, generation, network_secret, write_key,
+nicks, ops, channels}`:
 
 * nick table: `MemberId → nick`. On collision, the earlier claimant keeps the plain nick;
   later claimants are shown as `nick~abcd` (first 4 hex characters of their member ID);
@@ -287,21 +390,87 @@ from the `StateSnapshot`:
   re-announce an entry, and only to change its topic; retire is ops-only). Entries are
   matched by `group_id`, not name: a re-announce carrying an older name still updates its
   entry. `ChannelUpdate` (§8.1a) renames an entry and sets its mode and group;
-* `network_secret` (never rotated in the POC).
+* generation, `network_secret` and write key: from the snapshot, then rotated by every
+  removal (§7.4).
 
-Members are the leaves of the network MLS group. A member removed from the network loses
-access to future epochs; the channels they're in are not cleaned up automatically (§12).
+Members are the leaves of the network MLS group.
 
-KP stores: keep at least 4 KPs. After processing any epoch, if `kp_count < 4`, top up to 8.
+KP stores: keep at least 4 KPs. After processing any epoch, if `kp_count < 4`, top up to 8,
+and right away after a rotation (the store moved).
+
+### 7.4 Removal, rotation and cascade
+
+A network commit that **removes anyone** (a kick, or a member's own leave committed by
+someone else), or a **rekey** (a network commit with an update path and no proposals, see
+below), starts a new generation. Every member that merges it (the committer included)
+derives, from the epoch the commit creates (§4):
+
+* the new `network_secret`: Welcome inboxes, KP stores and open-channel join slots all move
+  to IDs the removed member can't compute;
+* the new write key.
+
+These are stored with the network record when the commit is merged (the exporter of a past
+epoch is gone once later commits arrive, so they can't be recomputed). Nothing is sent: the
+derivation *is* the distribution, and the removed member, not being in the new epoch, can't
+do it.
+
+**Key rotation on the server.** Every member that merges such a commit (committer first,
+right after its append won) calls `POST /v2/n/{net}/key {next_hash}` with the *previous* key.
+The server adds the new key hash (if new) and, the first time the previous key gets a
+successor, starts that key's grace period (300 s, for writes already in flight); repeating
+the call is harmless, and more successors may be added later. After the grace the previous
+key, which the removed member holds, can't write anymore; for 7 more days it can still
+register a successor (the **rekey window**), so honest members who were offline can always
+recover (below). A client whose write is refused syncs the network log (it may be behind) and
+retries with the newer key.
+
+The server can't check MLS, so it can't tell an honest rotation from a member registering a
+key of its own; the rules above choose availability (no member can lock the others out by
+registering first) over ex-members' writes (see "Key squatting", §14). One more case: an
+insider can register a successor *without* any removal, which would let everyone's current
+key expire. So clients ask for their key's status every 30 s
+(`GET /v2/n/{net}/key` → `KeyStatus{valid, expires_in}`), and also whenever a write is
+refused. If the current key is in grace or expired and the client knows of no newer
+generation (after syncing the network log), it waits a random 0–10 s, checks again, and
+commits a **rekey** (a network self-update), which starts a new generation for everyone; it
+registers the successor with the old key, which is still in its rekey window.
+
+**After a rotation** each member: tops up its KP store at the new address; keeps polling the
+previous generation's Welcome inbox for an hour (a lagging inviter may still deliver there);
+and, for each open channel it's in that isn't invite-only, republishes `JoinInfo` at the new
+join slot if nobody has yet.
+
+**Cascade.** A member removed from the network must also leave every channel and query, or
+they would keep reading those. After every network sync, each member looks at its channels:
+a leaf whose member ID is no longer a network member is removed by a commit
+(§8.4a allows any member to commit that). To avoid a stampede, a member waits
+`10 s + 5 s × rank` after first noticing (rank = position of its member ID among the
+channel's remaining members, sorted), then commits if the leaf is still there. Queries whose
+peer is gone are dropped locally (a query is two members; nobody needs to commit). The
+10 s floor plus the ordering rule of §8.5 keeps validators from judging the cascade commit
+against a network state that hasn't seen the removal yet.
+
+What an ex-member keeps: what they saw before (names, members, history), the server network
+ID, and the old IDs, which go quiet and expire. Not: anything sent after the removal, the new
+Welcome inbox, KP store or join slot IDs (so no invitation timing, KP counts or open-channel
+GroupInfo), or the ability to write anything.
+
+### 7.5 Network kick (`/network kick <nick> [reason]`, ops only)
+
+An op commits the Remove of the member's network leaf (§8.4a: removing someone else from the
+network is ops-only). That starts a generation (§7.4); the cascade takes them out of channels
+and queries. The reason, if any, is sent as chat in the network buffer after the commit
+landed, like `/kick`. You can't kick yourself (`/network leave`).
 
 ## 8. Channels, queries, messages
 
 ### 8.1 Open channels
 
-* **Create** (`/join #new` when it's not in the directory): new MLS group plus a random
-  `join_secret`. Publish `JoinInfo{group_info, epoch, epoch_mailbox, epoch_seal}` to the join
-  slot, then send `ChannelAnnounce{name, topic:"", join_secret, created_by, group_id}` in the
-  network group.
+* **Create** (`/join #new` when it's not in the directory): new MLS group. Its
+  `join_secret` is derived from the current `network_secret` and the group ID (§4), so it
+  moves with every rotation (§7.4). Publish `JoinInfo{group_info, epoch, epoch_mailbox,
+  epoch_seal}` to the join slot, then send `ChannelAnnounce{name, topic:"", created_by,
+  group_id}` in the network group.
 * **Join** (`/join #existing`; a bare `#name` always means the open channel, even while I'm in
   closed channels of that name, §8.2a): read the join slot. Every network member can overwrite it, so
   refuse unless the GroupInfo's group ID equals the directory's `group_id`, its
@@ -531,7 +700,7 @@ come from the shared logs, so honest clients agree.
 | | Network | Channel | Query |
 |---|---|---|---|
 | Add | ops only; new member ID (never a second leaf for an existing ID) | added leaf must be bound (§3.1); no duplicate IDs | only the creating commit (lone creator adds one bound peer) |
-| Remove someone else | ops only | network ops or, in an open channel, its creator (from the directory entry with this group ID; closed channels have no creator here) | never |
+| Remove someone else | ops only | network ops or, in an open channel, its creator (from the directory entry with this group ID; closed channels have no creator here); **anyone, if the removed member is no longer a network member** (cascade, §7.4) | never |
 | Remove yourself (`/part`, by-reference proposal) | anyone may commit it | same | same |
 | External commit | never | joiner bound; only ExternalInit + its own resync Remove | never |
 | Update path | must keep the committer's credential **and** signature key | same | same |
@@ -543,7 +712,8 @@ lifetime.
 **Standalone proposals** are stored only if they are a member's own Remove/SelfRemove;
 anything else (a member proposing to remove someone, a GCE...) is ignored, so honest clients
 never auto-commit a change on someone else's behalf. The auto-commit after a poll pass
-therefore only ever covers self-removes.
+therefore only ever covers self-removes, plus the cascade of §7.4, which removes only leaves
+that are no longer network members (a fact every member can check).
 
 ### 8.5 Receiving / polling
 
@@ -560,8 +730,15 @@ Skip **own entries:** a client can't decrypt its own PrivateMessages. Remember t
 own appends got per mailbox and skip them, using the local echo instead. Cursors (last seq
 seen) persist per mailbox.
 
-Also poll per network: my Welcome inbox, invite mailboxes for my unused invites, and (while
-joining) the invite mailbox I posted to.
+Also poll per network: my Welcome inbox (and, for an hour after a rotation, the previous
+generation's), invite mailboxes for my unused invites, and (while joining) the invite mailbox
+I posted to.
+
+**Network before channel commits.** Channel and query commits are judged against the network
+(binding, ops, and since v3 who is still a member). Before processing a channel or query page
+that holds a commit, a client must have read the network log to its end **at a time after
+that page was fetched**; if it hasn't, it reads the network again first. A cascade commit is
+appended after the network removal it follows, so every validator has seen that removal.
 
 ### 8.6 App messages (`rainshadow_proto::app`)
 
@@ -598,8 +775,9 @@ group state. Others commit the proposal. Closing a query is local only in the PO
 ```
 rainshadow/
   openmls.json        # MemoryStorage snapshot (all MLS state + signature keys)
-  state.json          # servers (+tokens), networks, groups, cursors, nick/op/dir tables, invites,
-                      # outbox; "protocol": 2 (other versions holding networks are refused at open);
+  state.json          # servers, networks (server network ID, generation, network secret and
+                      # write key), groups, cursors, nick/op/dir tables, invites, outbox;
+                      # "protocol": 3 (other versions holding networks are refused at open);
                       # "layout": 1 (channels keyed by group ID; see below)
   history/<buffer>.jsonl   # chat lines (buffer key = stable hash of BufferId; channels by group ID)
   tui-state           # TUI: last open buffer
@@ -726,10 +904,13 @@ thread root shows `[n replies]`.
 
 | Command | Effect |
 |---|---|
-| `/server add <url> <token>` | add a server |
-| `/network create <name> [nick]` | create network (`Client::create_network`) |
+| `/server list` | servers in use (added implicitly by creation and invite links) |
+| `/network create <creation link> <name> [nick]` | create a network with a ticket from the server owner (`Client::create_network`, §7.1) |
 | `/network invite` | print an invite link for the current network |
 | `/network join <link> <nick>` | join via link |
+| `/network kick <nick> [reason]` | remove someone from the whole network (ops, §7.5) |
+| `/network leave` | leave the current network |
+| `/dev [on\|off]` | dev mode (§10.1); with no argument while on, print the current network's IDs |
 | `/nick <nick>` | set nick in current network |
 | `/join #chan` | join open channel, or create it (open) if it doesn't exist; `#chan~tag` switches to one of my closed channels |
 | `/join #chan closed` (or `+i`) | create a closed channel (always a new one, shown as `#chan~tag`) |
@@ -757,6 +938,28 @@ Flags: `--data-dir <path>`, `--poll-ms <n>`, `--passcode-cmd <cmd>`, and the enc
 maintenance runs `--encrypt`, `--change-passcode`, `--decrypt` (`--new-passcode-cmd <cmd>`),
 §9.1. Running two clients on one machine for testing means two data dirs.
 
+### 10.1 Dev mode
+
+Both clients have a **dev mode** (TUI `/dev on|off`, stored in `tui.conf`; desktop Settings →
+Developer mode) for seeing what the protocol is doing. It is display only and changes nothing
+on the wire. `Client::dev_info(network)` returns, for one network:
+
+* local network ID (MLS group ID), server URL, server network ID, generation, network epoch;
+* my member ID and fingerprint; a short ID of the current write key (first 8 bytes of its key
+  hash, never the key) and whether its registration on the server is still pending;
+* the network epoch mailbox (inner and outer ID, cursor) and the previous one while it's
+  polled; my Welcome inbox and KP store (inner and outer), and the previous generation's
+  Welcome inbox while it's polled; open invites (mailbox, created, expires);
+* every network member: member ID, nick, fingerprint, op, me;
+* every channel and query: display name, kind, group ID, epoch, member count, current and
+  previous epoch mailbox, join slot for open channels.
+
+`Client::dev_check_key(network)` asks the server whether the write key is valid
+(`GET /v2/n/{net}/key`). The TUI prints all this with `/dev` and adds group ID and epoch to
+the title bar; the desktop app adds a Dev panel (network, this buffer, members) and shows
+fingerprints in the nick list. Secrets (network secret, write key, seal keys, invite secrets)
+are never shown.
+
 ## 11. Polling and retention
 
 There is no push. The client polls every 2 s (configurable) with one GET per mailbox, and does
@@ -769,12 +972,11 @@ loses those entries. If its epoch mailbox has expired it cannot catch up. The PO
 
 | Shortcut | Proper version |
 |---|---|
-| Shared per-server write token | Privacy Pass anonymous rate-limited tokens |
+| Per-network write key: the server sees which network a write is for while handling it (not stored) | Privacy Pass-style anonymous rate-limited tokens (ARC), per network |
 | Plain HTTP on localhost; all of a client's polls share a connection and IP | TLS, OHTTP relay per request, jittered polling |
-| Network secret never rotates; KP store / Welcome inbox IDs are stable per member (linkable pseudonyms on the server) | Rotate network secret on member removal; derive KP/Welcome mailboxes per network epoch (§14) |
-| Join slot key: all network members can read an open channel's GroupInfo and current epoch mailbox ID (open channels are network-public anyway) | same, but rotate `join_secret` when a member leaves the network |
+| Network secret rotates only on removals; between removals KP store / Welcome inbox IDs are stable per member (linkable pseudonyms on the server) | Derive KP/Welcome mailboxes per network epoch |
+| Join slot key: all network members can read an open channel's GroupInfo and current epoch mailbox ID (open channels are network-public anyway) | same |
 | Network invites need the op online; auto-accept | Offline invites via an external commit to the network, plus op approval UI |
-| Removing a member from the network doesn't remove them from its channels | Cascade removes |
 | Encryption at rest is optional and off by default (§9.1); plaintext dirs are owner-only files. File sizes, counts and mtimes show; no rollback protection; whole-file rewrites | On by default with Touch ID; per-record encryption (e.g. SQLCipher) instead of rewriting whole files; a monotonic counter against rollback |
 | Single device per identity | Per-device leaves + device linking |
 | Topics settable by any channel member, any member may announce channels; only a listed channel's creator or a network op manages it (§8.1a) | Channel ops / modes (`+t`, `+o`) |
@@ -796,17 +998,26 @@ loses those entries. If its epoch mailbox has expired it cannot catch up. The PO
     shows up in the same poll cycle the old one stops);
   * see which clients poll the same mailbox, i.e. **who shares a group with whom**, and so
     reconstruct the membership graph of every group by IP, without learning names;
-  * follow a member's stable KP store / Welcome inbox for as long as the network exists.
+  * follow a member's KP store / Welcome inbox until the next removal rotates them (§7.4).
   (Earlier text said only "link one client's groups but not name them"; that understated
   it. Fix: §14 M6.)
+* **Since v3, per write:** which server network ID (and so which network key) the write is
+  for, and the inner ID it is computing the outer one from. A server that logs this (it
+  doesn't, §6.5) could group the objects a network writes, and see a network's write volume
+  and timing. What it **stores** is only what §6.1 lists: outer IDs, which don't say which
+  network they belong to, plus the network IDs, key hashes, ticket hashes and invite-key
+  hashes, with the day each network was last written to.
+* **Network creation:** a ticket was redeemed at a time, and a network ID appeared. Whoever
+  minted the ticket knows whom they gave it to; the server records neither.
 * It **never** sees member IDs, nicks, group IDs, epochs, network or channel names, topics,
   member lists or message content.
 
 ### 13.1 What others on the network learn about closed channels and queries
 
-A **network member** who isn't in a closed channel, or an **ex-member** who kept
-`network_secret` (it isn't rotated, §12), can derive every member's Welcome inbox and open its
-envelopes. Since v2 they learn:
+A **network member** who isn't in a closed channel can derive every member's Welcome inbox
+and open its envelopes. (An **ex-member** could too, until v3: their `network_secret` is now
+rotated away at their removal, §7.4, so this is limited to what they saw while a member.)
+Since v2 they learn:
 * that member *X* was added to **some** channel or query, and when (one `GroupWelcome` per
   invite, appended at invite time), and how many such invitations *X* got;
 * a rough size of that group: the Welcome carries the ratchet tree, so its bucketed size grows
@@ -854,18 +1065,26 @@ blocked joining the open channel of the same name. Not fixed by refusing name co
 channels (a collision-only suffix would leak them). Tests:
 `rainshadow-core/src/channel_id_tests.rs`.
 
+Fixed in v3: **M5** and the ex-member half of **M1-residual** and **M2**. The server-wide
+write token is gone: writes need the network's key and are scoped to it (§6.3), networks are
+admitted by owner tickets, and every network removal rotates the network secret (Welcome
+inboxes, KP stores, join slots) and the write key, and cascades the member out of channels
+and queries (§7.4). `/network kick` exists (§7.5). Tests: `rainshadow-core/tests/rotation.rs`,
+server `tests/api.rs`, and the HTTP end-to-end run.
+
 Still open, by design or because the fix is a redesign:
 
 | ID | Limitation | Intended fix |
 |---|---|---|
-| M1-residual | Holders of `network_secret` (members, ex-members) still see that a member received *an* invitation, when, how many, and its group-size bucket (§13.1). | Per-network-epoch Welcome inbox and KP store IDs, rotated `network_secret` on removal (M2/M5); pad Welcomes to one bucket per size class or a fixed size; decoy Welcomes. |
-| M2 | KP stores are addressed by `network_secret` + member ID. Any (ex-)member can **drain** a victim's KPs (they can't be invited or queried until they top up) or **plant junk** (claims skip up to 4 bad KPs, but enough junk still blocks), and the unauthenticated `/kp/{id}/count` lets them watch when the victim is invited. | KPs signed and bound (done), plus per-epoch store IDs, claim tokens handed out inside the network group, and rotation on removal. |
-| M5 | Ex-members keep `network_secret`, every channel `join_secret` and the server write token. They can't read new MLS epochs, but they can still write junk to stores and inboxes, watch Welcome inboxes for invitation timing (M1-residual), drain KPs (M2), squat commit slots of open channels (below) and attempt external joins (rejected now: not bound). There is also no network removal or cascade in the POC. | Rotate `network_secret` and every `join_secret` on any network removal (new values in a snapshot to the remaining members); per-member anonymous write tokens. |
+| M1-residual | Current members still see that a member received *an* invitation, when, how many, and its group-size bucket (§13.1). Ex-members no longer do (v3). | Per-network-epoch Welcome inbox and KP store IDs; pad Welcomes to one bucket per size class or a fixed size; decoy Welcomes. |
+| M2 | KP stores are addressed by `network_secret` + member ID. Any current member can **drain** a victim's KPs (they can't be invited or queried until they top up) or **plant junk** (claims skip up to 4 bad KPs, but enough junk still blocks), and the unauthenticated `/kp/{id}/count` lets them watch when the victim is invited. Ex-members can't since v3 (rotation). | Per-epoch store IDs, claim tokens handed out inside the network group. |
+| Key squatting | Any holder of a still-valid network key may register a successor (§7.4), because the server can't verify MLS. A removed member running a modified client can do so during the 300 s grace and keep **write** access to the network's scope: storage abuse within that network. They can't compute any current object ID, so they read nothing and can't touch the network's real mailboxes. The same holds for 7 days after the grace (the rekey window), which exists so honest members can't be locked out. A current member can also register a successor at any time, which makes every member rekey (a network commit) within about a minute: a nuisance, like H2-residual, not a lockout. Only if every honest member stays offline for the whole 7-day window after such a registration does the network become unwritable. Write revocation therefore holds against stock clients, and is bounded (storage, 7 days to start) against modified ones. | Server-verifiable rotation (the server checks a signature by a key bound to the MLS epoch), per-network quotas; Privacy Pass-style tokens. |
+| Window | An ex-member reads channel messages until the cascade commit lands (≥ 10 s after the network removal is seen) and keeps their old IDs until then. | Commit the cascade in the same pass as the removal when the committer is in the channel. |
 | M6 | Polling pattern reveals the group membership graph to the server (§13). | One OHTTP request per mailbox fetch, random order and jitter, decoy fetches; batch-free PIR later. |
 | L5 | Members never compare epoch authenticators, so a server that forks a group or withholds messages goes unnoticed. | Gossip the epoch authenticator in app messages and alert on mismatch. |
 | L6 | Mailbox IDs are in URL paths, so reverse-proxy access logs record them next to client IPs, against the intent of §6.5. | Move IDs into request bodies/headers, or document that proxies must not log paths. |
 | L7 | The `commit` flag plus size buckets let the server tell KPs, Welcomes, GroupInfo, commits and chat apart. | Uniform bucket for control traffic; drop the plaintext flag (needs server-verifiable commits). |
-| H2-residual | First-valid-commit-wins stops a *single* junk commit, but anyone holding the write token and an epoch mailbox ID (any member of the group; any network member for open channels) can fill the 16-commit cap with junk and block membership changes for that epoch. They can also block **external joins**: a joiner can't decrypt other commits, so a plausible-looking junk commit (right group ID and epoch in the clear header) makes it back off. Members can still invite via Welcome. | Server-verifiable commits: mailbox ID = H(epoch-derived verification key); the server accepts only commits signed by the matching key (insiders can still spam, but outsiders and ex-members can't), plus rate-limited anonymous tokens. |
+| H2-residual | First-valid-commit-wins stops a *single* junk commit, but anyone holding the network key and an epoch mailbox ID (any member of the group; any network member for open channels) can fill the 16-commit cap with junk and block membership changes for that epoch. They can also block **external joins**: a joiner can't decrypt other commits, so a plausible-looking junk commit (right group ID and epoch in the clear header) makes it back off. Members can still invite via Welcome. | Server-verifiable commits: mailbox ID = H(epoch-derived verification key); the server accepts only commits signed by the matching key (insiders can still spam, but outsiders and ex-members can't), plus rate-limited anonymous tokens. |
 | Invite-only race | Invite-only (§8.1a) works by not publishing GroupInfo. A member who commits before its client has seen the `ChannelUpdate` still republishes JoinInfo for the new epoch, reopening the channel to self-joins until the next commit by an up-to-date member; old clients always do. | A channel-group app message or GroupContext extension for the mode, so it is ordered with the channel's own commits, plus rotating `join_secret` when a channel turns invite-only. |
 | Ghost member | If a joiner backs off because of a plausible junk commit but members accepted its join, members see a leaf the joiner doesn't have. The joiner's next join resyncs (replaces its old leaf), but until then the ghost holds a leaf. | Same as H2-residual; or peer confirmation of external joins. |
 | Tag grinding | An inviter can choose a group ID whose tag collides with one of my closed channels of the same name on the shown characters (§8.2a), so both show longer tags on my screen. Cosmetic and local; it reveals nothing to the inviter. | None needed; tags could be longer by default at the cost of noise. |
