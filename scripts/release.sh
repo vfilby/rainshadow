@@ -10,7 +10,7 @@
 #   5. points the Homebrew formula at the tag and commits that.
 # Nothing leaves this machine: it prints the push and image-publishing commands at the end.
 #
-# GIT=cgit scripts/release.sh … to commit with another git wrapper.
+# GIT=cgit scripts/release.sh … to commit and tag with another git wrapper.
 set -euo pipefail
 
 VERSION="${1:-}"
@@ -54,7 +54,7 @@ perl -0pi -e 's/^## Unreleased\n/## Unreleased\n\n## '"$VERSION"' ('"$(date -u +
 "$GIT" add Cargo.toml Cargo.lock CHANGELOG.md apps/rainshadow-desktop/src-tauri/tauri.conf.json \
   apps/rainshadow-desktop/package.json apps/rainshadow-ios/project.yml
 "$GIT" commit -q -m "Release $TAG"
-git tag -a "$TAG" -m "rainshadow $VERSION"
+"$GIT" tag -a "$TAG" -m "rainshadow $VERSION"
 REV="$(git rev-parse "$TAG^{commit}")"
 
 # 5. Homebrew formula → the tag
