@@ -210,7 +210,8 @@ group-encrypted at all, and they contain credentials (member IDs) and signature 
 `JoinInfo` (join slot), `JoinRequest`/`JoinAccept{welcome, network}` (invite mailbox;
 `network` is the server network ID, so the joiner can read its scope before the snapshot
 arrives), `KeyPackage` (kp store),
-`GroupWelcome{welcome}` (welcome inbox; v1 also had a plaintext `kind` here, see §8.2).
+`GroupWelcome{welcome}` (welcome inbox; v1 also had a plaintext `kind` here, see §8.2),
+`FileChunk` (file chunk slots, §8.8).
 
 ## 6. Server
 
@@ -749,6 +750,7 @@ appended after the network removal it follows, so every validator has seen that 
 * `Reaction{target, emoji, remove}`.
 * `Topic{topic}`: POC, any channel member.
 * `Part{reason}`: sent before leaving.
+* `File(FileShare)`: a shared file (§8.8); appended after v2.
 * Network-only: `Nick`, `ChannelAnnounce`, `ChannelRetire`, `Op`, `StateSnapshot`,
   `ChannelUpdate`, `ChannelMetaSnapshot` (§8.1a).
 
@@ -768,6 +770,51 @@ bidi/format characters and truncated to 64 bytes.
 `/part` sends `Part{reason}`, then `leave_group` (self-remove proposal), then deletes local
 group state. Others commit the proposal. Closing a query is local only in the POC.
 
+### 8.8 Shared files (`/attach`, `/save`; no server or protocol bump)
+
+Pictures, documents, anything up to **64 MB** (`files::MAX_FILE_SIZE`, decimal), in channels
+and queries. Code: `rainshadow_proto::files` (normative), `rainshadow-core/src/files.rs`.
+The server is unchanged: chunks are ordinary sealed blobs in ordinary slots of the network's
+scope, written with its write key like any network write (§6.3); the IDs below are inner IDs.
+A member removed later can't write chunks any more, and can only find the chunks of files
+whose message they saw while still in the group.
+
+* **Secret:** the sender draws 32 random bytes per file. Nothing else keys the file.
+* **Chunks:** the file is cut into chunks of `CHUNK_LEN` = 768 KiB − 64 bytes. Chunk *i*
+  (0-based) goes into the slot and under the seal key `chunk_keys(secret, i)`: the §4 static
+  derivation (PRK = HKDF-Extract(`rainshadow/v1/static`, secret)) with info
+  `rainshadow/v1/mailbox/file` / `rainshadow/v1/seal/file` followed by `u32be(i)`. The blob is
+  `seal(Payload::FileChunk(bytes))` (§5; `FileChunk` was appended to `Payload`). A full chunk
+  pads to exactly 3 × 256 KiB, the largest bucket under the 1 MiB cap, so every full chunk
+  looks the same; the last one is padded to its bucket like any blob. An empty file has no
+  chunks.
+* **Message:** `AppBody::File(FileShare{name, mime, size, secret, sha256, caption, reply_to})`,
+  appended to `AppBody` (clients from before it skip it, §8.5). It is the only place the secret
+  exists, so only the group can find or read the file. Receivers drop it unless `name` is
+  already sanitized (no `/ \ :`, control or bidi/format characters, no leading dots, ≤ 255
+  bytes), `mime` is a plausible `type/subtype` (≤ 127 bytes), `size` ≤ the limit and the
+  caption ≤ 4096 bytes. The caption is the line's text: it can be edited (§8.6) and searched,
+  as can the file name; replies and reactions work as on any line.
+* **Upload:** chunks first, up to 4 at a time, then the message. The upload needs the server
+  (offline: an `Offline` error, nothing posted); the message itself goes through the outbox.
+  Neither client holds the engine lock during a transfer, so polling goes on.
+* **Download:** the chunk count follows from `size`. Each chunk must open with its own key and
+  have exactly the expected length; then the whole file must match `sha256`. A missing slot
+  means the server dropped it (TTL, §6.4): "no longer on the server".
+* **Local copy:** every file I send or open is kept as `files/<hex>.bin` in the data dir (§9),
+  where `<hex>` = `SHA-256("rainshadow/v1/file-cache\0" ‖ secret)[..16]`, so a file outlives the
+  server's TTL once seen. These are private files like history (encrypted at rest, §9.1).
+* **Saving** (`/save`, the app's Save) writes under the sanitized name into a directory
+  (default `~/Downloads`), adding ` (1)`, ` (2)`… instead of overwriting, and on macOS tags
+  the result `com.apple.quarantine` so Gatekeeper checks it like a browser download. Neither
+  client opens or runs a received file.
+* **Inline images (app):** shown only if the bytes sniff as PNG, JPEG, GIF or WebP (magic
+  bytes, whatever `mime` says; never SVG) and the file is at most 16 MB. Such images are
+  fetched when their line scrolls into view.
+
+What a network member outside the group learns: nothing (no slot ID or key without the
+secret). What the server learns: §13.
+
 ## 9. Client local storage
 
 `--data-dir`, default `~/Library/Application Support/rainshadow` (`dirs::data_dir()/rainshadow`):
@@ -780,6 +827,7 @@ rainshadow/
                       # "protocol": 3 (other versions holding networks are refused at open);
                       # "layout": 1 (channels keyed by group ID; see below)
   history/<buffer>.jsonl   # chat lines (buffer key = stable hash of BufferId; channels by group ID)
+  files/<hex>.bin     # shared files I sent or opened (§8.8)
   tui-state           # TUI: last open buffer
   tui.conf            # TUI display settings (never private; stays plaintext)
   vault.json          # only when encrypted (§9.1)
@@ -813,7 +861,8 @@ Off by default; turned on per data dir (TUI `--encrypt`, app Settings → Encryp
   written anywhere unwrapped, zeroized on drop. From it, HKDF-SHA256 (`expand` only) derives
   the file key (`rainshadow/v1/at-rest/file`), the history-name key
   (`…/history-name`) and a public key ID (`…/key-id`, 16 bytes, in the vault).
-* **Private files** (`state.json`, `openmls.json`, `history/*.jsonl`, `tui-state`), each:
+* **Private files** (`state.json`, `openmls.json`, `history/*.jsonl`, `files/*.bin`,
+  `tui-state`), each:
   `"RSAR" ‖ 0x01 (version) ‖ nonce (24 random bytes) ‖ XChaCha20-Poly1305 ciphertext+tag`.
   AAD = `"rainshadow/v1/at-rest/file\0" ‖ header (29 bytes) ‖ relative path` (e.g.
   `history/<hex>.jsonl`), so a file can't be moved over another one, nor its header edited.
@@ -929,6 +978,8 @@ thread root shows `[n replies]`.
 | `/reply <msgid-prefix> <text>` | threaded reply |
 | `/thread <msgid-prefix>` | open thread view |
 | `/edit <msgid-prefix> <text>`, `/react <msgid-prefix> <emoji>` | edit own / react |
+| `/attach <path> [caption]` | share a file (§8.8); the path may be quoted or `\ `-escaped, as dragging a file into the terminal types it; `~` expands. Runs in the background |
+| `/save <msgid-prefix> [path]` | save a shared file (default `~/Downloads`, never overwriting). File lines show `📎 name · size  /save <id>` |
 | `/op <nick>`, `/deop <nick>` | ops |
 | `/buffer <n>` / Alt-n / Ctrl-n/p, `/close` | buffer navigation |
 | `/poll` | poll now |
@@ -984,6 +1035,7 @@ loses those entries. If its epoch mailbox has expired it cannot catch up. The PO
 | Authorization uses the *current* network state (ops, binding) | Evaluate each channel commit against the network state as of its epoch (needs cross-group ordering) |
 | No history for new joiners, no resync from peers | Optional encrypted history bundles; peer resync |
 | Sender-claimed timestamps | Same (display only), plus local receive time |
+| Shared files (§8.8): whole file in memory, no resumable or background transfer, no progress beyond "uploading"; a file's chunks are uploaded in one burst (size and timing visible, §13); the local file cache has no size limit and isn't cleared when leaving a network; no thumbnails, so an image is fetched in full to show it | Streamed, resumable transfers with progress; uniform chunk padding and decoy traffic; cache limits and cleanup on leave; small encrypted thumbnails in the message |
 | Ed25519 signatures | Hybrid ML-DSA when OpenMLS supports it for 0x004D-like suites |
 
 ## 13. What the server learns (POC)
@@ -1001,6 +1053,14 @@ loses those entries. If its epoch mailbox has expired it cannot catch up. The PO
   * follow a member's KP store / Welcome inbox until the next removal rotates them (§7.4).
   (Earlier text said only "link one client's groups but not name them"; that understated
   it. Fix: §14 M6.)
+* **Shared files (§8.8):** a burst of slot PUTs of 768 KiB blobs (plus one smaller) into one
+  network's scope from one client, then GETs of the same slots from others. So it sees which
+  network a file belongs to (the write goes to `/n/{net}/…`, like every network write),
+  roughly how big it is (chunk count, last chunk's bucket), who uploaded it, and who
+  downloaded it and when; combined with the epoch mailbox append that follows the upload,
+  roughly which group it went to. It never sees the name, type, caption or content, and can't
+  tell a picture from a document. A member's app fetches inline images on sight, so those
+  downloads are near-automatic, while other files are fetched only when someone saves them.
 * **Since v3, per write:** which server network ID (and so which network key) the write is
   for, and the inner ID it is computing the outer one from. A server that logs this (it
   doesn't, §6.5) could group the objects a network writes, and see a network's write volume

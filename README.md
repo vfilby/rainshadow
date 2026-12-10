@@ -25,6 +25,12 @@ every member and never depending on which other channels you're in (SPEC §8.2a)
 `#chan` when that's unambiguous among your channels, or `#chan~tag` (any 6+ characters of the
 tag). Data dirs from before this change are migrated when opened.
 
+Files and pictures (up to 64 MB) are shared end to end encrypted too: the file is sealed in
+chunks under a fresh key that only travels inside MLS, and stored in ordinary server slots
+(SPEC §8.8). TUI: `/attach <path> [caption]`, `/save <msgid>`; app: 📎, drop, or paste.
+The server keeps files for its TTL (14 days by default); ones you've sent or opened stay on
+your machine.
+
 ## Layout
 
 | Path | What |

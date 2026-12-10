@@ -344,3 +344,25 @@ unless encrypted at rest (SPEC §9.1, optional); top-bar icons could be clearer.
   server, wrong passcode → inline error, right passcode → the closed channel and its history
   are back; change passcode in Settings (the TUI then accepts only the new one). Touch ID:
   only the unsigned path (Settings shows why it's unavailable); the signed path is untested.
+
+## 13. Shared files (SPEC §8.8)
+
+- **Sending:** 📎 in the composer (channels and queries), dropping files anywhere on the window
+  (an overlay says where they go), or pasting an image (named `Pasted image HH.MM.SS.png`).
+  Files are staged as removable chips; ↩ uploads them in order, the typed text going with the
+  first as its caption, with "Encrypting and uploading name (n of m)…" while it runs. Too-large
+  files (> 64 MB) are refused when staged. `/attach` opens the picker.
+- **No paths cross the bridge.** The webview reads the `File` and sends its bytes as the raw
+  body of `send_file` (metadata in the percent-encoded `x-rainshadow-file` header), so JS still
+  has no way to make the app read a file. Tauri's native file drop is off
+  (`dragDropEnabled: false`) so drops arrive as DOM events.
+- **Receiving:** images the core sniffs as PNG/JPEG/GIF/WebP (≤ 16 MB) show inline from a blob
+  URL (CSP `img-src` allows `blob:`), fetched when the line scrolls into view; click for full
+  size, Esc closes. Everything else is a card: name, size, **Save** (to Downloads, never
+  overwriting, quarantine-flagged) and then **Show in Finder** (`reveal_file`, only for paths
+  `save_file` returned this session). Nothing is opened or run from the app. `/save <msgid>`
+  saves too.
+- Bridge: `send_file`, `file_preview` (raw bytes; error kind `not_image`), `save_file`,
+  `reveal_file`; `ChatLineDto.file` (`FileDto`: name, mime, size, cached, previewable).
+  The mock implements all of them; e2e covers pick → caption → inline image → save → reveal,
+  and drop.
