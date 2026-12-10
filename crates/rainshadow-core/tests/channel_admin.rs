@@ -9,7 +9,7 @@ use rainshadow_core::{BufferId, ChannelInfo, Client, ClientConfig, ClientError, 
 
 fn cfg(t: Arc<dyn Transport>, dir: &Path) -> ClientConfig {
     let mut c = ClientConfig::new(dir.to_path_buf());
-    c.transport_factory = Some(Arc::new(move |_url: &str, _tok: &str| t.clone()));
+    c.transport_factory = Some(Arc::new(move |_url: &str| t.clone()));
     c
 }
 
@@ -79,8 +79,7 @@ async fn setup() -> Net {
     let alice = client(t.clone(), dirs[0].path()).await;
     let bob = client(t.clone(), dirs[1].path()).await;
     let carol = client(t.clone(), dirs[2].path()).await;
-    alice.add_server("http://mem.test:7878", "tok").await.unwrap();
-    let net = alice.create_network(None, "fnet", "alice").await.unwrap();
+    let net = alice.create_network(&t.creation_link("http://mem.test:7878"), "fnet", "alice").await.unwrap();
     for (c, nick) in [(&bob, "bob"), (&carol, "carol")] {
         let link = alice.create_invite(net).await.unwrap();
         c.join_network(&link, nick).await.unwrap();

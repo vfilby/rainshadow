@@ -16,7 +16,7 @@ use crate::transport::{FetchPage, MemTransport};
 
 fn cfg_with(t: Arc<dyn Transport>, dir: &Path) -> ClientConfig {
     let mut c = ClientConfig::new(dir.to_path_buf());
-    c.transport_factory = Some(Arc::new(move |_url: &str, _tok: &str| t.clone()));
+    c.transport_factory = Some(Arc::new(move |_url: &str| t.clone()));
     c
 }
 
@@ -50,9 +50,8 @@ async fn setup() -> Net {
     let alice = client(&t, dirs[0].path()).await;
     let bob = client(&t, dirs[1].path()).await;
     let carol = client(&t, dirs[2].path()).await;
-    alice.add_server("http://mem.test:7878", "tok").await.unwrap();
     let net = alice
-        .create_network(None, "fnet-network", "alicenick")
+        .create_network(&t.creation_link("http://mem.test:7878"), "fnet-network", "alicenick")
         .await
         .unwrap();
     for (c, nick) in [(&bob, "bobnick"), (&carol, "carolnick")] {
@@ -207,7 +206,7 @@ impl Engine {
             .cloned()
             .unwrap();
         let t = self.transport_for_net(net).unwrap();
-        let k = kdf::join_keys(&ann.join_secret);
+        let k = self.t_join_keys(net, &ann.group_id);
         let sealed = t.get_slot(&k.mailbox).await.unwrap().unwrap();
         let Payload::JoinInfo {
             group_info,
@@ -686,7 +685,7 @@ async fn plant_fake_join_info(e: &mut Engine, net: NetworkId, name: &str, gid: O
         epoch_mailbox: keys.mailbox,
         epoch_seal: keys.seal,
     };
-    let k = kdf::join_keys(&ann.join_secret);
+    let k = e.t_join_keys(net, &ann.group_id);
     let t = e.transport_for_net(net).unwrap();
     t.put_slot(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap())
         .await
@@ -815,7 +814,7 @@ async fn l1_bogus_join_accept_does_not_abort_join() {
         let mut e = n.carol.inner.engine.lock().await;
         let l = InviteLink::parse(&link).unwrap();
         let k = kdf::invite_keys(&l.invite_secret);
-        let t = e.transport_for_net(n.net).unwrap();
+        let t = e.invite_link(&l.server_url(), &l.invite_secret).unwrap();
         let page = t.fetch(&k.mailbox, 0, 10).await.unwrap();
         let Payload::JoinRequest { key_package, .. } =
             seal::open(&k.seal, &k.mailbox, &page.entries[0].sealed).unwrap()
@@ -831,6 +830,7 @@ async fn l1_bogus_join_accept_does_not_abort_join() {
             .unwrap();
         let p = Payload::JoinAccept {
             welcome: to_bytes(&w).unwrap(),
+            network: e.net(n.net).unwrap().server_net.unwrap(),
         };
         t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap(), false)
             .await
@@ -907,59 +907,66 @@ struct Spinner(MemTransport);
 
 #[async_trait::async_trait]
 impl Transport for Spinner {
-    async fn info(&self) -> std::result::Result<rainshadow_proto::api::ServerInfo, crate::transport::TransportError> {
+    async fn info(&self) -> std::result::Result<rainshadow_proto::api::ServerInfo, TransportError> {
         self.0.info().await
+    }
+    async fn create_network(&self, t: &str, h: [u8; 32]) -> std::result::Result<ServerNetId, TransportError> {
+        self.0.create_network(t, h).await
+    }
+    async fn key_status(&self, n: &ServerNetId, k: &Secret32) -> std::result::Result<rainshadow_proto::api::KeyStatus, TransportError> {
+        self.0.key_status(n, k).await
+    }
+    async fn rotate_key(&self, n: &ServerNetId, k: &Secret32, h: [u8; 32]) -> std::result::Result<(), TransportError> {
+        self.0.rotate_key(n, k, h).await
+    }
+    async fn register_invite(
+        &self,
+        n: &ServerNetId,
+        k: &Secret32,
+        m: &MailboxId,
+        h: [u8; 32],
+        ttl: u64,
+    ) -> std::result::Result<(), TransportError> {
+        self.0.register_invite(n, k, m, h, ttl).await
+    }
+    async fn revoke_invite(&self, m: &MailboxId, k: &Secret32) -> std::result::Result<(), TransportError> {
+        self.0.revoke_invite(m, k).await
     }
     async fn append(
         &self,
-        m: &rainshadow_proto::ids::MailboxId,
+        a: &crate::transport::WriteAuth,
+        m: &MailboxId,
         s: Vec<u8>,
         c: bool,
-    ) -> std::result::Result<AppendOutcome, crate::transport::TransportError> {
-        self.0.append(m, s, c).await
+    ) -> std::result::Result<AppendOutcome, TransportError> {
+        self.0.append(a, m, s, c).await
     }
-    async fn fetch(
-        &self,
-        _m: &rainshadow_proto::ids::MailboxId,
-        _a: u64,
-        _l: u32,
-    ) -> std::result::Result<FetchPage, crate::transport::TransportError> {
+    async fn fetch(&self, _m: &MailboxId, _a: u64, _l: u32) -> std::result::Result<FetchPage, TransportError> {
         tokio::task::yield_now().await;
         Ok(FetchPage {
             entries: vec![],
             more: true,
         })
     }
-    async fn put_slot(
-        &self,
-        m: &rainshadow_proto::ids::MailboxId,
-        s: Vec<u8>,
-    ) -> std::result::Result<(), crate::transport::TransportError> {
-        self.0.put_slot(m, s).await
+    async fn put_slot(&self, n: &ServerNetId, k: &Secret32, m: &MailboxId, s: Vec<u8>) -> std::result::Result<(), TransportError> {
+        self.0.put_slot(n, k, m, s).await
     }
-    async fn get_slot(
-        &self,
-        m: &rainshadow_proto::ids::MailboxId,
-    ) -> std::result::Result<Option<Vec<u8>>, crate::transport::TransportError> {
+    async fn get_slot(&self, m: &MailboxId) -> std::result::Result<Option<Vec<u8>>, TransportError> {
         self.0.get_slot(m).await
     }
     async fn kp_deposit(
         &self,
-        m: &rainshadow_proto::ids::MailboxId,
+        n: &ServerNetId,
+        k: &Secret32,
+        m: &MailboxId,
         s: Vec<Vec<u8>>,
-    ) -> std::result::Result<u64, crate::transport::TransportError> {
-        self.0.kp_deposit(m, s).await
+    ) -> std::result::Result<u64, TransportError> {
+        self.0.kp_deposit(n, k, m, s).await
     }
-    async fn kp_claim(
-        &self,
-        m: &rainshadow_proto::ids::MailboxId,
-    ) -> std::result::Result<Option<Vec<u8>>, crate::transport::TransportError> {
-        self.0.kp_claim(m).await
+    async fn kp_claim(&self, n: &ServerNetId, k: &Secret32, m: &MailboxId) -> std::result::Result<Option<Vec<u8>>, TransportError> {
+        self.0.kp_claim(n, k, m).await
     }
-    async fn kp_count(
-        &self,
-        m: &rainshadow_proto::ids::MailboxId,
-    ) -> std::result::Result<u64, crate::transport::TransportError> {
+    async fn kp_count(&self, m: &MailboxId) -> std::result::Result<u64, TransportError> {
         self.0.kp_count(m).await
     }
 }
@@ -967,11 +974,12 @@ impl Transport for Spinner {
 #[tokio::test]
 async fn l4_endless_empty_pages_terminate() {
     let dir = tempfile::tempdir().unwrap();
-    let t: Arc<dyn Transport> = Arc::new(Spinner(MemTransport::new()));
+    let mem = MemTransport::new();
+    let link = mem.creation_link("http://mem.test:7878");
+    let t: Arc<dyn Transport> = Arc::new(Spinner(mem));
     let c = crate::Client::open(cfg_with(t, dir.path())).await.unwrap();
     let r = tokio::time::timeout(Duration::from_secs(10), async {
-        c.add_server("http://mem.test:7878", "tok").await.unwrap();
-        c.create_network(None, "spin", "spinner").await.unwrap();
+        c.create_network(&link, "spin", "spinner").await.unwrap();
         c.poll_once().await.unwrap();
     })
     .await;
@@ -1119,11 +1127,12 @@ fn files_under(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
 /// What someone holding `secret` reads from `member`'s Welcome inbox: (sealed size, payload).
 async fn read_welcome_inbox(
     t: &MemTransport,
+    net: &ServerNetId,
     secret: &Secret32,
     member: &MemberId,
 ) -> Vec<(usize, Payload)> {
     let k = kdf::welcome_keys(secret, member);
-    let page = t.fetch(&k.mailbox, 0, 500).await.unwrap();
+    let page = t.fetch(&kdf::scoped_id(net, &k.mailbox), 0, 500).await.unwrap();
     page.entries
         .iter()
         .map(|e| (e.sealed.len(), seal::open(&k.seal, &k.mailbox, &e.sealed).unwrap()))
@@ -1131,9 +1140,10 @@ async fn read_welcome_inbox(
 }
 
 /// M1: alice invites bob to a closed channel, an open channel and a query. carol (a network
-/// member who wasn't invited) and dave (an ex-member who kept the network secret) open every
-/// Welcome inbox: they see three Welcomes of equal size and nothing else, can't decrypt
-/// them, and nothing they hold mentions the closed channel.
+/// member who wasn't invited) opens every Welcome inbox: she sees three Welcomes of equal
+/// size and nothing else, and can't decrypt them. dave (an ex-member who kept his network
+/// secret) finds nothing at all: his removal rotated the secret, so the inboxes moved (v3,
+/// SPEC §7.4). Nothing either holds mentions the closed channel.
 #[tokio::test]
 async fn m1_welcome_inboxes_reveal_no_group_label() {
     let n = setup().await;
@@ -1170,12 +1180,21 @@ async fn m1_welcome_inboxes_reveal_no_group_label() {
     let h = n.bob.history(&bh, 50).await.unwrap();
     assert!(h.iter().any(|l| l.text == "zq hidden message"), "{h:?}");
 
-    let carol_secret = n.carol.inner.engine.lock().await.t_secret(n.net);
-    assert_eq!(carol_secret, dave_secret, "the POC never rotates the network secret");
+    let (carol_secret, sn) = {
+        let e = n.carol.inner.engine.lock().await;
+        (e.t_secret(n.net), e.net(n.net).unwrap().server_net.unwrap())
+    };
+    assert_ne!(carol_secret, dave_secret, "dave's removal rotated the network secret");
     let bob_id = n.bob.networks().await[0].my_member;
+    for m in &members {
+        assert!(
+            read_welcome_inbox(&n.t, &sn, &dave_secret, m).await.is_empty(),
+            "an ex-member's old inbox IDs went quiet"
+        );
+    }
     let mut bob_inbox = Vec::new();
     for m in &members {
-        for (size, p) in read_welcome_inbox(&n.t, &dave_secret, m).await {
+        for (size, p) in read_welcome_inbox(&n.t, &sn, &carol_secret, m).await {
             // The envelope holds nothing but the MLS Welcome, which holds no plaintext label.
             let Payload::GroupWelcome { welcome } = p else {
                 panic!("not a GroupWelcome")
@@ -1368,7 +1387,7 @@ async fn m1_join_info_with_wrong_label_is_rejected() {
                 epoch_mailbox: keys.mailbox,
                 epoch_seal: keys.seal,
             };
-            let k = kdf::join_keys(&ann.join_secret);
+            let k = e.t_join_keys(n.net, &ann.group_id);
             let t = e.transport_for_net(n.net).unwrap();
             t.put_slot(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap())
                 .await
@@ -1432,7 +1451,7 @@ async fn m1_closed_and_open_channel_name_clash() {
 /// The epoch of the GroupInfo in a listed channel's join slot.
 async fn join_slot_epoch(e: &mut Engine, net: NetworkId, gid: &[u8]) -> u64 {
     let ann = e.dir_entry(net, gid).cloned().unwrap();
-    let k = kdf::join_keys(&ann.join_secret);
+    let k = e.t_join_keys(net, &ann.group_id);
     let t = e.transport_for_net(net).unwrap();
     let sealed = t.get_slot(&k.mailbox).await.unwrap().unwrap();
     let Payload::JoinInfo { epoch, .. } = seal::open(&k.seal, &k.mailbox, &sealed).unwrap() else {
@@ -1566,6 +1585,9 @@ async fn state_from_another_protocol_is_refused() {
     assert!(check_protocol(&mut st).is_ok());
     assert_eq!(st.protocol, rainshadow_proto::CLIENT_PROTOCOL);
 }
+
+#[path = "rotation_tests.rs"]
+mod rotation_tests;
 
 #[path = "channel_id_tests.rs"]
 mod channel_ids;

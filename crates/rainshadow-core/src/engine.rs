@@ -22,8 +22,8 @@ use rainshadow_proto::app::{
 };
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::chantag;
-use rainshadow_proto::ids::{Fingerprint, MailboxId, MemberId, MsgId, Secret32};
-use rainshadow_proto::invite::InviteLink;
+use rainshadow_proto::ids::{Fingerprint, MailboxId, MemberId, MsgId, Secret32, ServerNetId};
+use rainshadow_proto::invite::{CreateLink, InviteLink};
 use rainshadow_proto::kdf::{self, MailboxKeys};
 use rainshadow_proto::label::{self, GroupLabel};
 use rainshadow_proto::names;
@@ -40,7 +40,9 @@ use crate::store::{
     ChannelRec, GroupRec, Hist, InviteRec, Kind, MailboxCursor, NetworkRec, Paths,
     PendingJoin, QueryRec, ServerRec, State, StoredLine, StoredState, now_ms,
 };
-use crate::transport::{AppendOutcome, FetchPage, FetchedEntry, HttpTransport, Transport, TransportError};
+use crate::transport::{
+    AppendOutcome, FetchPage, FetchedEntry, HttpTransport, Link, Scope, Transport, TransportError,
+};
 
 pub(crate) const CS: Ciphersuite = Ciphersuite::MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519;
 const KP_TARGET: u64 = 8;
@@ -56,6 +58,16 @@ const MAX_PAGES: usize = 50;
 const NET_FRESH_MS: u64 = 500;
 /// Key packages tried per claim before giving up (skips planted/forged ones).
 const KP_CLAIM_TRIES: usize = 4;
+/// After a rotation, the previous generation's Welcome inbox is polled this long (SPEC §7.4).
+const PREV_WELCOME_MS: u64 = 3_600_000;
+/// How often a client asks the server about its write key (SPEC §7.4).
+const KEY_CHECK_MS: u64 = 30_000;
+/// Invite keys are registered on the server for this long (SPEC §7.2).
+const INVITE_TTL_SECS: u64 = 7 * 24 * 3600;
+/// Cascade (SPEC §7.4): wait this long after noticing a leaf that left the network, plus
+/// `CASCADE_STEP_MS` per rank.
+const CASCADE_FLOOR_MS: u64 = 10_000;
+const CASCADE_STEP_MS: u64 = 5_000;
 
 /// Capabilities of every leaf we make (group creation, KeyPackages, external joins): MLS
 /// only admits leaves that support each GroupContext extension, here the group label.
@@ -302,6 +314,30 @@ fn epoch_keys(g: &MlsGroup, p: &RProvider) -> Result<MailboxKeys> {
     Ok(kdf::epoch_keys(&arr))
 }
 
+/// A generation's network secret and write key, from the network group's current epoch
+/// (SPEC §4, §7.4).
+fn rotation_keys(g: &MlsGroup, p: &RProvider) -> Result<(Secret32, Secret32)> {
+    let s = g
+        .export_secret(p.crypto(), kdf::ROTATE_EXPORTER_LABEL, b"", 32)
+        .map_err(mls)?;
+    let arr: [u8; 32] = s
+        .as_slice()
+        .try_into()
+        .map_err(|_| ClientError::Mls("exporter length".into()))?;
+    Ok(kdf::rotation(&arr))
+}
+
+/// Does this network commit start a generation? Any removal, or a rekey (an update path
+/// and no proposals). SPEC §7.4.
+fn starts_generation(before: &MlsGroup, sc: &StagedCommit, sender: &Sender) -> bool {
+    let Ok(s) = summarize(before, sc, sender) else { return false };
+    let removes = s
+        .props
+        .iter()
+        .any(|p| matches!(p, policy::Prop::Remove { .. } | policy::Prop::SelfRemove));
+    removes || (s.props.is_empty() && s.path_leaf.is_some())
+}
+
 fn parse_msg(bytes: &[u8]) -> Result<MlsMessageIn> {
     MlsMessageIn::tls_deserialize(&mut &bytes[..]).map_err(mls)
 }
@@ -367,6 +403,16 @@ pub(crate) struct Engine {
     state: State,
     hist: HashMap<BufferId, Hist>,
     transports: HashMap<String, Arc<dyn Transport>>,
+    /// Per network: when the network log was last read to its end (ms, a lower bound on
+    /// the fetch time). Channel commits are judged only against a network log read after
+    /// their page was fetched (SPEC §8.5).
+    net_seen: HashMap<NetworkId, u64>,
+    /// Cascade (SPEC §7.4): channel group ID → when I first saw a leaf in it that is no
+    /// longer a network member.
+    cascade_seen: HashMap<Vec<u8>, u64>,
+    /// When the poller's prefetch started and ended (ms): bounds on prefetched pages'
+    /// fetch times.
+    pub(crate) prefetch_window: (u64, u64),
     events: Vec<Event>,
     dirty: bool,
     prev_errors: HashSet<String>,
@@ -419,6 +465,9 @@ impl Engine {
             state,
             hist: HashMap::new(),
             transports: HashMap::new(),
+            net_seen: HashMap::new(),
+            cascade_seen: HashMap::new(),
+            prefetch_window: (0, 0),
             events: Vec::new(),
             dirty: false,
             prev_errors: HashSet::new(),
@@ -627,33 +676,52 @@ impl Engine {
             })
     }
 
-    fn transport_for(&mut self, url: &str) -> Result<Arc<dyn Transport>> {
+    /// The raw server API at `url` (cached per URL).
+    pub(crate) fn transport_for(&mut self, url: &str) -> Result<Arc<dyn Transport>> {
         self.last_url = Some(url.to_string());
         if let Some(t) = self.transports.get(url) {
             return Ok(t.clone());
         }
-        let token = self
-            .state
-            .servers
-            .iter()
-            .find(|s| s.url == url)
-            .map(|s| s.token.clone())
-            .ok_or(ClientError::NoServer)?;
-        let t = self.make_transport(url, &token);
+        let t = match &self.cfg.transport_factory {
+            Some(f) => f(url),
+            None => Arc::new(HttpTransport::new(url)) as Arc<dyn Transport>,
+        };
         self.transports.insert(url.to_string(), t.clone());
         Ok(t)
     }
 
-    fn make_transport(&self, url: &str, token: &str) -> Arc<dyn Transport> {
-        match &self.cfg.transport_factory {
-            Some(f) => f(url, token),
-            None => Arc::new(HttpTransport::new(url, token)),
-        }
+    /// I/O in a network's scope with its current write key (SPEC §6.3). Inner IDs.
+    fn transport_for_net(&mut self, net: NetworkId) -> Result<Link> {
+        let n = self.net(net)?;
+        let url = n.server_url.clone();
+        let scope = Scope::Net {
+            net: n
+                .server_net
+                .ok_or_else(|| ClientError::Invalid("network has no server ID yet".into()))?,
+            key: n.write_key,
+        };
+        Ok(Link {
+            t: self.transport_for(&url)?,
+            scope,
+        })
     }
 
-    fn transport_for_net(&mut self, net: NetworkId) -> Result<Arc<dyn Transport>> {
-        let url = self.net(net)?.server_url.clone();
-        self.transport_for(&url)
+    /// Reads by raw ID (invite mailboxes).
+    fn raw_link(&mut self, url: &str) -> Result<Link> {
+        Ok(Link {
+            t: self.transport_for(url)?,
+            scope: Scope::Raw,
+        })
+    }
+
+    /// An invite mailbox, writable with the invite key derived from its secret.
+    fn invite_link(&mut self, url: &str, secret: &Secret32) -> Result<Link> {
+        Ok(Link {
+            t: self.transport_for(url)?,
+            scope: Scope::Invite {
+                key: kdf::invite_key(secret),
+            },
+        })
     }
 
     fn signer_for(&self, sig_pub: &[u8]) -> Result<SignatureKeyPair> {
@@ -1097,6 +1165,7 @@ impl Engine {
             let Some((commit, welcome)) = build(&mut group, &self.provider, &signer)? else {
                 return Ok(None);
             };
+            let mut new_gen = false;
             if let Some(sc) = group.pending_commit() {
                 let own = Sender::Member(group.own_leaf_index());
                 if let Err(e) = self.check_staged(g, &group, sc, &own) {
@@ -1105,6 +1174,7 @@ impl Engine {
                         .map_err(mls)?;
                     return Err(e);
                 }
+                new_gen = matches!(g, GroupRef::Network(_)) && starts_generation(&group, sc, &own);
             }
             let sealed =
                 seal::seal(&rec.cur.seal, &rec.cur.mailbox, &Payload::Mls(to_bytes(&commit)?))?;
@@ -1124,6 +1194,9 @@ impl Engine {
                         group = self.load_group(&rec.group_id.0)?;
                     }
                     group.merge_pending_commit(&self.provider).map_err(mls)?;
+                    if new_gen {
+                        self.rotate_local(net, &group)?;
+                    }
                     let after = member_ids(&group);
                     let keys = epoch_keys(&group, &self.provider)?;
                     {
@@ -1140,6 +1213,12 @@ impl Engine {
                         && let Err(e) = self.publish_join_info(g).await
                     {
                         self.report(Some(g.buffer()), &e);
+                    }
+                    if new_gen {
+                        // Committer first: register the new key right away (SPEC §7.4).
+                        if let Err(e) = self.register_key(net).await {
+                            self.report(Some(g.buffer()), &e);
+                        }
                     }
                     return Ok(Some(welcome));
                 }
@@ -1165,6 +1244,12 @@ impl Engine {
         let mut cur = self.grec(g)?.cur.clone();
         'pages: for _ in 0..MAX_PAGES {
             let page = t.fetch(&cur.mailbox, cur.cursor, FETCH_LIMIT).await?;
+            if !matches!(g, GroupRef::Network(_)) && page.entries.iter().any(|e| e.commit) {
+                self.network_seen_after(g.net(), now_ms()).await?;
+                if self.grec(g).is_err() {
+                    return Ok(true);
+                }
+            }
             let more = page.more && !page.entries.is_empty();
             for e in page.entries {
                 if e.seq >= stop {
@@ -1234,11 +1319,23 @@ impl Engine {
             }
         }
         let t = self.transport_for_net(net)?;
+        let is_net = matches!(g, GroupRef::Network(_));
+        let mut seen_from = u64::MAX;
         loop {
             let mut cur = self.grec(g)?.cur.clone();
             let mut outcome = Outcome::Normal;
             'pages: for _ in 0..MAX_PAGES {
-                let page = self.fetch_page(&t, &cur.mailbox, cur.cursor).await?;
+                let (page, lo, hi) = self.fetch_page(&t, &cur.mailbox, cur.cursor).await?;
+                if is_net {
+                    seen_from = lo;
+                } else if page.entries.iter().any(|e| e.commit) {
+                    // SPEC §8.5: judge channel commits against a network log read after
+                    // this page was fetched.
+                    self.network_seen_after(net, hi).await?;
+                    if self.grec(g).is_err() {
+                        return Ok(());
+                    }
+                }
                 let more = page.more && !page.entries.is_empty();
                 for e in page.entries {
                     let mine = cur.my_seqs.contains(&e.seq);
@@ -1275,6 +1372,9 @@ impl Engine {
                 }
             }
         }
+        if is_net && seen_from != u64::MAX {
+            self.net_seen.insert(net, seen_from);
+        }
         // Late application messages in the previous epoch's mailbox.
         let rec = self.grec(g)?.clone();
         if let Some(mut prev) = rec.prev {
@@ -1284,7 +1384,7 @@ impl Engine {
                 return Ok(());
             }
             for _ in 0..MAX_PAGES {
-                let page = self.fetch_page(&t, &prev.mailbox, prev.cursor).await?;
+                let (page, _, _) = self.fetch_page(&t, &prev.mailbox, prev.cursor).await?;
                 let more = page.more && !page.entries.is_empty();
                 for e in page.entries {
                     let mine = prev.my_seqs.contains(&e.seq);
@@ -1483,6 +1583,8 @@ impl Engine {
                 }
                 let kicks = removals_by_others(&group, &sc, &sender);
                 let removed = sc.self_removed();
+                let new_gen =
+                    matches!(g, GroupRef::Network(_)) && starts_generation(&group, &sc, &sender);
                 group.merge_staged_commit(&self.provider, *sc).map_err(mls)?;
                 self.dirty = true;
                 let net = g.net();
@@ -1494,6 +1596,9 @@ impl Engine {
                     };
                     self.drop_group_local(g, &why)?;
                     return Ok(Outcome::Removed);
+                }
+                if new_gen {
+                    self.rotate_local(net, &group)?;
                 }
                 // Removals by someone else, as the verified commit states them (the commit's
                 // signer is the remover); not forgeable chat text.
@@ -1590,9 +1695,13 @@ impl Engine {
         let Some(ch) = self.channel(*net, id).cloned() else {
             return Ok(());
         };
-        let Some(js) = ch.join_secret else {
+        if ch.closed {
+            return Ok(());
+        }
+        let Some(ns) = self.net(*net)?.network_secret else {
             return Ok(());
         };
+        let js = kdf::channel_join_secret(&ns, &ch.group.group_id.0);
         // Invite-only: nobody publishes the group's GroupInfo, so only members can add
         // people (SPEC §8.1a).
         if self.dir_meta(*net, &ch.group.group_id.0).invite_only {
@@ -1724,11 +1833,13 @@ impl Engine {
 
     fn snapshot(&self, net: NetworkId) -> Result<NetworkSnapshot> {
         let n = self.net(net)?;
+        let not_ready = || ClientError::Invalid("network not ready".into());
         Ok(NetworkSnapshot {
             network_name: n.name.clone(),
-            network_secret: n
-                .network_secret
-                .ok_or(ClientError::Invalid("network not ready".into()))?,
+            server_network: n.server_net.ok_or_else(not_ready)?,
+            generation: n.generation,
+            network_secret: n.network_secret.ok_or_else(not_ready)?,
+            write_key: n.write_key.ok_or_else(not_ready)?,
             nicks: n.nicks.clone(),
             ops: n.ops.clone(),
             channels: n.directory.clone(),
@@ -1997,6 +2108,11 @@ impl Engine {
                 let n = self.net_mut(net).unwrap();
                 n.name = name;
                 n.network_secret = Some(s.network_secret);
+                // The verified inviter's word over the JoinAccept's (anyone with the link).
+                n.server_net = Some(s.server_network);
+                n.generation = s.generation;
+                n.write_key = Some(s.write_key);
+                n.key_registered = true;
                 let mine: Vec<(MemberId, String)> = std::mem::take(&mut n.nicks);
                 n.nicks = s.nicks;
                 for (m, k) in mine {
@@ -2230,6 +2346,12 @@ impl Engine {
         if let Err(e) = self.maintain_network(net).await {
             self.report(nb.clone(), &e);
         }
+        if let Err(e) = self.key_upkeep(net).await {
+            self.report(nb.clone(), &e);
+        }
+        if self.net(net).is_err() {
+            return;
+        }
         if let Err(e) = self.poll_invites(net).await {
             self.report(nb.clone(), &e);
         }
@@ -2250,6 +2372,9 @@ impl Engine {
             if let Err(e) = self.sync_group(&g).await {
                 self.report(Some(g.buffer()), &e);
             }
+        }
+        if let Err(e) = self.cascade(net).await {
+            self.report(nb, &e);
         }
     }
 
@@ -2340,6 +2465,15 @@ impl Engine {
     }
 
     async fn poll_invites(&mut self, net: NetworkId) -> Result<()> {
+        // Expired invites are gone on the server too (SPEC §7.2).
+        let now = now_ms();
+        let n = self.net_mut(net)?;
+        let before = n.invites.len();
+        n.invites
+            .retain(|i| i.used || i.expires_ms == 0 || i.expires_ms > now);
+        if n.invites.len() != before {
+            self.dirty = true;
+        }
         let invites: Vec<InviteRec> = self
             .net(net)?
             .invites
@@ -2350,10 +2484,11 @@ impl Engine {
         if invites.is_empty() {
             return Ok(());
         }
-        let t = self.transport_for_net(net)?;
+        let url = self.net(net)?.server_url.clone();
+        let t = self.raw_link(&url)?;
         for inv in invites {
             let mut cur = inv.cursor.clone();
-            let page = self.fetch_page(&t, &cur.mailbox, cur.cursor).await?;
+            let (page, _, _) = self.fetch_page(&t, &cur.mailbox, cur.cursor).await?;
             let mut request = None;
             for e in page.entries {
                 let mine = cur.my_seqs.contains(&e.seq);
@@ -2416,14 +2551,19 @@ impl Engine {
             }
         }
         let k = kdf::invite_keys(secret);
-        let t = self.transport_for_net(net)?;
+        let n = self.net(net)?;
+        let (url, server_net) = (n.server_url.clone(), n.server_net);
+        let t = self.invite_link(&url, secret)?;
         let p = Payload::JoinAccept {
             welcome: to_bytes(&welcome)?,
+            network: server_net.ok_or_else(|| ClientError::Invalid("network not ready".into()))?,
         };
         let seq = match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await? {
             AppendOutcome::Appended { seq, .. } => seq,
             AppendOutcome::CommitConflict { .. } => 0,
         };
+        // Used up: the link is worthless from now on (best effort; it expires anyway).
+        let _ = t.t.revoke_invite(&k.mailbox, &kdf::invite_key(secret)).await;
         if let Some(i) = self.net_mut(net)?.invites.iter_mut().find(|i| &i.secret == secret) {
             i.used = true;
             i.cursor.my_seqs.insert(seq);
@@ -2447,10 +2587,10 @@ impl Engine {
         else {
             return Ok(());
         };
-        let t = self.transport_for(&pj.server_url)?;
+        let t = self.raw_link(&pj.server_url)?;
         let mut cur = pj.cursor.clone();
         for _ in 0..MAX_PAGES {
-            let page = self.fetch_page(&t, &cur.mailbox, cur.cursor).await?;
+            let (page, _, _) = self.fetch_page(&t, &cur.mailbox, cur.cursor).await?;
             let more = page.more && !page.entries.is_empty();
             for e in page.entries {
                 let mine = cur.my_seqs.contains(&e.seq);
@@ -2458,9 +2598,9 @@ impl Engine {
                 if mine {
                     continue;
                 }
-                if let Ok(Payload::JoinAccept { welcome }) =
+                if let Ok(Payload::JoinAccept { welcome, network }) =
                     seal::open(&cur.seal, &cur.mailbox, &e.sealed)
-                    && self.try_accept_network_welcome(&pj, &welcome).await? {
+                    && self.try_accept_network_welcome(&pj, &welcome, network).await? {
                         return Ok(());
                     }
             }
@@ -2481,7 +2621,12 @@ impl Engine {
     }
 
     /// Returns true if the pending join is finished (joined or aborted).
-    async fn try_accept_network_welcome(&mut self, pj: &PendingJoin, bytes: &[u8]) -> Result<bool> {
+    async fn try_accept_network_welcome(
+        &mut self,
+        pj: &PendingJoin,
+        bytes: &[u8],
+        network: ServerNetId,
+    ) -> Result<bool> {
         let MlsMessageBodyIn::Welcome(w) = parse_msg(bytes)?.extract() else {
             return Ok(false);
         };
@@ -2530,7 +2675,18 @@ impl Engine {
             my_member: pj.member,
             sig_pub: pj.sig_pub.clone(),
             my_nick: pj.nick.clone(),
+            server_net: Some(network),
+            generation: 0,
             network_secret: None,
+            write_key: None,
+            prev_write_key: None,
+            key_registered: false,
+            prev_secret: None,
+            prev_secret_until_ms: 0,
+            prev_welcome_cursor: 0,
+            republish_joins: false,
+            last_key_check_ms: 0,
+            rekey_at_ms: None,
             nicks: vec![],
             ops: vec![],
             directory: vec![],
@@ -2559,18 +2715,39 @@ impl Engine {
 
     async fn poll_welcomes(&mut self, net: NetworkId) -> Result<()> {
         let n = self.net(net)?;
-        let Some(secret) = n.network_secret else {
+        // A lagging inviter may still deliver to the previous generation's inbox.
+        if let Some(prev) = n.prev_secret {
+            if now_ms() > n.prev_secret_until_ms {
+                let n = self.net_mut(net)?;
+                n.prev_secret = None;
+                n.prev_welcome_cursor = 0;
+                self.dirty = true;
+            } else {
+                self.poll_welcome_inbox(net, prev, true).await?;
+            }
+        }
+        let Some(secret) = self.net(net)?.network_secret else {
             return Ok(());
         };
+        self.poll_welcome_inbox(net, secret, false).await
+    }
+
+    async fn poll_welcome_inbox(&mut self, net: NetworkId, secret: Secret32, prev: bool) -> Result<()> {
+        let n = self.net(net)?;
         let k = kdf::welcome_keys(&secret, &n.my_member);
-        let mut cursor = n.welcome_cursor;
+        let mut cursor = if prev { n.prev_welcome_cursor } else { n.welcome_cursor };
         let t = self.transport_for_net(net)?;
         for _ in 0..MAX_PAGES {
-            let page = self.fetch_page(&t, &k.mailbox, cursor).await?;
+            let (page, _, _) = self.fetch_page(&t, &k.mailbox, cursor).await?;
             let more = page.more && !page.entries.is_empty();
             for e in page.entries {
                 cursor = e.seq;
-                self.net_mut(net)?.welcome_cursor = cursor;
+                let n = self.net_mut(net)?;
+                if prev {
+                    n.prev_welcome_cursor = cursor;
+                } else {
+                    n.welcome_cursor = cursor;
+                }
                 self.dirty = true;
                 if let Ok(Payload::GroupWelcome { welcome }) = seal::open(&k.seal, &k.mailbox, &e.sealed)
                     && let Err(err) = self.accept_group_welcome(net, &welcome).await {
@@ -2680,7 +2857,6 @@ impl Engine {
                     },
                     closed,
                     topic: dir.as_ref().map(|d| d.topic.clone()).unwrap_or_default(),
-                    join_secret: dir.map(|d| d.join_secret),
                 });
                 self.dirty = true;
                 let b = BufferId::Channel {
@@ -2752,31 +2928,36 @@ impl Engine {
     // public operations (called from api::Client)
     // ===================================================================================
 
-    pub async fn add_server(&mut self, url: &str, token: &str) -> Result<ServerEntry> {
+    /// Check a server (`GET /v2/info`) and remember it as in use. Servers are added
+    /// implicitly by creation and invite links (SPEC §7).
+    async fn ensure_server(&mut self, url: &str) -> Result<ServerEntry> {
         let url = url.trim().trim_end_matches('/').to_string();
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return Err(ClientError::Invalid("server url must start with http(s)://".into()));
         }
-        let t = self.make_transport(&url, token);
+        let t = self.transport_for(&url)?;
         let info = t.info().await?;
-        self.transports.insert(url.clone(), t);
-        match self.state.servers.iter_mut().find(|s| s.url == url) {
+        let added = match self.state.servers.iter_mut().find(|s| s.url == url) {
             Some(s) => {
-                s.token = token.to_string();
                 s.ttl_secs = info.ttl_secs;
+                false
             }
-            None => self.state.servers.push(ServerRec {
-                url: url.clone(),
-                token: token.to_string(),
-                ttl_secs: info.ttl_secs,
-            }),
-        }
+            None => {
+                self.state.servers.push(ServerRec {
+                    url: url.clone(),
+                    ttl_secs: info.ttl_secs,
+                });
+                true
+            }
+        };
         self.dirty = true;
         self.mark_online(&url);
-        self.emit(Event::Status {
-            buffer: BufferId::Status,
-            text: format!("server {url} added (retention {} days)", info.ttl_secs / 86400),
-        });
+        if added {
+            self.emit(Event::Status {
+                buffer: BufferId::Status,
+                text: format!("using server {url} (retention {} days)", info.ttl_secs / 86400),
+            });
+        }
         Ok(ServerEntry {
             url,
             ttl_secs: info.ttl_secs,
@@ -2794,36 +2975,14 @@ impl Engine {
             .collect()
     }
 
-    fn pick_server(&self, url: Option<&str>) -> Result<String> {
-        match url {
-            Some(u) => {
-                let u = u.trim_end_matches('/');
-                self.state
-                    .servers
-                    .iter()
-                    .find(|s| s.url == u)
-                    .map(|s| s.url.clone())
-                    .ok_or(ClientError::NoServer)
-            }
-            None => self
-                .state
-                .servers
-                .first()
-                .map(|s| s.url.clone())
-                .ok_or(ClientError::NoServer),
-        }
-    }
-
-    pub async fn create_network(
-        &mut self,
-        server_url: Option<&str>,
-        name: &str,
-        nick: &str,
-    ) -> Result<NetworkId> {
+    /// SPEC §7.1: redeem the owner's creation link for a new network.
+    pub async fn create_network(&mut self, link: &str, name: &str, nick: &str) -> Result<NetworkId> {
+        let link = CreateLink::parse(link)?;
         names::validate_network_name(name)?;
         names::validate_nick(nick)?;
-        let server = self.pick_server(server_url)?;
+        let server = link.server_url();
         self.require_online(&server, "/network create")?;
+        self.ensure_server(&server).await?;
         let me = MemberId::random();
         let signer = SignatureKeyPair::new(SignatureScheme::ED25519).map_err(mls)?;
         signer.store(self.provider.storage()).map_err(mls)?;
@@ -2833,6 +2992,19 @@ impl Engine {
         };
         let grec = self.new_group_with(&signer, cred, None)?;
         let id = NetworkId(grec.group_id.0.as_slice().try_into().unwrap());
+        // Generation 0 from the new group's epoch; the server learns only the key's hash.
+        let (network_secret, write_key) = rotation_keys(&self.load_group(&grec.group_id.0)?, &self.provider)?;
+        let t = self.transport_for(&server)?;
+        let server_net = match t.create_network(&link.ticket, kdf::key_hash(&write_key.0)).await {
+            Ok(n) => n,
+            Err(e) => {
+                // Nothing kept: forget the group we made.
+                if let Ok(mut g) = self.load_group(&grec.group_id.0) {
+                    let _ = g.delete(self.provider.storage());
+                }
+                return Err(e.into());
+            }
+        };
         self.state.networks.push(NetworkRec {
             id: id.into(),
             name: name.to_string(),
@@ -2840,7 +3012,18 @@ impl Engine {
             my_member: me,
             sig_pub: B64(signer.to_public_vec()),
             my_nick: nick.to_string(),
-            network_secret: Some(Secret32::random()),
+            server_net: Some(server_net),
+            generation: 0,
+            network_secret: Some(network_secret),
+            write_key: Some(write_key),
+            prev_write_key: None,
+            key_registered: true,
+            prev_secret: None,
+            prev_secret_until_ms: 0,
+            prev_welcome_cursor: 0,
+            republish_joins: false,
+            last_key_check_ms: now_ms(),
+            rekey_at_ms: None,
             nicks: vec![(me, nick.to_string())],
             ops: vec![me],
             directory: vec![],
@@ -2880,7 +3063,8 @@ impl Engine {
         Ok(id)
     }
 
-    pub fn create_invite(&mut self, net: NetworkId) -> Result<String> {
+    /// SPEC §7.2: a single-use invite whose key may append to its mailbox only.
+    pub async fn create_invite(&mut self, net: NetworkId) -> Result<String> {
         let n = self.net(net)?;
         if !n.ops.contains(&n.my_member) {
             return Err(ClientError::NotPermitted("only ops can invite to the network".into()));
@@ -2888,21 +3072,30 @@ impl Engine {
         if !n.bootstrapped {
             return Err(ClientError::Invalid("network not ready yet".into()));
         }
-        let token = self
-            .state
-            .servers
-            .iter()
-            .find(|s| s.url == n.server_url)
-            .map(|s| s.token.clone())
-            .ok_or(ClientError::NoServer)?;
+        self.require_online_net(net, "/network invite")?;
         let secret = Secret32::random();
         let fp = kdf::fingerprint(&n.sig_pub.0);
-        let link = InviteLink::new(&n.server_url, &token, secret, fp)?;
+        let link = InviteLink::new(&n.server_url, secret, fp)?;
+        let k = kdf::invite_keys(&secret);
+        let t = self.transport_for_net(net)?;
+        let (server_net, key) = match &t.scope {
+            Scope::Net { net, key: Some(key) } => (*net, *key),
+            _ => return Err(ClientError::Invalid("network not ready yet".into())),
+        };
+        t.t.register_invite(
+            &server_net,
+            &key,
+            &k.mailbox,
+            kdf::key_hash(&kdf::invite_key(&secret).0),
+            INVITE_TTL_SECS,
+        )
+        .await?;
         self.net_mut(net)?.invites.push(InviteRec {
             created_ms: now_ms(),
             secret,
-            cursor: MailboxCursor::new(kdf::invite_keys(&secret)),
+            cursor: MailboxCursor::new(k),
             used: false,
+            expires_ms: now_ms() + INVITE_TTL_SECS * 1000,
         });
         self.dirty = true;
         Ok(link.to_url())
@@ -2923,9 +3116,7 @@ impl Engine {
             ));
         }
         let url = link.server_url();
-        if !self.state.servers.iter().any(|s| s.url == url) {
-            self.add_server(&url, &link.write_token).await?;
-        }
+        self.ensure_server(&url).await?;
         let me = MemberId::random();
         let signer = SignatureKeyPair::new(SignatureScheme::ED25519).map_err(mls)?;
         signer.store(self.provider.storage()).map_err(mls)?;
@@ -2946,7 +3137,7 @@ impl Engine {
             key_package: kp_bytes,
             nick: nick.to_string(),
         };
-        let t = self.transport_for(&url)?;
+        let t = self.invite_link(&url, &link.invite_secret)?;
         let mut cursor = MailboxCursor::new(k);
         match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await? {
             AppendOutcome::Appended { seq, .. } => {
@@ -3126,29 +3317,27 @@ impl Engine {
                 closed,
             },
         )?;
-        // Closed channels get no join secret, so no join slot and no directory entry: no
-        // GroupInfo (which carries the label) is ever published for them.
-        let js = if closed { None } else { Some(Secret32::random()) };
+        // Closed channels get no join slot and no directory entry: no GroupInfo (which
+        // carries the label) is ever published for them. An open one's join secret follows
+        // the network secret (SPEC §8.1).
         let rec = ChannelRec {
             name: name.clone(),
             group: grec,
             closed,
             topic: String::new(),
-            join_secret: js,
         };
         let id = cid(&rec);
         self.net_mut(net)?.channels.push(rec);
         self.dirty = true;
         let g = GroupRef::Channel(net, id);
         let b = g.buffer();
-        if let Some(js) = js {
+        if !closed {
             self.publish_join_info(&g).await?;
             let me = self.my_member(net)?;
             let gid = self.grec(&g)?.group_id.0.clone();
             let ann = ChannelAnnouncement {
                 name: name.clone(),
                 topic: String::new(),
-                join_secret: js,
                 created_by: me,
                 group_id: gid,
             };
@@ -3205,7 +3394,11 @@ impl Engine {
         let t = self.transport_for_net(net)?;
         let signer = self.signer(net)?;
         let cred = self.cred(net)?;
-        let k = kdf::join_keys(&ann.join_secret);
+        let ns = self
+            .net(net)?
+            .network_secret
+            .ok_or_else(|| ClientError::Invalid("network not ready".into()))?;
+        let k = kdf::join_keys(&kdf::channel_join_secret(&ns, &ann.group_id));
         for attempt in 0..COMMIT_ATTEMPTS {
             let sealed = t
                 .get_slot(&k.mailbox)
@@ -3334,7 +3527,6 @@ impl Engine {
                 },
                 closed: false,
                 topic: ann.topic.clone(),
-                join_secret: Some(ann.join_secret),
             });
             self.dirty = true;
             let g = GroupRef::Channel(net, id);
@@ -3366,7 +3558,7 @@ impl Engine {
     /// epoch) and treats anything else as a lost race (SPEC §8.1).
     async fn earlier_commit_plausible(
         &self,
-        t: &Arc<dyn Transport>,
+        t: &Link,
         mb: &rainshadow_proto::ids::MailboxId,
         seal_key: &rainshadow_proto::ids::SealKey,
         stop: u64,
@@ -4004,6 +4196,18 @@ impl Engine {
 
 #[path = "usability.rs"]
 pub(crate) mod usability;
+
+#[path = "rotation.rs"]
+pub(crate) mod rotation;
+
+#[cfg(test)]
+impl Engine {
+    /// An open channel's join slot keys at the network's current generation.
+    pub(crate) fn t_join_keys(&self, net: NetworkId, gid: &[u8]) -> MailboxKeys {
+        let ns = self.net(net).unwrap().network_secret.unwrap();
+        kdf::join_keys(&kdf::channel_join_secret(&ns, gid))
+    }
+}
 
 #[path = "outbox.rs"]
 pub(crate) mod outbox;

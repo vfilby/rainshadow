@@ -1,26 +1,38 @@
 //! Server access. The engine talks to servers only through [`Transport`], so tests can
 //! swap in [`MemTransport`] (or an in-process `rainshadow-server`) for [`HttpTransport`].
 //!
+//! [`Transport`] is the raw server API (SPEC §6.2): writes carry their authorization, reads
+//! take stored IDs. The engine mostly uses a [`Link`], which binds a transport to one
+//! network's scope (or an invite mailbox) and takes **inner** IDs everywhere, computing the
+//! stored ID (`kdf::scoped_id`) for reads itself.
+//!
 //! Transports move *sealed* bytes only; sealing/opening happens in the engine with
 //! `rainshadow_proto::seal`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
 use rainshadow_proto::api::{
-    self, AppendRequest, AppendResponse, CommitConflict, FetchResponse, KpCountResponse,
-    KpDepositRequest, ServerInfo, SlotBody,
+    self, AppendRequest, AppendResponse, CommitConflict, CreateNetworkRequest,
+    CreateNetworkResponse, FetchResponse, KeyStatus, KpCountResponse, KpDepositRequest,
+    RegisterInviteRequest, RotateKeyRequest, ServerInfo, SlotBody,
 };
 use rainshadow_proto::b64::B64;
-use rainshadow_proto::ids::MailboxId;
+use rainshadow_proto::ids::{MailboxId, Secret32, ServerNetId};
+use rainshadow_proto::kdf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TransportError {
     #[error("network error: {0}")]
     Network(String),
-    #[error("unauthorized (bad write token)")]
+    #[error("unauthorized (the server refused this network's write key)")]
     Unauthorized,
+    #[error("the server refused the creation ticket (unknown, already used or expired)")]
+    BadTicket,
+    #[error("the network has no write key yet (still joining)")]
+    NoKey,
     #[error("payload too large")]
     TooLarge,
     #[error("server error {status}: {message}")]
@@ -54,33 +66,131 @@ pub struct FetchPage {
     pub more: bool,
 }
 
-/// Semantics are exactly SPEC.md §6. One instance per server.
+/// Who is writing (SPEC §6.3).
+#[derive(Clone, Debug)]
+pub enum WriteAuth {
+    /// A network member, in the network's scope: the ID is the inner one.
+    Network { net: ServerNetId, key: Secret32 },
+    /// An invite key, on the invite mailbox it was registered for: the ID is the raw one.
+    Invite { key: Secret32 },
+}
+
+/// The server API, exactly SPEC.md §6. One instance per server.
 #[async_trait]
 pub trait Transport: Send + Sync {
     async fn info(&self) -> Result<ServerInfo, TransportError>;
+    /// Redeem a creation ticket; registers `key_hash` as the network's first key.
+    async fn create_network(&self, ticket: &str, key_hash: [u8; 32]) -> Result<ServerNetId, TransportError>;
+    async fn key_status(&self, net: &ServerNetId, key: &Secret32) -> Result<KeyStatus, TransportError>;
+    /// Register `next_hash` as a successor of `key` (SPEC §7.4).
+    async fn rotate_key(&self, net: &ServerNetId, key: &Secret32, next_hash: [u8; 32]) -> Result<(), TransportError>;
+    /// Let the invite key with hash `invite_hash` append to the raw mailbox `mailbox`.
+    async fn register_invite(
+        &self,
+        net: &ServerNetId,
+        key: &Secret32,
+        mailbox: &MailboxId,
+        invite_hash: [u8; 32],
+        ttl_secs: u64,
+    ) -> Result<(), TransportError>;
+    async fn revoke_invite(&self, mailbox: &MailboxId, invite_key: &Secret32) -> Result<(), TransportError>;
+    /// `id` is inner for [`WriteAuth::Network`], raw for [`WriteAuth::Invite`].
     async fn append(
         &self,
-        mailbox: &MailboxId,
+        auth: &WriteAuth,
+        id: &MailboxId,
         sealed: Vec<u8>,
         commit: bool,
     ) -> Result<AppendOutcome, TransportError>;
-    async fn fetch(
-        &self,
-        mailbox: &MailboxId,
-        after: u64,
-        limit: u32,
-    ) -> Result<FetchPage, TransportError>;
-    async fn put_slot(&self, slot: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError>;
-    async fn get_slot(&self, slot: &MailboxId) -> Result<Option<Vec<u8>>, TransportError>;
+    /// Reads take the stored ID.
+    async fn fetch(&self, stored: &MailboxId, after: u64, limit: u32) -> Result<FetchPage, TransportError>;
+    async fn put_slot(&self, net: &ServerNetId, key: &Secret32, inner: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError>;
+    async fn get_slot(&self, stored: &MailboxId) -> Result<Option<Vec<u8>>, TransportError>;
     /// Returns the store's count after depositing.
     async fn kp_deposit(
         &self,
-        store: &MailboxId,
+        net: &ServerNetId,
+        key: &Secret32,
+        inner: &MailboxId,
         sealed: Vec<Vec<u8>>,
     ) -> Result<u64, TransportError>;
     /// Atomically removes and returns one key package, or None if the store is empty.
-    async fn kp_claim(&self, store: &MailboxId) -> Result<Option<Vec<u8>>, TransportError>;
-    async fn kp_count(&self, store: &MailboxId) -> Result<u64, TransportError>;
+    async fn kp_claim(&self, net: &ServerNetId, key: &Secret32, inner: &MailboxId) -> Result<Option<Vec<u8>>, TransportError>;
+    async fn kp_count(&self, stored: &MailboxId) -> Result<u64, TransportError>;
+}
+
+// ---------------------------------------------------------------------------------------
+// Link: a transport bound to a scope, with inner IDs
+// ---------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub(crate) enum Scope {
+    /// Reads only, by raw ID (a joiner's invite mailbox).
+    Raw,
+    /// A network's scope. `key` is `None` for a joiner still waiting for the snapshot.
+    Net { net: ServerNetId, key: Option<Secret32> },
+    /// An invite mailbox, writable with its invite key.
+    Invite { key: Secret32 },
+}
+
+/// What the engine uses for I/O: the same operations as [`Transport`], all with inner IDs.
+#[derive(Clone)]
+pub(crate) struct Link {
+    pub t: Arc<dyn Transport>,
+    pub scope: Scope,
+}
+
+impl Link {
+    /// Where the server stores the object with inner ID `id`.
+    pub fn stored(&self, id: &MailboxId) -> MailboxId {
+        match &self.scope {
+            Scope::Net { net, .. } => kdf::scoped_id(net, id),
+            _ => *id,
+        }
+    }
+
+    fn net_key(&self) -> Result<(ServerNetId, Secret32), TransportError> {
+        match &self.scope {
+            Scope::Net { net, key: Some(k) } => Ok((*net, *k)),
+            Scope::Net { key: None, .. } => Err(TransportError::NoKey),
+            _ => Err(TransportError::Unauthorized),
+        }
+    }
+
+    fn auth(&self) -> Result<WriteAuth, TransportError> {
+        match &self.scope {
+            Scope::Invite { key } => Ok(WriteAuth::Invite { key: *key }),
+            _ => {
+                let (net, key) = self.net_key()?;
+                Ok(WriteAuth::Network { net, key })
+            }
+        }
+    }
+
+    pub async fn append(&self, id: &MailboxId, sealed: Vec<u8>, commit: bool) -> Result<AppendOutcome, TransportError> {
+        self.t.append(&self.auth()?, id, sealed, commit).await
+    }
+    pub async fn fetch(&self, id: &MailboxId, after: u64, limit: u32) -> Result<FetchPage, TransportError> {
+        self.t.fetch(&self.stored(id), after, limit).await
+    }
+    pub async fn put_slot(&self, id: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError> {
+        let (net, key) = self.net_key()?;
+        self.t.put_slot(&net, &key, id, sealed).await
+    }
+    pub async fn get_slot(&self, id: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+        self.t.get_slot(&self.stored(id)).await
+    }
+    pub async fn kp_deposit(&self, id: &MailboxId, sealed: Vec<Vec<u8>>) -> Result<u64, TransportError> {
+        let (net, key) = self.net_key()?;
+        self.t.kp_deposit(&net, &key, id, sealed).await
+    }
+    pub async fn kp_claim(&self, id: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+        let (net, key) = self.net_key()?;
+        self.t.kp_claim(&net, &key, id).await
+    }
+    pub async fn kp_count(&self, id: &MailboxId) -> Result<u64, TransportError> {
+        self.t.kp_count(&self.stored(id)).await
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -90,16 +200,14 @@ pub trait Transport: Send + Sync {
 /// HTTP implementation against `rainshadow-server` (reqwest).
 pub struct HttpTransport {
     base_url: String,
-    write_token: String,
     http: reqwest::Client,
 }
 
 impl HttpTransport {
     /// `base_url` like `http://127.0.0.1:7878` (no trailing slash).
-    pub fn new(base_url: &str, write_token: &str) -> Self {
+    pub fn new(base_url: &str) -> Self {
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
-            write_token: write_token.to_string(),
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 // Fail fast when the server is down, so the client goes "offline" promptly.
@@ -113,8 +221,8 @@ impl HttpTransport {
         format!("{}{}", self.base_url, path)
     }
 
-    fn auth(&self) -> String {
-        format!("{} {}", api::AUTH_SCHEME, self.write_token)
+    fn bearer(key: &Secret32) -> String {
+        format!("{} {}", api::AUTH_SCHEME, key.to_b64())
     }
 
     async fn error_for(resp: reqwest::Response) -> TransportError {
@@ -127,8 +235,19 @@ impl HttpTransport {
                     Ok(b) => b.error,
                     Err(_) => String::new(),
                 };
+                if status == 403 && message == "bad_ticket" {
+                    return TransportError::BadTicket;
+                }
                 TransportError::Server { status, message }
             }
+        }
+    }
+
+    async fn no_content(resp: reqwest::Response) -> Result<(), TransportError> {
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(Self::error_for(resp).await)
         }
     }
 }
@@ -218,7 +337,6 @@ mod net_err_tests {
         }
     }
 }
-
 fn proto_err(e: reqwest::Error) -> TransportError {
     TransportError::Protocol(e.to_string())
 }
@@ -232,6 +350,14 @@ impl Transport for HttpTransport {
             .send()
             .await
             .map_err(net_err)?;
+        if resp.status().as_u16() == 404 {
+            // A server that predates the v2 API has no /v2/info.
+            return Err(TransportError::Protocol(format!(
+                "this server speaks an older rainshadow API (it needs protocol {}); ask its \
+                 owner to update it",
+                rainshadow_proto::PROTOCOL_VERSION
+            )));
+        }
         if !resp.status().is_success() {
             return Err(Self::error_for(resp).await);
         }
@@ -242,19 +368,110 @@ impl Transport for HttpTransport {
                 info.software
             )));
         }
+        if info.protocol != rainshadow_proto::PROTOCOL_VERSION {
+            return Err(TransportError::Protocol(format!(
+                "this server speaks rainshadow API {} (this client needs {})",
+                info.protocol,
+                rainshadow_proto::PROTOCOL_VERSION
+            )));
+        }
         Ok(info)
+    }
+
+    async fn create_network(&self, ticket: &str, key_hash: [u8; 32]) -> Result<ServerNetId, TransportError> {
+        let resp = self
+            .http
+            .post(self.url(&api::networks_path()))
+            .json(&CreateNetworkRequest {
+                ticket: ticket.to_string(),
+                key_hash: B64(key_hash.to_vec()),
+            })
+            .send()
+            .await
+            .map_err(net_err)?;
+        if !resp.status().is_success() {
+            return Err(Self::error_for(resp).await);
+        }
+        let r: CreateNetworkResponse = resp.json().await.map_err(proto_err)?;
+        Ok(r.network)
+    }
+
+    async fn key_status(&self, net: &ServerNetId, key: &Secret32) -> Result<KeyStatus, TransportError> {
+        let resp = self
+            .http
+            .get(self.url(&api::key_path(net)))
+            .header("Authorization", Self::bearer(key))
+            .send()
+            .await
+            .map_err(net_err)?;
+        if !resp.status().is_success() {
+            return Err(Self::error_for(resp).await);
+        }
+        resp.json().await.map_err(proto_err)
+    }
+
+    async fn rotate_key(&self, net: &ServerNetId, key: &Secret32, next_hash: [u8; 32]) -> Result<(), TransportError> {
+        let resp = self
+            .http
+            .post(self.url(&api::key_path(net)))
+            .header("Authorization", Self::bearer(key))
+            .json(&RotateKeyRequest {
+                next_hash: B64(next_hash.to_vec()),
+            })
+            .send()
+            .await
+            .map_err(net_err)?;
+        Self::no_content(resp).await
+    }
+
+    async fn register_invite(
+        &self,
+        net: &ServerNetId,
+        key: &Secret32,
+        mailbox: &MailboxId,
+        invite_hash: [u8; 32],
+        ttl_secs: u64,
+    ) -> Result<(), TransportError> {
+        let resp = self
+            .http
+            .put(self.url(&api::net_invite_path(net, mailbox)))
+            .header("Authorization", Self::bearer(key))
+            .json(&RegisterInviteRequest {
+                key_hash: B64(invite_hash.to_vec()),
+                ttl_secs,
+            })
+            .send()
+            .await
+            .map_err(net_err)?;
+        Self::no_content(resp).await
+    }
+
+    async fn revoke_invite(&self, mailbox: &MailboxId, invite_key: &Secret32) -> Result<(), TransportError> {
+        let resp = self
+            .http
+            .delete(self.url(&api::invite_path(mailbox)))
+            .header("Authorization", Self::bearer(invite_key))
+            .send()
+            .await
+            .map_err(net_err)?;
+        Self::no_content(resp).await
     }
 
     async fn append(
         &self,
-        mailbox: &MailboxId,
+        auth: &WriteAuth,
+        id: &MailboxId,
         sealed: Vec<u8>,
         commit: bool,
     ) -> Result<AppendOutcome, TransportError> {
+        let (path, key) = match auth {
+            WriteAuth::Network { net, key } => (api::net_mailbox_path(net, id), key),
+            WriteAuth::Invite { key } => (api::invite_path(id), key),
+        };
         let resp = self
             .http
-            .post(self.url(&api::mailbox_path(mailbox)))
-            .header("Authorization", self.auth())
+            .post(self.url(&path))
+            .header("Authorization", Self::bearer(key))
             .json(&AppendRequest {
                 payload: B64(sealed),
                 commit,
@@ -280,15 +497,10 @@ impl Transport for HttpTransport {
         }
     }
 
-    async fn fetch(
-        &self,
-        mailbox: &MailboxId,
-        after: u64,
-        limit: u32,
-    ) -> Result<FetchPage, TransportError> {
+    async fn fetch(&self, stored: &MailboxId, after: u64, limit: u32) -> Result<FetchPage, TransportError> {
         let resp = self
             .http
-            .get(self.url(&api::mailbox_path(mailbox)))
+            .get(self.url(&api::mailbox_path(stored)))
             .query(&[("after", after.to_string()), ("limit", limit.to_string())])
             .send()
             .await
@@ -311,27 +523,24 @@ impl Transport for HttpTransport {
         })
     }
 
-    async fn put_slot(&self, slot: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError> {
+    async fn put_slot(&self, net: &ServerNetId, key: &Secret32, inner: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError> {
         let resp = self
             .http
-            .put(self.url(&api::slot_path(slot)))
-            .header("Authorization", self.auth())
+            .put(self.url(&api::net_slot_path(net, inner)))
+            .header("Authorization", Self::bearer(key))
             .json(&SlotBody {
                 payload: B64(sealed),
             })
             .send()
             .await
             .map_err(net_err)?;
-        if !resp.status().is_success() {
-            return Err(Self::error_for(resp).await);
-        }
-        Ok(())
+        Self::no_content(resp).await
     }
 
-    async fn get_slot(&self, slot: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+    async fn get_slot(&self, stored: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
         let resp = self
             .http
-            .get(self.url(&api::slot_path(slot)))
+            .get(self.url(&api::slot_path(stored)))
             .send()
             .await
             .map_err(net_err)?;
@@ -347,13 +556,15 @@ impl Transport for HttpTransport {
 
     async fn kp_deposit(
         &self,
-        store: &MailboxId,
+        net: &ServerNetId,
+        key: &Secret32,
+        inner: &MailboxId,
         sealed: Vec<Vec<u8>>,
     ) -> Result<u64, TransportError> {
         let resp = self
             .http
-            .post(self.url(&api::kp_path(store)))
-            .header("Authorization", self.auth())
+            .post(self.url(&api::net_kp_path(net, inner)))
+            .header("Authorization", Self::bearer(key))
             .json(&KpDepositRequest {
                 payloads: sealed.into_iter().map(B64).collect(),
             })
@@ -367,11 +578,11 @@ impl Transport for HttpTransport {
         Ok(r.count)
     }
 
-    async fn kp_claim(&self, store: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+    async fn kp_claim(&self, net: &ServerNetId, key: &Secret32, inner: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
         let resp = self
             .http
-            .post(self.url(&api::kp_claim_path(store)))
-            .header("Authorization", self.auth())
+            .post(self.url(&api::net_kp_claim_path(net, inner)))
+            .header("Authorization", Self::bearer(key))
             .send()
             .await
             .map_err(net_err)?;
@@ -385,10 +596,10 @@ impl Transport for HttpTransport {
         Ok(Some(b.payload.0))
     }
 
-    async fn kp_count(&self, store: &MailboxId) -> Result<u64, TransportError> {
+    async fn kp_count(&self, stored: &MailboxId) -> Result<u64, TransportError> {
         let resp = self
             .http
-            .get(self.url(&api::kp_count_path(store)))
+            .get(self.url(&api::kp_count_path(stored)))
             .send()
             .await
             .map_err(net_err)?;
@@ -415,17 +626,27 @@ struct MemState {
     logs: HashMap<MailboxId, MemLog>,
     slots: HashMap<MailboxId, Vec<u8>>,
     kps: HashMap<MailboxId, Vec<Vec<u8>>>,
+    /// Ticket hashes not yet redeemed.
+    tickets: Vec<[u8; 32]>,
+    /// (network, key hash) → expiry (secs on the mem clock) once it has a successor.
+    keys: HashMap<(ServerNetId, [u8; 32]), Option<u64>>,
+    /// Raw invite mailbox → (invite key hash, expiry).
+    invites: HashMap<MailboxId, ([u8; 32], u64)>,
 }
 
-/// In-memory transport with the same semantics as the server (seq numbering, commit and
-/// entry caps per mailbox, byte-capped fetches, slot overwrite, KP claim-deletes). No TTL.
-/// For core unit/integration tests:
-/// share one `Arc<MemTransport>` between several `Client`s to simulate a server.
+/// In-memory transport with the same semantics as the server: seq numbering, commit and
+/// entry caps per mailbox, byte-capped fetches, slot overwrite, KP claim-deletes, and the
+/// v2 admission and auth rules (tickets, scoped writes, key grace and rekey window, invite
+/// keys). No TTL for objects. Its clock is the wall clock plus [`MemTransport::advance`].
+/// For core unit/integration tests: share one `Arc<MemTransport>` between several
+/// `Client`s to simulate a server.
 #[derive(Default)]
 pub struct MemTransport {
     state: Mutex<MemState>,
     /// Test fault injection: while set, every call fails with a network error.
     offline: std::sync::atomic::AtomicBool,
+    /// Seconds added to the wall clock.
+    skew: std::sync::atomic::AtomicU64,
 }
 
 impl MemTransport {
@@ -433,8 +654,40 @@ impl MemTransport {
         Self::default()
     }
 
-    /// Every byte string currently stored (mailbox entries, slots, key packages), plus all
-    /// object IDs. For metadata-leak tests: this is everything a server operator could see.
+    /// Mint a creation ticket, like `rainshadow-server ticket`.
+    pub fn mint_ticket(&self) -> String {
+        let t = Secret32::random().to_b64();
+        self.state
+            .lock()
+            .unwrap()
+            .tickets
+            .push(kdf::key_hash(t.as_bytes()));
+        t
+    }
+
+    /// A creation link for this server, reached as `url` (e.g. `http://mem.test`).
+    pub fn creation_link(&self, url: &str) -> String {
+        rainshadow_proto::invite::CreateLink::new(url, &self.mint_ticket())
+            .expect("valid url")
+            .to_url()
+    }
+
+    /// Move this server's clock forward (key grace, rekey window, invite expiry).
+    pub fn advance(&self, secs: u64) {
+        self.skew.fetch_add(secs, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn now(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+            + self.skew.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Every stored byte string (mailbox entries, slots, key packages), plus all stored
+    /// object IDs and the admission/auth records. For metadata-leak tests: this is
+    /// everything a server operator could see.
     pub fn dump_all(&self) -> Vec<Vec<u8>> {
         let s = self.state.lock().unwrap();
         let mut out = Vec::new();
@@ -449,6 +702,17 @@ impl MemTransport {
         for (id, v) in &s.kps {
             out.push(id.0.to_vec());
             out.extend(v.iter().cloned());
+        }
+        for t in &s.tickets {
+            out.push(t.to_vec());
+        }
+        for (net, h) in s.keys.keys() {
+            out.push(net.0.to_vec());
+            out.push(h.to_vec());
+        }
+        for (m, (h, _)) in &s.invites {
+            out.push(m.0.to_vec());
+            out.push(h.to_vec());
         }
         out
     }
@@ -473,40 +737,36 @@ impl MemTransport {
         let s = self.state.lock().unwrap();
         s.logs.len() + s.slots.len() + s.kps.len()
     }
-}
 
-fn check_len(sealed: &[u8]) -> Result<(), TransportError> {
-    if sealed.len() > api::MAX_PAYLOAD {
-        Err(TransportError::TooLarge)
-    } else {
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl Transport for MemTransport {
-    async fn info(&self) -> Result<ServerInfo, TransportError> {
-        tokio::task::yield_now().await;
-        self.check_up()?;
-        Ok(ServerInfo {
-            software: "rainshadow".into(),
-            protocol: rainshadow_proto::PROTOCOL_VERSION.into(),
-            ttl_secs: 14 * 24 * 3600,
-            max_payload: api::MAX_PAYLOAD as u64,
-        })
+    /// Number of networks the server knows.
+    pub fn network_count(&self) -> usize {
+        let s = self.state.lock().unwrap();
+        let mut nets: Vec<ServerNetId> = s.keys.keys().map(|(n, _)| *n).collect();
+        nets.sort();
+        nets.dedup();
+        nets.len()
     }
 
-    async fn append(
-        &self,
-        mailbox: &MailboxId,
-        sealed: Vec<u8>,
-        commit: bool,
-    ) -> Result<AppendOutcome, TransportError> {
-        tokio::task::yield_now().await;
-        self.check_up()?;
-        check_len(&sealed)?;
-        let mut s = self.state.lock().unwrap();
-        let log = s.logs.entry(*mailbox).or_default();
+    /// The key's state as the server sees it: Some(true) writes, Some(false) only in the
+    /// rekey window, None invalid.
+    fn key_state(s: &MemState, net: &ServerNetId, key: &Secret32, now: u64) -> Option<(bool, Option<u64>)> {
+        match s.keys.get(&(*net, kdf::key_hash(&key.0)))? {
+            None => Some((true, None)),
+            Some(e) if *e > now => Some((true, Some(*e))),
+            Some(e) if e + api::REKEY_WINDOW_SECS > now => Some((false, Some(*e))),
+            Some(_) => None,
+        }
+    }
+
+    fn require_key(&self, s: &MemState, net: &ServerNetId, key: &Secret32) -> Result<(), TransportError> {
+        match Self::key_state(s, net, key, self.now()) {
+            Some((true, _)) => Ok(()),
+            _ => Err(TransportError::Unauthorized),
+        }
+    }
+
+    fn append_in(s: &mut MemState, id: MailboxId, sealed: Vec<u8>, commit: bool) -> Result<AppendOutcome, TransportError> {
+        let log = s.logs.entry(id).or_default();
         if log.entries.len() as u64 >= api::MAX_ENTRIES_PER_MAILBOX {
             return Err(TransportError::Server {
                 status: 507,
@@ -531,18 +791,145 @@ impl Transport for MemTransport {
             first_commit_seq: commit.then(|| first.unwrap_or(seq)),
         })
     }
+}
 
-    async fn fetch(
+fn check_len(sealed: &[u8]) -> Result<(), TransportError> {
+    if sealed.len() > api::MAX_PAYLOAD {
+        Err(TransportError::TooLarge)
+    } else {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Transport for MemTransport {
+    async fn info(&self) -> Result<ServerInfo, TransportError> {
+        tokio::task::yield_now().await;
+        self.check_up()?;
+        Ok(ServerInfo {
+            software: "rainshadow".into(),
+            protocol: rainshadow_proto::PROTOCOL_VERSION.into(),
+            ttl_secs: 14 * 24 * 3600,
+            max_payload: api::MAX_PAYLOAD as u64,
+        })
+    }
+
+    async fn create_network(&self, ticket: &str, key_hash: [u8; 32]) -> Result<ServerNetId, TransportError> {
+        tokio::task::yield_now().await;
+        self.check_up()?;
+        let mut s = self.state.lock().unwrap();
+        let h = kdf::key_hash(ticket.as_bytes());
+        let Some(i) = s.tickets.iter().position(|t| *t == h) else {
+            return Err(TransportError::BadTicket);
+        };
+        s.tickets.remove(i);
+        let net = ServerNetId::random();
+        s.keys.insert((net, key_hash), None);
+        Ok(net)
+    }
+
+    async fn key_status(&self, net: &ServerNetId, key: &Secret32) -> Result<KeyStatus, TransportError> {
+        tokio::task::yield_now().await;
+        self.check_up()?;
+        let s = self.state.lock().unwrap();
+        let now = self.now();
+        match Self::key_state(&s, net, key, now) {
+            Some((valid, exp)) => Ok(KeyStatus {
+                valid,
+                expires_in: exp.map(|e| e.saturating_sub(now)),
+            }),
+            None => Err(TransportError::Unauthorized),
+        }
+    }
+
+    async fn rotate_key(&self, net: &ServerNetId, key: &Secret32, next_hash: [u8; 32]) -> Result<(), TransportError> {
+        tokio::task::yield_now().await;
+        self.check_up()?;
+        let mut s = self.state.lock().unwrap();
+        let now = self.now();
+        if Self::key_state(&s, net, key, now).is_none() {
+            return Err(TransportError::Unauthorized);
+        }
+        s.keys.entry((*net, next_hash)).or_insert(None);
+        let kh = kdf::key_hash(&key.0);
+        if kh != next_hash
+            && let Some(e) = s.keys.get_mut(&(*net, kh))
+            && e.is_none()
+        {
+            *e = Some(now + api::KEY_GRACE_SECS);
+        }
+        Ok(())
+    }
+
+    async fn register_invite(
         &self,
+        net: &ServerNetId,
+        key: &Secret32,
         mailbox: &MailboxId,
-        after: u64,
-        limit: u32,
-    ) -> Result<FetchPage, TransportError> {
+        invite_hash: [u8; 32],
+        ttl_secs: u64,
+    ) -> Result<(), TransportError> {
+        tokio::task::yield_now().await;
+        self.check_up()?;
+        let mut s = self.state.lock().unwrap();
+        self.require_key(&s, net, key)?;
+        let exp = self.now() + ttl_secs.clamp(1, api::MAX_INVITE_TTL_SECS);
+        s.invites.insert(*mailbox, (invite_hash, exp));
+        Ok(())
+    }
+
+    async fn revoke_invite(&self, mailbox: &MailboxId, invite_key: &Secret32) -> Result<(), TransportError> {
+        tokio::task::yield_now().await;
+        self.check_up()?;
+        let mut s = self.state.lock().unwrap();
+        match s.invites.get(mailbox) {
+            Some((h, exp)) if *h == kdf::key_hash(&invite_key.0) && *exp > self.now() => {
+                s.invites.remove(mailbox);
+                Ok(())
+            }
+            _ => Err(TransportError::Unauthorized),
+        }
+    }
+
+    async fn append(
+        &self,
+        auth: &WriteAuth,
+        id: &MailboxId,
+        sealed: Vec<u8>,
+        commit: bool,
+    ) -> Result<AppendOutcome, TransportError> {
+        tokio::task::yield_now().await;
+        self.check_up()?;
+        check_len(&sealed)?;
+        let mut s = self.state.lock().unwrap();
+        let stored = match auth {
+            WriteAuth::Network { net, key } => {
+                self.require_key(&s, net, key)?;
+                kdf::scoped_id(net, id)
+            }
+            WriteAuth::Invite { key } => {
+                match s.invites.get(id) {
+                    Some((h, exp)) if *h == kdf::key_hash(&key.0) && *exp > self.now() => {}
+                    _ => return Err(TransportError::Unauthorized),
+                }
+                if commit {
+                    return Err(TransportError::Server {
+                        status: 400,
+                        message: "no_commits_here".into(),
+                    });
+                }
+                *id
+            }
+        };
+        Self::append_in(&mut s, stored, sealed, commit)
+    }
+
+    async fn fetch(&self, stored: &MailboxId, after: u64, limit: u32) -> Result<FetchPage, TransportError> {
         tokio::task::yield_now().await;
         self.check_up()?;
         let limit = limit.clamp(1, api::MAX_FETCH_LIMIT) as usize;
         let s = self.state.lock().unwrap();
-        let Some(log) = s.logs.get(mailbox) else {
+        let Some(log) = s.logs.get(stored) else {
             return Ok(FetchPage::default());
         };
         let rest: Vec<&FetchedEntry> = log.entries.iter().filter(|e| e.seq > after).collect();
@@ -561,23 +948,27 @@ impl Transport for MemTransport {
         })
     }
 
-    async fn put_slot(&self, slot: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError> {
+    async fn put_slot(&self, net: &ServerNetId, key: &Secret32, inner: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError> {
         tokio::task::yield_now().await;
         self.check_up()?;
         check_len(&sealed)?;
-        self.state.lock().unwrap().slots.insert(*slot, sealed);
+        let mut s = self.state.lock().unwrap();
+        self.require_key(&s, net, key)?;
+        s.slots.insert(kdf::scoped_id(net, inner), sealed);
         Ok(())
     }
 
-    async fn get_slot(&self, slot: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+    async fn get_slot(&self, stored: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
         tokio::task::yield_now().await;
         self.check_up()?;
-        Ok(self.state.lock().unwrap().slots.get(slot).cloned())
+        Ok(self.state.lock().unwrap().slots.get(stored).cloned())
     }
 
     async fn kp_deposit(
         &self,
-        store: &MailboxId,
+        net: &ServerNetId,
+        key: &Secret32,
+        inner: &MailboxId,
         sealed: Vec<Vec<u8>>,
     ) -> Result<u64, TransportError> {
         tokio::task::yield_now().await;
@@ -592,16 +983,18 @@ impl Transport for MemTransport {
             check_len(p)?;
         }
         let mut s = self.state.lock().unwrap();
-        let v = s.kps.entry(*store).or_default();
+        self.require_key(&s, net, key)?;
+        let v = s.kps.entry(kdf::scoped_id(net, inner)).or_default();
         v.extend(sealed);
         Ok(v.len() as u64)
     }
 
-    async fn kp_claim(&self, store: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+    async fn kp_claim(&self, net: &ServerNetId, key: &Secret32, inner: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
         tokio::task::yield_now().await;
         self.check_up()?;
         let mut s = self.state.lock().unwrap();
-        Ok(s.kps.get_mut(store).and_then(|v| {
+        self.require_key(&s, net, key)?;
+        Ok(s.kps.get_mut(&kdf::scoped_id(net, inner)).and_then(|v| {
             if v.is_empty() {
                 None
             } else {
@@ -610,11 +1003,11 @@ impl Transport for MemTransport {
         }))
     }
 
-    async fn kp_count(&self, store: &MailboxId) -> Result<u64, TransportError> {
+    async fn kp_count(&self, stored: &MailboxId) -> Result<u64, TransportError> {
         tokio::task::yield_now().await;
         self.check_up()?;
         let s = self.state.lock().unwrap();
-        Ok(s.kps.get(store).map(|v| v.len() as u64).unwrap_or(0))
+        Ok(s.kps.get(stored).map(|v| v.len() as u64).unwrap_or(0))
     }
 }
 
@@ -624,46 +1017,99 @@ mod tests {
 
     #[tokio::test]
     async fn mem_semantics() {
-        let t = MemTransport::new();
+        let t = Arc::new(MemTransport::new());
+        let k = Secret32([7; 32]);
+        let net = t.create_network(&t.mint_ticket(), kdf::key_hash(&k.0)).await.unwrap();
+        let l = Link {
+            t: t.clone(),
+            scope: Scope::Net { net, key: Some(k) },
+        };
         let m = MailboxId([1; 32]);
         assert_eq!(
-            t.append(&m, vec![1], false).await.unwrap(),
+            l.append(&m, vec![1], false).await.unwrap(),
             AppendOutcome::Appended { seq: 1, first_commit_seq: None }
         );
         assert_eq!(
-            t.append(&m, vec![2], true).await.unwrap(),
+            l.append(&m, vec![2], true).await.unwrap(),
             AppendOutcome::Appended { seq: 2, first_commit_seq: Some(2) }
         );
         assert_eq!(
-            t.append(&m, vec![3], true).await.unwrap(),
+            l.append(&m, vec![3], true).await.unwrap(),
             AppendOutcome::Appended { seq: 3, first_commit_seq: Some(2) }
         );
         assert_eq!(
-            t.append(&m, vec![4], false).await.unwrap(),
+            l.append(&m, vec![4], false).await.unwrap(),
             AppendOutcome::Appended { seq: 4, first_commit_seq: None }
         );
         for i in 2..api::MAX_COMMITS_PER_MAILBOX {
-            t.append(&m, vec![i as u8], true).await.unwrap();
+            l.append(&m, vec![i as u8], true).await.unwrap();
         }
         assert_eq!(
-            t.append(&m, vec![9], true).await.unwrap(),
+            l.append(&m, vec![9], true).await.unwrap(),
             AppendOutcome::CommitConflict { commit_seq: 2 }
         );
-        let p = t.fetch(&m, 1, 1).await.unwrap();
+        let p = l.fetch(&m, 1, 1).await.unwrap();
         assert_eq!(p.entries.len(), 1);
         assert_eq!(p.entries[0].seq, 2);
         assert!(p.more);
-        assert!(t.fetch(&MailboxId([9; 32]), 0, 10).await.unwrap().entries.is_empty());
+        assert!(l.fetch(&MailboxId([9; 32]), 0, 10).await.unwrap().entries.is_empty());
+        // Stored under the scoped ID only.
+        assert!(t.fetch(&m, 0, 10).await.unwrap().entries.is_empty());
 
-        assert_eq!(t.get_slot(&m).await.unwrap(), None);
-        t.put_slot(&m, vec![5]).await.unwrap();
-        t.put_slot(&m, vec![6]).await.unwrap();
-        assert_eq!(t.get_slot(&m).await.unwrap(), Some(vec![6]));
+        assert_eq!(l.get_slot(&m).await.unwrap(), None);
+        l.put_slot(&m, vec![5]).await.unwrap();
+        l.put_slot(&m, vec![6]).await.unwrap();
+        assert_eq!(l.get_slot(&m).await.unwrap(), Some(vec![6]));
 
-        assert_eq!(t.kp_deposit(&m, vec![vec![7], vec![8]]).await.unwrap(), 2);
-        assert_eq!(t.kp_claim(&m).await.unwrap(), Some(vec![7]));
-        assert_eq!(t.kp_count(&m).await.unwrap(), 1);
-        assert_eq!(t.kp_claim(&m).await.unwrap(), Some(vec![8]));
-        assert_eq!(t.kp_claim(&m).await.unwrap(), None);
+        assert_eq!(l.kp_deposit(&m, vec![vec![7], vec![8]]).await.unwrap(), 2);
+        assert_eq!(l.kp_claim(&m).await.unwrap(), Some(vec![7]));
+        assert_eq!(l.kp_count(&m).await.unwrap(), 1);
+        assert_eq!(l.kp_claim(&m).await.unwrap(), Some(vec![8]));
+        assert_eq!(l.kp_claim(&m).await.unwrap(), None);
+
+        // Wrong key, no key, used ticket.
+        let bad = Link {
+            t: t.clone(),
+            scope: Scope::Net { net, key: Some(Secret32([8; 32])) },
+        };
+        assert!(matches!(bad.append(&m, vec![1], false).await, Err(TransportError::Unauthorized)));
+        let none = Link {
+            t: t.clone(),
+            scope: Scope::Net { net, key: None },
+        };
+        assert!(matches!(none.append(&m, vec![1], false).await, Err(TransportError::NoKey)));
+        assert!(matches!(t.create_network("nope", [0; 32]).await, Err(TransportError::BadTicket)));
+    }
+
+    #[tokio::test]
+    async fn mem_rotation_and_invites() {
+        let t = Arc::new(MemTransport::new());
+        let (k1, k2) = (Secret32([1; 32]), Secret32([2; 32]));
+        let net = t.create_network(&t.mint_ticket(), kdf::key_hash(&k1.0)).await.unwrap();
+        let link = |k: Secret32| Link {
+            t: t.clone(),
+            scope: Scope::Net { net, key: Some(k) },
+        };
+        let m = MailboxId([1; 32]);
+        t.rotate_key(&net, &k1, kdf::key_hash(&k2.0)).await.unwrap();
+        assert!(link(k1).append(&m, vec![1], false).await.is_ok(), "grace");
+        t.advance(api::KEY_GRACE_SECS);
+        assert!(link(k1).append(&m, vec![1], false).await.is_err());
+        assert!(link(k2).append(&m, vec![1], false).await.is_ok());
+        let st = t.key_status(&net, &k1).await.unwrap();
+        assert!(!st.valid);
+
+        let inv = MailboxId([3; 32]);
+        let ik = Secret32([4; 32]);
+        t.register_invite(&net, &k2, &inv, kdf::key_hash(&ik.0), 60).await.unwrap();
+        let il = Link {
+            t: t.clone(),
+            scope: Scope::Invite { key: ik },
+        };
+        assert!(il.append(&inv, vec![1], false).await.is_ok());
+        assert!(il.append(&MailboxId([5; 32]), vec![1], false).await.is_err());
+        assert_eq!(il.fetch(&inv, 0, 10).await.unwrap().entries.len(), 1);
+        t.revoke_invite(&inv, &ik).await.unwrap();
+        assert!(il.append(&inv, vec![1], false).await.is_err());
     }
 }

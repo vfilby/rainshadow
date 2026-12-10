@@ -7,7 +7,7 @@ use crate::store::secret_handle;
 
 /// One mailbox fetch the poller does *without* holding the engine lock (C1).
 pub(crate) struct FetchJob {
-    pub t: Arc<dyn Transport>,
+    pub t: Link,
     pub url: String,
     pub mailbox: MailboxId,
     pub after: u64,
@@ -47,6 +47,7 @@ impl Engine {
     /// lock (cheap); the caller fetches them with the lock released and hands the results
     /// to [`Engine::apply_prefetch`] before running [`Engine::poll_pass`].
     pub(crate) fn fetch_plan(&mut self) -> Vec<FetchJob> {
+        self.prefetch_window = (now_ms(), 0);
         let mut jobs = Vec::new();
         let pjs: Vec<(String, MailboxId, u64)> = self
             .state
@@ -58,7 +59,7 @@ impl Engine {
             if self.is_offline(&url) {
                 continue;
             }
-            if let Ok(t) = self.transport_for(&url) {
+            if let Ok(t) = self.raw_link(&url) {
                 jobs.push(FetchJob { t, url, mailbox, after });
             }
         }
@@ -71,6 +72,19 @@ impl Engine {
             let Ok(t) = self.transport_for_net(net) else { continue };
             let Ok(n) = self.net(net) else { continue };
             let url = n.server_url.clone();
+            // Invite mailboxes aren't in the network's scope: read them by raw ID.
+            let invites: Vec<(MailboxId, u64)> = n
+                .invites
+                .iter()
+                .filter(|i| !i.used)
+                .map(|i| (i.cursor.mailbox, i.cursor.cursor))
+                .collect();
+            if let Ok(raw) = self.raw_link(&url) {
+                for (mailbox, after) in invites {
+                    jobs.push(FetchJob { t: raw.clone(), url: url.clone(), mailbox, after });
+                }
+            }
+            let Ok(n) = self.net(net) else { continue };
             let mut cursors: Vec<(MailboxId, u64)> = Vec::new();
             let group = |g: &GroupRec, out: &mut Vec<(MailboxId, u64)>| {
                 out.push((g.cur.mailbox, g.cur.cursor));
@@ -85,9 +99,10 @@ impl Engine {
                 group(&n.group, &mut cursors);
                 let k = kdf::welcome_keys(&secret, &n.my_member);
                 cursors.push((k.mailbox, n.welcome_cursor));
-            }
-            for i in n.invites.iter().filter(|i| !i.used) {
-                cursors.push((i.cursor.mailbox, i.cursor.cursor));
+                if let Some(prev) = n.prev_secret.filter(|_| now <= n.prev_secret_until_ms) {
+                    let k = kdf::welcome_keys(&prev, &n.my_member);
+                    cursors.push((k.mailbox, n.prev_welcome_cursor));
+                }
             }
             for c in &n.channels {
                 group(&c.group, &mut cursors);
@@ -106,6 +121,7 @@ impl Engine {
     /// (C11: emits [`Event::ServerStatus`] when it changes).
     pub(crate) fn apply_prefetch(&mut self, results: Vec<FetchResult>) {
         let now = now_ms();
+        self.prefetch_window.1 = now;
         let mut seen: HashMap<String, (bool, bool)> = HashMap::new(); // url -> (any ok, any network error)
         for (url, mailbox, after, r) in results {
             let e = seen.entry(url).or_default();
@@ -121,16 +137,21 @@ impl Engine {
     }
 
     /// A poll-path fetch: use the page the poller prefetched without the lock if there is
-    /// one for exactly this (mailbox, cursor); otherwise fetch now.
+    /// one for exactly this (mailbox, cursor); otherwise fetch now. Also returns bounds on
+    /// when the page was fetched (ms), for the ordering rule of SPEC §8.5.
     pub(super) async fn fetch_page(
         &mut self,
-        t: &Arc<dyn Transport>,
+        t: &Link,
         mailbox: &MailboxId,
         after: u64,
-    ) -> Result<FetchPage> {
+    ) -> Result<(FetchPage, u64, u64)> {
         match self.prefetch.remove(&(*mailbox, after)) {
-            Some(r) => Ok(r?),
-            None => Ok(t.fetch(mailbox, after, FETCH_LIMIT).await?),
+            Some(r) => Ok((r?, self.prefetch_window.0, self.prefetch_window.1)),
+            None => {
+                let lo = now_ms();
+                let page = t.fetch(mailbox, after, FETCH_LIMIT).await?;
+                Ok((page, lo, now_ms()))
+            }
         }
     }
 

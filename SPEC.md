@@ -1069,7 +1069,7 @@ Fixed in v3: **M5** and the ex-member half of **M1-residual** and **M2**. The se
 write token is gone: writes need the network's key and are scoped to it (§6.3), networks are
 admitted by owner tickets, and every network removal rotates the network secret (Welcome
 inboxes, KP stores, join slots) and the write key, and cascades the member out of channels
-and queries (§7.4). `/network kick` exists (§7.5). Tests: `rainshadow-core/tests/rotation.rs`,
+and queries (§7.4). `/network kick` exists (§7.5). Tests: `rainshadow-core/src/rotation_tests.rs`, `adversarial_tests.rs` (`m1_*`),
 server `tests/api.rs`, and the HTTP end-to-end run.
 
 Still open, by design or because the fix is a redesign:

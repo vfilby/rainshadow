@@ -132,6 +132,12 @@ fn may_remove_others(ctx: &Ctx, who: &MemberId) -> bool {
     }
 }
 
+/// Cascade (SPEC §7.4): in a channel, anyone may remove a leaf whose member ID is no longer
+/// a network member. Every member can check that against the same network log (§8.5).
+fn left_network(ctx: &Ctx, l: &LeafId) -> bool {
+    ctx.kind == Kind::Channel && ctx.binding.is_some_and(|b| !b.contains_key(&l.member))
+}
+
 /// Check a commit against SPEC §8.4a. `Ok(())` means honest clients merge it.
 pub(crate) fn check_commit(ctx: &Ctx, s: &CommitSummary) -> Result<(), Reject> {
     let mut removed: Vec<&LeafId> = Vec::new();
@@ -195,7 +201,7 @@ pub(crate) fn check_commit(ctx: &Ctx, s: &CommitSummary) -> Result<(), Reject> {
                     }
                     Prop::Remove { removed: r, proposer } => {
                         let by = proposer.as_ref().unwrap_or(c);
-                        if by != r && !may_remove_others(ctx, &by.member) {
+                        if by != r && !may_remove_others(ctx, &by.member) && !left_network(ctx, r) {
                             return no("not allowed to remove other members");
                         }
                         removed.push(r);

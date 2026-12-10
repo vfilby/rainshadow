@@ -9,7 +9,7 @@ use rainshadow_core::{BufferId, ChatLine, Client, ClientConfig, Event, LineKind,
 fn cfg(t: &Arc<MemTransport>, dir: &Path) -> ClientConfig {
     let mut c = ClientConfig::new(dir.to_path_buf());
     let t2 = t.clone();
-    c.transport_factory = Some(Arc::new(move |_url: &str, _tok: &str| {
+    c.transport_factory = Some(Arc::new(move |_url: &str| {
         t2.clone() as Arc<dyn Transport>
     }));
     c
@@ -60,9 +60,8 @@ async fn setup() -> Net {
     let alice = client(&t, dirs[0].path()).await;
     let bob = client(&t, dirs[1].path()).await;
     let carol = client(&t, dirs[2].path()).await;
-    alice.add_server("http://mem.test:7878", "tok").await.unwrap();
     let net = alice
-        .create_network(None, "fnet-network", "alicenick")
+        .create_network(&t.creation_link("http://mem.test:7878"), "fnet-network", "alicenick")
         .await
         .unwrap();
 
@@ -366,8 +365,10 @@ async fn restart_keeps_state() {
     let db = tempfile::tempdir().unwrap();
     let alice = client(&t, da.path()).await;
     let bob = client(&t, db.path()).await;
-    alice.add_server("http://mem.test", "tok").await.unwrap();
-    let net = alice.create_network(None, "restartnet", "alicenick").await.unwrap();
+    let net = alice
+        .create_network(&t.creation_link("http://mem.test"), "restartnet", "alicenick")
+        .await
+        .unwrap();
     let link = alice.create_invite(net).await.unwrap();
     bob.join_network(&link, "bobnick").await.unwrap();
     poll(&[&alice, &bob]).await;
@@ -405,22 +406,19 @@ async fn restart_keeps_state() {
     assert_eq!(carol.networks().await[0].member_count, 3);
 }
 
-/// Opt-in end-to-end check of `HttpTransport` against a running `rainshadow-server`:
-/// `RAINSHADOW_TEST_SERVER=http://127.0.0.1:7979 RAINSHADOW_TEST_TOKEN=tok cargo test -p rainshadow-core http_smoke`
+/// Opt-in end-to-end check of `HttpTransport` against a running `rainshadow-server`, with
+/// a creation link it minted (`rainshadow-server --db <db> ticket --url <url>`):
+/// `RAINSHADOW_TEST_CREATE_LINK='rainshadow://127.0.0.1:7979/create?…' cargo test -p rainshadow-core http_smoke`
 #[tokio::test]
 async fn http_smoke() {
-    let (Ok(url), Ok(tok)) = (
-        std::env::var("RAINSHADOW_TEST_SERVER"),
-        std::env::var("RAINSHADOW_TEST_TOKEN"),
-    ) else {
+    let Ok(create) = std::env::var("RAINSHADOW_TEST_CREATE_LINK") else {
         return;
     };
     let da = tempfile::tempdir().unwrap();
     let db = tempfile::tempdir().unwrap();
     let alice = Client::open(ClientConfig::new(da.path().to_path_buf())).await.unwrap();
     let bob = Client::open(ClientConfig::new(db.path().to_path_buf())).await.unwrap();
-    alice.add_server(&url, &tok).await.unwrap();
-    let net = alice.create_network(None, "httpnet", "alicenick").await.unwrap();
+    let net = alice.create_network(&create, "httpnet", "alicenick").await.unwrap();
     let link = alice.create_invite(net).await.unwrap();
     bob.join_network(&link, "bobnick").await.unwrap();
     poll(&[&alice, &bob]).await;
@@ -453,8 +451,7 @@ async fn fingerprint_mismatch_is_not_joined() {
     let db = tempfile::tempdir().unwrap();
     let alice = client(&t, da.path()).await;
     let bob = client(&t, db.path()).await;
-    alice.add_server("http://mem.test", "tok").await.unwrap();
-    let net = alice.create_network(None, "n", "alicenick").await.unwrap();
+    let net = alice.create_network(&t.creation_link("http://mem.test"), "n", "alicenick").await.unwrap();
     let link = alice.create_invite(net).await.unwrap();
     // tamper with the fingerprint
     let mut parsed = rainshadow_proto::invite::InviteLink::parse(&link).unwrap();

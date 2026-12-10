@@ -10,7 +10,6 @@ use rainshadow_core::transport::{MemTransport, Transport};
 use rainshadow_core::{BufferId, Client, ClientConfig, ClientError, Event, NetworkId};
 
 const URL: &str = "http://mem.test:7878";
-const TOKEN: &str = "write-token-Zq7uQ3vX";
 const NETWORK: &str = "ravenmoot-network";
 const CHANNEL: &str = "#midnightcouncil";
 /// A closed channel: its name must not leak either (SPEC §8.2).
@@ -21,7 +20,7 @@ const PASS: &str = "correct horse battery";
 fn cfg(t: &Arc<MemTransport>, dir: &Path, key: Option<atrest::DataKey>) -> ClientConfig {
     let mut c = ClientConfig::new(dir.to_path_buf());
     let t2 = t.clone();
-    c.transport_factory = Some(Arc::new(move |_url: &str, _tok: &str| {
+    c.transport_factory = Some(Arc::new(move |_url: &str| {
         t2.clone() as Arc<dyn Transport>
     }));
     c.data_key = key;
@@ -97,16 +96,9 @@ fn assert_clean(dir: &Path, needles: &[Vec<u8>]) {
 fn secrets_of(plain_dir: &Path) -> Vec<Vec<u8>> {
     let v: serde_json::Value =
         serde_json::from_slice(&std::fs::read(plain_dir.join("state.json")).unwrap()).unwrap();
-    let mut b64s = vec![
-        v["networks"][0]["network_secret"]
-            .as_str()
-            .expect("network_secret")
-            .to_string(),
-    ];
-    for c in v["networks"][0]["channels"].as_array().unwrap() {
-        if let Some(s) = c["join_secret"].as_str() {
-            b64s.push(s.to_string());
-        }
+    let mut b64s = Vec::new();
+    for k in ["network_secret", "write_key"] {
+        b64s.push(v["networks"][0][k].as_str().expect(k).to_string());
     }
     let mut out = vec![];
     for s in b64s {
@@ -137,9 +129,8 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
         Err(ClientError::Invalid(_))
     ));
 
-    alice.add_server(URL, TOKEN).await.unwrap();
     let net = alice
-        .create_network(None, NETWORK, "alicenickname")
+        .create_network(&t.creation_link(URL), NETWORK, "alicenickname")
         .await
         .unwrap();
     for (c, nick) in [(&bob, "bobnickname"), (&carol, "carolnickname")] {
@@ -225,7 +216,6 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
         "after the switch",
         "server sleeps",
         "bob queued",
-        TOKEN,
         "mem.test",
     ]
     .iter()
@@ -234,7 +224,7 @@ async fn encrypted_data_dirs_hold_no_plaintext() {
     needles.extend(secrets_of(dirs[0].path()));
     // Sanity: the plaintext dir does contain them, so the scan would catch a leak.
     let alice_files = files(dirs[0].path());
-    for n in [&b"carolnickname"[..], b"the eagle lands", TOKEN.as_bytes()] {
+    for n in [&b"carolnickname"[..], b"the eagle lands", b"mem.test"] {
         assert!(
             alice_files.iter().any(|(_, b)| find(b, n)),
             "{:?}",

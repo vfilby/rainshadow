@@ -5,17 +5,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
-use rainshadow_core::transport::{AppendOutcome, FetchPage, MemTransport, Transport, TransportError};
+use rainshadow_core::transport::{AppendOutcome, FetchPage, MemTransport, Transport, TransportError, WriteAuth};
+use rainshadow_proto::api::{KeyStatus, ServerInfo};
+use rainshadow_proto::ids::{MailboxId, Secret32, ServerNetId};
 use rainshadow_core::{BufferId, ChatLine, Client, ClientConfig, ClientError, Event, LineState, NetworkId};
-use rainshadow_proto::api::ServerInfo;
-use rainshadow_proto::ids::MailboxId;
 
 /// Per-client view of a shared `MemTransport` that can be cut off on its own (one client
 /// loses its network while the server and everyone else stay up).
 struct Cut {
     inner: Arc<MemTransport>,
     down: AtomicBool,
-    /// Appends get 401 (a permanent, non-network error).
+    /// Writes get 401 (a permanent, non-network error).
     unauth: AtomicBool,
 }
 
@@ -41,32 +41,70 @@ impl Transport for Cut {
         self.check()?;
         self.inner.info().await
     }
-    async fn append(&self, mb: &MailboxId, sealed: Vec<u8>, commit: bool) -> Result<AppendOutcome, TransportError> {
+    async fn create_network(&self, ticket: &str, key_hash: [u8; 32]) -> Result<ServerNetId, TransportError> {
+        self.check()?;
+        self.inner.create_network(ticket, key_hash).await
+    }
+    async fn key_status(&self, net: &ServerNetId, key: &Secret32) -> Result<KeyStatus, TransportError> {
+        self.check()?;
+        self.inner.key_status(net, key).await
+    }
+    async fn rotate_key(&self, net: &ServerNetId, key: &Secret32, next: [u8; 32]) -> Result<(), TransportError> {
         self.check()?;
         if self.unauth.load(Ordering::SeqCst) {
             return Err(TransportError::Unauthorized);
         }
-        self.inner.append(mb, sealed, commit).await
+        self.inner.rotate_key(net, key, next).await
+    }
+    async fn register_invite(&self, net: &ServerNetId, key: &Secret32, mb: &MailboxId, h: [u8; 32], ttl: u64) -> Result<(), TransportError> {
+        self.check()?;
+        if self.unauth.load(Ordering::SeqCst) {
+            return Err(TransportError::Unauthorized);
+        }
+        self.inner.register_invite(net, key, mb, h, ttl).await
+    }
+    async fn revoke_invite(&self, mb: &MailboxId, key: &Secret32) -> Result<(), TransportError> {
+        self.check()?;
+        if self.unauth.load(Ordering::SeqCst) {
+            return Err(TransportError::Unauthorized);
+        }
+        self.inner.revoke_invite(mb, key).await
+    }
+    async fn append(&self, auth: &WriteAuth, mb: &MailboxId, sealed: Vec<u8>, commit: bool) -> Result<AppendOutcome, TransportError> {
+        self.check()?;
+        if self.unauth.load(Ordering::SeqCst) {
+            return Err(TransportError::Unauthorized);
+        }
+        self.inner.append(auth, mb, sealed, commit).await
     }
     async fn fetch(&self, mb: &MailboxId, after: u64, limit: u32) -> Result<FetchPage, TransportError> {
         self.check()?;
         self.inner.fetch(mb, after, limit).await
     }
-    async fn put_slot(&self, slot: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError> {
+    async fn put_slot(&self, net: &ServerNetId, key: &Secret32, slot: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError> {
         self.check()?;
-        self.inner.put_slot(slot, sealed).await
+        if self.unauth.load(Ordering::SeqCst) {
+            return Err(TransportError::Unauthorized);
+        }
+        self.inner.put_slot(net, key, slot, sealed).await
     }
     async fn get_slot(&self, slot: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
         self.check()?;
         self.inner.get_slot(slot).await
     }
-    async fn kp_deposit(&self, store: &MailboxId, kps: Vec<Vec<u8>>) -> Result<u64, TransportError> {
+    async fn kp_deposit(&self, net: &ServerNetId, key: &Secret32, store: &MailboxId, kps: Vec<Vec<u8>>) -> Result<u64, TransportError> {
         self.check()?;
-        self.inner.kp_deposit(store, kps).await
+        if self.unauth.load(Ordering::SeqCst) {
+            return Err(TransportError::Unauthorized);
+        }
+        self.inner.kp_deposit(net, key, store, kps).await
     }
-    async fn kp_claim(&self, store: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+    async fn kp_claim(&self, net: &ServerNetId, key: &Secret32, store: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
         self.check()?;
-        self.inner.kp_claim(store).await
+        if self.unauth.load(Ordering::SeqCst) {
+            return Err(TransportError::Unauthorized);
+        }
+        self.inner.kp_claim(net, key, store).await
     }
     async fn kp_count(&self, store: &MailboxId) -> Result<u64, TransportError> {
         self.check()?;
@@ -78,7 +116,7 @@ const URL: &str = "http://mem.test:7878";
 
 fn cfg(t: Arc<dyn Transport>, dir: &Path) -> ClientConfig {
     let mut c = ClientConfig::new(dir.to_path_buf());
-    c.transport_factory = Some(Arc::new(move |_url: &str, _tok: &str| t.clone()));
+    c.transport_factory = Some(Arc::new(move |_url: &str| t.clone()));
     c
 }
 
@@ -148,8 +186,7 @@ async fn setup() -> Net {
     let alice = client(cut.clone(), dirs[0].path()).await;
     let bob = client(mem.clone(), dirs[1].path()).await;
     let carol = client(mem.clone(), dirs[2].path()).await;
-    alice.add_server(URL, "tok").await.unwrap();
-    let net = alice.create_network(None, "fnet", "alice").await.unwrap();
+    let net = alice.create_network(&mem.creation_link(URL), "fnet", "alice").await.unwrap();
     for (c, nick) in [(&bob, "bob"), (&carol, "carol")] {
         let link = alice.create_invite(net).await.unwrap();
         c.join_network(&link, nick).await.unwrap();
@@ -344,15 +381,22 @@ async fn offline_commands_fail_fast_with_offline() {
         n.alice.part(&general, None).await,
         n.alice.set_nick(n.net, "alicia").await,
         n.alice.leave_network(n.net).await,
-        n.alice.create_network(None, "other", "a").await.map(|_| ()),
+        n.alice.create_network(&n.mem.creation_link(URL), "other", "a").await.map(|_| ()),
     ] {
         let e = r.unwrap_err();
         assert!(matches!(e, ClientError::Offline(_)), "{e:?}");
     }
     // Messages still queue.
     n.alice.send(&general, "still fine", None).await.unwrap();
-    // A server the client can't reach can't be added either, with a friendly error.
-    let e = n.alice.add_server("http://elsewhere.test:7878", "tok").await.unwrap_err();
+    // A server the client can't reach can't be joined through either, with a friendly error.
+    let elsewhere = rainshadow_proto::invite::InviteLink::new(
+        "http://elsewhere.test:7878",
+        Secret32::random(),
+        rainshadow_proto::ids::Fingerprint::random(),
+    )
+    .unwrap()
+    .to_url();
+    let e = n.alice.join_network(&elsewhere, "alicia").await.unwrap_err();
     assert!(matches!(e, ClientError::Offline(_)), "{e:?}");
     drop(n.mem);
 }
@@ -402,32 +446,47 @@ async fn whole_server_outage_and_connectivity_api() {
 }
 
 #[tokio::test]
-async fn bad_token_is_reported_once_not_per_buffer() {
+async fn refused_key_is_reported_once_not_per_buffer() {
     let n = setup().await;
-    // Re-adding the server with a token the server would reject: simulate by a transport
-    // that answers 401 to everything except /v1/info.
+    // A server that refuses the network's key: simulate by a transport that answers 401 to
+    // everything except /v2/info.
     struct Unauth(Arc<MemTransport>);
     #[async_trait]
     impl Transport for Unauth {
         async fn info(&self) -> Result<ServerInfo, TransportError> {
             self.0.info().await
         }
-        async fn append(&self, _: &MailboxId, _: Vec<u8>, _: bool) -> Result<AppendOutcome, TransportError> {
+        async fn create_network(&self, _: &str, _: [u8; 32]) -> Result<ServerNetId, TransportError> {
+            Err(TransportError::Unauthorized)
+        }
+        async fn key_status(&self, _: &ServerNetId, _: &Secret32) -> Result<KeyStatus, TransportError> {
+            Err(TransportError::Unauthorized)
+        }
+        async fn rotate_key(&self, _: &ServerNetId, _: &Secret32, _: [u8; 32]) -> Result<(), TransportError> {
+            Err(TransportError::Unauthorized)
+        }
+        async fn register_invite(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId, _: [u8; 32], _: u64) -> Result<(), TransportError> {
+            Err(TransportError::Unauthorized)
+        }
+        async fn revoke_invite(&self, _: &MailboxId, _: &Secret32) -> Result<(), TransportError> {
+            Err(TransportError::Unauthorized)
+        }
+        async fn append(&self, _: &WriteAuth, _: &MailboxId, _: Vec<u8>, _: bool) -> Result<AppendOutcome, TransportError> {
             Err(TransportError::Unauthorized)
         }
         async fn fetch(&self, _: &MailboxId, _: u64, _: u32) -> Result<FetchPage, TransportError> {
             Err(TransportError::Unauthorized)
         }
-        async fn put_slot(&self, _: &MailboxId, _: Vec<u8>) -> Result<(), TransportError> {
+        async fn put_slot(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId, _: Vec<u8>) -> Result<(), TransportError> {
             Err(TransportError::Unauthorized)
         }
         async fn get_slot(&self, _: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
             Err(TransportError::Unauthorized)
         }
-        async fn kp_deposit(&self, _: &MailboxId, _: Vec<Vec<u8>>) -> Result<u64, TransportError> {
+        async fn kp_deposit(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId, _: Vec<Vec<u8>>) -> Result<u64, TransportError> {
             Err(TransportError::Unauthorized)
         }
-        async fn kp_claim(&self, _: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+        async fn kp_claim(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
             Err(TransportError::Unauthorized)
         }
         async fn kp_count(&self, _: &MailboxId) -> Result<u64, TransportError> {
@@ -446,7 +505,7 @@ async fn bad_token_is_reported_once_not_per_buffer() {
     }
     let errs = errors(&all);
     assert_eq!(errs.len(), 1, "one report for the server, not one per buffer or pass: {errs:?}");
-    assert!(errs[0].contains("bad write token"), "{errs:?}");
+    assert!(errs[0].contains("write key"), "{errs:?}");
     assert!(connectivity(&all).is_empty(), "a 401 is not 'offline': {all:?}");
 }
 
@@ -464,11 +523,11 @@ async fn failed_message_can_be_retried_or_discarded() {
     let hist = n.alice.history(&general, 50).await.unwrap();
     for id in [keep, toss] {
         let l = hist.iter().find(|l| l.id == Some(id)).unwrap();
-        assert!(matches!(l.state, LineState::Failed(ref why) if why.contains("bad write token")), "{l:?}");
+        assert!(matches!(l.state, LineState::Failed(ref why) if why.contains("write key")), "{l:?}");
     }
     let seq_before = hist.iter().find(|l| l.id == Some(keep)).unwrap().seq;
 
-    // Fixed (e.g. /server add with the new token): retry keeps the id and the place.
+    // Fixed (e.g. the network rekeyed): retry keeps the id and the place.
     n.cut.unauth.store(false, Ordering::SeqCst);
     let mut rx = n.alice.subscribe();
     n.alice.retry_pending(keep).await.unwrap();

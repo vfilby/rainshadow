@@ -455,7 +455,7 @@ async fn layout0_data_dir_is_migrated() {
         t.set_offline(false);
         let mut c = ClientConfig::new(dirs[0].path().to_path_buf());
         let t2 = t.clone();
-        c.transport_factory = Some(Arc::new(move |_u: &str, _t: &str| {
+        c.transport_factory = Some(Arc::new(move |_u: &str| {
             t2.clone() as Arc<dyn Transport>
         }));
         c.data_key = key.clone();
@@ -488,7 +488,7 @@ async fn layout0_data_dir_is_migrated() {
         drop(alice);
         let mut c = ClientConfig::new(dirs[0].path().to_path_buf());
         let t2 = t.clone();
-        c.transport_factory = Some(Arc::new(move |_u: &str, _t: &str| {
+        c.transport_factory = Some(Arc::new(move |_u: &str| {
             t2.clone() as Arc<dyn Transport>
         }));
         c.data_key = key;

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use rainshadow_proto::app::{ChannelAnnouncement, ChannelMeta};
 use rainshadow_proto::b64::B64;
-use rainshadow_proto::ids::{Fingerprint, MailboxId, MemberId, MsgId, SealKey, Secret32};
+use rainshadow_proto::ids::{Fingerprint, MailboxId, MemberId, MsgId, SealKey, Secret32, ServerNetId};
 use rainshadow_proto::kdf::MailboxKeys;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -173,8 +173,6 @@ pub struct ChannelRec {
     #[serde(alias = "invite_only")]
     pub closed: bool,
     pub topic: String,
-    /// Open channels only.
-    pub join_secret: Option<Secret32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -197,6 +195,9 @@ pub struct InviteRec {
     pub secret: Secret32,
     pub cursor: MailboxCursor,
     pub used: bool,
+    /// When its key stops working on the server (ms); 0 = never registered.
+    #[serde(default)]
+    pub expires_ms: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -207,8 +208,40 @@ pub struct NetworkRec {
     pub my_member: MemberId,
     pub sig_pub: B64,
     pub my_nick: String,
+    /// The network's ID on its server (SPEC §7.1). Joiners get it from the JoinAccept.
+    #[serde(default)]
+    pub server_net: Option<ServerNetId>,
+    /// Generation of `network_secret` and `write_key` (SPEC §7.4).
+    #[serde(default)]
+    pub generation: u32,
     /// None until the StateSnapshot arrives (joiners).
     pub network_secret: Option<Secret32>,
+    /// Authorizes writes in the network's scope. None until the snapshot (joiners).
+    #[serde(default)]
+    pub write_key: Option<Secret32>,
+    /// The previous generation's key: registers the current one's hash as its successor.
+    #[serde(default)]
+    pub prev_write_key: Option<Secret32>,
+    /// The current key's registration on the server is confirmed.
+    #[serde(default)]
+    pub key_registered: bool,
+    /// The previous generation's network secret, while its Welcome inbox is still polled
+    /// (until `prev_secret_until_ms`), with that inbox's cursor.
+    #[serde(default)]
+    pub prev_secret: Option<Secret32>,
+    #[serde(default)]
+    pub prev_secret_until_ms: u64,
+    #[serde(default)]
+    pub prev_welcome_cursor: u64,
+    /// Open channels' join slots moved with a rotation: republish where missing.
+    #[serde(default)]
+    pub republish_joins: bool,
+    /// Last `GET key` status check (ms).
+    #[serde(default)]
+    pub last_key_check_ms: u64,
+    /// A rekey is due at this time (ms): our key is expiring without a rotation we know of.
+    #[serde(default)]
+    pub rekey_at_ms: Option<u64>,
     /// Nick claims in claim order (earlier claimant wins collisions).
     pub nicks: Vec<(MemberId, String)>,
     pub ops: Vec<MemberId>,
@@ -267,10 +300,10 @@ pub struct PendingJoin {
     pub cursor: MailboxCursor,
 }
 
+/// A server in use (added implicitly by creation and invite links).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ServerRec {
     pub url: String,
-    pub token: String,
     pub ttl_secs: u64,
 }
 

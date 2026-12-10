@@ -14,7 +14,9 @@
 //! and ratatui + crossterm's `EventStream` compose naturally with `tokio::select!`.
 //!
 //! # Nomenclature (IRC)
-//! * **server** – a `rainshadow-server` instance (dead-drop relay). Added with [`Client::add_server`].
+//! * **server** – a `rainshadow-server` instance (dead-drop relay). Used implicitly: a
+//!   creation link ([`Client::create_network`]) or an invite link ([`Client::join_network`])
+//!   names it.
 //! * **network** – an encrypted community (an MLS group); one nick per network.
 //! * **channel** – `#name`; open (in the network directory, self-join) or closed (not listed,
 //!   invitation by a member only; `+i` in IRC terms).
@@ -33,8 +35,8 @@ use crate::transport::Transport;
 // Configuration
 // ---------------------------------------------------------------------------------------
 
-/// Builds a transport for `(server_base_url, write_token)`. Defaults to `HttpTransport`.
-pub type TransportFactory = Arc<dyn Fn(&str, &str) -> Arc<dyn Transport> + Send + Sync>;
+/// Builds a transport for a server base URL. Defaults to `HttpTransport`.
+pub type TransportFactory = Arc<dyn Fn(&str) -> Arc<dyn Transport> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct ClientConfig {
@@ -247,6 +249,84 @@ pub struct PendingJoinInfo {
     pub since_ms: u64,
 }
 
+/// A mailbox in dev mode (SPEC §10.1): the inner ID clients use, the ID the server stores
+/// it under (both base64url), and my cursor in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevMailbox {
+    pub inner: String,
+    pub stored: String,
+    pub cursor: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevMember {
+    /// Member ID, hex.
+    pub member: String,
+    pub nick: String,
+    /// Grouped fingerprint (`abcd 1234 …`).
+    pub fingerprint: String,
+    pub op: bool,
+    pub me: bool,
+}
+
+/// A channel or query in dev mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevGroup {
+    pub buffer: BufferId,
+    pub title: String,
+    /// "channel", "closed channel" or "query".
+    pub kind: String,
+    /// MLS group ID, hex.
+    pub group_id: String,
+    pub epoch: u64,
+    pub members: usize,
+    pub mailbox: DevMailbox,
+    /// The previous epoch's mailbox while it is still polled.
+    pub prev_mailbox: Option<DevMailbox>,
+    /// Open channels: the join slot at the current generation.
+    pub join_slot: Option<DevMailbox>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevInvite {
+    pub id: String,
+    pub mailbox: String,
+    pub created_ms: u64,
+    pub expires_ms: u64,
+}
+
+/// Everything dev mode shows about one network (SPEC §10.1). Never contains secrets: the
+/// write key appears only as a short ID of its hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevNetworkInfo {
+    /// Local network ID (the network's MLS group ID), hex.
+    pub network_id: String,
+    pub name: String,
+    pub server_url: String,
+    /// The network's ID on the server, base64url (empty while joining).
+    pub server_network: String,
+    /// Generation of the network secret and write key (SPEC §7.4).
+    pub generation: u32,
+    /// The network group's MLS epoch.
+    pub epoch: u64,
+    pub my_member: String,
+    pub my_fingerprint: String,
+    /// First 8 bytes of the write key's hash, hex (empty while joining).
+    pub write_key_id: String,
+    /// The current key's registration on the server is confirmed.
+    pub key_registered: bool,
+    pub network_mailbox: DevMailbox,
+    pub prev_network_mailbox: Option<DevMailbox>,
+    pub welcome_inbox: Option<DevMailbox>,
+    /// The previous generation's Welcome inbox, while it is still polled.
+    pub prev_welcome_inbox: Option<DevMailbox>,
+    pub kp_store: Option<DevMailbox>,
+    /// Unused invites.
+    pub invites: Vec<DevInvite>,
+    pub members: Vec<DevMember>,
+    pub groups: Vec<DevGroup>,
+}
+
 /// An invite link I created for a network.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InviteInfo {
@@ -406,7 +486,7 @@ pub enum ClientError {
     AmbiguousChannel(String),
     #[error("no such nick {0}")]
     NoSuchNick(String),
-    #[error("no server configured; use /server add <url> <token>")]
+    #[error("no server: create a network with a creation link from a server's owner, or join one with an invite link")]
     NoServer,
     #[error("not permitted: {0}")]
     NotPermitted(String),
@@ -660,36 +740,45 @@ impl Client {
         self.inner.engine.lock().await.remove_keychain_unlock()
     }
 
-    // ----- servers (/server) -----
+    // ----- servers (/server list) -----
 
-    /// `/server add <url> <token>`: verify via `GET /v1/info` and remember. Adding a URL
-    /// that is already configured replaces its write token (e.g. after a server reset).
-    /// Fails with [`ClientError::Offline`] if the server can't be reached.
-    pub async fn add_server(&self, url: &str, write_token: &str) -> Result<ServerEntry> {
-        with_engine_net!(self, |e| e.add_server(url, write_token).await)
-    }
-
+    /// Servers in use. They are added implicitly by creation and invite links.
     pub async fn servers(&self) -> Vec<ServerEntry> {
         self.inner.engine.lock().await.servers()
     }
 
     // ----- networks (/network) -----
 
-    /// `/network create <name>`: new network group on `server_url` (or the only/first
-    /// configured server if None). I become its first op with nick `nick`.
-    pub async fn create_network(
-        &self,
-        server_url: Option<&str>,
-        name: &str,
-        nick: &str,
-    ) -> Result<NetworkId> {
-        with_engine_net!(self, |e| e.create_network(server_url, name, nick).await)
+    /// `/network create <creation link> <name> [nick]` (SPEC §7.1): redeem a single-use
+    /// creation link from the server's owner (`rainshadow-server ticket`). I become the new
+    /// network's first op with nick `nick`. Fails with [`ClientError::Transport`]
+    /// (`BadTicket`) if the ticket is unknown, used or expired.
+    pub async fn create_network(&self, creation_link: &str, name: &str, nick: &str) -> Result<NetworkId> {
+        with_engine_net!(self, |e| e.create_network(creation_link, name, nick).await)
     }
 
     /// `/network invite`: create a single-use invite and return the `rainshadow://` link.
-    /// Ops only. My client auto-accepts the first JoinRequest on it while I'm online.
+    /// Ops only. Registers the link's invite key on the server (7 days). My client
+    /// auto-accepts the first JoinRequest on it while I'm online.
     pub async fn create_invite(&self, network: NetworkId) -> Result<String> {
-        with_engine!(self, |e| e.create_invite(network))
+        with_engine_net!(self, |e| e.create_invite(network).await)
+    }
+
+    /// `/network kick <nick> [reason]` (SPEC §7.5): remove a member from the whole network.
+    /// Ops only. Starts a new generation; the cascade takes them out of channels and queries.
+    pub async fn kick_from_network(&self, network: NetworkId, nick: &str, reason: Option<&str>) -> Result<()> {
+        with_engine_net!(self, |e| e.kick_from_network(network, nick, reason).await)
+    }
+
+    /// Dev mode (SPEC §10.1): IDs, generations, epochs, mailboxes and fingerprints of a
+    /// network. No secrets.
+    pub async fn dev_info(&self, network: NetworkId) -> Result<DevNetworkInfo> {
+        self.inner.engine.lock().await.dev_info(network)
+    }
+
+    /// Dev mode: ask the server about the network's current write key.
+    pub async fn dev_check_key(&self, network: NetworkId) -> Result<rainshadow_proto::api::KeyStatus> {
+        with_engine_net!(self, |e| e.dev_check_key(network).await)
     }
 
     /// `/network join <link> <nick>`: post a JoinRequest. Completes asynchronously:

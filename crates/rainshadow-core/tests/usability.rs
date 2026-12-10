@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rainshadow_core::transport::{AppendOutcome, FetchPage, MemTransport, Transport, TransportError};
-use rainshadow_proto::api::ServerInfo;
+use rainshadow_core::transport::{AppendOutcome, FetchPage, MemTransport, Transport, TransportError, WriteAuth};
+use rainshadow_proto::api::{KeyStatus, ServerInfo};
+use rainshadow_proto::ids::{MailboxId, Secret32, ServerNetId};
 use rainshadow_core::{BufferId, ChannelInfo, Client, ClientConfig, ClientError, Event, LineKind, NetworkId};
-use rainshadow_proto::ids::MailboxId;
 
 /// Wraps `MemTransport`; can simulate a dead server or a slow one.
 struct Flaky {
@@ -37,9 +37,29 @@ impl Transport for Flaky {
         self.check()?;
         self.inner.info().await
     }
-    async fn append(&self, mb: &MailboxId, sealed: Vec<u8>, commit: bool) -> Result<AppendOutcome, TransportError> {
+    async fn create_network(&self, ticket: &str, key_hash: [u8; 32]) -> Result<ServerNetId, TransportError> {
         self.check()?;
-        self.inner.append(mb, sealed, commit).await
+        self.inner.create_network(ticket, key_hash).await
+    }
+    async fn key_status(&self, net: &ServerNetId, key: &Secret32) -> Result<KeyStatus, TransportError> {
+        self.check()?;
+        self.inner.key_status(net, key).await
+    }
+    async fn rotate_key(&self, net: &ServerNetId, key: &Secret32, next: [u8; 32]) -> Result<(), TransportError> {
+        self.check()?;
+        self.inner.rotate_key(net, key, next).await
+    }
+    async fn register_invite(&self, net: &ServerNetId, key: &Secret32, mb: &MailboxId, h: [u8; 32], ttl: u64) -> Result<(), TransportError> {
+        self.check()?;
+        self.inner.register_invite(net, key, mb, h, ttl).await
+    }
+    async fn revoke_invite(&self, mb: &MailboxId, key: &Secret32) -> Result<(), TransportError> {
+        self.check()?;
+        self.inner.revoke_invite(mb, key).await
+    }
+    async fn append(&self, auth: &WriteAuth, mb: &MailboxId, sealed: Vec<u8>, commit: bool) -> Result<AppendOutcome, TransportError> {
+        self.check()?;
+        self.inner.append(auth, mb, sealed, commit).await
     }
     async fn fetch(&self, mb: &MailboxId, after: u64, limit: u32) -> Result<FetchPage, TransportError> {
         if self.slow_fetch.load(Ordering::SeqCst) {
@@ -48,21 +68,21 @@ impl Transport for Flaky {
         self.check()?;
         self.inner.fetch(mb, after, limit).await
     }
-    async fn put_slot(&self, slot: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError> {
+    async fn put_slot(&self, net: &ServerNetId, key: &Secret32, slot: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError> {
         self.check()?;
-        self.inner.put_slot(slot, sealed).await
+        self.inner.put_slot(net, key, slot, sealed).await
     }
     async fn get_slot(&self, slot: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
         self.check()?;
         self.inner.get_slot(slot).await
     }
-    async fn kp_deposit(&self, store: &MailboxId, kps: Vec<Vec<u8>>) -> Result<u64, TransportError> {
+    async fn kp_deposit(&self, net: &ServerNetId, key: &Secret32, store: &MailboxId, kps: Vec<Vec<u8>>) -> Result<u64, TransportError> {
         self.check()?;
-        self.inner.kp_deposit(store, kps).await
+        self.inner.kp_deposit(net, key, store, kps).await
     }
-    async fn kp_claim(&self, store: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+    async fn kp_claim(&self, net: &ServerNetId, key: &Secret32, store: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
         self.check()?;
-        self.inner.kp_claim(store).await
+        self.inner.kp_claim(net, key, store).await
     }
     async fn kp_count(&self, store: &MailboxId) -> Result<u64, TransportError> {
         self.check()?;
@@ -72,7 +92,7 @@ impl Transport for Flaky {
 
 fn cfg(t: Arc<dyn Transport>, dir: &Path) -> ClientConfig {
     let mut c = ClientConfig::new(dir.to_path_buf());
-    c.transport_factory = Some(Arc::new(move |_url: &str, _tok: &str| t.clone()));
+    c.transport_factory = Some(Arc::new(move |_url: &str| t.clone()));
     c
 }
 
@@ -113,8 +133,7 @@ async fn setup() -> Net {
     let alice = client(t.clone(), dirs[0].path()).await;
     let bob = client(t.clone(), dirs[1].path()).await;
     let carol = client(t.clone(), dirs[2].path()).await;
-    alice.add_server("http://mem.test:7878", "tok").await.unwrap();
-    let net = alice.create_network(None, "fnet", "alice").await.unwrap();
+    let net = alice.create_network(&t.creation_link("http://mem.test:7878"), "fnet", "alice").await.unwrap();
     for (c, nick) in [(&bob, "bob"), (&carol, "carol")] {
         let link = alice.create_invite(net).await.unwrap();
         c.join_network(&link, nick).await.unwrap();
@@ -421,11 +440,11 @@ async fn data_dir_is_locked_while_open() {
 #[tokio::test]
 async fn server_status_events_on_change() {
     let mem = Arc::new(MemTransport::new());
+    let link = mem.creation_link("http://mem.test:7878");
     let flaky = Flaky::new(mem);
     let dir = tempfile::tempdir().unwrap();
     let c = client(flaky.clone(), dir.path()).await;
-    c.add_server("http://mem.test:7878", "tok").await.unwrap();
-    c.create_network(None, "solo", "me").await.unwrap();
+    c.create_network(&link, "solo", "me").await.unwrap();
     let status = |evs: &[Event]| {
         evs.iter()
             .filter_map(|e| match e {
@@ -447,11 +466,11 @@ async fn server_status_events_on_change() {
 #[tokio::test]
 async fn polling_does_not_hold_the_lock_during_fetches() {
     let mem = Arc::new(MemTransport::new());
+    let link = mem.creation_link("http://mem.test:7878");
     let flaky = Flaky::new(mem);
     let dir = tempfile::tempdir().unwrap();
     let c = client(flaky.clone(), dir.path()).await;
-    c.add_server("http://mem.test:7878", "tok").await.unwrap();
-    let net = c.create_network(None, "solo", "me").await.unwrap();
+    let net = c.create_network(&link, "solo", "me").await.unwrap();
     let a = c.create_channel(net, "#a", false).await.unwrap();
     flaky.slow_fetch.store(true, Ordering::SeqCst);
     let poller = {
