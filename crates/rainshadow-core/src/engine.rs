@@ -531,7 +531,7 @@ impl Engine {
             return;
         }
         let text = e.to_string();
-        // Server-level errors (bad write token, …) are the same for every buffer on that
+        // Server-level errors (a refused write key, …) are the same for every buffer on that
         // server: report them once, not once per buffer.
         let (buffer, key) = match e {
             ClientError::Transport(_) => (
@@ -2343,14 +2343,15 @@ impl Engine {
         if self.net(net).is_err() {
             return; // left or removed during the sync
         }
-        if let Err(e) = self.maintain_network(net).await {
-            self.report(nb.clone(), &e);
-        }
+        // Key first: after a rotation the KP top-up and republishing need the new key.
         if let Err(e) = self.key_upkeep(net).await {
             self.report(nb.clone(), &e);
         }
         if self.net(net).is_err() {
             return;
+        }
+        if let Err(e) = self.maintain_network(net).await {
+            self.report(nb.clone(), &e);
         }
         if let Err(e) = self.poll_invites(net).await {
             self.report(nb.clone(), &e);
