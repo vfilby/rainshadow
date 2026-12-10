@@ -18,9 +18,10 @@ use serde::{Deserialize, Serialize};
 pub enum Command {
     /// Plain text (or `//text`, which sends a literal leading slash).
     Say(String),
-    ServerAdd { url: String, token: String },
     ServerList,
-    NetworkCreate { name: String, nick: Option<String> },
+    /// `/network create [<creation link>] <name> [nick]`; `link: None` means "read it from
+    /// the clipboard" (SPEC §7.1).
+    NetworkCreate { link: Option<String>, name: String, nick: Option<String> },
     NetworkInvite,
     /// `link: None` means "read it from the clipboard".
     NetworkJoin { link: Option<String>, nick: String },
@@ -35,6 +36,8 @@ pub enum Command {
     NetworkInvites,
     /// `/network revoke <id>`: revoke an unused invite.
     NetworkRevoke(String),
+    /// `/network kick <nick> [reason]`: remove someone from the whole network (ops).
+    NetworkKick { nick: String, reason: Option<String> },
     Nick(String),
     /// `/join #chan [closed]` (`+i` is an alias for `closed`, `open` the default).
     Join { channel: String, closed: bool },
@@ -72,14 +75,16 @@ pub enum Command {
     Poll,
     /// Toggle the dimmed msgid column.
     Ids,
+    /// `/dev on|off` sets dev mode; bare `/dev` shows the current network's IDs (SPEC §10.1).
+    Dev(Option<bool>),
     Help(Option<String>),
     Quit,
 }
 
 /// Command name and usage, for `/help` and error messages.
 pub const HELP: &[(&str, &str)] = &[
-    ("server", "/server add <url> <token> | /server list"),
-    ("network", "/network create <name> [nick] | invite | join [<link>] <nick> | list | leave | pending | cancel <id> | invites | revoke <id>"),
+    ("server", "/server list   (servers come with creation and invite links)"),
+    ("network", "/network create [<creation link>] <name> [nick] | invite | join [<link>] <nick> | kick <nick> [reason] | list | leave | pending | cancel <id> | invites | revoke <id>"),
     ("nick", "/nick <nick>"),
     ("join", "/join #chan [closed]   (closed: not listed; members invite others; shown as #chan~tag; +i works too)"),
     ("invite", "/invite <nick> [#chan]"),
@@ -108,6 +113,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("close", "/close"),
     ("poll", "/poll"),
     ("ids", "/ids   toggle message-id column"),
+    ("dev", "/dev [on|off]   dev mode: IDs, epochs, generations, fingerprints"),
     ("help", "/help [command]"),
     ("quit", "/quit"),
 ];
@@ -166,22 +172,37 @@ pub fn parse(input: &str) -> Result<Command, String> {
     let bad = || Err(usage(&name));
     let cmd = match name.as_str() {
         "server" => match word(args) {
-            ("add", a) => match word(a) {
-                (url, t) if !url.is_empty() && !t.trim().is_empty() && !t.contains(' ') => {
-                    Command::ServerAdd { url: url.into(), token: t.trim().into() }
-                }
-                _ => return bad(),
-            },
+            ("add", _) => {
+                return Err("servers aren't added by hand anymore: create a network with a \
+                            creation link from the server's owner (/network create <link> \
+                            <name>), or join one with an invite link (/network join <link> \
+                            <nick>)"
+                    .into());
+            }
             ("list", "") | ("", "") => Command::ServerList,
             _ => return bad(),
         },
         "network" | "net" => match word(args) {
-            ("create", a) => match word(a) {
+            ("create", a) => {
+                // An optional creation link first (it has no spaces), then the name and an
+                // optional nick.
+                let (link, rest) = match word(a) {
+                    (l, rest) if l.starts_with("rainshadow://") => (Some(clean_link(l)), rest),
+                    _ => (None, a),
+                };
+                match word(rest) {
+                    ("", _) => return bad(),
+                    (n, nick) if !n.contains("rainshadow://") => Command::NetworkCreate {
+                        link,
+                        name: n.into(),
+                        nick: opt(nick).map(|s| word(&s).0.to_string()),
+                    },
+                    _ => return bad(),
+                }
+            }
+            ("kick", a) => match word(a) {
                 ("", _) => return bad(),
-                (n, nick) => Command::NetworkCreate {
-                    name: n.into(),
-                    nick: opt(nick).map(|s| word(&s).0.to_string()),
-                },
+                (nick, reason) => Command::NetworkKick { nick: nick.into(), reason: opt(reason) },
             },
             ("invite", "") => Command::NetworkInvite,
             ("join", a) => {
@@ -312,6 +333,12 @@ pub fn parse(input: &str) -> Result<Command, String> {
         },
         "poll" => Command::Poll,
         "ids" => Command::Ids,
+        "dev" => match args.trim().to_lowercase().as_str() {
+            "" => Command::Dev(None),
+            "on" => Command::Dev(Some(true)),
+            "off" => Command::Dev(Some(false)),
+            _ => return bad(),
+        },
         "help" => Command::Help(opt(args).map(|s| s.trim_start_matches('/').to_lowercase())),
         "quit" | "exit" => Command::Quit,
         _ => return Err(usage(&name)),
@@ -336,19 +363,36 @@ mod tests {
 
     #[test]
     fn server_and_network() {
-        assert_eq!(
-            parse("/server add http://127.0.0.1:7878 tok123"),
-            Ok(Command::ServerAdd { url: "http://127.0.0.1:7878".into(), token: "tok123".into() })
-        );
-        assert!(parse("/server add http://x").is_err());
+        let e = parse("/server add http://127.0.0.1:7878 tok123").unwrap_err();
+        assert!(e.contains("creation link"), "{e}");
+        assert_eq!(parse("/server list"), Ok(Command::ServerList));
         assert_eq!(
             parse("/network create corvidae"),
-            Ok(Command::NetworkCreate { name: "corvidae".into(), nick: None })
+            Ok(Command::NetworkCreate { link: None, name: "corvidae".into(), nick: None })
         );
         assert_eq!(
             parse("/network create corvidae huginn"),
-            Ok(Command::NetworkCreate { name: "corvidae".into(), nick: Some("huginn".into()) })
+            Ok(Command::NetworkCreate { link: None, name: "corvidae".into(), nick: Some("huginn".into()) })
         );
+        assert_eq!(
+            parse("/network create rainshadow://h:1/create?v=3&tls=0&t=abc corvidae huginn"),
+            Ok(Command::NetworkCreate {
+                link: Some("rainshadow://h:1/create?v=3&tls=0&t=abc".into()),
+                name: "corvidae".into(),
+                nick: Some("huginn".into()),
+            })
+        );
+        assert!(parse("/network create rainshadow://h/create?t=a").is_err(), "needs a name");
+        assert_eq!(
+            parse("/network kick carol spamming the channel"),
+            Ok(Command::NetworkKick { nick: "carol".into(), reason: Some("spamming the channel".into()) })
+        );
+        assert_eq!(parse("/network kick carol"), Ok(Command::NetworkKick { nick: "carol".into(), reason: None }));
+        assert!(parse("/network kick").is_err());
+        assert_eq!(parse("/dev"), Ok(Command::Dev(None)));
+        assert_eq!(parse("/dev on"), Ok(Command::Dev(Some(true))));
+        assert_eq!(parse("/dev OFF"), Ok(Command::Dev(Some(false))));
+        assert!(parse("/dev maybe").is_err());
         assert_eq!(parse("/network invite"), Ok(Command::NetworkInvite));
         assert_eq!(
             parse("/network join rainshadow://h/x?y muninn"),
