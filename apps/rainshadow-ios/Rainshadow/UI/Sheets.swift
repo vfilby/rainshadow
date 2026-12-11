@@ -361,6 +361,11 @@ struct NewChannelView: View {
                     Text(secret ? "🔒" : "#").foregroundStyle(Theme.muted)
                     TextField("channel", text: $name).textInputAutocapitalization(.never).autocorrectionDisabled()
                         .accessibilityIdentifier("channel-name")
+                        // Channel names have no spaces: typing one gives a dash.
+                        .onChange(of: name) { _, n in
+                            let d = n.replacingOccurrences(of: #"\s"#, with: "-", options: .regularExpression)
+                            if d != n { name = d }
+                        }
                 }
             }
             Section {

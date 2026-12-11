@@ -13,7 +13,7 @@
   const net = $derived(app.net(network));
 
   // svelte-ignore state_referenced_locally
-  let name = $state(initial.replace(/^#/, ""));
+  let name = $state(dashed(initial.replace(/^#/, "")));
   let closed = $state(false);
   let error = $state<string | null>(null);
   let busy = $state(false);
@@ -26,6 +26,18 @@
       existing = [];
     }
   });
+
+  // Channel names have no spaces: typing one gives a dash, keeping the caret where it was.
+  function dashed(s: string) {
+    return s.replace(/\s/g, "-");
+  }
+  function onNameInput(e: Event) {
+    const el = e.currentTarget as HTMLInputElement;
+    if (!/\s/.test(el.value)) return;
+    const at = el.selectionStart;
+    name = el.value = dashed(el.value);
+    el.setSelectionRange(at, at);
+  }
 
   const full = $derived(chanName(name || ""));
   // An open channel of that name (in the directory), or secret ones I'm already in.
@@ -65,7 +77,7 @@
       <span>Name</span>
       <div class="hash">
         <span aria-hidden="true">#</span>
-        <input class="input" bind:value={name} placeholder="general" autocomplete="off" data-testid="channel-name" />
+        <input class="input" bind:value={name} oninput={onNameInput} placeholder="general" autocomplete="off" data-testid="channel-name" />
       </div>
     </label>
     <fieldset class="kind">

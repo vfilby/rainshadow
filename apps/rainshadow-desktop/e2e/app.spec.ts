@@ -203,6 +203,13 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("new-channel-dialog")).toBeVisible();
     await page.getByTestId("channel-name").fill("songs");
     await expect(page.getByTestId("join-instead")).toBeVisible(); // #songs exists
+    // Spaces become dashes as you type, even mid-word.
+    await page.getByTestId("channel-name").fill("");
+    await page.getByTestId("channel-name").pressSequentially("trip planning");
+    await expect(page.getByTestId("channel-name")).toHaveValue("trip-planning");
+    await page.getByTestId("channel-name").press("Home");
+    await page.getByTestId("channel-name").pressSequentially("pod ");
+    await expect(page.getByTestId("channel-name")).toHaveValue("pod-trip-planning");
     await page.getByTestId("channel-name").fill("plans");
     await expect(page.getByTestId("channel-open")).toBeChecked(); // open is the default
     await page.getByTestId("channel-closed").check();
