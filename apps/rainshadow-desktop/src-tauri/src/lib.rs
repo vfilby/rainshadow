@@ -9,6 +9,7 @@
 //!   the same as the TUI, so both clients share one identity; core's data-dir lock stops
 //!   them running at once and the app shows that as a startup error with Retry).
 //! * `RAINSHADOW_POLL_MS` – poll interval override; otherwise Settings (default 2000).
+//! * `RAINSHADOW_UPDATE_URL` – where to look for releases (testing; see update.rs).
 //! * GUI settings: `settings.json` in the app config dir (`~/Library/Application Support/com.eff3.rainshadow`).
 
 pub mod attention;
@@ -19,6 +20,7 @@ pub mod keychain;
 pub mod native;
 pub mod secret_clip;
 pub mod settings;
+pub mod update;
 
 use std::path::PathBuf;
 
@@ -55,8 +57,10 @@ pub fn run() {
                 .unwrap_or_else(|_| ClientConfig::default_data_dir().join("desktop"));
             settings::tighten(&config_dir);
             app.manage(bridge::AppState::new(env_data_dir.clone(), config_dir, poll_override));
+            app.manage(update::Updates::default());
             let handle = app.handle().clone();
             e2e::maybe_spawn_stdin_driver(&handle);
+            update::spawn_periodic(&handle);
             let state = app.state::<bridge::AppState>();
             // A locked data dir (TUI running) is not fatal: the UI shows the error + Retry.
             if let Err(e) = tauri::async_runtime::block_on(state.start(&handle)) {

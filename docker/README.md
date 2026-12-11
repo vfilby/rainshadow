@@ -144,8 +144,8 @@ docker compose -f docker/compose.yaml up -d --build             # build and run 
 scripts/publish-image.sh 0.1.0                                  # release: amd64 + arm64, pushed
 ```
 
-`publish-image.sh` builds both images from the release tag (not your checkout) and needs
+`publish-image.sh` rebuilds both images from a release tag (not your checkout) and needs
 `docker login ghcr.io` once. CI (`.github/workflows/images.yml`) runs the server-side
-tests (`docker/test.Dockerfile`) and builds both images on every push to main (tags `main`,
-`sha-…`) and on release tags (`X.Y.Z`, `X.Y`, `latest`), pushing to GHCR with the workflow's own
-token. Run it by hand with a `tag` input to publish a release that predates the workflow.
+tests (`docker/test.Dockerfile`) and builds both images on every push to main, which is a
+release: tags `X.Y.Z` (scripts/version.sh), `X.Y`, `latest`, `main` and `sha-…`, pushed to
+GHCR with the workflow's own token.

@@ -69,6 +69,8 @@ import type {
   ServerDto,
   SettingsDto,
   ThreadSummaryDto,
+  UpdateCheckDto,
+  UpdateDto,
 } from "./bindings";
 
 const SERVER = "http://127.0.0.1:7878";
@@ -104,6 +106,7 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   catch_up_on_launch: "when_for_you",
   who_can_read_visible: false,
   network_colours: {},
+  check_updates: true,
 };
 
 const SETTINGS_KEY = "rainshadow.mock.settings.v1";
@@ -214,9 +217,14 @@ export interface MockOptions {
   catchUp?: boolean;
   /** Touch ID unlock is available (and, with `encrypted`, already set up). */
   touchId?: boolean;
+  /** A newer release is out (`?update`): the update banner shows at launch. */
+  update?: boolean;
   /** A new data dir: the setup screen (encrypt, or continue without) comes first. */
   needsSetup?: boolean;
 }
+
+/** The mock build's version. */
+const MOCK_VERSION = "0.0.1";
 
 /** The mock's passcode for `?encrypted`. */
 export const MOCK_PASSCODE = "correct horse battery";
@@ -231,6 +239,9 @@ const NO_CORE = new Set([
   "setupEncryption",
   "skipEncryption",
   "revealDataDir",
+  "updateStatus",
+  "checkForUpdates",
+  "openUpdate",
   "useDataDir",
   "onEvent",
   "onAppEvent",
@@ -294,6 +305,7 @@ export class MockBackend implements Backend {
     this.needsSetup = !!opts.needsSetup && !opts.encrypted;
     this.touchIdAvailable = !!opts.touchId;
     this.touchId = !!opts.encrypted && !!opts.touchId;
+    this.updateOut = !!opts.update;
     this.openBuffer({ kind: "status" }, "status", null, false);
     if (!opts.empty) this.seed();
     if (opts.offline) {
@@ -745,9 +757,34 @@ export class MockBackend implements Backend {
 
   // ----- app -----
 
+  /** What `?update` pretends GitHub has. */
+  private mockUpdate(): UpdateDto | null {
+    return this.updateOut
+      ? { current: MOCK_VERSION, latest: "0.0.2", url: "https://github.com/vfilby/rainshadow/releases/tag/v0.0.2" }
+      : null;
+  }
+
+  async updateStatus(): Promise<UpdateDto | null> {
+    return this.mockUpdate();
+  }
+
+  async checkForUpdates(): Promise<UpdateCheckDto> {
+    const update = this.mockUpdate();
+    return { current: MOCK_VERSION, latest: update?.latest ?? MOCK_VERSION, update: update ?? undefined };
+  }
+
+  async openUpdate(): Promise<void> {
+    if (!this.mockUpdate()) throw { kind: "invalid", message: "no update to open" };
+    this.updatesOpened++;
+  }
+
+  /** How many times openUpdate ran (tests). */
+  updatesOpened = 0;
+  private updateOut = false;
+
   async appInfo(): Promise<AppInfoDto> {
     return {
-      version: "0.0.1-mock",
+      version: `${MOCK_VERSION} (mock)`,
       data_dir: this.dataDir,
       data_dir_from_env: false,
       poll_ms: this.settings.poll_ms,

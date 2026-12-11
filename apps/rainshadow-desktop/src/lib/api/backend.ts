@@ -37,6 +37,8 @@ import type {
   ServerDto,
   SettingsDto,
   ThreadSummaryDto,
+  UpdateCheckDto,
+  UpdateDto,
 } from "./bindings";
 
 export type * from "./bindings";
@@ -59,6 +61,14 @@ export interface Backend {
   retryStartup(): Promise<AppInfoDto>;
   /** Show the core data dir in Finder. */
   revealDataDir(): Promise<void>;
+
+  // updates (src-tauri/src/update.rs): every build on main is a GitHub release
+  /** The newer release found so far, if any (later ones arrive as `update_available`). */
+  updateStatus(): Promise<UpdateDto | null>;
+  /** Ask GitHub now. Rejects {kind:"network"} when it can't be reached. */
+  checkForUpdates(): Promise<UpdateCheckDto>;
+  /** Open the newer release's page in the browser. */
+  openUpdate(): Promise<void>;
   /** Switch to another data dir (null = default) and start; only while startup failed. */
   useDataDir(path: string | null): Promise<AppInfoDto>;
 

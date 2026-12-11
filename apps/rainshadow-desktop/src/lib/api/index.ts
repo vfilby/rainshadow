@@ -35,6 +35,7 @@ export function createBackend(): Backend {
     encrypted: params?.has("encrypted") ?? false,
     touchId: params?.has("touchid") ?? false,
     needsSetup: params?.has("setup") ?? false,
+    update: params?.has("update") ?? false,
     offline: params?.has("offline") ?? false,
     botDelayMs: num("botdelay"),
     joinDelayMs: num("joindelay"),

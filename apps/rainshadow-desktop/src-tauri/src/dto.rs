@@ -89,10 +89,12 @@ pub enum MenuAction {
     KeysSheet,
     /// ⌘⇧F: search all buffers.
     SearchAll,
+    /// rainshadow menu: look for a newer release now (update.rs).
+    CheckForUpdates,
 }
 
 impl MenuAction {
-    pub const ALL: [MenuAction; 21] = [
+    pub const ALL: [MenuAction; 22] = [
         MenuAction::Settings,
         MenuAction::NewNetwork,
         MenuAction::JoinNetwork,
@@ -114,6 +116,7 @@ impl MenuAction {
         MenuAction::ToggleDensity,
         MenuAction::KeysSheet,
         MenuAction::SearchAll,
+        MenuAction::CheckForUpdates,
     ];
 
     /// The menu item id (= the serde name).
@@ -137,6 +140,32 @@ pub enum AppEventDto {
     Menu { action: MenuAction },
     /// Switch to this buffer (the user activated the app right after a notification for it).
     OpenBuffer { buffer: BufferRef },
+    /// A newer release is out (update.rs; found by the periodic or a manual check).
+    UpdateAvailable { update: UpdateDto },
+}
+
+/// A newer release than this build.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UpdateDto {
+    /// This build's version (X.Y.Z).
+    pub current: String,
+    /// The newer release's version.
+    pub latest: String,
+    /// Its release page on GitHub (downloads). `open_update` opens it.
+    pub url: String,
+}
+
+/// The result of `check_for_updates`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UpdateCheckDto {
+    /// This build's version (X.Y.Z).
+    pub current: String,
+    /// The newest published release (None before the first one).
+    #[ts(optional)]
+    pub latest: Option<String>,
+    /// Set when `latest` is newer than `current`.
+    #[ts(optional)]
+    pub update: Option<UpdateDto>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -195,6 +224,8 @@ pub fn bindings() -> String {
         EncryptionDto::decl(&cfg),
         MenuAction::decl(&cfg),
         AppEventDto::decl(&cfg),
+        UpdateDto::decl(&cfg),
+        UpdateCheckDto::decl(&cfg),
         crate::settings::ThemeDto::decl(&cfg),
         crate::settings::NotificationDetail::decl(&cfg),
         crate::settings::Density::decl(&cfg),

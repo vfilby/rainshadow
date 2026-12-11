@@ -248,7 +248,7 @@ fn draw_title(f: &mut Frame, app: &App, area: Rect, split: bool) {
         )
     } else {
         match (&b.info.id, &b.info.topic) {
-            (BufferId::Status, _) => format!(" rainshadow v{} · status", env!("CARGO_PKG_VERSION")),
+            (BufferId::Status, _) => format!(" rainshadow v{} · status", rainshadow_version::VERSION),
             (_, Some(t)) if !t.is_empty() => format!(" {title}: {t}"),
             (BufferId::Query { .. }, _) => format!(" {title} · direct · end-to-end encrypted (MLS, X-Wing)"),
             _ => format!(" {title}"),

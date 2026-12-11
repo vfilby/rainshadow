@@ -1,15 +1,30 @@
 # Changelog
 
-Releases are tagged `vX.Y.Z`; container images are tagged `X.Y.Z`, `X.Y` and `latest`
-(docker/README.md). `scripts/release.sh` turns "Unreleased" into the release's section.
+Versions are `MAJOR.MINOR.PATCH`: MAJOR.MINOR is bumped by hand (`scripts/bump.sh`, which
+turns "Unreleased" into that version's section) and PATCH counts the commits since, so every
+build on main is a release `vX.Y.Z` on GitHub (the macOS app, and images tagged `X.Y.Z`,
+`X.Y` and `latest`; docker/README.md). This file has a section per MAJOR.MINOR; each GitHub
+release lists its commits.
 
 ## Unreleased
 
-### macOS app downloads
+### Versions, builds and updates
 
-- Each release on GitHub has the desktop app attached: `rainshadow-X.Y.Z-macos-universal.dmg`
-  (or `.zip`), for Apple silicon and Intel, macOS 13+. It's ad-hoc signed, not notarized:
-  the first launch needs System Settings → Privacy & Security → "Open Anyway".
+- Every build has a version and the commit it was built from: `rainshadow --version`,
+  `rainshadow-server --version`, the TUI banner, the desktop app's About box and Settings,
+  and the iOS app's details all show e.g. `0.2.17 (3f9c2a1b0)`. MAJOR.MINOR lives in
+  `VERSION`; PATCH is the number of commits since it last changed (`scripts/version.sh`).
+- Every push to main is a release: the macOS app is attached to GitHub release `vX.Y.Z` as
+  `rainshadow-X.Y.Z-macos-universal.dmg` (or `.zip`), for Apple silicon and Intel, macOS 13+,
+  and the server and push relay images get `X.Y.Z`, `X.Y` and `latest`. The app is ad-hoc
+  signed, not notarized: the first launch needs System Settings → Privacy & Security →
+  "Open Anyway".
+- The desktop app tells you when there's a newer release: a banner (Download, Later) and one
+  notification per version. It asks GitHub at launch and every 6 hours; rainshadow menu →
+  Check for Updates… asks now. Settings → Check for updates turns it off (it's the only
+  request rainshadow makes to anyone but your servers).
+- `scripts/release.sh` is now `scripts/bump.sh minor|major`; the Homebrew formulas follow the
+  `vX.Y.0` tags it makes.
 
 ### Several devices per person
 

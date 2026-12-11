@@ -12,6 +12,7 @@ mod provider;
 pub mod push;
 mod store;
 pub mod transport;
+pub mod update;
 
 pub use api::*;
 pub use rainshadow_proto::api::KeyStatus;

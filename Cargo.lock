@@ -5132,7 +5132,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rainshadow-commands"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rainshadow-proto",
  "serde",
@@ -5141,7 +5141,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "argon2",
@@ -5171,7 +5171,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "objc2",
  "objc2-app-kit",
@@ -5180,6 +5180,7 @@ dependencies = [
  "rainshadow-core",
  "rainshadow-dto",
  "rainshadow-proto",
+ "rainshadow-version",
  "security-framework",
  "serde",
  "serde_json",
@@ -5197,7 +5198,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-dto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rainshadow-commands",
  "rainshadow-core",
@@ -5209,7 +5210,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-e2e"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -5226,7 +5227,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-ffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "rainshadow-commands",
@@ -5234,6 +5235,7 @@ dependencies = [
  "rainshadow-dto",
  "rainshadow-proto",
  "rainshadow-server",
+ "rainshadow-version",
  "security-framework",
  "serde",
  "serde_json",
@@ -5244,7 +5246,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -5261,7 +5263,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-push"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5271,6 +5273,7 @@ dependencies = [
  "http-body-util",
  "p256",
  "rainshadow-proto",
+ "rainshadow-version",
  "rand 0.8.8",
  "reqwest 0.12.28",
  "serde",
@@ -5285,7 +5288,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -5294,6 +5297,7 @@ dependencies = [
  "http-body-util",
  "hyper-util",
  "rainshadow-proto",
+ "rainshadow-version",
  "rand 0.8.8",
  "rusqlite",
  "rustls",
@@ -5308,7 +5312,7 @@ dependencies = [
 
 [[package]]
 name = "rainshadow-tui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5319,6 +5323,7 @@ dependencies = [
  "rainshadow-commands",
  "rainshadow-core",
  "rainshadow-proto",
+ "rainshadow-version",
  "ratatui",
  "rpassword",
  "tempfile",
@@ -5326,6 +5331,10 @@ dependencies = [
  "unicode-width",
  "zeroize",
 ]
+
+[[package]]
+name = "rainshadow-version"
+version = "0.2.0"
 
 [[package]]
 name = "rand"

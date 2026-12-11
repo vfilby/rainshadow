@@ -43,6 +43,7 @@ pub fn menu_spec(a: MenuAction) -> (&'static str, Option<&'static str>) {
         CatchUp => ("Catch-up", Some("CmdOrCtrl+0")),
         ToggleDensity => ("Letter / Log", Some("CmdOrCtrl+Shift+D")),
         KeysSheet => ("Keyboard Shortcuts", Some("CmdOrCtrl+/")),
+        CheckForUpdates => ("Check for Updates…", None),
     }
 }
 
@@ -57,12 +58,14 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     };
     let about = AboutMetadataBuilder::new()
         .name(Some("rainshadow"))
-        .version(Some(env!("CARGO_PKG_VERSION")))
+        .version(Some(rainshadow_version::VERSION))
+        .short_version(Some(rainshadow_version::GIT_HASH))
         .comments(Some("Private chat for small groups. MLS + X-Wing (post-quantum), no IDs on the server."))
         .build();
 
     let app_menu = SubmenuBuilder::new(app, "rainshadow")
         .about(Some(about))
+        .item(&item(MenuAction::CheckForUpdates)?)
         .separator()
         .item(&item(MenuAction::Settings)?)
         .separator()

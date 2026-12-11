@@ -139,7 +139,7 @@ async fn responses_are_uncacheable_and_report_the_release() {
     assert_eq!(r.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
     let body = r.into_body().collect().await.unwrap().to_bytes();
     let info: ServerInfo = serde_json::from_slice(&body).unwrap();
-    assert_eq!(info.version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+    assert_eq!(info.version.as_deref(), Some(rainshadow_version::VERSION));
 
     // Errors carry the headers too.
     let app = router(AppState::new(

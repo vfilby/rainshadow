@@ -25,7 +25,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 const CERT_CHECK_INTERVAL: Duration = Duration::from_secs(3600);
 
 #[derive(Parser, Debug)]
-#[command(name = "rainshadow-server", version, about = "rainshadow dead-drop relay")]
+#[command(name = "rainshadow-server", version = rainshadow_version::LONG, about = "rainshadow dead-drop relay")]
 struct Args {
     /// Address to listen on.
     #[arg(long, env = "RAINSHADOW_LISTEN", default_value = "127.0.0.1:7878", global = true)]
@@ -162,7 +162,7 @@ async fn main() -> anyhow::Result<()> {
         _ => None,
     };
     tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = rainshadow_version::LONG,
         listen = %args.listen,
         tls = tls.is_some(),
         ttl_secs = args.ttl_secs,

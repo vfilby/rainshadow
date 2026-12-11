@@ -23,7 +23,7 @@ PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG" >/dev/null || {
-  echo "publish-image: no tag $TAG (run scripts/release.sh $VERSION first)" >&2
+  echo "publish-image: no tag $TAG (releases are tagged by .github/workflows/desktop.yml; git fetch --tags)" >&2
   exit 1
 }
 
@@ -31,6 +31,7 @@ SRC="$(mktemp -d)"
 trap 'git -C "$ROOT" worktree remove --force "$SRC" >/dev/null 2>&1 || true; rm -rf "$SRC"' EXIT
 git -C "$ROOT" worktree add --detach "$SRC" "$TAG" >/dev/null
 REV="$(git -C "$ROOT" rev-parse "$TAG^{commit}")"
+HASH="$(git -C "$ROOT" rev-parse --short=9 "$TAG^{commit}")"
 
 # Multi-platform builds need a docker-container builder.
 docker buildx inspect rainshadow >/dev/null 2>&1 || docker buildx create --name rainshadow --driver docker-container >/dev/null
@@ -49,6 +50,7 @@ for which in $IMAGES; do
     --platform "$PLATFORMS" \
     --file "$SRC/$dockerfile" \
     --build-arg "VERSION=$VERSION" \
+    --build-arg "RAINSHADOW_VERSION=$VERSION" --build-arg "RAINSHADOW_GIT_HASH=$HASH" \
     --label "org.opencontainers.image.revision=$REV" \
     --provenance=true --sbom=true \
     --tag "$image:$VERSION" --tag "$image:$MINOR" --tag "$image:latest" \

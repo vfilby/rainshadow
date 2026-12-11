@@ -11,6 +11,7 @@ name = "rainshadow_ffi"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+rainshadow-version.workspace = true
 rainshadow-core.workspace = true
 rainshadow-proto.workspace = true
 rainshadow-commands = { workspace = true, features = ["ts"] }

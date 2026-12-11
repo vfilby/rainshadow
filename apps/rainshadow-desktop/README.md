@@ -25,6 +25,7 @@ Environment for the real app:
 |---|---|---|
 | `RAINSHADOW_DATA_DIR` | `~/Library/Application Support/rainshadow` | core state; shared with the TUI |
 | `RAINSHADOW_POLL_MS` | Settings → poll interval (2000) | overrides the setting at launch |
+| `RAINSHADOW_UPDATE_URL` | GitHub's latest release | where to look for updates (testing; also turns the periodic check on in debug builds) |
 
 The TUI and the app share the default data dir (one identity), but only one client can
 have it open: the second one gets a "locked" startup error. The app shows it with a
@@ -67,12 +68,13 @@ each rebuild, so macOS may ask again.
 
 ### Distribution
 
-Pushing a `vX.Y.Z` tag runs `.github/workflows/desktop.yml`: it builds a universal
-(Apple silicon + Intel) `rainshadow.app` on a macOS runner and attaches
-`rainshadow-X.Y.Z-macos-universal.dmg`, a `.zip` of the app and `SHA256SUMS` to the GitHub
-release, creating the release from the CHANGELOG section if needed. Run it by hand
-(Actions → desktop → Run workflow) with a tag to rebuild a release's app, or without one to
-build a branch into a workflow artifact.
+Every push to main that touches the app or the crates runs `.github/workflows/desktop.yml`:
+it builds a universal (Apple silicon + Intel) `rainshadow.app` on a macOS runner, stamped
+with the build's version (`scripts/version.sh`, README "Versions"), and publishes GitHub
+release `vX.Y.Z` at that commit with `rainshadow-X.Y.Z-macos-universal.dmg`, a `.zip` of the
+app and `SHA256SUMS`; the notes list the commits since the previous release. Run it by hand
+(Actions → desktop → Run workflow) on main to re-release the head, or on a branch to build
+it into a workflow artifact without releasing.
 
 Without secrets the app is ad-hoc signed, so other Macs quarantine the download and the
 first launch needs System Settings → Privacy & Security → "Open Anyway" (the release notes
@@ -81,6 +83,18 @@ say so). For a Developer ID signed, notarized app, add repository secrets
 `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, and for notarization `APPLE_ID`,
 `APPLE_PASSWORD` (app-specific) and `APPLE_TEAM_ID`; `tauri build` signs, notarizes and
 staples. Not tried yet with a real certificate.
+
+### Updates
+
+The app looks for a newer release (`src-tauri/src/update.rs`, `rainshadow_core::update`): 15 s
+after launch and every 6 hours in release builds, while Settings → Check for updates is on
+(the default). It asks `api.github.com` for the latest release, over the same TLS 1.3 setup
+as server connections, with nothing but a `rainshadow/X.Y.Z` user agent. A newer version
+shows a banner (Download opens the release page, Later hides it until the next launch or a
+newer release) and, once per version and only with notifications on, a macOS notification.
+rainshadow menu → Check for Updates… and Settings → Check now ask at once and say "is the
+latest version" otherwise. There's no self-install: download the new `.dmg` and replace the
+app. In the browser, `?update` makes the mock report a newer release.
 
 ### Encryption at rest
 

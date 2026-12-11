@@ -95,6 +95,9 @@ pub struct SettingsDto {
     /// Local colour per network: network id (32 hex) → palette slot. Picked on this Mac,
     /// never sent anywhere; networks without an entry get a slot from their id.
     pub network_colours: BTreeMap<String, u32>,
+    /// Look for a newer release on GitHub at launch and every few hours (update.rs). The
+    /// only request rainshadow makes that isn't to your servers.
+    pub check_updates: bool,
     /// Core data dir chosen in the app (None = the default shared with the TUI).
     /// `RAINSHADOW_DATA_DIR` overrides it.
     #[ts(optional)]
@@ -125,6 +128,7 @@ impl Default for SettingsDto {
             catch_up_on_launch: CatchUpOnLaunch::WhenForYou,
             who_can_read_visible: false,
             network_colours: BTreeMap::new(),
+            check_updates: true,
             data_dir: None,
         }
     }
@@ -207,7 +211,7 @@ pub fn tighten(dir: &Path) {
 }
 
 /// Write a new file owner-only (0600) from the start.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);

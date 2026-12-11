@@ -2,24 +2,24 @@
 #   ghcr.io/vfilby/rainshadow-server   (docker/Dockerfile)
 #   ghcr.io/vfilby/rainshadow-push     (docker/push.Dockerfile)
 #
-# Tags follow scripts/publish-image.sh: a vX.Y.Z tag pushes X.Y.Z, X.Y and latest (latest is
-# always the newest release). Pushes to main publish `main` and `sha-<short>` for testing;
-# pull requests build without pushing. Images are amd64 + arm64 (arm64 under QEMU: slow, but
-# the same as a release).
+# Every build on main is a release (main is production): its version is scripts/version.sh
+# (MAJOR.MINOR from VERSION, PATCH = commits since VERSION changed) and the images get
+# X.Y.Z, X.Y, latest, main and sha-<short>. Pull requests build without pushing. Images are
+# amd64 + arm64 (arm64 under QEMU: slow, but the same as a release).
 #
-# Run it by hand with a `tag` (e.g. v0.1.0) to build and publish a release whose tree predates
-# this workflow. Pushing uses the workflow's GITHUB_TOKEN; no secrets needed.
+# scripts/publish-image.sh X.Y.Z rebuilds a released version by hand. Pushing uses the
+# workflow's GITHUB_TOKEN; no secrets needed.
 name: images
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
     paths:
       - "crates/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
+      - "VERSION"
       - "docker/**"
       - ".dockerignore"
       - ".github/workflows/images.yml"
@@ -28,13 +28,9 @@ on:
       - "crates/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "VERSION"
       - "docker/**"
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Release tag to build and publish (vX.Y.Z); empty builds the branch"
-        required: false
-        default: ""
 
 permissions:
   contents: read
@@ -50,8 +46,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref }}
       - uses: docker/setup-buildx-action@v3
       - name: Test proto, server and push relay
         uses: docker/build-push-action@v6
@@ -73,40 +67,42 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
-      - name: Skip images the release predates
-        id: has
+          fetch-depth: 0 # the patch number counts commits
+      - name: Version
+        id: v
         run: |
-          if [ -f "${{ matrix.file }}" ]; then echo "file=yes" >> "$GITHUB_OUTPUT"; fi
+          read -r VERSION HASH < <(scripts/version.sh --hash)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@v3
-        if: steps.has.outputs.file
       - uses: docker/setup-buildx-action@v3
-        if: steps.has.outputs.file
       - uses: docker/login-action@v3
-        if: steps.has.outputs.file && github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        if: steps.has.outputs.file
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.name }}
           flavor: latest=false
           tags: |
-            type=semver,pattern={{version}},value=${{ inputs.tag }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.tag }}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}
-            type=ref,event=branch,enable=${{ !inputs.tag }}
-            type=sha,prefix=sha-,enable=${{ !inputs.tag }}
+            type=semver,pattern={{version}},value=${{ steps.v.outputs.version }},enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.v.outputs.version }},enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=ref,event=branch
+            type=ref,event=pr
+            type=sha,prefix=sha-
       - uses: docker/build-push-action@v6
-        if: steps.has.outputs.file
         with:
           context: .
           file: ${{ matrix.file }}
           platforms: ${{ env.PLATFORMS }}
-          build-args: VERSION=${{ steps.meta.outputs.version }}
+          build-args: |
+            VERSION=${{ steps.v.outputs.version }}
+            RAINSHADOW_VERSION=${{ steps.v.outputs.version }}
+            RAINSHADOW_GIT_HASH=${{ steps.v.outputs.hash }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

@@ -34,7 +34,7 @@ use crate::backend::Backend;
 use crate::config::Store;
 
 #[derive(Parser, Debug)]
-#[command(name = "rainshadow", version, about = "rainshadow: E2EE dead-drop chat, IRC style")]
+#[command(name = "rainshadow", version = rainshadow_version::LONG, about = "rainshadow: E2EE dead-drop chat, IRC style")]
 struct Args {
     /// Local state directory (default: ~/Library/Application Support/rainshadow). The TUI's
     /// own settings live there too, in tui.conf.

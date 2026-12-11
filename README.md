@@ -52,8 +52,10 @@ your machine.
 | `scripts/demo.sh` | demo: starts a LAN-reachable server, prints client commands |
 | `docker/` | container images and compose files: server (optional Tailscale) and push relay; see its README |
 | `HomebrewFormula/` | Homebrew formulas (`rainshadow`, `rainshadow-push`): this repo is its own tap |
-| `scripts/release.sh`, `scripts/publish-image.sh` | cut a release; build and push the image |
+| `VERSION`, `crates/rainshadow-version` | MAJOR.MINOR; every binary's version and git hash (see Versions) |
+| `scripts/bump.sh`, `scripts/version.sh`, `scripts/publish-image.sh` | bump MAJOR/MINOR; print the version; rebuild a release's images |
 | `.github/workflows/images.yml` | CI: server-side tests, then the server and push relay images |
+| `.github/workflows/desktop.yml` | CI: the macOS app, released on GitHub for every build on main |
 
 ## Install
 
@@ -68,7 +70,19 @@ docker compose -f docker/compose.yaml up -d
 ```
 
 Server setup, Tailscale, updates and backups: `docker/README.md`. Release notes:
-`CHANGELOG.md`.
+`CHANGELOG.md`. The macOS app: download the `.dmg` from the latest
+[release](https://github.com/vfilby/rainshadow/releases/latest); it tells you when there's a
+newer one.
+
+### Versions
+
+`MAJOR.MINOR.PATCH`, e.g. `0.2.17`. MAJOR.MINOR is in `VERSION` and only changes with
+`scripts/bump.sh minor|major`; PATCH is the number of commits since `VERSION` last changed,
+so every commit has its own number and every build on main is a GitHub release `v0.2.17`.
+Binaries also carry the commit they were built from (`rainshadow --version` →
+`rainshadow 0.2.17 (3f9c2a1b0)`). `scripts/version.sh --hash` prints both for a checkout;
+builds without the git history (Docker, Homebrew) get them from `RAINSHADOW_VERSION` and
+`RAINSHADOW_GIT_HASH`.
 
 ## Build
 

@@ -24,7 +24,7 @@ pub const DETAILS: &str = "MLS + X-Wing (post-quantum) · dead-drop server · no
 pub fn banner_lines() -> Vec<String> {
     let mut v: Vec<String> = ART.iter().map(|s| s.to_string()).collect();
     v.push(String::new());
-    v.push(format!("   {TITLE}   v{}", env!("CARGO_PKG_VERSION")));
+    v.push(format!("   {TITLE}   v{}", rainshadow_version::LONG));
     v.push(format!("   {TAGLINE}"));
     v.push(format!("   {DETAILS}"));
     v.push(String::new());

@@ -15,6 +15,10 @@ FROM ${RUST_IMAGE} AS build
 RUN apk add --no-cache musl-dev gcc g++ make cmake perl
 WORKDIR /src
 COPY . .
+# No .git in the context: CI passes the version and hash (scripts/version.sh --hash);
+# without them the binaries say MAJOR.MINOR.0 (unknown) from VERSION.
+ARG RAINSHADOW_VERSION=""
+ARG RAINSHADOW_GIT_HASH=""
 # rustup installs the toolchain pinned in rust-toolchain.toml if the image's differs;
 # --locked builds exactly what Cargo.lock says.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

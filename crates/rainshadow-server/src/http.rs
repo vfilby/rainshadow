@@ -216,7 +216,7 @@ fn log_id(state: &AppState, op: &str, id: &MailboxId) {
 async fn info(State(state): State<AppState>) -> axum::Json<ServerInfo> {
     axum::Json(ServerInfo {
         software: "rainshadow".into(),
-        version: Some(env!("CARGO_PKG_VERSION").into()),
+        version: Some(rainshadow_version::VERSION.into()),
         protocol: rainshadow_proto::PROTOCOL_VERSION.into(),
         ttl_secs: state.ttl_secs(),
         max_payload: MAX_PAYLOAD as u64,

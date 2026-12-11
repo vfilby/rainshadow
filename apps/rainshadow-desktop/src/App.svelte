@@ -23,6 +23,7 @@
   import Toasts from "./components/Toasts.svelte";
   import TopBar from "./components/TopBar.svelte";
   import Unlock from "./components/Unlock.svelte";
+  import UpdateBanner from "./components/UpdateBanner.svelte";
   import { isTauri, type AppEventDto, type Backend, type MenuAction } from "./lib/api";
   import { AppState } from "./lib/state/app.svelte";
   import { provideApp } from "./lib/state/context";
@@ -113,6 +114,8 @@
         return app.open({ kind: "search", scope: "buffer" });
       case "search_all":
         return app.open({ kind: "search", scope: "all" });
+      case "check_for_updates":
+        return void app.checkForUpdates();
     }
   }
 
@@ -121,7 +124,7 @@
     else if (e.type === "open_buffer") {
       app.close();
       app.goTo(e.buffer);
-    }
+    } else if (e.type === "update_available") app.setUpdate(e.update);
   }
 
   onMount(() => {
@@ -261,6 +264,7 @@
 {:else}
   <div class="window">
     <OfflineBanner />
+    <UpdateBanner />
     <div class="shell" class:overlay-open={shell.sidebarOverlay} data-testid="shell" data-backend={backend.kind}>
       <Sidebar />
       {#if shell.sidebarOverlay}

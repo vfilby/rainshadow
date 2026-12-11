@@ -4,7 +4,7 @@
 #   brew tap vfilby/rainshadow https://github.com/vfilby/rainshadow.git
 #   brew install rainshadow
 #
-# scripts/release.sh moves `tag:` and `revision:` to each release.
+# scripts/bump.sh moves `tag:` and `revision:` at each minor or major bump.
 class Rainshadow < Formula
   desc "End-to-end encrypted, metadata-minimizing chat: terminal client and relay server"
   homepage "https://github.com/vfilby/rainshadow"
@@ -20,6 +20,12 @@ class Rainshadow < Formula
   def install
     # Homebrew's Rust, not the toolchain pinned for development.
     rm "rust-toolchain.toml"
+    # Homebrew's checkout has no full history to count commits in: stamp the version
+    # from the formula (crates/rainshadow-version).
+    unless build.head?
+      ENV["RAINSHADOW_VERSION"] = version.to_s
+      ENV["RAINSHADOW_GIT_HASH"] = stable.specs[:revision].to_s[0, 9]
+    end
     system "cargo", "install", *std_cargo_args(path: "crates/rainshadow-tui")
     system "cargo", "install", *std_cargo_args(path: "crates/rainshadow-server")
   end

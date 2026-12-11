@@ -538,9 +538,37 @@ touch_id_available: boolean,
  */
 touch_id_unavailable_reason: string | null, min_passcode_len: number, };
 
-export type MenuAction = "settings" | "new_network" | "join_network" | "invite" | "new_channel" | "toggle_nicklist" | "toggle_msgids" | "theme_system" | "theme_dark" | "theme_light" | "status_buffer" | "quick_switcher" | "prev_buffer" | "next_buffer" | "next_unread" | "prev_unread" | "find" | "catch_up" | "toggle_density" | "keys_sheet" | "search_all";
+export type MenuAction = "settings" | "new_network" | "join_network" | "invite" | "new_channel" | "toggle_nicklist" | "toggle_msgids" | "theme_system" | "theme_dark" | "theme_light" | "status_buffer" | "quick_switcher" | "prev_buffer" | "next_buffer" | "next_unread" | "prev_unread" | "find" | "catch_up" | "toggle_density" | "keys_sheet" | "search_all" | "check_for_updates";
 
-export type AppEventDto = { "type": "menu", action: MenuAction, } | { "type": "open_buffer", buffer: BufferRef, };
+export type AppEventDto = { "type": "menu", action: MenuAction, } | { "type": "open_buffer", buffer: BufferRef, } | { "type": "update_available", update: UpdateDto, };
+
+export type UpdateDto = { 
+/**
+ * This build's version (X.Y.Z).
+ */
+current: string, 
+/**
+ * The newer release's version.
+ */
+latest: string, 
+/**
+ * Its release page on GitHub (downloads). `open_update` opens it.
+ */
+url: string, };
+
+export type UpdateCheckDto = { 
+/**
+ * This build's version (X.Y.Z).
+ */
+current: string, 
+/**
+ * The newest published release (None before the first one).
+ */
+latest?: string, 
+/**
+ * Set when `latest` is newer than `current`.
+ */
+update?: UpdateDto, };
 
 export type ThemeDto = "system" | "dark" | "light";
 
@@ -611,6 +639,11 @@ who_can_read_visible: boolean,
  * never sent anywhere; networks without an entry get a slot from their id.
  */
 network_colours: { [key in string]: number }, 
+/**
+ * Look for a newer release on GitHub at launch and every few hours (update.rs). The
+ * only request rainshadow makes that isn't to your servers.
+ */
+check_updates: boolean, 
 /**
  * Core data dir chosen in the app (None = the default shared with the TUI).
  * `RAINSHADOW_DATA_DIR` overrides it.

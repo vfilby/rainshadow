@@ -287,7 +287,7 @@ async fn resync_badge(app: &AppHandle, client: &Client) {
 pub async fn app_info(state: State<'_, AppState>) -> R<AppInfoDto> {
     let locked = state.locked.lock().expect("locked lock").clone();
     Ok(AppInfoDto {
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: rainshadow_version::LONG.into(),
         data_dir: state.data_dir().display().to_string(),
         data_dir_from_env: state.data_dir_from_env,
         poll_ms: state.poll_ms(),
@@ -1341,6 +1341,9 @@ macro_rules! bridge_handlers {
     () => {
         tauri::generate_handler![
             $crate::bridge::app_info,
+            $crate::update::update_status,
+            $crate::update::check_for_updates,
+            $crate::update::open_update,
             $crate::bridge::retry_startup,
             $crate::bridge::unlock,
             $crate::bridge::unlock_touch_id,

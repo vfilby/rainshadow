@@ -1,0 +1,7 @@
+[package]
+name = "rainshadow-version"
+description = "Build version (MAJOR.MINOR from VERSION, patch = commits since it changed) and git hash"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true

@@ -1,13 +1,15 @@
 # The macOS desktop app (apps/rainshadow-desktop), built as a universal (arm64 + x86_64)
-# rainshadow.app and attached to the GitHub release for the tag:
+# rainshadow.app. Every build on main is a release (main is production): its version is
+# scripts/version.sh (MAJOR.MINOR from VERSION, PATCH = commits since VERSION changed), and
+# a GitHub release vX.Y.Z at that commit gets
 #   rainshadow-X.Y.Z-macos-universal.dmg   drag-to-Applications disk image
 #   rainshadow-X.Y.Z-macos-universal.zip   the bare .app (ditto, keeps the signature)
 #   SHA256SUMS
-# A vX.Y.Z tag (scripts/release.sh) creates the release if it doesn't exist yet, with that
-# version's CHANGELOG.md section as notes, and replaces any earlier upload of these files.
+# with the commits since the previous release as notes. The app checks for newer releases
+# (src-tauri/src/update.rs), so this is also what tells users there's an update.
 #
-# Run it by hand with a `tag` to (re)build a release's app; with no tag it builds the branch
-# and keeps the files as a workflow artifact only.
+# Run by hand on main to (re)release the current commit; on any other branch it builds and
+# keeps the files as a workflow artifact only.
 #
 # Signing: without secrets the app is ad-hoc signed, so other Macs quarantine the download
 # (the release notes say how to open it). With these repository secrets it is signed with a
@@ -20,25 +22,29 @@ name: desktop
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths:
+      - "apps/rainshadow-desktop/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "VERSION"
+      - ".github/workflows/desktop.yml"
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Release tag to build and attach to (vX.Y.Z); empty builds the branch"
-        required: false
-        default: ""
 
 permissions:
   contents: write
 
+# One release at a time, in push order.
 concurrency:
-  group: desktop-${{ inputs.tag || github.ref }}
+  group: desktop-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
   APP_DIR: apps/rainshadow-desktop
   TARGET: universal-apple-darwin
+  RELEASE: ${{ github.ref == 'refs/heads/main' }}
 
 jobs:
   macos:
@@ -47,7 +53,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0 # the patch number counts commits; the notes need earlier tags
 
       # rust-toolchain.toml pins the version; both slices of the universal binary need a target.
       - name: Rust targets
@@ -68,17 +74,18 @@ jobs:
         working-directory: ${{ env.APP_DIR }}
         run: pnpm install --frozen-lockfile
 
+      # RAINSHADOW_VERSION / _GIT_HASH stamp the binaries (crates/rainshadow-version).
       - name: Version
         id: v
-        working-directory: ${{ env.APP_DIR }}
         run: |
-          VERSION="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
-          if [ -n "$TAG" ] && [ "v$VERSION" != "$TAG" ]; then
-            echo "::error::tauri.conf.json says $VERSION but the tag is $TAG"
-            exit 1
-          fi
+          read -r VERSION HASH < <(scripts/version.sh --hash)
+          {
+            echo "RAINSHADOW_VERSION=$VERSION"
+            echo "RAINSHADOW_GIT_HASH=$HASH"
+          } >> "$GITHUB_ENV"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "name=rainshadow-$VERSION-macos-universal" >> "$GITHUB_OUTPUT"
+          echo "rainshadow $VERSION ($HASH)"
 
       # Only export what's set: tauri tries to import APPLE_CERTIFICATE even when it's empty.
       - name: Signing
@@ -109,19 +116,20 @@ jobs:
           fi
 
       # Only the .app: tauri's own dmg step drives Finder over AppleScript, which is flaky on
-      # headless runners, so the disk image is made with hdiutil below.
+      # headless runners, so the disk image is made with hdiutil below. --config stamps the
+      # bundle (CFBundleShortVersionString) with the computed version.
       - name: Build rainshadow.app
         working-directory: ${{ env.APP_DIR }}
-        run: pnpm tauri build --target "$TARGET" --bundles app
+        run: pnpm tauri build --target "$TARGET" --bundles app --config "{\"version\":\"$RAINSHADOW_VERSION\"}"
 
       - name: Package
-        id: pkg
         env:
           NAME: ${{ steps.v.outputs.name }}
         run: |
           APP="target/$TARGET/release/bundle/macos/rainshadow.app"
           codesign --verify --deep --strict --verbose=2 "$APP"
           lipo -archs "$APP/Contents/MacOS/rainshadow-desktop"
+          plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist"
           mkdir -p out stage
           ditto -c -k --keepParent "$APP" "out/$NAME.zip"
           ditto "$APP" stage/rainshadow.app
@@ -135,30 +143,35 @@ jobs:
           path: out/*
           if-no-files-found: error
 
-      - name: Attach to the release
-        if: env.TAG != ''
+      - name: Release
+        if: env.RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.v.outputs.version }}
           MODE: ${{ steps.sign.outputs.mode }}
         run: |
+          TAG="v$VERSION"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            awk -v v="$VERSION" '
-              $0 ~ "^## " v "( |$)" { on = 1; next }
-              on && /^## / { exit }
-              on { print }
-            ' CHANGELOG.md > notes.md
-            if [ "$MODE" = ad-hoc ]; then
-              cat >> notes.md <<'EOF'
-
-          ### macOS app
-
-          `rainshadow-*-macos-universal.dmg` (or `.zip`) runs on Apple silicon and Intel, macOS 13+.
-          It isn't notarized, so macOS blocks the first launch: open it once, then
-          System Settings → Privacy & Security → "Open Anyway". Or clear the download flag:
-          `xattr -dr com.apple.quarantine /Applications/rainshadow.app`.
-          EOF
-            fi
-            gh release create "$TAG" --verify-tag --title "rainshadow ${VERSION}" --notes-file notes.md
+            PREV="$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)"
+            {
+              echo "Built from $GITHUB_SHA."
+              echo
+              if [ -n "$PREV" ]; then
+                echo "### Changes since $PREV"
+                echo
+                git log --no-merges --format='- %s (%h)' "$PREV..HEAD"
+              fi
+              if [ "$MODE" = ad-hoc ]; then
+                echo
+                echo "### Installing"
+                echo
+                echo "\`rainshadow-$VERSION-macos-universal.dmg\` (or \`.zip\`) runs on Apple silicon and Intel, macOS 13+."
+                echo "It isn't notarized, so macOS blocks the first launch: open it once, then"
+                echo "System Settings → Privacy & Security → \"Open Anyway\". Or clear the download flag:"
+                echo "\`xattr -dr com.apple.quarantine /Applications/rainshadow.app\`."
+              fi
+            } > notes.md
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "rainshadow $VERSION" \
+              --notes-file notes.md --latest
           fi
           gh release upload "$TAG" out/* --clobber

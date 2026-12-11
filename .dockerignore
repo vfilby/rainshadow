@@ -5,6 +5,7 @@
 !Cargo.toml
 !Cargo.lock
 !rust-toolchain.toml
+!VERSION
 !crates/
 !apps/rainshadow-desktop/src-tauri/
 crates/*/target

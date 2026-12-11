@@ -4,7 +4,7 @@
 #   brew tap vfilby/rainshadow https://github.com/vfilby/rainshadow.git
 #   brew install --HEAD rainshadow-push      # until the first release that contains it
 #
-# scripts/release.sh adds (and then moves) `url … tag: … revision:` at each release, like
+# scripts/bump.sh adds (and then moves) `url … tag: … revision:` at each minor or major bump, like
 # rainshadow.rb's; after that a plain `brew install rainshadow-push` builds the release.
 class RainshadowPush < Formula
   desc "Push relay for rainshadow: opens wake capabilities and sends content-free APNs pushes"
@@ -18,6 +18,12 @@ class RainshadowPush < Formula
   def install
     # Homebrew's Rust, not the toolchain pinned for development.
     rm "rust-toolchain.toml"
+    # Homebrew's checkout has no full history to count commits in: stamp the version
+    # from the formula (crates/rainshadow-version).
+    unless build.head?
+      ENV["RAINSHADOW_VERSION"] = version.to_s
+      ENV["RAINSHADOW_GIT_HASH"] = stable.specs[:revision].to_s[0, 9]
+    end
     system "cargo", "install", *std_cargo_args(path: "crates/rainshadow-push")
   end
 

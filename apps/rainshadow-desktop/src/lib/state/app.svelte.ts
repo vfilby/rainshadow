@@ -14,6 +14,7 @@ import type {
   ServerDto,
   SettingsDto,
   ThreadSummaryDto,
+  UpdateDto,
 } from "../api";
 import { bufferKey, DEFAULT_SETTINGS, sameBuffer } from "../api";
 import { applySettings } from "./settings";
@@ -202,6 +203,9 @@ export class AppState {
   settingUp = $state(false);
 
   version = $state("");
+  /** A newer release than this build (update.rs), and whether "Later" hid its banner. */
+  update = $state<UpdateDto | null>(null);
+  updateDismissed = $state(false);
   dataDir = $state("");
   /** RAINSHADOW_DATA_DIR pins the data dir: the locked screen can't offer another one. */
   dataDirPinned = $state(false);
@@ -343,6 +347,10 @@ export class AppState {
       applySettings(this.settings);
       const info = await this.backend.appInfo();
       this.version = info.version;
+      void this.backend.updateStatus().then(
+        (u) => u && this.setUpdate(u),
+        () => {},
+      );
       this.dataDirPinned = info.data_dir_from_env;
       await this.applyInfo(info);
     } catch (e) {
@@ -804,6 +812,38 @@ export class AppState {
       local: true,
     });
     capView(v);
+  }
+
+  // ----- updates -----
+
+  /** A newer release was found; a later one than the dismissed one shows the banner again. */
+  setUpdate(u: UpdateDto): void {
+    if (this.update?.latest !== u.latest) this.updateDismissed = false;
+    this.update = u;
+  }
+
+  /** rainshadow menu → Check for Updates…, Settings → Check now. */
+  async checkForUpdates(): Promise<void> {
+    try {
+      const r = await this.backend.checkForUpdates();
+      if (r.update) {
+        this.setUpdate(r.update);
+        this.updateDismissed = false;
+      } else {
+        this.toast(r.latest ? `rainshadow ${r.current} is the latest version` : `no releases published yet (this is ${r.current})`);
+      }
+    } catch (e) {
+      this.toast(`couldn't check for updates: ${errText(e)}`);
+    }
+  }
+
+  /** Open the newer release's download page. */
+  async openUpdate(): Promise<void> {
+    try {
+      await this.backend.openUpdate();
+    } catch (e) {
+      this.toast(errText(e));
+    }
   }
 
   /** Short-lived notice. The same text never stacks: a repeat bumps the visible toast's

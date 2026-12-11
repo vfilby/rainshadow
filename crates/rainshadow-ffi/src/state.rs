@@ -169,7 +169,7 @@ impl State {
             _ => false,
         };
         AppInfo {
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: rainshadow_version::LONG.into(),
             phase,
             startup_error,
             biometric_unlock: biometric_unlock && avail.is_ok(),

@@ -10,11 +10,12 @@ members = [
     "crates/rainshadow-commands",
     "crates/rainshadow-dto",
     "crates/rainshadow-ffi",
+    "crates/rainshadow-version",
     "apps/rainshadow-desktop/src-tauri",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.92"
 license = "AGPL-3.0-or-later"
@@ -26,6 +27,7 @@ rainshadow-proto = { path = "crates/rainshadow-proto" }
 rainshadow-core = { path = "crates/rainshadow-core" }
 rainshadow-commands = { path = "crates/rainshadow-commands" }
 rainshadow-dto = { path = "crates/rainshadow-dto" }
+rainshadow-version = { path = "crates/rainshadow-version" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 postcard = { version = "1", features = ["use-std"] }

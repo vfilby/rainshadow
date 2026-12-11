@@ -261,7 +261,15 @@
     <Mountains size={64} />
     <div>
       <div class="brand">rainshadow</div>
-      <div class="dim">version {app.version} · {app.backend.kind === "mock" ? "mock backend (no server, no crypto)" : "rainshadow-core"}</div>
+      <div class="dim" data-testid="about-version">version {app.version} · {app.backend.kind === "mock" ? "mock backend (no server, no crypto)" : "rainshadow-core"}</div>
+      <div class="updates">
+        <label class="check small">
+          <input type="checkbox" checked={app.settings.check_updates} onchange={(e) => app.updateSettings({ check_updates: e.currentTarget.checked })} data-testid="set-check-updates" />
+          Check for updates
+        </label>
+        <button class="linkish small" onclick={() => app.checkForUpdates()} data-testid="check-updates-now">Check now</button>
+      </div>
+      <small class="note">Looks for a newer release on GitHub at launch and every few hours. It's the only request rainshadow makes to anyone but your servers; GitHub sees your IP address, nothing else.</small>
       <div class="dim small">The server stores sealed blobs in anonymous mailboxes; it never sees names. <button class="linkish" onclick={() => app.networks[0] && app.open({ kind: "privacy", network: app.networks[0].id })}>What the server sees</button></div>
     </div>
   </section>
@@ -415,6 +423,12 @@
   .note.inline {
     display: block;
     margin: 0 0 6px;
+  }
+  .updates {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    margin-top: 6px;
   }
   .linkish {
     border: 0;

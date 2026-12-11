@@ -22,7 +22,7 @@ const DEFAULT_LISTEN: &str = "127.0.0.1:7979";
 const DEFAULT_KEYS: &str = "relay-keys.json";
 
 #[derive(Parser, Debug)]
-#[command(name = "rainshadow-push", version, about = "rainshadow push relay")]
+#[command(name = "rainshadow-push", version = rainshadow_version::LONG, about = "rainshadow push relay")]
 struct Cli {
     /// TOML file with any of the settings below.
     #[arg(long, env = "RAINSHADOW_PUSH_CONFIG", global = true)]

@@ -9,7 +9,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.10"
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "2"
     DEVELOPMENT_TEAM: ""
     # Notifications (SPEC §8.9): the push relay this build uses. Empty = no notifications.
