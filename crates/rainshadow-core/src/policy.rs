@@ -21,6 +21,8 @@ pub(crate) enum Kind {
     Network,
     Channel,
     Query,
+    /// A member's own devices (SPEC §3.2): every leaf is the same member.
+    Devices,
 }
 
 #[derive(Clone, Debug)]
@@ -68,20 +70,18 @@ pub(crate) struct Ctx<'a> {
     pub binding: Option<&'a Binding>,
 }
 
-/// member ID → signature key, from the network group's leaves (the root of identity).
-pub(crate) type Binding = HashMap<MemberId, Vec<u8>>;
+/// member ID → signature keys of that member's devices, from the network group's leaves
+/// (the root of identity). A member has one leaf per device (SPEC §3.2).
+pub(crate) type Binding = HashMap<MemberId, Vec<Vec<u8>>>;
 
-/// Build a binding from network leaves. A member ID that appears twice binds to nothing.
+/// Build a binding from network leaves.
 pub(crate) fn binding_from(leaves: &[LeafId]) -> Binding {
     let mut b: Binding = HashMap::new();
-    let mut dup = Vec::new();
     for l in leaves {
-        if b.insert(l.member, l.sig.clone()).is_some() {
-            dup.push(l.member);
+        let keys = b.entry(l.member).or_default();
+        if !keys.contains(&l.sig) {
+            keys.push(l.sig.clone());
         }
-    }
-    for d in dup {
-        b.remove(&d);
     }
     b
 }
@@ -90,7 +90,8 @@ pub(crate) fn binding_from(leaves: &[LeafId]) -> Binding {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Bound {
     Yes,
-    /// The member ID is a network member, but with another key: an impostor.
+    /// The member ID is a network member, but with another key: an impostor, or a device
+    /// that was removed.
     WrongKey,
     /// Not (yet) a network member as far as we know.
     Unknown,
@@ -98,7 +99,7 @@ pub(crate) enum Bound {
 
 pub(crate) fn bound(b: &Binding, l: &LeafId) -> Bound {
     match b.get(&l.member) {
-        Some(k) if *k == l.sig => Bound::Yes,
+        Some(k) if k.contains(&l.sig) => Bound::Yes,
         Some(_) => Bound::WrongKey,
         None => Bound::Unknown,
     }
@@ -128,14 +129,15 @@ fn may_remove_others(ctx: &Ctx, who: &MemberId) -> bool {
     match ctx.kind {
         Kind::Network => ctx.ops.contains(who),
         Kind::Channel => ctx.ops.contains(who) || ctx.channel_creator.as_ref() == Some(who),
-        Kind::Query => false,
+        Kind::Query | Kind::Devices => false,
     }
 }
 
-/// Cascade (SPEC §7.4): in a channel, anyone may remove a leaf whose member ID is no longer
-/// a network member. Every member can check that against the same network log (§8.5).
+/// Cascade (SPEC §7.4): outside the network group, anyone may remove a leaf that is no
+/// longer bound: its member left the network, or that device was removed (§3.2). Every
+/// member can check that against the same network log (§8.5).
 fn left_network(ctx: &Ctx, l: &LeafId) -> bool {
-    ctx.kind == Kind::Channel && ctx.binding.is_some_and(|b| !b.contains_key(&l.member))
+    ctx.kind != Kind::Network && ctx.binding.is_some_and(|b| bound(b, l) != Bound::Yes)
 }
 
 /// Check a commit against SPEC §8.4a. `Ok(())` means honest clients merge it.
@@ -181,27 +183,47 @@ pub(crate) fn check_commit(ctx: &Ctx, s: &CommitSummary) -> Result<(), Reject> {
                     Prop::Add(l) => {
                         match ctx.kind {
                             // Only the creating commit: the creator alone adds the peer.
+                            // The creating commit (the lone creator adds the peer's devices),
+                            // or a member adding another device of its own (§3.2). The
+                            // two-member rule is checked below.
                             Kind::Query => {
-                                let creating = s.members_before.len() == 1
-                                    && s.members_before[0] == *c
-                                    && s.props.len() == 1;
-                                if !creating {
+                                let creating = s.members_before.len() == 1 && s.members_before[0] == *c;
+                                let sibling = l.member == c.member;
+                                if !creating && !sibling {
                                     return no("queries never add members after creation");
                                 }
                                 require_bound(ctx, l, "query peer")?;
                             }
+                            // Ops add new members; a member adds devices of its own.
                             Kind::Network => {
-                                if !ctx.ops.contains(&c.member) {
+                                let sibling = l.member == c.member;
+                                if !ctx.ops.contains(&c.member) && !sibling {
                                     return no("only ops may add members to the network");
+                                }
+                                let existing = s.members_before.iter().any(|m| m.member == l.member);
+                                if existing && !sibling {
+                                    return no("only a member's own device may add another device of theirs");
+                                }
+                                // An op adds a new member with one device; more come by linking.
+                                if !sibling && added.iter().any(|a| a.member == l.member) {
+                                    return no("member ID would appear twice");
                                 }
                             }
                             Kind::Channel => require_bound(ctx, l, "added member")?,
+                            Kind::Devices => {
+                                if l.member != c.member {
+                                    return no("a devices group holds one member's devices only");
+                                }
+                                require_bound(ctx, l, "added device")?;
+                            }
                         }
                         added.push(l);
                     }
                     Prop::Remove { removed: r, proposer } => {
                         let by = proposer.as_ref().unwrap_or(c);
-                        if by != r && !may_remove_others(ctx, &by.member) && !left_network(ctx, r) {
+                        // Removing yourself, or another device of your own (SPEC §3.2).
+                        let own = by.member == r.member;
+                        if !own && !may_remove_others(ctx, &by.member) && !left_network(ctx, r) {
                             return no("not allowed to remove other members");
                         }
                         removed.push(r);
@@ -213,18 +235,25 @@ pub(crate) fn check_commit(ctx: &Ctx, s: &CommitSummary) -> Result<(), Reject> {
             }
         }
     }
-    // No member ID may end up on two leaves.
-    let mut ids: Vec<MemberId> = s
+    // No signature key may end up on two leaves (a device is one leaf).
+    let after: Vec<&LeafId> = s
         .members_before
         .iter()
         .filter(|m| !removed.contains(m))
-        .map(|m| m.member)
+        .chain(added.iter().copied())
         .collect();
-    for a in added {
-        if ids.contains(&a.member) {
-            return no("member ID would appear twice");
+    for (i, a) in after.iter().enumerate() {
+        if after[..i].iter().any(|b| b.sig == a.sig) {
+            return no("a signature key would appear twice");
         }
-        ids.push(a.member);
+    }
+    let mut ids: Vec<MemberId> = after.iter().map(|l| l.member).collect();
+    ids.sort();
+    ids.dedup();
+    match ctx.kind {
+        Kind::Query if ids.len() > 2 => return no("a query is between two members"),
+        Kind::Devices if ids.len() > 1 => return no("a devices group holds one member's devices only"),
+        _ => {}
     }
     Ok(())
 }
@@ -398,10 +427,80 @@ mod tests {
         assert_eq!(check_commit(&ctx, &by_op), Ok(()));
         let by_member = member_commit(leaf(2), vec![Prop::Add(leaf(7))], before.clone());
         assert!(check_commit(&ctx, &by_member).is_err());
-        let dup = member_commit(leaf(1), vec![Prop::Add(evil(1, 50))], before.clone());
+        // An op can't add a leaf for someone else's member ID (an impostor device)...
+        let dup = member_commit(leaf(1), vec![Prop::Add(evil(2, 50))], before.clone());
         assert!(check_commit(&ctx, &dup).is_err());
-        let twice = member_commit(leaf(1), vec![Prop::Add(leaf(7)), Prop::Add(evil(7, 8))], before);
+        let twice = member_commit(leaf(1), vec![Prop::Add(leaf(7)), Prop::Add(evil(7, 8))], before.clone());
         assert!(check_commit(&ctx, &twice).is_err());
+        // ...but any member may add a device of its own (SPEC §3.2), op or not.
+        let own = member_commit(leaf(2), vec![Prop::Add(evil(2, 50))], before.clone());
+        assert_eq!(check_commit(&ctx, &own), Ok(()));
+        let own_op = member_commit(leaf(1), vec![Prop::Add(evil(1, 50))], before.clone());
+        assert_eq!(check_commit(&ctx, &own_op), Ok(()));
+        // Never a key that is already a leaf.
+        let same_key = member_commit(leaf(2), vec![Prop::Add(leaf(2))], before);
+        assert!(check_commit(&ctx, &same_key).is_err());
+    }
+
+    /// SPEC §3.2: devices remove each other; a removed device is cascaded out by anyone.
+    #[test]
+    fn devices_remove_each_other_and_are_cascaded() {
+        let t = t();
+        let net = t.ctx(Kind::Network, None);
+        let before = vec![leaf(1), leaf(2), evil(2, 20), leaf(3)];
+        let rm = |by: LeafId, who: LeafId| {
+            member_commit(by, vec![Prop::Remove { removed: who, proposer: None }], before.clone())
+        };
+        assert_eq!(check_commit(&net, &rm(leaf(2), evil(2, 20))), Ok(()));
+        assert!(check_commit(&net, &rm(leaf(3), evil(2, 20))).is_err());
+        // In a channel, the binding no longer has device 20: anyone takes it out.
+        let ch = t.ctx(Kind::Channel, None);
+        let before_ch = vec![leaf(2), evil(2, 20), leaf(3)];
+        let s = member_commit(
+            leaf(3),
+            vec![Prop::Remove { removed: evil(2, 20), proposer: None }],
+            before_ch.clone(),
+        );
+        assert_eq!(check_commit(&ch, &s), Ok(()));
+        let s = member_commit(
+            leaf(3),
+            vec![Prop::Remove { removed: leaf(2), proposer: None }],
+            before_ch,
+        );
+        assert!(check_commit(&ch, &s).is_err());
+    }
+
+    /// SPEC §3.2: queries stay between two members, whatever their devices.
+    #[test]
+    fn queries_take_devices_of_their_two_members() {
+        let mut t = t();
+        t.binding = binding_from(&[leaf(1), leaf(2), evil(2, 20), leaf(3), evil(3, 30)]);
+        let q = t.ctx(Kind::Query, None);
+        let create = member_commit(leaf(2), vec![Prop::Add(leaf(3)), Prop::Add(evil(3, 30))], vec![leaf(2)]);
+        assert_eq!(check_commit(&q, &create), Ok(()));
+        let three = member_commit(leaf(2), vec![Prop::Add(leaf(3)), Prop::Add(leaf(1))], vec![leaf(2)]);
+        assert!(check_commit(&q, &three).is_err());
+        // Later: my own device, yes; the peer's device or a third member, no.
+        let pair = vec![leaf(2), leaf(3)];
+        let sib = member_commit(leaf(2), vec![Prop::Add(evil(2, 20))], pair.clone());
+        assert_eq!(check_commit(&q, &sib), Ok(()));
+        let peer_dev = member_commit(leaf(2), vec![Prop::Add(evil(3, 30))], pair.clone());
+        assert!(check_commit(&q, &peer_dev).is_err());
+        let other = member_commit(leaf(3), vec![Prop::Add(leaf(1))], pair);
+        assert!(check_commit(&q, &other).is_err());
+    }
+
+    #[test]
+    fn devices_groups_hold_one_member() {
+        let mut t = t();
+        t.binding = binding_from(&[leaf(1), leaf(2), evil(2, 20)]);
+        let d = t.ctx(Kind::Devices, None);
+        let ok = member_commit(leaf(2), vec![Prop::Add(evil(2, 20))], vec![leaf(2)]);
+        assert_eq!(check_commit(&d, &ok), Ok(()));
+        let other = member_commit(leaf(2), vec![Prop::Add(leaf(1))], vec![leaf(2)]);
+        assert!(check_commit(&d, &other).is_err());
+        let forged = member_commit(leaf(2), vec![Prop::Add(evil(2, 66))], vec![leaf(2)]);
+        assert!(check_commit(&d, &forged).is_err());
     }
 
     /// H1: removing others needs op (network) or op/creator (channel); never in queries.
@@ -456,7 +555,7 @@ mod tests {
         let impostor = member_commit(leaf(2), vec![Prop::Add(evil(3, 9))], vec![leaf(2)]);
         assert!(check_commit(&q, &impostor).is_err());
         let two = member_commit(leaf(2), vec![Prop::Add(leaf(3)), Prop::Add(leaf(4))], vec![leaf(2)]);
-        assert!(check_commit(&q, &two).is_err());
+        assert!(check_commit(&q, &two).is_err(), "three members");
     }
 
     #[test]
@@ -486,10 +585,12 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_ids_bind_to_nothing() {
+    fn a_member_binds_all_its_device_keys() {
         let b = binding_from(&[leaf(1), evil(1, 5), leaf(2)]);
-        assert_eq!(bound(&b, &leaf(1)), Bound::Unknown);
+        assert_eq!(bound(&b, &leaf(1)), Bound::Yes);
+        assert_eq!(bound(&b, &evil(1, 5)), Bound::Yes);
         assert_eq!(bound(&b, &leaf(2)), Bound::Yes);
         assert_eq!(bound(&b, &evil(2, 9)), Bound::WrongKey);
+        assert_eq!(bound(&b, &leaf(8)), Bound::Unknown);
     }
 }

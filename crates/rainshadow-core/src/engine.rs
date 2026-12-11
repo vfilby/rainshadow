@@ -1525,7 +1525,7 @@ impl Engine {
         self.state.networks.iter().find_map(|n| {
             let net: NetworkId = n.id.into();
             let b = self.binding(net).ok()?;
-            let (m, _) = b.iter().find(|(_, k)| kdf::fingerprint(k) == *fp)?;
+            let (m, _) = b.iter().find(|(_, ks)| ks.iter().any(|k| kdf::fingerprint(k) == *fp))?;
             Some((n.name.clone(), Self::display_nick_in(n, m)))
         })
     }
