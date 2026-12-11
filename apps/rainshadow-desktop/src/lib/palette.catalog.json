@@ -247,7 +247,7 @@
   },
   {
     "name": "device remove",
-    "usage": "/device remove <fingerprint>",
+    "usage": "/device remove <name or fingerprint>",
     "what": "take a lost or old device off this network",
     "args": "required"
   },

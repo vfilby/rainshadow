@@ -234,14 +234,19 @@ of my devices by key. If two exist (two made at once), the one with the lower gr
 on every device; the other is left. It carries `DeviceName`, `ReadMark`, `ThreadMark`,
 `Parted`, `HistoryRequest` and `HistoryBundle` (§8.10).
 
-**Device names** tell my devices apart in `/device list` without comparing fingerprints. They
-are local to my devices: nobody else on the network sees them (§13). A device with no name
-takes the one its client suggests at startup (`Client::suggest_device_name`: the computer's
-name, or the phone's), and keeps it until `/device name <name>` (1 to 40 characters). A
-device sends `DeviceName` when it joins the devices group and when its name changes; a device
-that reads a `DeviceName` from a sibling it hasn't answered since it started sends its own
-once, so a new device learns the names of the ones already there (theirs were said before it
-joined). One with neither shows as `device <first 8 hex of its fingerprint>`.
+**Device names** tell devices apart without comparing fingerprints. Every device has a
+**made-up name**, `Fingerprint::moniker`: `<adjective>-<noun>` (`amber-heron`), from two
+fixed lists of 64 words indexed by the low 6 bits of the fingerprint's last two bytes.
+Nothing is sent: every client works it out, for its own devices and for anyone's ("alice
+added a device: amber-heron (fingerprint …)"). It is a label, not a check: there are 4096 of
+them, anyone can make a key with a given one, and only the fingerprint identifies a key.
+`/device name <name>` (1 to 40 characters) gives a device a name of my own instead, shown on
+my devices only: nobody else on the network sees it (§13). A device sends `DeviceName` when
+it joins the devices group (with an empty name if it has none) and when its name changes; a
+device that reads a `DeviceName` from a sibling it hasn't answered since it started sends its
+own once, so a new device learns the names of the ones already there (theirs were said before
+it joined). An empty name changes nothing on the reader. `/device remove` takes either name
+(any case) or a fingerprint prefix of 8 or more hex characters; a name comes first.
 
 **Membership follows the person.** A message from any of my devices is mine on all of them
 (edit rights, unread counts, read-over-mine). `/part` sends `Parted(channel)` to my devices
@@ -249,7 +254,7 @@ first, then parts; each of my other devices parts too when it reads it. `/networ
 sends `Parted(Network)` and leaves; my other devices leave too. Invites, kicks and network
 kicks take every leaf of a member at once (they always matched leaves by member ID).
 
-**Removing a device** (`/device remove <fingerprint>`): any of my devices commits the Remove
+**Removing a device** (`/device remove <name or fingerprint>`): any of my devices commits the Remove
 of that leaf in the network group (§8.4a: a member may remove its own leaves). That starts a
 generation (§7.4), so the device loses the network secret and write key, and the cascade
 removes its leaf from every channel, query and devices group: a leaf is cascaded when its
@@ -258,7 +263,7 @@ network on this device only. A removed device is told "this device was removed b
 other device".
 
 **Notices.** A network commit that adds or removes a leaf of an existing member puts "*nick*
-added a device (fingerprint …)" / "removed a device" in the network buffer for everyone, and
+added a device: amber-heron (fingerprint …)" / "removed a device" in the network buffer for everyone, and
 rechecks compared marks (the identity fingerprint changed).
 
 ## 4. Mailbox derivation
@@ -1372,8 +1377,8 @@ label) and join events are visible to every network member.
 
 **Devices** (§3.2): every network member sees how many devices each member has, their
 fingerprints, and when one is added or removed. Members of a channel or query see the same for
-the people in it (a leaf per device). They don't see what a device is called; `DeviceName` stays
-in the devices group.
+the people in it (a leaf per device). They don't see what its owner calls a device (`DeviceName` stays
+in the devices group), only the made-up name anyone can work out from its fingerprint (§3.2).
 
 An **ex-member of a secret channel** keeps whatever they saw while in it (name, history),
 and can't read anything after their removal (MLS FS/PCS).

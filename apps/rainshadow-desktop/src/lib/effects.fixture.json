@@ -594,7 +594,7 @@
           },
           {
             "label": "undo",
-            "text": "undo: /device remove <fingerprint>, from any of your devices."
+            "text": "undo: /device remove <name or fingerprint>, from any of your devices."
           }
         ],
         "undo": "reversible"
@@ -621,7 +621,7 @@
           },
           {
             "label": "undo",
-            "text": "undo: /device remove <fingerprint>, from any of your devices."
+            "text": "undo: /device remove <name or fingerprint>, from any of your devices."
           }
         ],
         "undo": "reversible"
@@ -633,7 +633,7 @@
         "seen_by": "Everyone on the network sees that you added a device, with its fingerprint. Your nick and your messages stay the same.",
         "server_sees": "That an invite key was registered for your network, with a 30-minute lifetime (an invite's is 7 days, so it can tell the two apart), then a request and the reply in its mailbox, then sealed membership changes in each of your groups. Not whose device it is.",
         "undo": {
-          "how": "/device remove <fingerprint>, from any of your devices.",
+          "how": "/device remove <name or fingerprint>, from any of your devices.",
           "kind": "reversible"
         }
       }
@@ -657,7 +657,7 @@
           },
           {
             "label": "undo",
-            "text": "undo: /device remove <fingerprint>, from any of your devices."
+            "text": "undo: /device remove <name or fingerprint>, from any of your devices."
           }
         ],
         "undo": "reversible"
@@ -680,7 +680,7 @@
           },
           {
             "label": "undo",
-            "text": "undo: /device remove <fingerprint>, from any of your devices."
+            "text": "undo: /device remove <name or fingerprint>, from any of your devices."
           }
         ],
         "undo": "reversible"
@@ -692,7 +692,7 @@
         "seen_by": "Everyone on the network sees that you added a device, with its fingerprint.",
         "server_sees": "A request in the link's mailbox, then this device polling the network's mailboxes like any member's.",
         "undo": {
-          "how": "/device remove <fingerprint>, from any of your devices.",
+          "how": "/device remove <name or fingerprint>, from any of your devices.",
           "kind": "reversible"
         }
       }

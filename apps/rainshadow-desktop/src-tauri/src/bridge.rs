@@ -177,11 +177,6 @@ impl AppState {
             Ok(client) => {
                 *self.locked.lock().expect("locked lock") = None;
                 spawn_event_forwarder(app.clone(), &client);
-                // `/device list` on my other devices shows this Mac by its own name until
-                // I pick one with `/device name`.
-                if let Some(name) = rainshadow_core::computer_name() {
-                    let _ = client.suggest_device_name(&name).await;
-                }
                 client.start();
                 self.reload_tracked(&client).await;
                 *slot = Some(client);
@@ -658,7 +653,7 @@ pub async fn devices(state: State<'_, AppState>, network: String) -> R<Vec<Devic
     Ok(state.client().await?.devices(network_from_str(&network)?).await?.iter().map(Into::into).collect())
 }
 
-/// `/device remove <fingerprint>`.
+/// `/device remove <name or fingerprint>`.
 #[tauri::command]
 pub async fn remove_device(state: State<'_, AppState>, network: String, fingerprint: String) -> R<()> {
     state.client().await?.remove_device(network_from_str(&network)?, &fingerprint).await?;

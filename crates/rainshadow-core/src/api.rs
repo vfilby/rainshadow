@@ -1075,7 +1075,7 @@ impl Client {
         self.inner.engine.lock().await.devices(network)
     }
 
-    /// `/device remove <fingerprint>`: take one of my devices off the network (a lost or
+    /// `/device remove <name or fingerprint>`: take one of my devices off the network (a lost or
     /// retired one). This device: leaves the network here only.
     pub async fn remove_device(&self, network: NetworkId, fingerprint: &str) -> Result<()> {
         with_engine_net!(self, |e| e.remove_device(network, fingerprint).await)
@@ -1084,12 +1084,6 @@ impl Client {
     /// `/device name <name>`: what my other devices call this one.
     pub async fn set_device_name(&self, name: &str) -> Result<()> {
         with_engine_net!(self, |e| e.set_device_name(name).await)
-    }
-
-    /// Name this device if it has no name yet (clients call it at startup with the
-    /// computer's or phone's own name, e.g. [`computer_name`]). A no-op once it has one.
-    pub async fn suggest_device_name(&self, name: &str) -> Result<()> {
-        with_engine!(self, |e| e.suggest_device_name(name).await)
     }
 
     /// `/device history <days>`: ask one of my other devices for more history.

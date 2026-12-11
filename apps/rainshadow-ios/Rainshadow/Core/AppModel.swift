@@ -5,7 +5,6 @@ import Foundation
 import LocalAuthentication
 import Observation
 import SwiftUI
-import UIKit
 import UserNotifications
 
 @MainActor
@@ -120,9 +119,6 @@ final class AppModel {
             if phase == .running {
                 live = true
                 Platform.harden(Platform.dataDir())
-                // My other devices list this one as "iPhone" (or what iOS calls it) until
-                // /device name; a no-op once it has a name.
-                _ = try? await core.run("suggest_device_name", ["name": .s(UIDevice.current.name)])
                 await reloadAll()
                 await syncPush()
             }

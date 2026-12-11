@@ -3167,7 +3167,7 @@ impl App {
                     let fp = crate::trust::fp_groups(&d.fingerprint.to_hex());
                     self.info(&format!("  {:<24} {fp}{this}", one_line(&d.name)));
                 }
-                self.info("add one with /device link; take one off with /device remove <fingerprint>");
+                self.info("add one with /device link; take one off with /device remove <name or fingerprint>");
             }
             Command::DeviceRemove(fp) => {
                 let net = self.need_net()?;

@@ -74,7 +74,7 @@ pub const CATALOG: &[CmdInfo] = &[
     c("device link", "/device link", "make a link that adds another device to you here", Args::None),
     c("device add", "/device add [<link>]", "on a new device: become you on a network, from a device link", Args::Optional),
     c("device list", "/device list", "your devices on this network", Args::None),
-    c("device remove", "/device remove <fingerprint>", "take a lost or old device off this network", Args::Required),
+    c("device remove", "/device remove <name or fingerprint>", "take a lost or old device off this network", Args::Required),
     c("device name", "/device name <name>", "what your other devices call this one", Args::Required),
     c("device history", "/device history [days]", "fetch older history from your other device", Args::Optional),
     c("server list", "/server list", "servers you use", Args::None),

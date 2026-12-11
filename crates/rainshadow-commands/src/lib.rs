@@ -135,7 +135,7 @@ pub enum Command {
     DeviceAdd(Option<String>),
     /// `/device [list]`: my devices on this network.
     DeviceList,
-    /// `/device remove <fingerprint>`: take one of my devices off this network.
+    /// `/device remove <name or fingerprint>`: take one of my devices off this network.
     DeviceRemove(String),
     /// `/device name <name>`: what my other devices call this one.
     DeviceName(String),
@@ -170,7 +170,7 @@ pub enum PrivacyTopic {
 /// Command name and usage, for `/help` and error messages.
 pub const HELP: &[(&str, &str)] = &[
     ("server", "/server list | move <old url> <new url>   (servers come with creation and invite links; move: the same server at a new address, e.g. now behind HTTPS)"),
-    ("device", "/device link | add [<link>] | list | remove <fingerprint> | name <name> | history [days]   (one identity on several devices: link a new device from one that's on the network)"),
+    ("device", "/device link | add [<link>] | list | remove <name or fingerprint> | name <name> | history [days]   (one identity on several devices: link a new device from one that's on the network)"),
     ("network", "/network create [<creation link>] <name> [nick] | invite [note] | join [<link>] <nick> | kick <nick> [reason] | list | leave | pending | cancel <id> | invites | revoke <id>"),
     ("nick", "/nick <nick>"),
     ("join", "/join #chan [secret]   (secret: not listed; members invite others; shown as #chan~tag; +s works too)"),

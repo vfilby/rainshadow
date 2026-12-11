@@ -165,7 +165,7 @@ its footer ("or type `/network join <link> <nick>`").
    **Device link** (`/device link`; SPEC §3.2): the command makes the link and opens a sheet
    with it as a **QR code** (always black on white; `src/lib/qr.ts`) for a phone to scan in
    Join a network, a **Copy device link** button for a computer, this device's fingerprint,
-   and my devices by name with Rename for this one. Nothing is copied or printed unasked.
+   and my devices by name (made-up ones like `amber-heron` until named) with Rename for this one. Nothing is copied or printed unasked.
    The sheet watches `devices`: when a new one appears it says "<name> is in" and the code
    leaves the screen; after 30 minutes it offers a new link instead.
 5. **Join network**: one paste field (tolerant: whitespace and box-drawing characters are stripped by

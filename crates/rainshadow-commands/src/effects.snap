@@ -53,12 +53,12 @@
   who sees what: Everyone on the network sees that you added a device, with its fingerprint. Your nick and your messages stay the same.
   the person affected: Whoever holds the link can become you on this network: paste it only between your own devices, and compare the fingerprint the new device shows.
   what the server sees: That an invite key was registered for your network, with a 30-minute lifetime (an invite's is 7 days, so it can tell the two apart), then a request and the reply in its mailbox, then sealed membership changes in each of your groups. Not whose device it is.
-  undo: undo: /device remove <fingerprint>, from any of your devices.
+  undo: undo: /device remove <name or fingerprint>, from any of your devices.
 /device add
   what happens: On a new device: asks your other device (the one that made the link) to add this one as you. It joins as you, with your nick, then gets your channels, direct messages and recent history.
   who sees what: Everyone on the network sees that you added a device, with its fingerprint.
   what the server sees: A request in the link's mailbox, then this device polling the network's mailboxes like any member's.
-  undo: undo: /device remove <fingerprint>, from any of your devices.
+  undo: undo: /device remove <name or fingerprint>, from any of your devices.
 /device remove
   what happens: Takes one of your devices off this network. The network's keys change, and members' apps take that device out of every channel and direct message within seconds. This device: leaves this network here only.
   who sees what: Everyone on the network sees that you removed a device, with its fingerprint.

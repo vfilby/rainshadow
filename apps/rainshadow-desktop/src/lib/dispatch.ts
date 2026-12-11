@@ -190,7 +190,7 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       const ds = await be.devices(net);
       app.info(`your devices on ${app.net(net)?.name ?? "this network"} (${ds.length}):`);
       for (const d of ds) app.info(`  ${d.name}  ${d.fingerprint}${d.this_device ? "  (this device)" : ""}`);
-      app.info("add one with /device link; take one off with /device remove <fingerprint>");
+      app.info("add one with /device link; take one off with /device remove <name or fingerprint>");
       return;
     }
     case "device_remove":

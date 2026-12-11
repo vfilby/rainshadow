@@ -41,11 +41,13 @@ release lists its commits.
   on a phone, Join a network → Scan QR. A Copy button is there for a computer. The link is no
   longer copied or printed unasked. The desktop sheet lists your devices, lets you rename
   this one, and says when the new device is in (the code then leaves the screen).
-- Devices have names from the start: a device with no name takes the computer's own name (the
-  Mac's name from System Settings, the hostname in the terminal client) or the phone's
-  ("iPhone"), so `/device list` reads "Vince's MacBook Pro" instead of "device e6505720".
-  `/device name <name>` still changes it. Names go only to your own devices.
-- Fixed: a newly linked device never learned the name of the device that linked it.
+- Devices have names from the start: until you name one it goes by a made-up name worked out
+  from its key, like `amber-heron`, instead of "device e6505720". It is the same in every
+  client, and "added a device" / "removed a device" in the network buffer say it next to the
+  fingerprint, so everyone can tell a member's devices apart. `/device name <name>` gives a
+  device a name of your own; that one stays between your devices.
+- `/device remove` takes a device's name as well as its fingerprint.
+- Fixed: a newly linked device never learned the names of the devices already there.
 
 ### Moved to GitHub
 

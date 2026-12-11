@@ -222,7 +222,10 @@
         <button class="btn ghost" type="button" onclick={() => (renaming = false)}>Cancel</button>
       </form>
     {/if}
-    <p class="small">Names are only for you: your own devices see them, nobody else on the network does. Others see a device's fingerprint.</p>
+    <p class="small">
+      A device goes by a made-up name until you name it; others on the network see that made-up name and the fingerprint. A name you give
+      stays between your own devices. Take one off with <code>/device remove &lt;name&gt;</code>.
+    </p>
   </div>
 
   {#snippet actions()}

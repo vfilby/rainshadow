@@ -25,25 +25,10 @@ const SWEEP_STEP_MS: u64 = 15_000;
 /// linking device normally has, and its Welcome is on the way).
 const DEVICES_GROUP_GRACE_MS: u64 = 60_000;
 
-/// This computer's own name, to suggest as its device name
-/// ([`crate::Client::suggest_device_name`]): the name set in System Settings on a Mac,
-/// the hostname elsewhere. `None` when the system won't say. Phones pass their own.
-pub fn computer_name() -> Option<String> {
-    fn ask(cmd: &str, args: &[&str]) -> Option<String> {
-        let out = std::process::Command::new(cmd).args(args).stdin(std::process::Stdio::null()).output().ok()?;
-        let s = String::from_utf8(out.stdout).ok()?;
-        let s = s.trim();
-        (out.status.success() && !s.is_empty()).then(|| s.to_string())
-    }
-    let name = if cfg!(target_os = "macos") { ask("/usr/sbin/scutil", &["--get", "ComputerName"]) } else { None };
-    let name = name.or_else(|| ask("hostname", &[]))?;
-    let name = name.strip_suffix(".local").unwrap_or(&name);
-    (!name.is_empty() && name != "localhost").then(|| name.to_string())
-}
-
-/// What a device is called when it hasn't named itself.
+/// What a device is called until its owner names it: a made-up name from its fingerprint
+/// (`amber-heron`), the same on every client.
 fn default_device_name(fp: &Fingerprint) -> String {
-    format!("device {}", &fp.to_hex()[..8])
+    fp.moniker()
 }
 
 impl Engine {
@@ -84,25 +69,29 @@ impl Engine {
         }
     }
 
+    /// What I call one of my devices: the name it gave itself (`/device name`), else its
+    /// made-up name.
+    pub(super) fn device_name_of(&self, net: NetworkId, key: &[u8]) -> String {
+        let named = self.net(net).ok().and_then(|n| {
+            if key == n.sig_pub.0 {
+                self.state.device_name.clone()
+            } else {
+                n.device_names.iter().find(|(x, _)| x.0 == key).map(|(_, s)| s.clone())
+            }
+        });
+        named.unwrap_or_else(|| default_device_name(&kdf::fingerprint(key)))
+    }
+
     /// My devices on a network, this one first.
     pub fn devices(&self, net: NetworkId) -> Result<Vec<DeviceInfo>> {
         let n = self.net(net)?;
         let mut out: Vec<DeviceInfo> = self
             .my_device_keys(net)
             .into_iter()
-            .map(|k| {
-                let fingerprint = kdf::fingerprint(&k);
-                let this = k == n.sig_pub.0;
-                let name = if this {
-                    self.state.device_name.clone()
-                } else {
-                    n.device_names.iter().find(|(x, _)| x.0 == k).map(|(_, s)| s.clone())
-                };
-                DeviceInfo {
-                    name: name.unwrap_or_else(|| default_device_name(&fingerprint)),
-                    fingerprint,
-                    this_device: this,
-                }
+            .map(|k| DeviceInfo {
+                name: self.device_name_of(net, &k),
+                fingerprint: kdf::fingerprint(&k),
+                this_device: k == n.sig_pub.0,
             })
             .collect();
         out.sort_by_key(|d| !d.this_device);
@@ -121,11 +110,14 @@ impl Engine {
             if !before.iter().any(|x| x.member == l.member) {
                 continue; // a new member, announced by their Nick
             }
-            let fp = kdf::fingerprint(&l.sig).grouped();
+            // Others never learn what I call a device, so they see its made-up name.
+            let fp = kdf::fingerprint(&l.sig);
+            let (name, fp) = (fp.moniker(), fp.grouped());
             let text = if l.member == me {
-                format!("you added a device to your identity here (fingerprint {fp})")
+                let name = self.device_name_of(net, &l.sig);
+                format!("you added a device to your identity here: {name} (fingerprint {fp})")
             } else {
-                format!("{} added a device (fingerprint {fp})", self.display_nick(net, &l.member))
+                format!("{} added a device: {name} (fingerprint {fp})", self.display_nick(net, &l.member))
             };
             self.notice(&b, "--", text);
             changed.push(l.member);
@@ -134,11 +126,13 @@ impl Engine {
             if !after.iter().any(|x| x.member == l.member) {
                 continue; // they left, which the seams say
             }
-            let fp = kdf::fingerprint(&l.sig).grouped();
+            let fp = kdf::fingerprint(&l.sig);
+            let (name, fp) = (fp.moniker(), fp.grouped());
             let text = if l.member == me {
-                format!("one of your devices was removed (fingerprint {fp})")
+                let name = self.device_name_of(net, &l.sig);
+                format!("one of your devices was removed: {name} (fingerprint {fp})")
             } else {
-                format!("{} removed a device (fingerprint {fp})", self.display_nick(net, &l.member))
+                format!("{} removed a device: {name} (fingerprint {fp})", self.display_nick(net, &l.member))
             };
             self.notice(&b, "--", text);
             changed.push(l.member);
@@ -658,7 +652,7 @@ impl Engine {
         });
         self.dirty = true;
         self.sync_group(&GroupRef::Devices(net)).await?;
-        self.send_device_name(net).await;
+        self.announce_device(net).await;
         self.maybe_request_history(net).await;
         Ok(())
     }
@@ -674,6 +668,15 @@ impl Engine {
         }
         self.send_app(&g, body).await?;
         Ok(())
+    }
+
+    /// On joining my devices group: say my name, or an empty one if I have none, so the
+    /// devices already there answer with theirs (they said them before I could hear).
+    async fn announce_device(&mut self, net: NetworkId) {
+        let name = self.state.device_name.clone().unwrap_or_default();
+        if let Err(e) = self.send_devices(net, AppBody::DeviceName { name }).await {
+            self.report(Some(BufferId::Network(net)), &e);
+        }
     }
 
     pub(super) async fn send_device_name(&mut self, net: NetworkId) {
@@ -701,30 +704,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Name this device if it has no name yet. Clients pass the computer's or phone's own
-    /// name at startup, so `/device list` reads "Vince's MacBook Pro" instead of
-    /// "device e6505720". Like any device name it goes only to my own devices; a name the
-    /// user chose is never replaced.
-    pub async fn suggest_device_name(&mut self, name: &str) -> Result<()> {
-        if self.state.device_name.is_some() {
-            return Ok(());
-        }
-        let name = names::strip_unsafe(name).trim().chars().take(MAX_DEVICE_NAME).collect::<String>();
-        let name = name.trim();
-        if name.is_empty() {
-            return Ok(());
-        }
-        self.state.device_name = Some(name.to_string());
-        self.dirty = true;
-        // Best effort (this runs unasked, at startup): a failed send says nothing. Linking
-        // sends the name again.
-        let nets: Vec<NetworkId> = self.state.networks.iter().map(|n| n.id.into()).collect();
-        for net in nets {
-            let _ = self.send_devices(net, AppBody::DeviceName { name: name.to_string() }).await;
-        }
-        Ok(())
-    }
-
     /// An app message in my devices group, from `sender_key` (one of my devices: the
     /// group admits nobody else, SPEC §8.4a).
     pub(super) fn apply_devices_body(&mut self, net: NetworkId, sender_key: &[u8], ts_ms: u64, body: AppBody) {
@@ -734,13 +713,14 @@ impl Engine {
         match body {
             AppBody::DeviceName { name } => {
                 let name = names::strip_unsafe(&name).trim().chars().take(MAX_DEVICE_NAME).collect::<String>();
-                if name.is_empty() {
-                    return;
-                }
-                // A device introduces itself when it joins my devices group. Mine was
-                // said before it was there (to an empty group, at linking), so say it again.
+                // A device introduces itself when it joins my devices group (with an empty
+                // name if it has none). Mine was said before it was there (to an empty
+                // group, at linking), so say it again.
                 if self.named_to.insert(sender_key.to_vec()) && !self.names_owed.contains(&net) {
                     self.names_owed.push(net);
+                }
+                if name.is_empty() {
+                    return;
                 }
                 if let Ok(n) = self.net_mut(net) {
                     n.device_names.retain(|(k, _)| k.0 != sender_key);
@@ -810,25 +790,44 @@ impl Engine {
 
     /// Remove one of my devices from the network (a lost or retired one). Starts a new
     /// generation (SPEC §7.4), so it loses the network secret and write key, and the
-    /// cascade takes it out of every channel and query. `fp` is a fingerprint (or a prefix
-    /// of at least 8 hex characters). This device: leave the network here only.
+    /// cascade takes it out of every channel and query. `fp` is the device's name as
+    /// `/device list` shows it (any case), or its fingerprint (or a prefix of at least 8
+    /// hex characters). This device: leave the network here only.
     pub async fn remove_device(&mut self, net: NetworkId, fp: &str) -> Result<()> {
+        let fp = fp.trim();
+        let mine = self.my_device_keys(net);
+        let named = |e: &Self, keys: &[Vec<u8>]| -> Vec<Vec<u8>> {
+            keys.iter()
+                .filter(|k| !fp.is_empty() && e.device_name_of(net, k).to_lowercase() == fp.to_lowercase())
+                .cloned()
+                .collect()
+        };
+        // A fingerprint is hex and spaces, nothing else; anything else can only be a name.
+        let is_hex = fp.chars().all(|c| c.is_ascii_hexdigit() || c == ' ');
         let want: String = fp.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_ascii_lowercase();
-        if want.len() < 8 {
-            return Err(ClientError::Invalid(
-                "give at least 8 hex characters of the device's fingerprint (see /device list)".into(),
-            ));
+        if named(self, &mine).is_empty() && (!is_hex || want.len() < 8) {
+            return Err(ClientError::Invalid(if is_hex {
+                "give the device's name, or at least 8 hex characters of its fingerprint (see /device list)".into()
+            } else {
+                format!("none of your devices is called {fp} (see /device list)")
+            }));
         }
         self.require_online_net(net, "/device remove")?;
         self.sync_group(&GroupRef::Network(net)).await?;
-        let hits: Vec<Vec<u8>> = self
-            .my_device_keys(net)
-            .into_iter()
-            .filter(|k| kdf::fingerprint(k).to_hex().starts_with(&want))
-            .collect();
+        let mine = self.my_device_keys(net);
+        let mut hits = named(self, &mine);
+        let by_name = !hits.is_empty();
+        if !by_name && is_hex {
+            hits = mine.into_iter().filter(|k| kdf::fingerprint(k).to_hex().starts_with(&want)).collect();
+        }
         let key = match hits.as_slice() {
             [one] => one.clone(),
-            [] => return Err(ClientError::Invalid(format!("none of your devices has fingerprint {fp}"))),
+            [] => return Err(ClientError::Invalid(format!("none of your devices has the name or fingerprint {fp}"))),
+            _ if by_name => {
+                return Err(ClientError::Invalid(format!(
+                    "several of your devices are called {fp}; give the fingerprint of the one you mean (see /device list)"
+                )));
+            }
             _ => return Err(ClientError::Invalid(format!("{fp} matches several of your devices; type more of it"))),
         };
         if key == self.net(net)?.sig_pub.0 {

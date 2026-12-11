@@ -290,33 +290,45 @@ async fn a_device_brought_in_late_gets_what_it_missed() {
     assert!(texts(&phone, &chatter).await.contains(&"yo".to_string()), "{:?}", texts(&phone, &chatter).await);
 }
 
-/// A device with no name takes the one its client suggests (the computer's or phone's own),
-/// and my other devices list it under that name: the new device learns the names of the
-/// ones already there, too. A name the user chose is never replaced.
+/// Until its owner names it, a device goes by a made-up name worked out from its
+/// fingerprint: the same on each of my devices and in the notice everyone else sees. A name
+/// I give one (`/device name`) replaces it on my devices only, and a new device learns the
+/// names of the ones already there. `/device remove` takes either kind of name.
 #[tokio::test]
-async fn devices_take_a_suggested_name_until_the_user_names_them() {
+async fn devices_have_made_up_names_until_they_are_named() {
     let n = setup().await;
     let phone = n.dave().await;
-    n.alice.suggest_device_name("alice's MacBook Pro").await.unwrap();
-    phone.suggest_device_name("  iPhone\u{202e} ").await.unwrap();
+    n.alice.set_device_name("desk").await.unwrap();
     link_device(&n, &n.alice, &phone).await;
-    settle(&[&n.alice, &phone]).await;
+    settle(&[&n.alice, &phone, &n.bob]).await;
 
     let names = |ds: Vec<crate::DeviceInfo>| ds.into_iter().map(|d| (d.name, d.this_device)).collect::<Vec<_>>();
-    assert_eq!(
-        names(n.alice.devices(n.net).await.unwrap()),
-        [("alice's MacBook Pro".to_string(), true), ("iPhone".to_string(), false)]
-    );
-    assert_eq!(
-        names(phone.devices(n.net).await.unwrap()),
-        [("iPhone".to_string(), true), ("alice's MacBook Pro".to_string(), false)]
-    );
+    let phone_fp = phone.devices(n.net).await.unwrap()[0].fingerprint;
+    let made_up = phone_fp.moniker();
+    let mut words = made_up.split('-');
+    assert!(words.next().is_some_and(|w| !w.is_empty()) && words.next().is_some_and(|w| !w.is_empty()));
+    assert_eq!(words.next(), None);
+    assert_eq!(names(n.alice.devices(n.net).await.unwrap()), [("desk".to_string(), true), (made_up.clone(), false)]);
+    // the phone was told "desk" although it joined after the name was said
+    assert_eq!(names(phone.devices(n.net).await.unwrap()), [(made_up.clone(), true), ("desk".to_string(), false)]);
 
-    // a later suggestion changes nothing; neither does one after the user chose a name
-    phone.suggest_device_name("someone else's phone").await.unwrap();
-    n.alice.set_device_name("desk").await.unwrap();
-    n.alice.suggest_device_name("alice's MacBook Pro").await.unwrap();
+    // everyone else sees the made-up name next to the fingerprint, never "desk"
+    let said = texts(&n.bob, &BufferId::Network(n.net)).await;
+    let line = said.iter().find(|t| t.contains("added a device")).expect("bob is told");
+    assert_eq!(line, &format!("alicenick added a device: {made_up} (fingerprint {})", phone_fp.grouped()));
+    assert!(!said.iter().any(|t| t.contains("desk")));
+
+    // a name of my own replaces it, on my devices
+    phone.set_device_name("Pocket").await.unwrap();
     settle(&[&n.alice, &phone]).await;
-    assert_eq!(names(phone.devices(n.net).await.unwrap()), [("iPhone".to_string(), true), ("desk".to_string(), false)]);
-    assert_eq!(names(n.alice.devices(n.net).await.unwrap())[0].0, "desk");
+    assert_eq!(names(n.alice.devices(n.net).await.unwrap())[1].0, "Pocket");
+
+    // removing by name: the given one (any case); the made-up one stops matching once renamed
+    let e = n.alice.remove_device(n.net, &made_up).await.unwrap_err().to_string();
+    assert!(e.contains("none of your devices is called"), "{e}");
+    let e = n.alice.remove_device(n.net, "abc").await.unwrap_err().to_string();
+    assert!(e.contains("at least 8 hex characters"), "{e}");
+    n.alice.remove_device(n.net, "pocket").await.unwrap();
+    settle(&[&n.alice, &n.bob]).await;
+    assert_eq!(names(n.alice.devices(n.net).await.unwrap()), [("desk".to_string(), true)]);
 }

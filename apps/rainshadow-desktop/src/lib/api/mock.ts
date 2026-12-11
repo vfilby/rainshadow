@@ -1174,7 +1174,8 @@ export class MockBackend implements Backend {
   }
 
   // ----- devices (SPEC §3.2): the mock has just this one -----
-  private deviceName = "this Mac";
+  /** Unnamed devices go by a made-up name from their fingerprint (core: `Fingerprint::moniker`). */
+  private deviceName = "dusky-orca";
   private otherDevices: DeviceDto[] = [];
 
   async createDeviceLink(network: string): Promise<string> {
@@ -1192,7 +1193,7 @@ export class MockBackend implements Backend {
   }
 
   /** Test/dev hook: another device of mine uses the device link and is in. */
-  useDeviceLink(name = "iPhone"): DeviceDto {
+  useDeviceLink(name = "amber-heron"): DeviceDto {
     const d = { name, fingerprint: fp(), this_device: false };
     this.otherDevices.push(d);
     return d;

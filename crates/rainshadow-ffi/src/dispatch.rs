@@ -165,12 +165,6 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
             st.client().await?.set_device_name(&a.name).await?;
             ok(())
         }
-        "suggest_device_name" => {
-            // The phone's own name, at unlock: used only while the device has no name.
-            let a = args!(args, { name: String });
-            st.client().await?.suggest_device_name(&a.name).await?;
-            ok(())
-        }
         "request_history" => {
             let a = args!(args, { network: String, days: u64 });
             st.client().await?.request_history(net(&a.network)?, a.days).await?;

@@ -166,21 +166,21 @@ test.describe("device link (SPEC §3.2)", () => {
       await expect(page.getByTestId("copy-device-link")).toHaveText(/Copied/);
       expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
     }
-    // this device has a name, and it can be changed here
+    // this device has a (made-up) name from the start, and it can be changed here
     const rows = page.getByTestId("device-row");
     await expect(rows).toHaveCount(1);
-    await expect(rows.first()).toContainText("this Mac");
+    await expect(rows.first()).toContainText("dusky-orca");
     await page.getByTestId("device-rename").click();
     await page.getByTestId("device-name").fill("desk mac");
     await page.getByTestId("device-name").press("Enter");
     await expect(rows.first()).toContainText("desk mac");
     // the new device arrives: the code leaves the screen, the device is listed by name
-    await page.evaluate(() => (globalThis as unknown as { __rainshadowMock: { useDeviceLink(name: string): unknown } }).__rainshadowMock.useDeviceLink("iPhone"));
-    await expect(page.getByTestId("device-arrived")).toContainText("iPhone is in");
+    await page.evaluate(() => (globalThis as unknown as { __rainshadowMock: { useDeviceLink(name: string): unknown } }).__rainshadowMock.useDeviceLink("amber-heron"));
+    await expect(page.getByTestId("device-arrived")).toContainText("amber-heron is in");
     await expect(page.getByTestId("device-qr")).toHaveCount(0);
     await expect(page.getByTestId("device-link")).toHaveCount(0);
     await expect(rows).toHaveCount(2);
-    await expect(rows.nth(1)).toContainText("iPhone");
+    await expect(rows.nth(1)).toContainText("amber-heron");
     await page.keyboard.press("Escape");
     await expect(dlg).toBeHidden();
     expect(await page.getByTestId("line").count()).toBe(lines);

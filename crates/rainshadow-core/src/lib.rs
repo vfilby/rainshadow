@@ -15,7 +15,6 @@ pub mod transport;
 pub mod update;
 
 pub use api::*;
-pub use engine::devices::computer_name;
 pub use rainshadow_proto::api::KeyStatus;
 pub use rainshadow_proto::ids::{Fingerprint, MemberId, MsgId};
 /// For UIs: drop control and invisible formatting characters (bidi overrides,

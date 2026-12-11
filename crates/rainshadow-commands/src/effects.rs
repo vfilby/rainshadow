@@ -141,7 +141,7 @@ pub const EFFECTS: &[Effect] = &[
         "Everyone on the network sees that you added a device, with its fingerprint. Your nick and your messages stay the same.",
         Some("Whoever holds the link can become you on this network: paste it only between your own devices, and compare the fingerprint the new device shows."),
         "That an invite key was registered for your network, with a 30-minute lifetime (an invite's is 7 days, so it can tell the two apart), then a request and the reply in its mailbox, then sealed membership changes in each of your groups. Not whose device it is.",
-        Undo::Reversible("/device remove <fingerprint>, from any of your devices."),
+        Undo::Reversible("/device remove <name or fingerprint>, from any of your devices."),
     ),
     e(
         "device add",
@@ -149,7 +149,7 @@ pub const EFFECTS: &[Effect] = &[
         "Everyone on the network sees that you added a device, with its fingerprint.",
         None,
         "A request in the link's mailbox, then this device polling the network's mailboxes like any member's.",
-        Undo::Reversible("/device remove <fingerprint>, from any of your devices."),
+        Undo::Reversible("/device remove <name or fingerprint>, from any of your devices."),
     ),
     e(
         "device remove",
