@@ -525,6 +525,8 @@ mod tests {
         let d = ChatLineDto::from(&l);
         assert_eq!(d.nick, "mallory");
         assert_eq!(d.text, "pay 0001 now");
+        l.text = "trips:\n\n- Whistler\u{202e}\r\n- Lake Como".into();
+        assert_eq!(ChatLineDto::from(&l).text, "trips:\n\n- Whistler\n- Lake Como", "line breaks survive");
         assert_eq!(d.reactions[0].emoji, "🌊");
         assert_eq!(d.reactions[0].nicks, vec!["xy".to_string()]);
         let ev = EventDto::from(&Event::Topic {

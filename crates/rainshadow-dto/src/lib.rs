@@ -89,6 +89,12 @@ fn clean(s: &str) -> String {
     rainshadow_core::strip_unsafe(s)
 }
 
+/// `clean` for multi-line text (messages, status, errors): line breaks survive, as in the
+/// TUI, so markdown lists, quotes and code blocks keep their lines.
+fn clean_text(s: &str) -> String {
+    s.split('\n').map(clean).collect::<Vec<_>>().join("\n")
+}
+
 impl From<&BufferId> for BufferRef {
     fn from(b: &BufferId) -> Self {
         match b {
@@ -610,7 +616,7 @@ impl From<&ChatLine> for ChatLineDto {
             nick: clean(&l.nick),
             ts_ms: l.ts_ms,
             kind: l.kind.into(),
-            text: clean(&l.text),
+            text: clean_text(&l.text),
             reply_to: l.reply_to.map(|m| m.to_hex()),
             reply_count: l.reply_count,
             edited: l.edited,
@@ -1166,10 +1172,10 @@ impl From<&Event> for EventDto {
             Event::MembersChanged(b) => EventDto::MembersChanged { buffer: b.into() },
             Event::NetworkJoined(n) => EventDto::NetworkJoined { network: n.into() },
             Event::DirectoryChanged(n) => EventDto::DirectoryChanged { network: network_to_str(n) },
-            Event::Status { buffer, text } => EventDto::Status { buffer: buffer.into(), text: clean(text) },
+            Event::Status { buffer, text } => EventDto::Status { buffer: buffer.into(), text: clean_text(text) },
             Event::Error { buffer, text } => EventDto::Error {
                 buffer: buffer.as_ref().map(Into::into),
-                text: clean(text),
+                text: clean_text(text),
             },
             Event::BufferUpdated(b) => EventDto::BufferUpdated { buffer: b.into() },
             Event::NetworkUpdated(n) => EventDto::NetworkUpdated { network: n.into() },
