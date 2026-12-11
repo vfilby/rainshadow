@@ -138,6 +138,55 @@ test.describe("first run (REDESIGN §7)", () => {
   });
 });
 
+test.describe("device link (SPEC §3.2)", () => {
+  test("/device link shows a QR code and a copy button, then says when the device is in @webkit", async ({ page, browserName }) => {
+    await shell(page);
+    await page.locator('[data-testid^="buf-#general"]').first().click();
+    const lines = await page.getByTestId("line").count();
+    await page.getByTestId("composer").fill("/device link");
+    await page.getByTestId("composer").press("Enter");
+    const dlg = page.getByTestId("device-link-dialog");
+    await expect(dlg).toBeVisible();
+    // the code: a square, black on white whatever the theme, big enough to scan
+    const svg = page.getByTestId("device-qr").locator("svg");
+    await expect(svg).toBeVisible();
+    const box = (await svg.boundingBox())!;
+    expect(Math.abs(box.width - box.height)).toBeLessThan(1);
+    expect(box.width).toBeGreaterThan(200);
+    expect((await svg.locator("path").getAttribute("d"))!.length).toBeGreaterThan(500);
+    await expect(svg.locator("rect")).toHaveAttribute("fill", "#fff");
+    await expect(page.getByTestId("device-link-fp")).toHaveText(/^\s*([0-9a-f]{4}\s+){7}[0-9a-f]{4}\s*$/);
+    await expect(page.getByTestId("device-link-warning")).toContainText("becomes you here");
+    // the link is a secret: on the clipboard only when asked, never in the buffer
+    const link = await page.getByTestId("device-link").inputValue();
+    expect(link).toMatch(/^rainshadow:\/\/127\.0\.0\.1:7878\/device\?/);
+    if (browserName === "chromium") {
+      expect(await page.evaluate(() => navigator.clipboard.readText())).not.toBe(link);
+      await page.getByTestId("copy-device-link").click();
+      await expect(page.getByTestId("copy-device-link")).toHaveText(/Copied/);
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
+    }
+    // this device has a name, and it can be changed here
+    const rows = page.getByTestId("device-row");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText("this Mac");
+    await page.getByTestId("device-rename").click();
+    await page.getByTestId("device-name").fill("desk mac");
+    await page.getByTestId("device-name").press("Enter");
+    await expect(rows.first()).toContainText("desk mac");
+    // the new device arrives: the code leaves the screen, the device is listed by name
+    await page.evaluate(() => (globalThis as unknown as { __rainshadowMock: { useDeviceLink(name: string): unknown } }).__rainshadowMock.useDeviceLink("iPhone"));
+    await expect(page.getByTestId("device-arrived")).toContainText("iPhone is in");
+    await expect(page.getByTestId("device-qr")).toHaveCount(0);
+    await expect(page.getByTestId("device-link")).toHaveCount(0);
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(1)).toContainText("iPhone");
+    await page.keyboard.press("Escape");
+    await expect(dlg).toBeHidden();
+    expect(await page.getByTestId("line").count()).toBe(lines);
+  });
+});
+
 test.describe("invite (REDESIGN §7)", () => {
   test("three steps: who → send and confirm → admitted, compare, invites list", async ({ page }) => {
     await shell(page);

@@ -117,6 +117,22 @@ describe("dispatch", () => {
     expect(await submit(app, "/whois nobody", here())).toMatch(/no such nick/);
   });
 
+  it("/device link opens the sheet with the link, and puts nothing in the buffer", async () => {
+    const { app, be, here } = await boot();
+    const lines = app.current!.lines.length;
+    expect(await submit(app, "/device link", here())).toBeNull();
+    expect(app.dialog).toMatchObject({ kind: "device_link", network: app.networks[0]!.id });
+    expect(app.dialog!.link).toMatch(/^rainshadow:\/\/.+\/device\?/);
+    // the link is a secret: it isn't printed where a screenshot or a scrollback would keep it
+    expect(app.current!.lines.length).toBe(lines);
+    expect(app.current!.lines.some((l) => l.text.includes("rainshadow://"))).toBe(false);
+    // offline: the error shows under the composer and no sheet opens
+    app.close();
+    be.setReachable(false);
+    expect(await submit(app, "/device link", here())).toMatch(/offline|reach/i);
+    expect(app.dialog).toBeNull();
+  });
+
   it("/kick shows a removal notice, then the reason; /unread marks unread", async () => {
     const { app, here } = await boot();
     expect(await submit(app, "/kick granny spamming", here())).toBeNull();

@@ -38,7 +38,8 @@ says it's unavailable and the passcode is used.
 
 A server to talk to: from the repo root, `scripts/demo.sh` starts one reachable on the LAN and
 prints a creation link. In the app: get started → passcode → **Create a network** → paste the
-link (or scan it as a QR code). Invite people from the network's ⋯ menu (QR code, copy, share).
+link (or scan it as a QR code). Invite people from the network's ⋯ menu (QR code, copy, share). Add another of your own devices
+with `/device link` (a QR code for another phone to scan in Join a network, or copy the link).
 
 ### End-to-end test
 

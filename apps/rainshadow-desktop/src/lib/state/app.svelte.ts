@@ -75,7 +75,9 @@ export type DialogKind =
   /** What the server sees (trust P6): `network`, `value` picks the tab (server/network/mac). */
   | "privacy"
   /** The keys sheet (⌘/; keys P8). */
-  | "keys";
+  | "keys"
+  /** Add another of my devices (`/device link`): `network`, `link` is the link just made. */
+  | "device_link";
 
 export interface DialogState {
   kind: DialogKind;
@@ -86,7 +88,7 @@ export interface DialogState {
   /** Prefill (join link, channel or network name, search query, …). */
   value?: string;
   nick?: string;
-  /** Prefill for create_network: a creation link. */
+  /** Prefill for create_network: a creation link. For device_link: the device link to show. */
   link?: string;
   /** search: this buffer (⌘F) or everything on this Mac (⌘⇧F). */
   scope?: "buffer" | "all";

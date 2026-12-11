@@ -7,6 +7,7 @@ enum HomeSheet: Identifiable, Hashable {
     case settings
     case network(String)
     case invite(String)
+    case deviceLink(String)
     case newChannel(String)
     case newQuery(String)
     case directory(String)
@@ -19,6 +20,7 @@ enum HomeSheet: Identifiable, Hashable {
         case .settings: return "settings"
         case .network(let n): return "network:\(n)"
         case .invite(let n): return "invite:\(n)"
+        case .deviceLink(let n): return "deviceLink:\(n)"
         case .newChannel(let n): return "newChannel:\(n)"
         case .newQuery(let n): return "newQuery:\(n)"
         case .directory(let n): return "directory:\(n)"

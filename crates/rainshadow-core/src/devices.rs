@@ -25,6 +25,22 @@ const SWEEP_STEP_MS: u64 = 15_000;
 /// linking device normally has, and its Welcome is on the way).
 const DEVICES_GROUP_GRACE_MS: u64 = 60_000;
 
+/// This computer's own name, to suggest as its device name
+/// ([`crate::Client::suggest_device_name`]): the name set in System Settings on a Mac,
+/// the hostname elsewhere. `None` when the system won't say. Phones pass their own.
+pub fn computer_name() -> Option<String> {
+    fn ask(cmd: &str, args: &[&str]) -> Option<String> {
+        let out = std::process::Command::new(cmd).args(args).stdin(std::process::Stdio::null()).output().ok()?;
+        let s = String::from_utf8(out.stdout).ok()?;
+        let s = s.trim();
+        (out.status.success() && !s.is_empty()).then(|| s.to_string())
+    }
+    let name = if cfg!(target_os = "macos") { ask("/usr/sbin/scutil", &["--get", "ComputerName"]) } else { None };
+    let name = name.or_else(|| ask("hostname", &[]))?;
+    let name = name.strip_suffix(".local").unwrap_or(&name);
+    (!name.is_empty() && name != "localhost").then(|| name.to_string())
+}
+
 /// What a device is called when it hasn't named itself.
 fn default_device_name(fp: &Fingerprint) -> String {
     format!("device {}", &fp.to_hex()[..8])
@@ -660,7 +676,7 @@ impl Engine {
         Ok(())
     }
 
-    async fn send_device_name(&mut self, net: NetworkId) {
+    pub(super) async fn send_device_name(&mut self, net: NetworkId) {
         if let Some(name) = self.state.device_name.clone()
             && let Err(e) = self.send_devices(net, AppBody::DeviceName { name }).await
         {
@@ -685,6 +701,30 @@ impl Engine {
         Ok(())
     }
 
+    /// Name this device if it has no name yet. Clients pass the computer's or phone's own
+    /// name at startup, so `/device list` reads "Vince's MacBook Pro" instead of
+    /// "device e6505720". Like any device name it goes only to my own devices; a name the
+    /// user chose is never replaced.
+    pub async fn suggest_device_name(&mut self, name: &str) -> Result<()> {
+        if self.state.device_name.is_some() {
+            return Ok(());
+        }
+        let name = names::strip_unsafe(name).trim().chars().take(MAX_DEVICE_NAME).collect::<String>();
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(());
+        }
+        self.state.device_name = Some(name.to_string());
+        self.dirty = true;
+        // Best effort (this runs unasked, at startup): a failed send says nothing. Linking
+        // sends the name again.
+        let nets: Vec<NetworkId> = self.state.networks.iter().map(|n| n.id.into()).collect();
+        for net in nets {
+            let _ = self.send_devices(net, AppBody::DeviceName { name: name.to_string() }).await;
+        }
+        Ok(())
+    }
+
     /// An app message in my devices group, from `sender_key` (one of my devices: the
     /// group admits nobody else, SPEC §8.4a).
     pub(super) fn apply_devices_body(&mut self, net: NetworkId, sender_key: &[u8], ts_ms: u64, body: AppBody) {
@@ -696,6 +736,11 @@ impl Engine {
                 let name = names::strip_unsafe(&name).trim().chars().take(MAX_DEVICE_NAME).collect::<String>();
                 if name.is_empty() {
                     return;
+                }
+                // A device introduces itself when it joins my devices group. Mine was
+                // said before it was there (to an empty group, at linking), so say it again.
+                if self.named_to.insert(sender_key.to_vec()) && !self.names_owed.contains(&net) {
+                    self.names_owed.push(net);
                 }
                 if let Ok(n) = self.net_mut(net) {
                     n.device_names.retain(|(k, _)| k.0 != sender_key);

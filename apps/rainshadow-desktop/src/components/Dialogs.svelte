@@ -3,6 +3,7 @@
   import type { DialogState } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
   import Details from "./dialogs/Details.svelte";
+  import DeviceLinkDialog from "./dialogs/DeviceLinkDialog.svelte";
   import DevDialog from "./dialogs/DevDialog.svelte";
   import DirectoryDialog from "./dialogs/DirectoryDialog.svelte";
   import InviteDialog from "./dialogs/InviteDialog.svelte";
@@ -40,6 +41,8 @@
       <PrivacySheet network={(d.network ?? app.networks[0]?.id)!} initial={d.value ?? "server"} />
     {:else if d.kind === "dev" && d.network}
       <DevDialog network={d.network} />
+    {:else if d.kind === "device_link" && d.network && d.link}
+      <DeviceLinkDialog network={d.network} initial={d.link} />
     {:else if d.kind === "settings"}
       <SettingsDialog section={d.value ?? null} />
     {:else if d.kind === "switcher"}

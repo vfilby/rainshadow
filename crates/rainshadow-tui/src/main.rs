@@ -152,6 +152,10 @@ async fn main() -> anyhow::Result<()> {
         cfg.poll_interval = Duration::from_millis(args.poll_ms);
         cfg.data_key = data_key.clone();
         let client = Client::open(cfg).await.unwrap_or_else(|e| fail(e));
+        // My other devices list this one by the computer's name until `/device name`.
+        if let Some(name) = rainshadow_core::computer_name() {
+            let _ = client.suggest_device_name(&name).await;
+        }
         if let Some(m) = args.maintenance() {
             let r = unlock::run(m, &client, &dir, passcode.as_ref(), args.new_passcode_cmd.as_deref()).await;
             client.shutdown().await.ok();

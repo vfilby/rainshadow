@@ -17,7 +17,8 @@
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
     "@tauri-apps/plugin-notification": "^2.8.1",
-    "pdfjs-dist": "6.5.438"
+    "pdfjs-dist": "6.5.438",
+    "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

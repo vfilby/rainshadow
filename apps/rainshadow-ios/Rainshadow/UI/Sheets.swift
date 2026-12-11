@@ -16,6 +16,7 @@ struct HomeSheetView: View {
                 case .settings: SettingsView()
                 case .network(let n): NetworkView(networkId: n, present: present, select: select)
                 case .invite(let n): InviteView(networkId: n)
+                case .deviceLink(let n): DeviceLinkView(networkId: n)
                 case .newChannel(let n): NewChannelView(networkId: n, select: select)
                 case .newQuery(let n): NewQueryView(networkId: n, select: select)
                 case .directory(let n): DirectoryView(networkId: n, select: select)
@@ -341,6 +342,62 @@ struct InviteView: View {
 
     private func loadInvites() async {
         invites = (try? await Core.shared.call("invites", ["network": .s(networkId)])) ?? []
+    }
+}
+
+// MARK: - Device link
+
+/// `/device link`: add another of my devices (SPEC §3.2). The link is made when the sheet
+/// opens and shown as a QR code, for another phone or tablet to scan in Join a network; a
+/// computer takes the copied link in `/device add`.
+struct DeviceLinkView: View {
+    @Environment(AppModel.self) private var model
+    let networkId: String
+    @State private var link: String?
+    @State private var error: String?
+    @State private var copied = false
+
+    var body: some View {
+        Form {
+            if let link {
+                Section {
+                    if let img = QR.image(link) {
+                        Image(uiImage: img).interpolation(.none).resizable().scaledToFit()
+                            .frame(maxWidth: 260).padding(12)
+                            .background(Color.white).clipShape(RoundedRectangle(cornerRadius: 12))
+                            .frame(maxWidth: .infinity)
+                            .accessibilityLabel("Device link QR code")
+                    }
+                    Button {
+                        UIPasteboard.general.string = link
+                        copied = true
+                    } label: {
+                        Label(copied ? "Copied" : "Copy device link", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    }
+                    .accessibilityIdentifier("copy-device-link")
+                } footer: {
+                    Text("Single use, 30 minutes. On another phone: Join a network, then Scan QR. On a computer: /device add <link>. Whoever scans or pastes it becomes you here, so keep it between your own devices. Keep rainshadow open (in front) until the new device is in.")
+                }
+                if let n = model.network(networkId) {
+                    Section("The new device should show this fingerprint") {
+                        Text(Fmt.fingerprint(n.myFingerprint)).font(.callout.monospaced())
+                    }
+                }
+            } else if error == nil {
+                Section { ProgressView() }
+            }
+            if let error { Section { Text(error).foregroundStyle(Theme.danger) } }
+        }
+        .navigationTitle("Add another device")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await make() }
+    }
+
+    private func make() async {
+        guard link == nil else { return }
+        do {
+            link = try await Core.shared.call("create_device_link", ["network": .s(networkId)])
+        } catch { self.error = error.localizedDescription }
     }
 }
 

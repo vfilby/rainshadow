@@ -1175,6 +1175,7 @@ export class MockBackend implements Backend {
 
   // ----- devices (SPEC §3.2): the mock has just this one -----
   private deviceName = "this Mac";
+  private otherDevices: DeviceDto[] = [];
 
   async createDeviceLink(network: string): Promise<string> {
     this.needOnline("making a device link");
@@ -1187,7 +1188,14 @@ export class MockBackend implements Backend {
   }
 
   async devices(network: string): Promise<DeviceDto[]> {
-    return [{ name: this.deviceName, fingerprint: this.net(network).dto.my_fingerprint, this_device: true }];
+    return [{ name: this.deviceName, fingerprint: this.net(network).dto.my_fingerprint, this_device: true }, ...this.otherDevices];
+  }
+
+  /** Test/dev hook: another device of mine uses the device link and is in. */
+  useDeviceLink(name = "iPhone"): DeviceDto {
+    const d = { name, fingerprint: fp(), this_device: false };
+    this.otherDevices.push(d);
+    return d;
   }
 
   async removeDevice(_network: string, _fingerprint: string): Promise<void> {

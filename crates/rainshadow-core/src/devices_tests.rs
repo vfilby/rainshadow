@@ -289,3 +289,34 @@ async fn a_device_brought_in_late_gets_what_it_missed() {
     assert!(phone.buffers().await.iter().any(|b| b.id == chatter), "swept in");
     assert!(texts(&phone, &chatter).await.contains(&"yo".to_string()), "{:?}", texts(&phone, &chatter).await);
 }
+
+/// A device with no name takes the one its client suggests (the computer's or phone's own),
+/// and my other devices list it under that name: the new device learns the names of the
+/// ones already there, too. A name the user chose is never replaced.
+#[tokio::test]
+async fn devices_take_a_suggested_name_until_the_user_names_them() {
+    let n = setup().await;
+    let phone = n.dave().await;
+    n.alice.suggest_device_name("alice's MacBook Pro").await.unwrap();
+    phone.suggest_device_name("  iPhone\u{202e} ").await.unwrap();
+    link_device(&n, &n.alice, &phone).await;
+    settle(&[&n.alice, &phone]).await;
+
+    let names = |ds: Vec<crate::DeviceInfo>| ds.into_iter().map(|d| (d.name, d.this_device)).collect::<Vec<_>>();
+    assert_eq!(
+        names(n.alice.devices(n.net).await.unwrap()),
+        [("alice's MacBook Pro".to_string(), true), ("iPhone".to_string(), false)]
+    );
+    assert_eq!(
+        names(phone.devices(n.net).await.unwrap()),
+        [("iPhone".to_string(), true), ("alice's MacBook Pro".to_string(), false)]
+    );
+
+    // a later suggestion changes nothing; neither does one after the user chose a name
+    phone.suggest_device_name("someone else's phone").await.unwrap();
+    n.alice.set_device_name("desk").await.unwrap();
+    n.alice.suggest_device_name("alice's MacBook Pro").await.unwrap();
+    settle(&[&n.alice, &phone]).await;
+    assert_eq!(names(phone.devices(n.net).await.unwrap()), [("iPhone".to_string(), true), ("desk".to_string(), false)]);
+    assert_eq!(names(n.alice.devices(n.net).await.unwrap())[0].0, "desk");
+}

@@ -465,6 +465,11 @@ pub(crate) struct Engine {
     pub(crate) pending_parts: Vec<(NetworkId, rainshadow_proto::app::SyncBuffer)>,
     /// History requests from my other devices: (network, request, since, asker's key).
     pub(crate) history_asks: Vec<(NetworkId, [u8; 16], u64, Vec<u8>)>,
+    /// Networks where one of my devices just said its name and hasn't heard mine: I say
+    /// it after the pass. `named_to` holds the devices already answered (this run), so two
+    /// devices don't answer each other forever.
+    pub(crate) names_owed: Vec<NetworkId>,
+    pub(crate) named_to: HashSet<Vec<u8>>,
     /// History bundles to fetch.
     pub(crate) history_gets: Vec<devsync::HistoryGet>,
     /// Read positions and thread marks to tell my other devices, by buffer (SPEC §8.10).
@@ -530,6 +535,8 @@ impl Engine {
             sweep_seen: HashMap::new(),
             pending_parts: Vec::new(),
             history_asks: Vec::new(),
+            names_owed: Vec::new(),
+            named_to: HashSet::new(),
             history_gets: Vec::new(),
             read_out: HashMap::new(),
             thread_out: HashMap::new(),

@@ -172,6 +172,7 @@ Older clients would reject a second leaf with the same member ID and fork off th
 2. `kdf` and engine: per-device KP store and Welcome inbox; claim per device; sibling sweep.
 3. Link protocol: `DeviceRequest`, `DeviceAccept` and the bundle; `/device link|add|remove|list`.
 4. Capability advertisement and gating; protocol v4; state migration.
-5. Clients: QR code and confirm code on desktop and iOS, device list in `/whois` and member
-   info.
+5. Clients: `/device link` shows the link as a QR code on desktop and iOS (the iOS join
+   sheet scans it), with the device list and names on desktop; device list in `/whois` and
+   member info. The confirm code is not built (see "No confirmation code yet" above).
 6. SPEC §3.1, §4, §7, §8.3, §8.4a, §12, §13 and §14; e2e test with three devices per person.

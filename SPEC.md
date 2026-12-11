@@ -234,6 +234,15 @@ of my devices by key. If two exist (two made at once), the one with the lower gr
 on every device; the other is left. It carries `DeviceName`, `ReadMark`, `ThreadMark`,
 `Parted`, `HistoryRequest` and `HistoryBundle` (§8.10).
 
+**Device names** tell my devices apart in `/device list` without comparing fingerprints. They
+are local to my devices: nobody else on the network sees them (§13). A device with no name
+takes the one its client suggests at startup (`Client::suggest_device_name`: the computer's
+name, or the phone's), and keeps it until `/device name <name>` (1 to 40 characters). A
+device sends `DeviceName` when it joins the devices group and when its name changes; a device
+that reads a `DeviceName` from a sibling it hasn't answered since it started sends its own
+once, so a new device learns the names of the ones already there (theirs were said before it
+joined). One with neither shows as `device <first 8 hex of its fingerprint>`.
+
 **Membership follows the person.** A message from any of my devices is mine on all of them
 (edit rights, unread counts, read-over-mine). `/part` sends `Parted(channel)` to my devices
 first, then parts; each of my other devices parts too when it reads it. `/network leave`

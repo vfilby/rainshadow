@@ -182,6 +182,9 @@ impl Engine {
                 self.report(Some(BufferId::Network(net)), &e);
             }
         }
+        for net in std::mem::take(&mut self.names_owed) {
+            self.send_device_name(net).await;
+        }
         for (net, id, since, _) in std::mem::take(&mut self.history_asks) {
             if let Err(e) = self.answer_history(net, id, since).await {
                 self.report(Some(BufferId::Network(net)), &e);

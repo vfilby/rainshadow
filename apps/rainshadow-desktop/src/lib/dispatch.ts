@@ -6,7 +6,6 @@
 
 import type { BufferRef } from "./api";
 import { bufferKey, type Command } from "./api";
-import { copySecret } from "./api/clipboard";
 import { chanName, cleanLink, hasInviteLink, isCreationLink } from "./format";
 import { type AppState, errKind, errText, threadRoot } from "./state/app.svelte";
 
@@ -172,13 +171,10 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
     }
     case "device_link": {
       const net = needNet(t);
+      // The sheet shows it as a QR code (for a phone) with a Copy button (for a computer).
+      // Nothing goes to the clipboard or into the buffer unasked: the link is a secret.
       const link = await be.createDeviceLink(net);
-      const copied = await copySecret(be, link);
-      app.info("add another device as you: on the new device, run /device add <link>");
-      app.info("single-use, good for 30 minutes; keep this app open until the new device is in. It joins as you, gets your channels and direct messages, and the last 7 days of history.");
-      app.info("anyone holding this link can become you here: paste it only between your own devices.");
-      app.info(`the new device should show this device's fingerprint: ${app.net(net)?.my_fingerprint ?? ""}`);
-      app.info(copied ? "the link is on your clipboard (cleared in two minutes)" : link);
+      app.open({ kind: "device_link", network: net, link });
       return;
     }
     case "device_add": {

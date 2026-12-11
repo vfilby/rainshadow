@@ -553,9 +553,8 @@ struct Composer: View {
         // Several devices per person (SPEC §3.2).
         case "device_add": homeSheet = .join(link: a?.string ?? "")
         case "device_link":
-            let link: String = try await Core.shared.call("create_device_link", ["network": net])
-            UIPasteboard.general.string = link
-            state.notice = "Device link copied (single use, 30 minutes). On your new device: /device add <link>. Anyone holding it can become you here: paste it only between your own devices."
+            // The sheet makes the link and shows it as a QR code, with a Copy button.
+            if let n = buffer.network { homeSheet = .deviceLink(n) }
         case "device_list":
             let ds: [DeviceDTO] = try await Core.shared.call("devices", ["network": net])
             state.notice = ds.map { "\($0.name)  \($0.fingerprint)\($0.thisDevice ? "  (this device)" : "")" }.joined(separator: "\n")

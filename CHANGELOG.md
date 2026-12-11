@@ -37,6 +37,15 @@ release lists its commits.
   with its fingerprint.
 - Linking waits until everyone on the network has updated (older clients would drop off the
   network). Nothing to migrate.
+- `/device link` in the desktop and iPhone apps opens a sheet with the link as a **QR code**:
+  on a phone, Join a network → Scan QR. A Copy button is there for a computer. The link is no
+  longer copied or printed unasked. The desktop sheet lists your devices, lets you rename
+  this one, and says when the new device is in (the code then leaves the screen).
+- Devices have names from the start: a device with no name takes the computer's own name (the
+  Mac's name from System Settings, the hostname in the terminal client) or the phone's
+  ("iPhone"), so `/device list` reads "Vince's MacBook Pro" instead of "device e6505720".
+  `/device name <name>` still changes it. Names go only to your own devices.
+- Fixed: a newly linked device never learned the name of the device that linked it.
 
 ### Moved to GitHub
 

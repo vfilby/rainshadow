@@ -1086,6 +1086,12 @@ impl Client {
         with_engine_net!(self, |e| e.set_device_name(name).await)
     }
 
+    /// Name this device if it has no name yet (clients call it at startup with the
+    /// computer's or phone's own name, e.g. [`computer_name`]). A no-op once it has one.
+    pub async fn suggest_device_name(&self, name: &str) -> Result<()> {
+        with_engine!(self, |e| e.suggest_device_name(name).await)
+    }
+
     /// `/device history <days>`: ask one of my other devices for more history.
     pub async fn request_history(&self, network: NetworkId, days: u64) -> Result<()> {
         with_engine_net!(self, |e| e.request_history(network, days).await)
