@@ -83,8 +83,8 @@ struct HomeView: View {
             }
             ForEach(model.networks) { n in
                 Section {
-                    ForEach(model.channels(of: n.id)) { b in BufferRow(buffer: b).tag(b.id) }
-                    ForEach(model.queries(of: n.id)) { b in BufferRow(buffer: b).tag(b.id) }
+                    ForEach(model.channels(of: n.id)) { b in BufferRow(buffer: b).tag(b.id.id) }
+                    ForEach(model.queries(of: n.id)) { b in BufferRow(buffer: b).tag(b.id.id) }
                     if model.channels(of: n.id).isEmpty && model.queries(of: n.id).isEmpty {
                         Button { sheet = .newChannel(n.id) } label: {
                             Label("Start a channel", systemImage: "number").foregroundStyle(Theme.dim)

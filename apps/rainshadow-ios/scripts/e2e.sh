@@ -22,7 +22,8 @@ trap cleanup EXIT
 
 export PATH="$HOME/.cargo/bin:$PATH"
 cd "$repo"
-cargo build --release -q -p rainshadow-server -p rainshadow-ffi --example peer
+cargo build --release -q -p rainshadow-server --bin rainshadow-server
+cargo build --release -q -p rainshadow-ffi --example peer
 target/release/rainshadow-server --listen 127.0.0.1:$port --db "$work/server.db" > "$work/server.log" 2>&1 &
 server_pid=$!
 sleep 1

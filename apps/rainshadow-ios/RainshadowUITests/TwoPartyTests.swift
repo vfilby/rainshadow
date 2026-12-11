@@ -118,6 +118,14 @@ final class TwoPartyTests: XCTestCase {
         sleep(2)
         shot("07-conversation")
 
+        // Back to the list and in again by tapping the channel's row.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let row = app.cells.containing(NSPredicate(format: "label CONTAINS 'general'")).firstMatch
+        wait(row)
+        row.tap()
+        wait(app.staticTexts["hello from blackberry"], 20)
+        shot("07b-reopened-from-list")
+
         // Leaving the app locks it; coming back needs the passcode (no Face ID on the simulator).
         XCUIDevice.shared.press(.home)
         sleep(2)
