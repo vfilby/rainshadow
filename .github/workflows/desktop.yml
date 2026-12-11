@@ -1,0 +1,164 @@
+# The macOS desktop app (apps/rainshadow-desktop), built as a universal (arm64 + x86_64)
+# rainshadow.app and attached to the GitHub release for the tag:
+#   rainshadow-X.Y.Z-macos-universal.dmg   drag-to-Applications disk image
+#   rainshadow-X.Y.Z-macos-universal.zip   the bare .app (ditto, keeps the signature)
+#   SHA256SUMS
+# A vX.Y.Z tag (scripts/release.sh) creates the release if it doesn't exist yet, with that
+# version's CHANGELOG.md section as notes, and replaces any earlier upload of these files.
+#
+# Run it by hand with a `tag` to (re)build a release's app; with no tag it builds the branch
+# and keeps the files as a workflow artifact only.
+#
+# Signing: without secrets the app is ad-hoc signed, so other Macs quarantine the download
+# (the release notes say how to open it). With these repository secrets it is signed with a
+# Developer ID and notarized instead (apps/rainshadow-desktop/README.md, Distribution):
+#   APPLE_CERTIFICATE           base64 of the Developer ID Application .p12
+#   APPLE_CERTIFICATE_PASSWORD  the .p12's password
+#   APPLE_SIGNING_IDENTITY      "Developer ID Application: Name (TEAMID)"
+#   APPLE_ID, APPLE_PASSWORD (app-specific), APPLE_TEAM_ID   for notarization
+name: desktop
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach to (vX.Y.Z); empty builds the branch"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
+  APP_DIR: apps/rainshadow-desktop
+  TARGET: universal-apple-darwin
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      # rust-toolchain.toml pins the version; both slices of the universal binary need a target.
+      - name: Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ env.TARGET }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ${{ env.APP_DIR }}/pnpm-lock.yaml
+      - name: pnpm install
+        working-directory: ${{ env.APP_DIR }}
+        run: pnpm install --frozen-lockfile
+
+      - name: Version
+        id: v
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          VERSION="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+          if [ -n "$TAG" ] && [ "v$VERSION" != "$TAG" ]; then
+            echo "::error::tauri.conf.json says $VERSION but the tag is $TAG"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "name=rainshadow-$VERSION-macos-universal" >> "$GITHUB_OUTPUT"
+
+      # Only export what's set: tauri tries to import APPLE_CERTIFICATE even when it's empty.
+      - name: Signing
+        id: sign
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            {
+              echo "APPLE_CERTIFICATE=$APPLE_CERTIFICATE"
+              echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD"
+              echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"
+              if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+                echo "APPLE_ID=$APPLE_ID"
+                echo "APPLE_PASSWORD=$APPLE_PASSWORD"
+                echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+              fi
+            } >> "$GITHUB_ENV"
+            echo "mode=developer-id" >> "$GITHUB_OUTPUT"
+          else
+            echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"   # ad-hoc
+            echo "mode=ad-hoc" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Only the .app: tauri's own dmg step drives Finder over AppleScript, which is flaky on
+      # headless runners, so the disk image is made with hdiutil below.
+      - name: Build rainshadow.app
+        working-directory: ${{ env.APP_DIR }}
+        run: pnpm tauri build --target "$TARGET" --bundles app
+
+      - name: Package
+        id: pkg
+        env:
+          NAME: ${{ steps.v.outputs.name }}
+        run: |
+          APP="target/$TARGET/release/bundle/macos/rainshadow.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          lipo -archs "$APP/Contents/MacOS/rainshadow-desktop"
+          mkdir -p out stage
+          ditto -c -k --keepParent "$APP" "out/$NAME.zip"
+          ditto "$APP" stage/rainshadow.app
+          ln -s /Applications stage/Applications
+          hdiutil create -volname rainshadow -srcfolder stage -fs HFS+ -format UDZO -ov "out/$NAME.dmg"
+          (cd out && shasum -a 256 -- *.zip *.dmg > SHA256SUMS && cat SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.v.outputs.name }}
+          path: out/*
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: env.TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+          MODE: ${{ steps.sign.outputs.mode }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            awk -v v="$VERSION" '
+              $0 ~ "^## " v "( |$)" { on = 1; next }
+              on && /^## / { exit }
+              on { print }
+            ' CHANGELOG.md > notes.md
+            if [ "$MODE" = ad-hoc ]; then
+              cat >> notes.md <<'EOF'
+
+          ### macOS app
+
+          `rainshadow-*-macos-universal.dmg` (or `.zip`) runs on Apple silicon and Intel, macOS 13+.
+          It isn't notarized, so macOS blocks the first launch: open it once, then
+          System Settings → Privacy & Security → "Open Anyway". Or clear the download flag:
+          `xattr -dr com.apple.quarantine /Applications/rainshadow.app`.
+          EOF
+            fi
+            gh release create "$TAG" --verify-tag --title "rainshadow ${VERSION}" --notes-file notes.md
+          fi
+          gh release upload "$TAG" out/* --clobber

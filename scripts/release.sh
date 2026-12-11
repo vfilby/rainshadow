@@ -74,7 +74,8 @@ cat <<EOF
 
 Tagged $TAG ($REV) and updated the Homebrew formulas. Next:
 
-  git push origin main $TAG                     # publish the commits and the tag
+  git push origin main $TAG                     # publish the commits and the tag; the tag
+                                                # builds the macOS app into a GitHub release
   scripts/publish-image.sh $VERSION             # build and push the container image
 
 Then servers update with \`docker compose pull && docker compose up -d\` and Homebrew users

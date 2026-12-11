@@ -65,12 +65,22 @@ Notifications: macOS asks for permission on the first notification; manage it in
 System Settings → Notifications → rainshadow. An unsigned/ad-hoc build gets a new identity
 each rebuild, so macOS may ask again.
 
-### Distribution (not done)
+### Distribution
 
-Shipping to other Macs needs a Developer ID Application certificate and notarization:
-set `bundle.macOS.signingIdentity` in `src-tauri/tauri.conf.json` (or `APPLE_SIGNING_IDENTITY`),
-then `APPLE_ID` / `APPLE_PASSWORD` (app-specific) / `APPLE_TEAM_ID` for `tauri build` to
-notarize and staple. Out of scope for the prototype.
+Pushing a `vX.Y.Z` tag runs `.github/workflows/desktop.yml`: it builds a universal
+(Apple silicon + Intel) `rainshadow.app` on a macOS runner and attaches
+`rainshadow-X.Y.Z-macos-universal.dmg`, a `.zip` of the app and `SHA256SUMS` to the GitHub
+release, creating the release from the CHANGELOG section if needed. Run it by hand
+(Actions → desktop → Run workflow) with a tag to rebuild a release's app, or without one to
+build a branch into a workflow artifact.
+
+Without secrets the app is ad-hoc signed, so other Macs quarantine the download and the
+first launch needs System Settings → Privacy & Security → "Open Anyway" (the release notes
+say so). For a Developer ID signed, notarized app, add repository secrets
+`APPLE_CERTIFICATE` (base64 `.p12` of a Developer ID Application certificate),
+`APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, and for notarization `APPLE_ID`,
+`APPLE_PASSWORD` (app-specific) and `APPLE_TEAM_ID`; `tauri build` signs, notarizes and
+staples. Not tried yet with a real certificate.
 
 ### Encryption at rest
 

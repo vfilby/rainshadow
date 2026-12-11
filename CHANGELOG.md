@@ -5,6 +5,12 @@ Releases are tagged `vX.Y.Z`; container images are tagged `X.Y.Z`, `X.Y` and `la
 
 ## Unreleased
 
+### macOS app downloads
+
+- Each release on GitHub has the desktop app attached: `rainshadow-X.Y.Z-macos-universal.dmg`
+  (or `.zip`), for Apple silicon and Intel, macOS 13+. It's ad-hoc signed, not notarized:
+  the first launch needs System Settings → Privacy & Security → "Open Anyway".
+
 ### Several devices per person
 
 - Use the same identity (nick, channels, DMs, op status) on a desktop, a laptop and a phone:
