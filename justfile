@@ -24,6 +24,13 @@ setup:
     cd "{{ desktop }}" && pnpm exec playwright install chromium webkit
     @scripts/doctor.sh
 
+# install node_modules when the lockfile has moved past what's installed (pnpm keeps a copy
+# of the installed lockfile in node_modules/.pnpm/lock.yaml); every pnpm recipe runs this first
+[private]
+deps:
+    @cd "{{ desktop }}" && cmp -s pnpm-lock.yaml node_modules/.pnpm/lock.yaml 2>/dev/null \
+        || pnpm install --frozen-lockfile
+
 # --- build ---------------------------------------------------------------------------
 
 # build every crate (server, TUI, desktop shell) in debug
@@ -33,29 +40,29 @@ build:
 
 # debug rainshadow.app -> target/debug/bundle/macos/
 [group('build')]
-app:
+app: deps
     cd "{{ desktop }}" && pnpm tauri build --debug --bundles app
 
 # release rainshadow.app + .dmg -> target/release/bundle/
 [group('build')]
-release:
+release: deps
     cd "{{ desktop }}" && pnpm tauri build --bundles app,dmg
 
 # regenerate the app icons from assets/raven.svg (needs rsvg-convert)
 [group('build')]
-icons:
+icons: deps
     cd "{{ desktop }}" && pnpm icons
 
 # --- run -----------------------------------------------------------------------------
 
 # the real desktop app, hot-reloading the UI
 [group('run')]
-dev:
+dev: deps
     cd "{{ desktop }}" && pnpm tauri dev
 
 # the UI in a browser against the mock backend (no Rust, no crypto)
 [group('run')]
-ui:
+ui: deps
     cd "{{ desktop }}" && pnpm dev
 
 # the terminal client; arguments are passed through, e.g. `just tui --fake`
@@ -81,17 +88,17 @@ test-rust:
 
 # vitest unit tests for the frontend
 [group('test')]
-test-ui:
+test-ui: deps
     cd "{{ desktop }}" && pnpm test
 
 # Playwright against the mock backend (chromium + webkit smoke)
 [group('test')]
-e2e:
+e2e: deps
     cd "{{ desktop }}" && pnpm e2e
 
 # clippy (warnings are errors) and svelte-check
 [group('test')]
-check:
+check: deps
     cargo clippy --workspace --all-targets -- -D warnings
     cd "{{ desktop }}" && pnpm check
 
