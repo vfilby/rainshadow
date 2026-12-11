@@ -78,7 +78,7 @@ jobs:
 
   test:
     name: Bridge tests
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v6
       - name: Install the pinned Rust toolchain
@@ -91,7 +91,7 @@ jobs:
     name: Archive and upload to TestFlight
     needs: [gate, test]
     if: needs.gate.outputs.ready == 'true'
-    runs-on: macos-26
+    runs-on: xcode-27
     defaults:
       run:
         working-directory: apps/rainshadow-ios
@@ -108,8 +108,10 @@ jobs:
         with:
           fetch-depth: 0 # the patch and build numbers count commits
 
-      - name: Select Xcode 26
-        run: sudo xcode-select -s /Applications/Xcode_26.2.app/Contents/Developer
+      # The xcode-27 runner image (macOS 27). From April 2027 App Store Connect only takes
+      # builds made with the iOS 27 SDK (ITMS-90725).
+      - name: Select Xcode 27
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
 
       - name: Install XcodeGen
         run: brew install xcodegen
