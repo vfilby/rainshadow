@@ -216,10 +216,22 @@ pub struct Member {
     pub nick: String,
     /// Network op (`@`).
     pub op: bool,
+    /// One fingerprint for the person: over all of their device keys (SPEC §3.2); with one
+    /// device, that device's key fingerprint.
     pub fingerprint: Fingerprint,
+    /// Each of their devices' key fingerprints.
+    pub devices: Vec<Fingerprint>,
     pub is_me: bool,
     /// C18: my local compared mark for them (never for me).
     pub compared: Compared,
+}
+
+/// One of my devices on a network (SPEC §3.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceInfo {
+    pub name: String,
+    pub fingerprint: Fingerprint,
+    pub this_device: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1037,6 +1049,43 @@ impl Client {
     /// auto-accepts the first JoinRequest on it while I'm online.
     pub async fn create_invite(&self, network: NetworkId) -> Result<String> {
         with_engine_net!(self, |e| e.create_invite(network).await)
+    }
+
+    // ----- several devices per person (SPEC §3.2, §8.10) -----
+
+    /// `/device link`: a single-use link (30 minutes) that adds another device to my
+    /// identity on this network. Paste it into `/device add` on the new device. Refused
+    /// until every member's client handles several devices.
+    pub async fn create_device_link(&self, network: NetworkId) -> Result<String> {
+        with_engine_net!(self, |e| e.create_device_link(network).await)
+    }
+
+    /// `/device add <link>`, on the new device: join the network as the identity in the
+    /// link. My other device adds this one on its next poll, then brings it into my
+    /// channels and queries and sends the last 7 days of history.
+    pub async fn add_device(&self, link: &str) -> Result<()> {
+        with_engine_net!(self, |e| e.add_device(link).await)
+    }
+
+    /// `/device list`: my devices on this network, this one first.
+    pub async fn devices(&self, network: NetworkId) -> Result<Vec<DeviceInfo>> {
+        self.inner.engine.lock().await.devices(network)
+    }
+
+    /// `/device remove <fingerprint>`: take one of my devices off the network (a lost or
+    /// retired one). This device: leaves the network here only.
+    pub async fn remove_device(&self, network: NetworkId, fingerprint: &str) -> Result<()> {
+        with_engine_net!(self, |e| e.remove_device(network, fingerprint).await)
+    }
+
+    /// `/device name <name>`: what my other devices call this one.
+    pub async fn set_device_name(&self, name: &str) -> Result<()> {
+        with_engine_net!(self, |e| e.set_device_name(name).await)
+    }
+
+    /// `/device history <days>`: ask one of my other devices for more history.
+    pub async fn request_history(&self, network: NetworkId, days: u64) -> Result<()> {
+        with_engine_net!(self, |e| e.request_history(network, days).await)
     }
 
     /// `/network kick <nick> [reason]` (SPEC §7.5): remove a member from the whole network.

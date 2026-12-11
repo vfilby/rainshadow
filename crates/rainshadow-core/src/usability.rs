@@ -261,7 +261,7 @@ impl Engine {
 
     /// Best effort: propose my own removal from a group (the remaining members commit it,
     /// SPEC §8.4a). No-op if I'm the only member.
-    async fn self_remove(&mut self, g: &GroupRef) -> Result<()> {
+    pub(super) async fn self_remove(&mut self, g: &GroupRef) -> Result<()> {
         let net = g.net();
         let t = self.transport_for_net(net)?;
         let signer = self.signer(net)?;
@@ -275,15 +275,26 @@ impl Engine {
         Ok(())
     }
 
+    /// Leave the network on every device of mine (SPEC §3.2).
     pub async fn leave_network(&mut self, net: NetworkId) -> Result<()> {
         self.require_online_net(net, "/network leave")?;
+        let body = AppBody::Parted(rainshadow_proto::app::SyncBuffer::Network);
+        if let Err(e) = self.send_devices(net, body).await {
+            self.report(Some(BufferId::Network(net)), &e);
+        }
+        let name = self.net(net)?.name.clone();
+        self.leave_network_here(net, &format!("you left {name}")).await
+    }
+
+    /// Leave the network on this device only.
+    pub(super) async fn leave_network_here(&mut self, net: NetworkId, why: &str) -> Result<()> {
         let n = self.net(net)?;
         let chans: Vec<ChannelId> = n.channels.iter().map(cid).collect();
         let peers: Vec<MemberId> = n.queries.iter().map(|q| q.peer).collect();
         let name = n.name.clone();
         for c in chans {
             let b = BufferId::Channel { network: net, id: c };
-            if let Err(e) = self.part(&b, Some("left the network")).await {
+            if let Err(e) = self.part_here(&b, Some("left the network")).await {
                 self.report(Some(b), &e);
             }
         }
@@ -293,10 +304,16 @@ impl Engine {
                 self.report(Some(g.buffer()), &e);
             }
         }
+        if self.net(net)?.devices.is_some()
+            && let Err(e) = self.self_remove(&GroupRef::Devices(net)).await
+        {
+            self.report(Some(BufferId::Network(net)), &e);
+        }
         if let Err(e) = self.self_remove(&GroupRef::Network(net)).await {
             self.report(Some(BufferId::Network(net)), &e);
         }
-        self.drop_network_local(net, &format!("you left {name}"));
+        let _ = name;
+        self.drop_network_local(net, why);
         Ok(())
     }
 

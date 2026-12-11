@@ -81,6 +81,7 @@ fn target_of(g: &GroupRef) -> OutboxTarget {
         GroupRef::Network(n) => OutboxTarget::Network((*n).into()),
         GroupRef::Channel(n, c) => OutboxTarget::ChannelGroup((*n).into(), B64(c.0.to_vec())),
         GroupRef::Query(n, p) => OutboxTarget::Query((*n).into(), *p),
+        GroupRef::Devices(n) => OutboxTarget::Devices((*n).into()),
     }
 }
 
@@ -94,6 +95,7 @@ fn gref_of(t: &OutboxTarget) -> GroupRef {
             ChannelId::from_slice(&g.0).unwrap_or(ChannelId([0; 16])),
         ),
         OutboxTarget::Query(n, p) => GroupRef::Query((*n).into(), *p),
+        OutboxTarget::Devices(n) => GroupRef::Devices((*n).into()),
     }
 }
 

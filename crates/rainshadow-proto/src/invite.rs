@@ -14,8 +14,13 @@
 //!
 //! Creation: `rainshadow://<host>[:<port>]/create?v=3&tls=<0|1>&t=<ticket>`, minted by the
 //! server owner (`rainshadow-server ticket`); single use (SPEC §7.1).
+//!
+//! Device: `rainshadow://<host>[:<port>]/device?v=3&tls=<0|1>&s=<secret>&fp=<device-fp>&m=<member>`,
+//! made by one of my devices to add another device to my identity on one network
+//! (SPEC §3.2). Like an invite, but `fp` is the linking device and `m` the member ID the new
+//! device takes. Single use, short-lived.
 
-use crate::ids::{Fingerprint, Secret32};
+use crate::ids::{Fingerprint, MemberId, Secret32};
 use crate::{ProtoError, Result};
 
 pub const SCHEME: &str = "rainshadow://";
@@ -27,6 +32,18 @@ pub struct InviteLink {
     pub tls: bool,
     pub invite_secret: Secret32,
     pub inviter_fp: Fingerprint,
+}
+
+/// A device link (SPEC §3.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceLink {
+    pub authority: String,
+    pub tls: bool,
+    pub secret: Secret32,
+    /// The linking device's fingerprint: the new device checks the Welcome's sender.
+    pub device_fp: Fingerprint,
+    /// The identity the new device joins as.
+    pub member: MemberId,
 }
 
 /// A network creation link carrying a server ticket.
@@ -176,6 +193,11 @@ impl InviteLink {
                  invite link from someone on the network",
             ));
         }
+        if DeviceLink::is_device_link(s) {
+            return Err(bad(
+                "that is a device link: add this device with /device add <link> instead",
+            ));
+        }
         let (authority, kvs) = parse_link(s, "join")?;
         Ok(Self {
             authority: authority.to_string(),
@@ -184,6 +206,61 @@ impl InviteLink {
                 .map_err(|_| bad("bad s"))?,
             inviter_fp: Fingerprint::from_b64(get(&kvs, "fp").ok_or_else(|| bad("missing fp"))?)
                 .map_err(|_| bad("bad fp"))?,
+        })
+    }
+}
+
+impl DeviceLink {
+    pub fn server_url(&self) -> String {
+        server_url(self.tls, &self.authority)
+    }
+
+    pub fn new(server_url: &str, secret: Secret32, device_fp: Fingerprint, member: MemberId) -> Result<Self> {
+        let (tls, authority) = split_server_url(server_url)?;
+        Ok(Self {
+            authority,
+            tls,
+            secret,
+            device_fp,
+            member,
+        })
+    }
+
+    pub fn to_url(&self) -> String {
+        format!(
+            "{SCHEME}{}/device?v={}&tls={}&s={}&fp={}&m={}",
+            self.authority,
+            crate::CLIENT_PROTOCOL,
+            if self.tls { 1 } else { 0 },
+            self.secret.to_b64(),
+            self.device_fp.to_b64(),
+            self.member.to_b64()
+        )
+    }
+
+    /// True if `s` looks like a device link (so UIs can route a pasted link).
+    pub fn is_device_link(s: &str) -> bool {
+        s.trim().strip_prefix(SCHEME).is_some_and(|r| r.contains("/device?"))
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        let bad = |m: &str| ProtoError::Invite(m.to_string());
+        if !Self::is_device_link(s) {
+            return Err(bad(
+                "that is not a device link (make one with /device link on a device that is \
+                 already on the network)",
+            ));
+        }
+        let (authority, kvs) = parse_link(s, "device")?;
+        Ok(Self {
+            authority: authority.to_string(),
+            tls: tls_flag(&kvs)?,
+            secret: Secret32::from_b64(get(&kvs, "s").ok_or_else(|| bad("missing s"))?)
+                .map_err(|_| bad("bad s"))?,
+            device_fp: Fingerprint::from_b64(get(&kvs, "fp").ok_or_else(|| bad("missing fp"))?)
+                .map_err(|_| bad("bad fp"))?,
+            member: MemberId::from_b64(get(&kvs, "m").ok_or_else(|| bad("missing m"))?)
+                .map_err(|_| bad("bad m"))?,
         })
     }
 }
@@ -291,6 +368,21 @@ mod tests {
         assert!(e.contains("invite link"), "{e}");
         let e = InviteLink::parse(&u).unwrap_err().to_string();
         assert!(e.contains("creation link"), "{e}");
+    }
+
+    #[test]
+    fn device_roundtrip() {
+        let l = DeviceLink::new("https://chat.example", Secret32::random(), Fingerprint::random(), MemberId::random())
+            .unwrap();
+        let u = l.to_url();
+        assert!(u.starts_with("rainshadow://chat.example/device?v=3&tls=1&s="));
+        assert_eq!(DeviceLink::parse(&u).unwrap(), l);
+        let e = InviteLink::parse(&u).unwrap_err().to_string();
+        assert!(e.contains("device link"), "{e}");
+        let inv = InviteLink::new("http://h:1", Secret32::random(), Fingerprint::random())
+            .unwrap()
+            .to_url();
+        assert!(DeviceLink::parse(&inv).is_err());
     }
 
     #[test]

@@ -194,6 +194,9 @@ pub struct MyWake {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PeerCap {
     pub member: MemberId,
+    /// The device's signature key (SPEC §3.2); `None` for caps stored before devices.
+    #[serde(default)]
+    pub device: Option<B64>,
     pub cap: B64,
     pub relay: String,
     pub tier: rainshadow_proto::wake::PreviewTier,
@@ -236,6 +239,9 @@ pub struct InviteRec {
     /// When its key stops working on the server (ms); 0 = never registered.
     #[serde(default)]
     pub expires_ms: u64,
+    /// A device link (SPEC §3.2), not a network invite: accepted only for my own member ID.
+    #[serde(default)]
+    pub device: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -307,6 +313,35 @@ pub struct NetworkRec {
     /// expected. Set when the snapshot is applied, cleared by the first one accepted.
     #[serde(default)]
     pub meta_snapshot_open: bool,
+    /// SPEC §3.2: my devices group on this network (read positions, history), once I have
+    /// more than one device.
+    #[serde(default)]
+    pub devices: Option<GroupRec>,
+    /// Members whose client announced `MultiDevice`. Devices can be linked once all have.
+    #[serde(default)]
+    pub multi_device: Vec<MemberId>,
+    /// I announced `MultiDevice` here.
+    #[serde(default)]
+    pub md_announced: bool,
+    /// Names of my devices by signature key (from `DeviceName`).
+    #[serde(default)]
+    pub device_names: Vec<(B64, String)>,
+    /// This device joined by a device link: its nick comes from the snapshot.
+    #[serde(default)]
+    pub linked_device: bool,
+    /// Ask for history since this time (ms) once the devices group is up (SPEC §8.10).
+    #[serde(default)]
+    pub history_wanted: Option<u64>,
+    /// The device that linked me: asked for history first.
+    #[serde(default)]
+    pub linked_by: Option<Fingerprint>,
+    /// History requests I sent and haven't had an answer to.
+    #[serde(default)]
+    pub history_requests: Vec<[u8; 16]>,
+    /// Channels I left on purpose (group ID, until ms): my other devices' Welcomes back
+    /// into them are refused while they catch up with the `Parted`.
+    #[serde(default)]
+    pub parted: Vec<(B64, u64)>,
 }
 
 /// Serde-friendly NetworkId.
@@ -336,6 +371,9 @@ pub struct PendingJoin {
     pub sig_pub: B64,
     pub nick: String,
     pub cursor: MailboxCursor,
+    /// A device link (SPEC §3.2): `member` is my existing identity.
+    #[serde(default)]
+    pub device: bool,
 }
 
 /// A server in use (added implicitly by creation and invite links).
@@ -373,6 +411,9 @@ pub struct State {
     /// Per-network overrides of `push`.
     #[serde(default)]
     pub push_networks: Vec<(NetworkIdS, crate::push::NetworkPush)>,
+    /// What this device calls itself in `/device list` on my other devices.
+    #[serde(default)]
+    pub device_name: Option<String>,
 }
 
 /// Current local layout: 1 = channels (buffers, history files, outbox) keyed by group ID.
@@ -387,6 +428,8 @@ pub enum OutboxTarget {
     /// A channel by group ID.
     ChannelGroup(NetworkIdS, B64),
     Query(NetworkIdS, MemberId),
+    /// My devices group (SPEC §3.2).
+    Devices(NetworkIdS),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

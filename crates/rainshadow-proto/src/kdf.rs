@@ -35,6 +35,8 @@ pub const INFO_MAILBOX_KP: &[u8] = b"rainshadow/v1/mailbox/kp";
 pub const INFO_SEAL_KP: &[u8] = b"rainshadow/v1/seal/kp";
 pub const INFO_MAILBOX_WELCOME: &[u8] = b"rainshadow/v1/mailbox/welcome";
 pub const INFO_SEAL_WELCOME: &[u8] = b"rainshadow/v1/seal/welcome";
+pub const INFO_MAILBOX_KP_DEVICE: &[u8] = b"rainshadow/v3/mailbox/kp-device";
+pub const INFO_SEAL_KP_DEVICE: &[u8] = b"rainshadow/v3/seal/kp-device";
 
 /// MLS exporter label for a generation's rotation root `R` (SPEC §7.4).
 pub const ROTATE_EXPORTER_LABEL: &str = "rainshadow/v3/rotate";
@@ -99,6 +101,16 @@ pub fn invite_keys(invite_secret: &Secret32) -> MailboxKeys {
 /// A network member's KeyPackage store, from the network secret.
 pub fn kp_keys(network_secret: &Secret32, member: &MemberId) -> MailboxKeys {
     pair(&static_prk(network_secret), INFO_MAILBOX_KP, INFO_SEAL_KP, member.as_bytes())
+}
+
+/// One device's KeyPackage store (SPEC §3.2): inviters claim one KP per device of a member.
+/// A member with a single device also keeps its [`kp_keys`] store filled, for clients that
+/// don't know about devices.
+pub fn kp_device_keys(network_secret: &Secret32, member: &MemberId, sig_pub: &[u8]) -> MailboxKeys {
+    let fp = fingerprint(sig_pub);
+    let mut suffix = member.as_bytes().to_vec();
+    suffix.extend_from_slice(fp.as_bytes());
+    pair(&static_prk(network_secret), INFO_MAILBOX_KP_DEVICE, INFO_SEAL_KP_DEVICE, &suffix)
 }
 
 /// A network member's Welcome inbox (added to a channel or query), from the network secret.
@@ -176,6 +188,23 @@ pub fn fingerprint(signature_public_key: &[u8]) -> Fingerprint {
     Fingerprint(f)
 }
 
+/// One fingerprint for a member with several device keys (SPEC §3.2): the fingerprint of
+/// the sorted keys, length-prefixed. With one key it is [`fingerprint`] of that key, so a
+/// member with one device keeps the fingerprint people compared.
+pub fn identity_fingerprint(keys: &[Vec<u8>]) -> Fingerprint {
+    if let [one] = keys {
+        return fingerprint(one);
+    }
+    let mut sorted = keys.to_vec();
+    sorted.sort();
+    let mut buf = Vec::new();
+    for k in sorted {
+        buf.extend_from_slice(&(k.len() as u16).to_be_bytes());
+        buf.extend_from_slice(&k);
+    }
+    fingerprint(&buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +220,7 @@ mod tests {
             invite_keys(&s),
             kp_keys(&s, &m),
             welcome_keys(&s, &m),
+            kp_device_keys(&s, &m, b"key"),
             epoch_keys(&[7u8; 32]),
         ];
         for i in 0..all.len() {

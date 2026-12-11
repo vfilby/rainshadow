@@ -226,31 +226,50 @@ impl Engine {
             let who = self.display_nick(net, &p);
             self.drop_group_local(&GroupRef::Query(net, p), &format!("{who} is no longer on the network"))?;
         }
-        let chans: Vec<ChannelId> = self.net(net)?.channels.iter().map(cid).collect();
+        // Channels, queries and my devices group: take out every leaf that is no longer
+        // bound, i.e. its member left the network or that device was removed (SPEC §3.2).
+        let n = self.net(net)?;
+        let mut groups: Vec<GroupRef> = n.channels.iter().map(|c| GroupRef::Channel(net, cid(c))).collect();
+        groups.extend(n.queries.iter().map(|q| GroupRef::Query(net, q.peer)));
+        if n.devices.is_some() {
+            groups.push(GroupRef::Devices(net));
+        }
+        let binding = self.binding(net)?;
         let now = now_ms();
-        for c in chans {
-            let g = GroupRef::Channel(net, c);
+        for g in groups {
             let Ok(grp) = self.load_gref(&g) else { continue };
             let gid = grp.group_id().as_slice().to_vec();
-            let ids = member_ids(&grp);
-            let gone: Vec<MemberId> = ids.iter().filter(|m| !members.contains(m)).copied().collect();
+            let all = leaves(&grp);
+            let gone: Vec<LeafId> = all
+                .iter()
+                .filter(|l| policy::bound(&binding, l) != Bound::Yes)
+                .cloned()
+                .collect();
             if gone.is_empty() {
                 self.cascade_seen.remove(&gid);
                 continue;
             }
             let first = *self.cascade_seen.entry(gid.clone()).or_insert(now);
-            let mut stay: Vec<MemberId> = ids.into_iter().filter(|m| members.contains(m)).collect();
+            let mut stay: Vec<MemberId> = all
+                .iter()
+                .filter(|l| !gone.contains(l))
+                .map(|l| l.member)
+                .collect();
             stay.sort();
+            stay.dedup();
             let rank = stay.iter().position(|m| *m == me).unwrap_or(stay.len()) as u64;
             if now < first + CASCADE_FLOOR_MS + CASCADE_STEP_MS * rank {
                 continue;
             }
-            let keep = members.clone();
+            let b = binding.clone();
             let r = self
                 .commit_with(&g, move |grp, p, s| {
                     let idx: Vec<LeafNodeIndex> = grp
                         .members()
-                        .filter(|m| member_id_of(&m.credential).is_some_and(|id| !keep.contains(&id)))
+                        .filter(|m| {
+                            leaf_id(&m.credential, &m.signature_key)
+                                .is_none_or(|l| policy::bound(&b, &l) != Bound::Yes)
+                        })
                         .map(|m| m.index)
                         .collect();
                     if idx.is_empty() {
@@ -264,7 +283,6 @@ impl Engine {
                 Ok(Some(_)) => {
                     // The seams ("… was removed from #c (no longer on the network)") come
                     // from the commit itself (membership_notices), as for everyone else.
-                    let _ = gone;
                     self.cascade_seen.remove(&gid);
                 }
                 Ok(None) => {}

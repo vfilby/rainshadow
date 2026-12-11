@@ -114,22 +114,32 @@ impl Engine {
         to_bytes(&MlsMessageOut::from(b.key_package().clone())).unwrap()
     }
 
-    /// Claim (and discard) every key package in `victim`'s store.
+    /// `victim`'s KP stores: the member-wide one and one per device (SPEC §3.2).
+    fn t_kp_stores(&self, net: NetworkId, victim: MemberId) -> Vec<MailboxKeys> {
+        let secret = self.t_secret(net);
+        let mut out = vec![kdf::kp_keys(&secret, &victim)];
+        out.extend(self.device_keys_of(net, &victim).iter().map(|k| kdf::kp_device_keys(&secret, &victim, k)));
+        out
+    }
+
+    /// Claim (and discard) every key package in `victim`'s stores.
     async fn t_drain_kps(&mut self, net: NetworkId, victim: MemberId) -> usize {
-        let k = kdf::kp_keys(&self.t_secret(net), &victim);
         let t = self.transport_for_net(net).unwrap();
         let mut n = 0;
-        while t.kp_claim(&k.mailbox).await.unwrap().is_some() {
-            n += 1;
+        for k in self.t_kp_stores(net, victim) {
+            while t.kp_claim(&k.mailbox).await.unwrap().is_some() {
+                n += 1;
+            }
         }
         n
     }
 
     async fn t_deposit_kp(&mut self, net: NetworkId, victim: MemberId, kp: Vec<u8>) {
-        let k = kdf::kp_keys(&self.t_secret(net), &victim);
         let t = self.transport_for_net(net).unwrap();
-        let sealed = seal::seal(&k.seal, &k.mailbox, &Payload::KeyPackage(kp)).unwrap();
-        t.kp_deposit(&k.mailbox, vec![sealed]).await.unwrap();
+        for k in self.t_kp_stores(net, victim) {
+            let sealed = seal::seal(&k.seal, &k.mailbox, &Payload::KeyPackage(kp.clone())).unwrap();
+            t.kp_deposit(&k.mailbox, vec![sealed]).await.unwrap();
+        }
     }
 
     /// Claim one KP from `target`'s store without any identity checks.
@@ -1600,3 +1610,6 @@ mod seam_tests;
 
 #[path = "channel_id_tests.rs"]
 mod channel_ids;
+
+#[path = "devices_tests.rs"]
+mod devices_tests;

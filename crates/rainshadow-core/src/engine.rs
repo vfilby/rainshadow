@@ -188,6 +188,14 @@ fn member_ids(g: &MlsGroup) -> Vec<MemberId> {
     g.members().filter_map(|m| member_id_of(&m.credential)).collect()
 }
 
+/// How many people are in a group (a member has one leaf per device).
+fn distinct_members(g: &MlsGroup) -> usize {
+    let mut ids = member_ids(g);
+    ids.sort();
+    ids.dedup();
+    ids.len()
+}
+
 fn leaf_id(c: &Credential, sig: &[u8]) -> Option<LeafId> {
     Some(LeafId {
         member: member_id_of(c)?,
@@ -356,17 +364,23 @@ pub(crate) enum GroupRef {
     Network(NetworkId),
     Channel(NetworkId, ChannelId),
     Query(NetworkId, MemberId),
+    /// My own devices on a network (SPEC §3.2). No buffer of its own: notices go to the
+    /// network buffer.
+    Devices(NetworkId),
 }
 
 impl GroupRef {
     fn net(&self) -> NetworkId {
         match self {
-            GroupRef::Network(n) | GroupRef::Channel(n, _) | GroupRef::Query(n, _) => *n,
+            GroupRef::Network(n)
+            | GroupRef::Channel(n, _)
+            | GroupRef::Query(n, _)
+            | GroupRef::Devices(n) => *n,
         }
     }
     fn buffer(&self) -> BufferId {
         match self {
-            GroupRef::Network(n) => BufferId::Network(*n),
+            GroupRef::Network(n) | GroupRef::Devices(n) => BufferId::Network(*n),
             GroupRef::Channel(n, c) => BufferId::Channel {
                 network: *n,
                 id: *c,
@@ -444,6 +458,18 @@ pub(crate) struct Engine {
     pub(crate) kick_reasons: HashMap<MemberId, String>,
     /// Where wakes go (SPEC §8.9): `cfg.wake_sink` or HTTP.
     pub(crate) wake_sink: Arc<dyn crate::push::WakeSink>,
+    /// SPEC §3.2: group ID → when I first saw one of my devices missing from it (and
+    /// `devices:<network group>` → when I first had siblings but no devices group).
+    pub(crate) sweep_seen: HashMap<Vec<u8>, u64>,
+    /// `Parted` from my other devices, acted on after the pass.
+    pub(crate) pending_parts: Vec<(NetworkId, rainshadow_proto::app::SyncBuffer)>,
+    /// History requests from my other devices: (network, request, since, asker's key).
+    pub(crate) history_asks: Vec<(NetworkId, [u8; 16], u64, Vec<u8>)>,
+    /// History bundles to fetch: (network, request, secret, size, sha256).
+    pub(crate) history_gets: Vec<(NetworkId, [u8; 16], Secret32, u64, [u8; 32])>,
+    /// Read positions and thread marks to tell my other devices, by buffer (SPEC §8.10).
+    pub(crate) read_out: HashMap<BufferId, rainshadow_proto::app::ReadMark>,
+    pub(crate) thread_out: HashMap<(BufferId, MsgId), rainshadow_proto::app::ThreadSync>,
     /// Test hook (adversarial tests): skip the StateSnapshot after the next network add.
     #[cfg(test)]
     pub(crate) t_skip_snapshot: bool,
@@ -501,6 +527,12 @@ impl Engine {
             local_dirty: false,
             sent_pending: HashMap::new(),
             kick_reasons: HashMap::new(),
+            sweep_seen: HashMap::new(),
+            pending_parts: Vec::new(),
+            history_asks: Vec::new(),
+            history_gets: Vec::new(),
+            read_out: HashMap::new(),
+            thread_out: HashMap::new(),
             #[cfg(test)]
             t_skip_snapshot: false,
         })
@@ -596,6 +628,7 @@ impl Engine {
         let n = self.net(g.net())?;
         match g {
             GroupRef::Network(_) => Ok(&n.group),
+            GroupRef::Devices(_) => n.devices.as_ref().ok_or(ClientError::NoSuchBuffer),
             GroupRef::Channel(_, c) => n
                 .channels
                 .iter()
@@ -615,6 +648,7 @@ impl Engine {
         let n = self.net_mut(g.net())?;
         match g {
             GroupRef::Network(_) => Ok(&mut n.group),
+            GroupRef::Devices(_) => n.devices.as_mut().ok_or(ClientError::NoSuchBuffer),
             GroupRef::Channel(_, c) => n
                 .channels
                 .iter_mut()
@@ -851,6 +885,9 @@ impl Engine {
             for q in &n.queries {
                 out.push(GroupRef::Query(id, q.peer));
             }
+            if n.devices.is_some() {
+                out.push(GroupRef::Devices(id));
+            }
         }
         out
     }
@@ -1072,6 +1109,7 @@ impl Engine {
                 .channel_display(*n, c)
                 .unwrap_or_else(|| "the channel".into()),
             GroupRef::Query(n, p) => format!("query with {}", self.display_nick(*n, p)),
+            GroupRef::Devices(_) => "your devices".into(),
         }
     }
 
@@ -1225,6 +1263,7 @@ impl Engine {
             let rec = self.grec(g)?.clone();
             let mut group = self.load_group(&rec.group_id.0)?;
             let before = member_ids(&group);
+            let before_leaves = leaves(&group);
             let Some((commit, welcome)) = build(&mut group, &self.provider, &signer)? else {
                 return Ok(None);
             };
@@ -1277,6 +1316,7 @@ impl Engine {
                     }
                     self.dirty = true;
                     self.membership_notices(g, &before, &after, Some(me), &kicks);
+                    self.device_notices(g, &before_leaves, &leaves(&group));
                     self.kick_reasons.clear();
                     if let GroupRef::Channel(..) = g
                         && let Err(e) = self.publish_join_info(g).await
@@ -1563,6 +1603,7 @@ impl Engine {
             GroupRef::Network(_) => (policy::Kind::Network, None),
             GroupRef::Channel(..) => (policy::Kind::Channel, Some(self.binding(g.net())?)),
             GroupRef::Query(..) => (policy::Kind::Query, Some(self.binding(g.net())?)),
+            GroupRef::Devices(..) => (policy::Kind::Devices, Some(self.binding(g.net())?)),
         };
         // Only an open channel has a creator: the one its directory entry (for this very
         // group, under its own name) names. Closed channels aren't in the directory, so
@@ -1604,6 +1645,7 @@ impl Engine {
         let gid = self.grec(g)?.group_id.0.clone();
         let mut group = self.load_group(&gid)?;
         let before = member_ids(&group);
+        let before_leaves = leaves(&group);
         let processed = match group.process_message(&self.provider, pm) {
             Ok(p) => p,
             Err(err) => return Ok(Outcome::Invalid(format!("{err:?}"))),
@@ -1625,7 +1667,7 @@ impl Engine {
                     ));
                 }
                 let bytes = am.into_bytes();
-                self.apply_app(g, s.member, &gid, &bytes);
+                self.apply_app(g, &s, &gid, &bytes);
                 Ok(Outcome::Normal)
             }
             ProcessedMessageContent::ProposalMessage(qp) => {
@@ -1667,6 +1709,8 @@ impl Engine {
                 if removed || !group.is_active() {
                     let by = kicks.iter().find(|(r, _)| Some(*r) == me).map(|(_, by)| *by);
                     let why = match by {
+                        // My other device removed this one (SPEC §3.2).
+                        Some(by) if Some(by) == me => "this device was removed by your other device".to_string(),
                         Some(by) => format!("you were removed by {}", self.display_nick(net, &by)),
                         None => "you were removed".to_string(),
                     };
@@ -1680,6 +1724,7 @@ impl Engine {
                 // signer is the remover), never by forgeable chat text: membership_notices.
                 let after = member_ids(&group);
                 self.membership_notices(g, &before, &after, actor, &kicks);
+                self.device_notices(g, &before_leaves, &leaves(&group));
                 Ok(Outcome::Advanced(epoch_keys(&group, &self.provider)?))
             }
             _ => Ok(Outcome::Normal),
@@ -1696,8 +1741,11 @@ impl Engine {
         actor: Option<MemberId>,
         kicks: &[(MemberId, MemberId)],
     ) {
-        let joined: Vec<MemberId> = after.iter().filter(|m| !before.contains(m)).copied().collect();
-        let left: Vec<MemberId> = before.iter().filter(|m| !after.contains(m)).copied().collect();
+        // By member: a member's other devices come and go without a seam (SPEC §3.2).
+        let mut joined: Vec<MemberId> = after.iter().filter(|m| !before.contains(m)).copied().collect();
+        let mut left: Vec<MemberId> = before.iter().filter(|m| !after.contains(m)).copied().collect();
+        joined.dedup();
+        left.dedup();
         if joined.is_empty() && left.is_empty() {
             return;
         }
@@ -1707,7 +1755,12 @@ impl Engine {
         let me = self.my_member(net).ok();
         let b = g.buffer();
         let where_ = self.where_name(g);
-        let count = after.len();
+        let count = {
+            let mut d = after.to_vec();
+            d.sort();
+            d.dedup();
+            d.len()
+        };
         for m in &joined {
             if Some(*m) == me {
                 continue;
@@ -1823,6 +1876,11 @@ impl Engine {
             GroupRef::Query(n, p) => {
                 self.net_mut(*n)?.queries.retain(|x| &x.peer != p);
             }
+            GroupRef::Devices(n) => {
+                self.net_mut(*n)?.devices = None;
+                self.dirty = true;
+                return Ok(());
+            }
         }
         self.dirty = true;
         let net = g.net();
@@ -1897,22 +1955,6 @@ impl Engine {
         Ok(out)
     }
 
-    async fn deposit_kps(&mut self, net: NetworkId, n: u64) -> Result<u64> {
-        let rec = self.net(net)?;
-        let secret = rec.network_secret.ok_or(ClientError::Invalid("network not ready".into()))?;
-        let me = rec.my_member;
-        let k = kdf::kp_keys(&secret, &me);
-        let kps = self.make_kps(net, n)?;
-        let sealed = kps
-            .into_iter()
-            .map(|kp| seal::seal(&k.seal, &k.mailbox, &Payload::KeyPackage(kp)))
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let t = self.transport_for_net(net)?;
-        let c = t.kp_deposit(&k.mailbox, sealed).await?;
-        self.dirty = true;
-        Ok(c)
-    }
-
     fn parse_kp(&self, bytes: &[u8]) -> Result<KeyPackage> {
         let kpin: KeyPackageIn = match parse_msg(bytes)?.extract() {
             MlsMessageBodyIn::KeyPackage(k) => k,
@@ -1925,45 +1967,6 @@ impl Engine {
             return Err(ClientError::Mls("key package has wrong ciphersuite".into()));
         }
         Ok(kp)
-    }
-
-    async fn claim_kp(&mut self, net: NetworkId, target: MemberId) -> Result<KeyPackage> {
-        let secret = self
-            .net(net)?
-            .network_secret
-            .ok_or(ClientError::Invalid("network not ready".into()))?;
-        let k = kdf::kp_keys(&secret, &target);
-        let t = self.transport_for_net(net)?;
-        // Anyone holding the network secret can write to this store, so skip key packages
-        // that aren't signed by the target's network key (forged or junk), a few at most.
-        let mut last = ClientError::NoKeyPackages;
-        for _ in 0..KP_CLAIM_TRIES {
-            let Some(sealed) = t.kp_claim(&k.mailbox).await? else {
-                break;
-            };
-            let kp = match seal::open(&k.seal, &k.mailbox, &sealed) {
-                Ok(Payload::KeyPackage(bytes)) => self.parse_kp(&bytes),
-                Ok(_) => Err(ClientError::Mls("unexpected payload in key package store".into())),
-                Err(e) => Err(e.into()),
-            };
-            let kp = match kp {
-                Ok(kp) => kp,
-                Err(e) => {
-                    last = e;
-                    continue;
-                }
-            };
-            let ln = kp.leaf_node();
-            let ok = leaf_id(ln.credential(), ln.signature_key().as_slice())
-                .filter(|l| l.member == target)
-                .map(|l| self.require_bound(net, &l, "key package"));
-            match ok {
-                Some(Ok(())) => return Ok(kp),
-                Some(Err(e)) => last = e,
-                None => last = ClientError::Mls("key package identity mismatch".into()),
-            }
-        }
-        Err(last)
     }
 
     async fn deliver_welcome(
@@ -2006,12 +2009,21 @@ impl Engine {
     // applying application messages
     // ===================================================================================
 
-    fn apply_app(&mut self, g: &GroupRef, sender: MemberId, gid: &[u8], bytes: &[u8]) {
+    fn apply_app(&mut self, g: &GroupRef, sender: &LeafId, gid: &[u8], bytes: &[u8]) {
         let Ok(msg) = AppMessage::decode(bytes) else {
             return;
         };
-        let id = kdf::msg_id(gid, &sender, bytes);
-        self.apply_body(g, sender, id, msg.ts_ms, msg.body, false);
+        let net = g.net();
+        match (g, msg.body) {
+            (GroupRef::Devices(_), body) => self.apply_devices_body(net, &sender.sig, msg.ts_ms, body),
+            (_, AppBody::WakeCap(c)) => self.apply_wake_cap(g, sender.member, Some(&sender.sig), msg.ts_ms, c),
+            (_, body) => {
+                let id = kdf::msg_id(gid, &sender.member, bytes);
+                // From another of my devices: mine too (SPEC §3.2).
+                let mine = self.my_member(net).is_ok_and(|me| me == sender.member);
+                self.apply_body(g, sender.member, id, msg.ts_ms, body, mine);
+            }
+        }
     }
 
     /// Apply an app message body from `sender` (also used for local echo with `mine`).
@@ -2063,7 +2075,7 @@ impl Engine {
                 );
             }
             AppBody::File(f) => self.apply_file(g, sender, id, ts_ms, f, mine),
-            AppBody::WakeCap(c) => self.apply_wake_cap(g, sender, ts_ms, c),
+            AppBody::WakeCap(c) => self.apply_wake_cap(g, sender, None, ts_ms, c),
             AppBody::Edit { target, text } => {
                 if text.len() > names::MAX_TEXT_LEN {
                     return;
@@ -2128,7 +2140,7 @@ impl Engine {
                             q.topic = topic.clone();
                         }
                     }
-                    GroupRef::Network(_) => return,
+                    GroupRef::Network(_) | GroupRef::Devices(_) => return,
                 }
                 let nick = self.display_nick(net, &sender);
                 self.notice(&b, "--", format!("{nick} has changed the topic to: {topic}"));
@@ -2306,6 +2318,12 @@ impl Engine {
                 self.members_changed_all(net);
             }
             AppBody::ChannelUpdate(u) => self.apply_channel_update(net, sender, u),
+            AppBody::MultiDevice => {
+                let n = self.net_mut(net).unwrap();
+                if !n.multi_device.contains(&sender) {
+                    n.multi_device.push(sender);
+                }
+            }
             AppBody::ChannelMetaSnapshot(metas) => {
                 // Only right after the inviter's snapshot, only from the inviter.
                 if !n.meta_snapshot_open || n.snapshot_from != Some(sender) {
@@ -2497,6 +2515,8 @@ impl Engine {
         }
         self.flush_outbox().await;
         self.after_pass_commits().await;
+        self.apply_pending_parts().await;
+        self.device_sync_upkeep().await;
         self.push_upkeep().await;
         self.prefetch.clear();
         self.prev_errors = std::mem::take(&mut self.cur_errors);
@@ -2534,6 +2554,9 @@ impl Engine {
             .map(|c| GroupRef::Channel(net, cid(c)))
             .collect();
         groups.extend(n.queries.iter().map(|q| GroupRef::Query(net, q.peer)));
+        if n.devices.is_some() {
+            groups.push(GroupRef::Devices(net));
+        }
         for g in groups {
             if self.grec(&g).is_err() {
                 continue;
@@ -2543,6 +2566,11 @@ impl Engine {
             }
         }
         if let Err(e) = self.cascade(net).await {
+            self.report(nb.clone(), &e);
+        }
+        if self.net(net).is_ok()
+            && let Err(e) = self.sweep_siblings(net).await
+        {
             self.report(nb, &e);
         }
     }
@@ -2584,19 +2612,32 @@ impl Engine {
         if !n.bootstrapped {
             let nick = n.my_nick.clone();
             let joined = n.joined_via_invite;
-            let (id, _) = self
-                .send_app(&GroupRef::Network(net), AppBody::Nick { nick: nick.clone() })
-                .await?;
+            let linked = n.linked_device;
             let me = self.my_member(net)?;
-            self.apply_body(
-                &GroupRef::Network(net),
-                me,
-                id,
-                now_ms(),
-                AppBody::Nick { nick },
-                true,
-            );
-            self.deposit_kps(net, KP_TARGET).await?;
+            if linked {
+                // Another device of mine: my nick is already in the snapshot (SPEC §3.2).
+                let nick = self.net(net)?.nicks.iter().find(|(m, _)| *m == me).map(|(_, k)| k.clone());
+                if let Some(nick) = nick {
+                    self.net_mut(net)?.my_nick = nick;
+                }
+            } else {
+                let (id, _) = self
+                    .send_app(&GroupRef::Network(net), AppBody::Nick { nick: nick.clone() })
+                    .await?;
+                self.apply_body(
+                    &GroupRef::Network(net),
+                    me,
+                    id,
+                    now_ms(),
+                    AppBody::Nick { nick },
+                    true,
+                );
+            }
+            self.announce_multi_device(net).await?;
+            self.deposit_device_kps(net, KP_TARGET, false).await?;
+            if !linked {
+                self.deposit_device_kps(net, KP_TARGET, true).await?;
+            }
             {
                 let n = self.net_mut(net)?;
                 n.bootstrapped = true;
@@ -2609,24 +2650,25 @@ impl Engine {
                     self.emit(Event::BufferOpened(bi));
                 }
                 let name = self.net(net)?.name.clone();
-                self.notice(
-                    &BufferId::Network(net),
-                    "--",
-                    format!("joined network {name}"),
-                );
+                let text = if linked {
+                    let nick = self.net(net)?.my_nick.clone();
+                    format!("joined network {name} as {nick}: this device is now one of yours there")
+                } else {
+                    format!("joined network {name}")
+                };
+                self.notice(&BufferId::Network(net), "--", text);
                 let info = self.network_info(net)?;
                 self.emit(Event::NetworkJoined(info));
             }
             return Ok(());
         }
+        if !n.md_announced {
+            // Upgraded from before devices existed.
+            self.announce_multi_device(net).await?;
+        }
+        let n = self.net(net)?;
         if now_ms().saturating_sub(n.last_kp_check_ms) > KP_CHECK_MS {
-            let secret = n.network_secret.unwrap();
-            let k = kdf::kp_keys(&secret, &n.my_member);
-            let t = self.transport_for_net(net)?;
-            let count = t.kp_count(&k.mailbox).await?;
-            if count < KP_LOW {
-                self.deposit_kps(net, KP_TARGET - count).await?;
-            }
+            self.top_up_kps(net).await?;
             self.net_mut(net)?.last_kp_check_ms = now_ms();
             self.dirty = true;
         }
@@ -2673,8 +2715,12 @@ impl Engine {
                 }
             }
             self.set_invite_cursor(net, &inv.secret, cur)?;
-            if let Some((kp, nick)) = request {
-                self.handle_join_request(net, &inv.secret, &kp, &nick).await?;
+            match request {
+                Some((kp, name)) if inv.device => {
+                    self.handle_device_request(net, &inv.secret, &kp, &name).await?;
+                }
+                Some((kp, nick)) => self.handle_join_request(net, &inv.secret, &kp, &nick).await?,
+                None => {}
             }
         }
         Ok(())
@@ -2815,7 +2861,9 @@ impl Engine {
         // Anyone holding the link can post a JoinAccept. Ignore ones that aren't from the
         // inviter in the link and keep waiting (our KP is last-resort, so staging a bogus
         // Welcome didn't consume it). SPEC §7.2, security review L1.
-        if fp != pj.inviter_fp || inviter.is_none() {
+        // A device link: the Welcome must come from my own identity's device (SPEC §3.2).
+        let wrong_identity = pj.device && inviter != Some(pj.member);
+        if fp != pj.inviter_fp || inviter.is_none() || wrong_identity {
             self.emit(Event::Status {
                 buffer: BufferId::Status,
                 text: "ignored a JoinAccept that was not from the inviter in the link \
@@ -2881,6 +2929,15 @@ impl Engine {
             snapshot_from: inviter,
             dir_meta: Vec::new(),
             meta_snapshot_open: false,
+            devices: None,
+            multi_device: vec![],
+            md_announced: false,
+            device_names: vec![],
+            linked_device: pj.device,
+            history_wanted: pj.device.then(|| now_ms().saturating_sub(devsync::HISTORY_DEFAULT_MS)),
+            linked_by: pj.device.then_some(pj.inviter_fp),
+            history_requests: vec![],
+            parted: vec![],
         });
         self.dirty = true;
         self.sync_group(&GroupRef::Network(id)).await?;
@@ -2940,15 +2997,19 @@ impl Engine {
         let MlsMessageBodyIn::Welcome(w) = parse_msg(bytes)?.extract() else {
             return Ok(());
         };
-        let staged =
-            StagedWelcome::new_from_welcome(&self.provider, &join_config(), w, None).map_err(mls)?;
+        let staged = match StagedWelcome::new_from_welcome(&self.provider, &join_config(), w, None) {
+            Ok(s) => s,
+            // The inbox is per member: Welcomes for my other devices land here too (§3.2).
+            Err(openmls::prelude::WelcomeError::NoMatchingKeyPackage) => return Ok(()),
+            Err(e) => return Err(mls(e)),
+        };
         if staged.group_context().ciphersuite() != CS {
             return Err(ClientError::NotPermitted(
                 "ignored a Welcome for a group without the X-Wing ciphersuite".into(),
             ));
         }
         // The sender, and every leaf of the group, must be the network member it claims to
-        // be (member ID bound to that member's network signature key). SPEC §3, review C1.
+        // be (member ID bound to one of that member's device keys). SPEC §3, review C1.
         let sl = staged.welcome_sender().map_err(mls)?;
         let sender_leaf = leaf_id(sl.credential(), sl.signature_key().as_slice())
             .ok_or(ClientError::Mls("welcome sender has no member id".into()))?;
@@ -2956,16 +3017,20 @@ impl Engine {
         let sender = sender_leaf.member;
         let me = self.my_member(net)?;
         let mut seen: Vec<MemberId> = Vec::new();
+        let mut keys: Vec<Vec<u8>> = Vec::new();
         for m in staged.members() {
             let l = leaf_id(&m.credential, &m.signature_key)
                 .ok_or(ClientError::Mls("group member has no member id".into()))?;
             self.require_bound(net, &l, "a member of the offered group")?;
-            if seen.contains(&l.member) {
+            if keys.contains(&l.sig) {
                 return Err(ClientError::NotPermitted(
                     "ignored a Welcome to a group with a duplicated member".into(),
                 ));
             }
-            seen.push(l.member);
+            keys.push(l.sig);
+            if !seen.contains(&l.member) {
+                seen.push(l.member);
+            }
         }
         if !seen.contains(&me) {
             return Err(ClientError::Mls("welcome does not contain me".into()));
@@ -2978,7 +3043,13 @@ impl Engine {
         {
             return Ok(());
         }
-        let by = self.display_nick(net, &sender);
+        // My other device put me back into a channel I just left here: it hasn't seen my
+        // `Parted` yet (SPEC §3.2).
+        if sender == me && self.recently_parted(net, &gid) {
+            return Ok(());
+        }
+        let from_sibling = sender == me;
+        let by = if from_sibling { "your other device".to_string() } else { self.display_nick(net, &sender) };
         // What the group is comes from inside MLS (set by its creator, agreed by every
         // member), never from the envelope (SPEC §8.2, review M1).
         let Some(label) = group_label(staged.group_context().extensions()) else {
@@ -3045,39 +3116,48 @@ impl Engine {
                 let shown = self.channel_display(net, &id).unwrap_or(name);
                 let my_nick = self.display_nick(net, &me);
                 let count = self.group_size(&GroupRef::Channel(net, id));
+                let text = if from_sibling {
+                    format!("{shown} added to this device (you're in it on your other device)")
+                } else {
+                    format!("{by} invited you to {shown}")
+                };
                 let c = local::change(ChangeKind::Added, Some(me), &my_nick, Some((sender, by.clone())), None, count);
-                self.seam(&b, "-->", format!("{by} invited you to {shown}"), c);
+                self.seam(&b, "-->", text, c);
                 self.sync_group(&GroupRef::Channel(net, id)).await?;
                 Ok(())
             }
             GroupLabel::Query => {
-                if seen.len() != 2 || !seen.contains(&sender) || sender == me {
+                // Two members, each with any number of devices (SPEC §3.2). The sender is
+                // the peer, or my own device bringing this one into our query.
+                let peer = seen.iter().copied().find(|m| *m != me);
+                let Some(peer) = peer.filter(|p| seen.len() == 2 && (sender == *p || from_sibling)) else {
                     return Err(ClientError::NotPermitted(
                         "ignored a query Welcome that isn't exactly you and the sender".into(),
                     ));
-                }
+                };
                 let existing = self
                     .net(net)?
                     .queries
                     .iter()
-                    .find(|q| q.peer == sender)
+                    .find(|q| q.peer == peer)
                     .cloned();
                 if let Some(ex) = &existing {
                     // Never replace a query the peer created, and never because a Welcome
                     // says so. Only a simultaneous open (both created one) is resolved:
-                    // the group created by the lower member ID wins, on both sides.
-                    if !ex.created_by_me || sender > me {
+                    // the group created by the lower member ID wins, on both sides. My own
+                    // devices don't replace what I have here.
+                    if from_sibling || !ex.created_by_me || peer > me {
                         return Ok(());
                     }
                     if let Ok(mut old) = self.load_group(&ex.group.group_id.0) {
                         let _ = old.delete(self.provider.storage());
                     }
-                    self.net_mut(net)?.queries.retain(|q| q.peer != sender);
+                    self.net_mut(net)?.queries.retain(|q| q.peer != peer);
                 }
                 let group = staged.into_group(&self.provider).map_err(mls)?;
                 let keys = epoch_keys(&group, &self.provider)?;
                 self.net_mut(net)?.queries.push(QueryRec {
-                    peer: sender,
+                    peer,
                     group: GroupRec {
                         group_id: B64(gid),
                         cur: MailboxCursor::new(keys),
@@ -3091,15 +3171,23 @@ impl Engine {
                 self.dirty = true;
                 let b = BufferId::Query {
                     network: net,
-                    peer: sender,
+                    peer,
                 };
                 if existing.is_none()
                     && let Some(bi) = self.buffer_info(&b)
                 {
                     self.emit(Event::BufferOpened(bi));
                 }
-                self.sync_group(&GroupRef::Query(net, sender)).await?;
+                self.sync_group(&GroupRef::Query(net, peer)).await?;
                 Ok(())
+            }
+            GroupLabel::Devices => {
+                if seen != [me] {
+                    return Err(ClientError::NotPermitted(
+                        "ignored a devices group that holds someone else".into(),
+                    ));
+                }
+                self.accept_devices_group(net, staged, gid).await
             }
         }
     }
@@ -3275,6 +3363,15 @@ impl Engine {
             snapshot_from: None,
             dir_meta: Vec::new(),
             meta_snapshot_open: false,
+            devices: None,
+            multi_device: vec![],
+            md_announced: false,
+            device_names: vec![],
+            linked_device: false,
+            history_wanted: None,
+            linked_by: None,
+            history_requests: vec![],
+            parted: vec![],
         });
         self.dirty = true;
         let g = GroupRef::Network(id);
@@ -3282,7 +3379,9 @@ impl Engine {
             .await?;
         let snap = self.snapshot(id)?;
         self.send_app(&g, AppBody::StateSnapshot(snap)).await?;
-        self.deposit_kps(id, KP_TARGET).await?;
+        self.announce_multi_device(id).await?;
+        self.deposit_device_kps(id, KP_TARGET, false).await?;
+        self.deposit_device_kps(id, KP_TARGET, true).await?;
         {
             let n = self.net_mut(id)?;
             n.bootstrapped = true;
@@ -3333,6 +3432,7 @@ impl Engine {
             cursor: MailboxCursor::new(k),
             used: false,
             expires_ms: now_ms() + INVITE_TTL_SECS * 1000,
+            device: false,
         });
         self.dirty = true;
         Ok(link.to_url())
@@ -3391,6 +3491,7 @@ impl Engine {
             sig_pub: B64(signer.to_public_vec()),
             nick: nick.to_string(),
             cursor,
+            device: false,
         });
         self.dirty = true;
         self.emit(Event::Status {
@@ -3407,7 +3508,7 @@ impl Engine {
         let n = self.net(net)?;
         let count = self
             .load_group(&n.group.group_id.0)
-            .map(|g| g.members().count())
+            .map(|g| distinct_members(&g))
             .unwrap_or(0);
         Ok(NetworkInfo {
             id: net,
@@ -3489,7 +3590,7 @@ impl Engine {
                 member_count: joined.and_then(|c| {
                     self.load_group(&c.group.group_id.0)
                         .ok()
-                        .map(|g| g.members().count())
+                        .map(|g| distinct_members(&g))
                 }),
                 // Same test as kick and the commit policy: the directory entry for this
                 // exact group names me as creator.
@@ -3517,7 +3618,7 @@ impl Engine {
                 member_count: self
                     .load_group(&c.group.group_id.0)
                     .ok()
-                    .map(|g| g.members().count()),
+                    .map(|g| distinct_members(&g)),
                 i_created: false,
                 invite_only: false,
                 group: None,
@@ -3702,11 +3803,11 @@ impl Engine {
                 )));
             }
             // Everyone in the group must be the network member it claims to be (review C1).
-            let mut seen: Vec<MemberId> = Vec::new();
+            let mut seen: Vec<Vec<u8>> = Vec::new();
             for l in leaves(&group) {
                 let bad = match self.require_bound(net, &l, "a member of the channel") {
                     Err(e) => Some(e),
-                    Ok(()) if seen.contains(&l.member) => Some(ClientError::NotPermitted(
+                    Ok(()) if seen.contains(&l.sig) => Some(ClientError::NotPermitted(
                         "the channel has a duplicated member".into(),
                     )),
                     Ok(()) => None,
@@ -3715,7 +3816,7 @@ impl Engine {
                     let _ = group.delete(self.provider.storage());
                     return Err(e);
                 }
-                seen.push(l.member);
+                seen.push(l.sig);
             }
             let (commit, _, _) = bundle.into_contents();
             let p = Payload::Mls(to_bytes(&commit)?);
@@ -3858,13 +3959,18 @@ impl Engine {
         if member_ids(&self.load_gref(&g)?).contains(&target) {
             return Err(ClientError::Invalid(format!("{nick} is already in {name}")));
         }
-        let kp = self.claim_kp(net, target).await?;
+        // One KeyPackage per device of theirs (SPEC §3.2); devices without one are brought
+        // in later by their own other devices.
+        let kps = self.claim_kps(net, target, None).await?;
+        if kps.is_empty() {
+            return Err(ClientError::NoKeyPackages);
+        }
         let w = self
             .commit_with(&g, |grp, p, s| {
                 if member_ids(grp).contains(&target) {
                     return Ok(None);
                 }
-                let (c, w, _) = grp.add_members(p, s, std::slice::from_ref(&kp)).map_err(mls)?;
+                let (c, w, _) = grp.add_members(p, s, &kps).map_err(mls)?;
                 Ok(Some((c, Some(w))))
             })
             .await?;
@@ -3891,7 +3997,10 @@ impl Engine {
             return Ok(b);
         }
         self.require_online_net(net, "opening a new query")?;
-        let kp = self.claim_kp(net, target).await?;
+        let kps = self.claim_kps(net, target, None).await?;
+        if kps.is_empty() {
+            return Err(ClientError::NoKeyPackages);
+        }
         let grec = self.new_group(net, &GroupLabel::Query)?;
         self.net_mut(net)?.queries.push(QueryRec {
             peer: target,
@@ -3903,7 +4012,7 @@ impl Engine {
         let g = GroupRef::Query(net, target);
         let r = self
             .commit_with(&g, |grp, p, s| {
-                let (c, w, _) = grp.add_members(p, s, std::slice::from_ref(&kp)).map_err(mls)?;
+                let (c, w, _) = grp.add_members(p, s, &kps).map_err(mls)?;
                 Ok(Some((c, Some(w))))
             })
             .await;
@@ -3931,17 +4040,34 @@ impl Engine {
         match g {
             GroupRef::Channel(n, c) => self.net_mut(*n)?.channels.retain(|x| cid(x) != *c),
             GroupRef::Query(n, p) => self.net_mut(*n)?.queries.retain(|x| &x.peer != p),
+            GroupRef::Devices(n) => self.net_mut(*n)?.devices = None,
             GroupRef::Network(_) => {}
         }
         self.dirty = true;
         Ok(())
     }
 
+    /// Leave a channel on every device of mine (SPEC §3.2), or close a query here.
     pub async fn part(&mut self, buffer: &BufferId, reason: Option<&str>) -> Result<()> {
         let g = GroupRef::from_buffer(buffer)?;
         self.require_online_net(g.net(), "/part")?;
+        if let GroupRef::Channel(net, _) = &g {
+            let gid = self.grec(&g)?.group_id.0.clone();
+            self.note_parted(*net, &gid);
+            // First, so my other devices don't bring this one back in meanwhile.
+            let body = AppBody::Parted(rainshadow_proto::app::SyncBuffer::Channel(gid));
+            if let Err(e) = self.send_devices(*net, body).await {
+                self.report(Some(BufferId::Network(*net)), &e);
+            }
+        }
+        self.part_here(buffer, reason).await
+    }
+
+    /// Leave a channel (or close a query) on this device only.
+    pub(super) async fn part_here(&mut self, buffer: &BufferId, reason: Option<&str>) -> Result<()> {
+        let g = GroupRef::from_buffer(buffer)?;
         match &g {
-            GroupRef::Network(_) => Err(ClientError::Invalid(
+            GroupRef::Network(_) | GroupRef::Devices(_) => Err(ClientError::Invalid(
                 "leaving a whole network is not supported in the POC".into(),
             )),
             GroupRef::Query(..) => {
@@ -4322,24 +4448,33 @@ impl Engine {
         let id = member_id_of(&m.credential)?;
         let n = self.net(net).ok()?;
         let nick = Self::display_nick_in(n, &id);
-        let fingerprint = kdf::fingerprint(&m.signature_key);
+        // One identity, one fingerprint over all of its device keys (SPEC §3.2); with one
+        // device it is that key's fingerprint, as before.
+        let mut keys = self.device_keys_of(net, &id);
+        if keys.is_empty() {
+            keys.push(m.signature_key.clone());
+        }
+        let fingerprint = kdf::identity_fingerprint(&keys);
+        let devices = keys.iter().map(|k| kdf::fingerprint(k)).collect();
         let is_me = id == n.my_member;
         let compared = if is_me {
             crate::api::Compared::Never
         } else {
             self.compared_state(net, &id, &fingerprint, &self.claimed_nick(net, &id))
         };
-        Some(Member { id, op: n.ops.contains(&id), nick, fingerprint, is_me, compared })
+        Some(Member { id, op: n.ops.contains(&id), nick, fingerprint, devices, is_me, compared })
     }
 
     pub fn names(&self, buffer: &BufferId) -> Result<Vec<Member>> {
         let g = GroupRef::from_buffer(buffer)?;
         let group = self.load_gref(&g)?;
         let net = g.net();
-        let mut out: Vec<Member> = group
-            .members()
-            .filter_map(|m| self.to_member(net, &m))
-            .collect();
+        let mut out: Vec<Member> = Vec::new();
+        for m in group.members().filter_map(|m| self.to_member(net, &m)) {
+            if !out.iter().any(|o| o.id == m.id) {
+                out.push(m);
+            }
+        }
         out.sort_by(|a, b| {
             b.op.cmp(&a.op)
                 .then_with(|| a.nick.to_ascii_lowercase().cmp(&b.nick.to_ascii_lowercase()))
@@ -4470,6 +4605,12 @@ pub(crate) mod files;
 
 #[path = "wake.rs"]
 pub(crate) mod wake;
+
+#[path = "devices.rs"]
+pub(crate) mod devices;
+
+#[path = "devsync.rs"]
+pub(crate) mod devsync;
 
 #[cfg(test)]
 #[path = "adversarial_tests.rs"]

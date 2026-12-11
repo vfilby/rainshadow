@@ -417,13 +417,16 @@ impl Engine {
         }
         r.at_ms = now;
         self.local_dirty = true;
+        self.queue_read_sync(b);
         self.recount_and_report(b);
     }
 
     pub(super) fn set_read_seq(&mut self, b: &BufferId, seq: u64) {
         let r = self.local.read.entry(buffer_key(b)).or_default();
         r.seq = seq;
+        r.at_ms = now_ms();
         self.local_dirty = true;
+        self.queue_read_sync(b);
         self.recount_and_report(b);
     }
 
@@ -602,6 +605,7 @@ impl Engine {
             }
             None => marks.push(ThreadMark { root, seen: len, following: on, muted: !on }),
         }
+        self.queue_thread_sync(b, root);
         self.recount_and_report(b);
         let s = self.thread_summary(b, root)?;
         self.emit(Event::ThreadUpdated(s.clone()));
@@ -637,6 +641,7 @@ impl Engine {
             }
         };
         if changed {
+            self.queue_thread_sync(b, root);
             self.recount_and_report(b);
             let s = self.thread_summary(b, root)?;
             self.emit(Event::ThreadUpdated(s));
@@ -826,7 +831,7 @@ impl Engine {
 
     /// Members of a group right now (for seam counts).
     pub(super) fn group_size(&self, g: &GroupRef) -> Option<usize> {
-        self.load_gref(g).ok().map(|grp| grp.members().count())
+        self.load_gref(g).ok().map(|grp| distinct_members(&grp))
     }
 
     // ===================================================================================

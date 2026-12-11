@@ -237,6 +237,7 @@ impl Engine {
         &mut self,
         g: &GroupRef,
         sender: MemberId,
+        device: Option<&[u8]>,
         ts_ms: u64,
         c: WakeCap,
     ) {
@@ -245,13 +246,16 @@ impl Engine {
         }
         let now = now_ms();
         let Ok(rec) = self.grec_mut(g) else { return };
-        rec.wake.peers.retain(|p| p.member != sender);
+        // The latest cap per device (SPEC §3.2): a member's phone and tablet both get woken.
+        let device = device.map(|d| B64(d.to_vec()));
+        rec.wake.peers.retain(|p| p.member != sender || (p.device.is_some() && p.device != device));
         if let Some(cap) = c.cap
             && c.expires_ms > now
             && c.expires_ms <= ts_ms.max(now) + CAP_LIFETIME_MS + EXPIRY_SLACK_MS
         {
             rec.wake.peers.push(PeerCap {
                 member: sender,
+                device,
                 cap: B64(cap),
                 relay: pw::normalize_relay_url(&c.relay),
                 tier: c.tier,
@@ -274,9 +278,13 @@ impl Engine {
             _ => return,
         };
         let net = g.net();
-        let Ok(members) = self.load_gref(g).map(|grp| member_ids(&grp)) else {
+        let Ok((members, keys)) = self.load_gref(g).map(|grp| {
+            (member_ids(&grp), grp.members().map(|m| m.signature_key).collect::<Vec<_>>())
+        }) else {
             return;
         };
+        // A cap from a device that left (or was removed) goes with it (SPEC §3.2).
+        let here = |p: &PeerCap| members.contains(&p.member) && p.device.as_ref().is_none_or(|d| keys.contains(&d.0));
         let Ok(n) = self.net(net) else { return };
         let me = n.my_member;
         let now = now_ms();
@@ -289,7 +297,7 @@ impl Engine {
         let Ok(rec) = self.grec(g) else { return };
         for p in &rec.wake.peers {
             if p.member == me
-                || !members.contains(&p.member)
+                || !here(p)
                 || p.expires_ms <= now
                 || !self.relay_allowed(&p.relay)
             {
@@ -315,7 +323,7 @@ impl Engine {
             let before = rec.wake.peers.len();
             rec.wake
                 .peers
-                .retain(|p| members.contains(&p.member) && p.expires_ms > now);
+                .retain(|p| here(p) && p.expires_ms > now);
             if rec.wake.peers.len() != before {
                 self.dirty = true;
             }
@@ -330,25 +338,23 @@ impl Engine {
     pub(crate) fn wake_invite(&mut self, g: &GroupRef, target: MemberId) {
         let net = g.net();
         let Ok(n) = self.net(net) else { return };
-        let Some(p) = n
+        let now = now_ms();
+        let channel = self.preview_channel(g);
+        // Every device of theirs that asked to be woken (SPEC §3.2).
+        let jobs: Vec<(String, WakeRequest)> = n
             .group
             .wake
             .peers
             .iter()
-            .find(|p| p.member == target && p.expires_ms > now_ms())
-        else {
-            return;
-        };
-        if !self.relay_allowed(&p.relay) {
-            return;
+            .filter(|p| p.member == target && p.expires_ms > now && self.relay_allowed(&p.relay))
+            .map(|p| {
+                let preview = seal_preview_for(p, &n.name, &channel, &n.my_nick, "", true);
+                (p.relay.clone(), WakeRequest { cap: p.cap.clone(), preview })
+            })
+            .collect();
+        for (relay, req) in jobs {
+            self.spawn_wake(relay, req);
         }
-        let channel = self.preview_channel(g);
-        let preview = seal_preview_for(p, &n.name, &channel, &n.my_nick, "", true);
-        let req = WakeRequest {
-            cap: p.cap.clone(),
-            preview,
-        };
-        self.spawn_wake(p.relay.clone(), req);
     }
 
     /// The channel name a preview shows: the group label's name; `None` for queries and

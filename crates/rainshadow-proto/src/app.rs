@@ -7,7 +7,7 @@
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{MemberId, MsgId, Secret32, ServerNetId};
+use crate::ids::{Fingerprint, MemberId, MsgId, Secret32, ServerNetId};
 use crate::{ProtoError, Result, kdf};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +65,95 @@ pub enum AppBody {
     /// Any group: wake me for this group through the push relay, or stop (SPEC §8.9).
     /// The latest valid one per (group, member) counts. Older clients skip it.
     WakeCap(crate::wake::WakeCap),
+
+    // ---- several devices per member (SPEC §3.2, §8.10) ----
+    /// Network group: the sender's client handles members with several devices. A device
+    /// can only be linked once every member has sent this (older clients would reject the
+    /// second leaf and fork off the network).
+    MultiDevice,
+    /// Devices group only (from here down): what this device is called in `/device list`.
+    DeviceName { name: String },
+    /// I read this buffer up to here, on another device.
+    ReadMark(ReadMark),
+    /// I followed, unfollowed or read a thread, on another device.
+    ThreadMark(ThreadSync),
+    /// I left this channel (or, for `SyncBuffer::Network`, the network) on another device:
+    /// leave it here too.
+    Parted(SyncBuffer),
+    /// A device asks its siblings for history since `since_ms` (SPEC §8.10). `from`: the
+    /// device that should answer (any if `None`).
+    HistoryRequest {
+        id: [u8; 16],
+        since_ms: u64,
+        from: Option<Fingerprint>,
+    },
+    /// The answer: a [`HistoryBundle`] stored like a shared file's chunks under `secret`.
+    HistoryBundle {
+        request: [u8; 16],
+        secret: Secret32,
+        size: u64,
+        sha256: [u8; 32],
+    },
+}
+
+/// A buffer named the same way on all of a member's devices: a channel is its group, a
+/// query its peer.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SyncBuffer {
+    Network,
+    Channel(Vec<u8>),
+    Query(MemberId),
+}
+
+/// Read position: up to and including `upto` (or the first line after `upto_ts` if this
+/// device doesn't have that line). The newest `at_ms` wins.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadMark {
+    pub buffer: SyncBuffer,
+    pub upto: Option<MsgId>,
+    pub upto_ts: u64,
+    pub at_ms: u64,
+}
+
+/// A thread's follow state and how far it was read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadSync {
+    pub buffer: SyncBuffer,
+    pub root: MsgId,
+    pub seen_upto: Option<MsgId>,
+    pub seen_ts: u64,
+    pub following: bool,
+    pub muted: bool,
+    pub at_ms: u64,
+}
+
+/// History sent from one device to another: the chat lines of each buffer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryBundle {
+    pub buffers: Vec<(SyncBuffer, Vec<HistoryLine>)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryLine {
+    pub id: MsgId,
+    pub from: MemberId,
+    pub ts_ms: u64,
+    pub action: bool,
+    pub text: String,
+    pub reply_to: Option<MsgId>,
+    pub edited: bool,
+    pub reactions: Vec<(String, Vec<MemberId>)>,
+    pub file: Option<FileShare>,
+}
+
+impl HistoryBundle {
+    pub fn encode(&self) -> Vec<u8> {
+        postcard::to_stdvec(self).expect("HistoryBundle encoding is infallible")
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        postcard::from_bytes(bytes).map_err(|e| ProtoError::Encoding(e.to_string()))
+    }
 }
 
 /// A file shared in a channel or query. The chunks live in server slots derived from

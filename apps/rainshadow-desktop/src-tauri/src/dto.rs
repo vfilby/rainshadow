@@ -703,6 +703,7 @@ mod tests {
             nick: "blackberry".into(),
             op: false,
             fingerprint: rainshadow_core::Fingerprint([0xcd; 16]),
+            devices: vec![rainshadow_core::Fingerprint([0xcd; 16])],
             is_me: false,
             compared: Compared::Never,
         };

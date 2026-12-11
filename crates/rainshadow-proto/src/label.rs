@@ -21,8 +21,11 @@ pub enum GroupLabel {
     /// A channel. Closed channels are never announced in the network directory; members
     /// invite others. Open channels are in the directory and self-joinable.
     Channel { name: String, closed: bool },
-    /// A query (DM): exactly two members.
+    /// A query (DM): exactly two members (each with any number of devices).
     Query,
+    /// One member's own devices (SPEC §3.2): read positions and history travel here.
+    /// Appended after v3: only clients that link devices ever see it.
+    Devices,
 }
 
 impl GroupLabel {
@@ -58,6 +61,7 @@ mod tests {
                 closed: false,
             },
             GroupLabel::Query,
+            GroupLabel::Devices,
         ] {
             let b = l.encode();
             assert_eq!(GroupLabel::decode(&b).unwrap(), l);

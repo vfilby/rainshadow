@@ -1,0 +1,797 @@
+//! Several devices per member (SPEC §3.2): device links, per-device KeyPackage stores, the
+//! sibling sweep that brings my devices into each other's groups, the devices group, and
+//! leaving or removing devices. A child module of `engine`.
+//!
+//! A member is one identity on a network (one member ID, one nick) with one MLS leaf per
+//! device. Every device keeps its own MLS state and talks from its own leaf; what makes
+//! them one person is the member ID in their credentials, which the network group binds
+//! to all of their keys.
+
+use rainshadow_proto::app::SyncBuffer;
+use rainshadow_proto::invite::DeviceLink;
+
+use super::*;
+use crate::api::DeviceInfo;
+
+/// A device link is good for this long: it is pasted between my own devices.
+const DEVICE_LINK_TTL_SECS: u64 = 30 * 60;
+/// A channel I left stays refused (to my other devices' Welcomes) this long.
+const PARTED_MS: u64 = 24 * 3600 * 1000;
+/// Sweep: wait this long after noticing a missing sibling, plus `SWEEP_STEP_MS` per rank
+/// (my devices in the group, by key), so they don't all add it at once.
+const SWEEP_FLOOR_MS: u64 = 1_000;
+const SWEEP_STEP_MS: u64 = 15_000;
+/// A device that finds siblings but no devices group makes one after this long (the
+/// linking device normally has, and its Welcome is on the way).
+const DEVICES_GROUP_GRACE_MS: u64 = 60_000;
+
+/// What a device is called when it hasn't named itself.
+fn default_device_name(fp: &Fingerprint) -> String {
+    format!("device {}", &fp.to_hex()[..8])
+}
+
+impl Engine {
+    // ===================================================================================
+    // who my devices are
+    // ===================================================================================
+
+    /// Signature keys of `m`'s devices on this network, sorted (the network group's leaves).
+    pub(super) fn device_keys_of(&self, net: NetworkId, m: &MemberId) -> Vec<Vec<u8>> {
+        let mut keys = self
+            .binding(net)
+            .ok()
+            .and_then(|b| b.get(m).cloned())
+            .unwrap_or_default();
+        keys.sort();
+        keys
+    }
+
+    pub(super) fn my_device_keys(&self, net: NetworkId) -> Vec<Vec<u8>> {
+        match self.net(net) {
+            Ok(n) => self.device_keys_of(net, &n.my_member),
+            Err(_) => vec![],
+        }
+    }
+
+    pub(super) fn recently_parted(&self, net: NetworkId, gid: &[u8]) -> bool {
+        let now = now_ms();
+        self.net(net)
+            .is_ok_and(|n| n.parted.iter().any(|(g, until)| g.0 == gid && *until > now))
+    }
+
+    pub(super) fn note_parted(&mut self, net: NetworkId, gid: &[u8]) {
+        let now = now_ms();
+        if let Ok(n) = self.net_mut(net) {
+            n.parted.retain(|(g, until)| g.0 != gid && *until > now);
+            n.parted.push((B64(gid.to_vec()), now + PARTED_MS));
+            self.dirty = true;
+        }
+    }
+
+    /// My devices on a network, this one first.
+    pub fn devices(&self, net: NetworkId) -> Result<Vec<DeviceInfo>> {
+        let n = self.net(net)?;
+        let mut out: Vec<DeviceInfo> = self
+            .my_device_keys(net)
+            .into_iter()
+            .map(|k| {
+                let fingerprint = kdf::fingerprint(&k);
+                let this = k == n.sig_pub.0;
+                let name = if this {
+                    self.state.device_name.clone()
+                } else {
+                    n.device_names.iter().find(|(x, _)| x.0 == k).map(|(_, s)| s.clone())
+                };
+                DeviceInfo {
+                    name: name.unwrap_or_else(|| default_device_name(&fingerprint)),
+                    fingerprint,
+                    this_device: this,
+                }
+            })
+            .collect();
+        out.sort_by_key(|d| !d.this_device);
+        Ok(out)
+    }
+
+    /// Network commits: say when a member (me included) added or removed a device. Their
+    /// fingerprint changed, so compared marks are rechecked (C18).
+    pub(super) fn device_notices(&mut self, g: &GroupRef, before: &[LeafId], after: &[LeafId]) {
+        let GroupRef::Network(net) = g else { return };
+        let net = *net;
+        let Ok(me) = self.my_member(net) else { return };
+        let mut changed: Vec<MemberId> = Vec::new();
+        let b = BufferId::Network(net);
+        for l in after.iter().filter(|l| !before.iter().any(|x| x.sig == l.sig)) {
+            if !before.iter().any(|x| x.member == l.member) {
+                continue; // a new member, announced by their Nick
+            }
+            let fp = kdf::fingerprint(&l.sig).grouped();
+            let text = if l.member == me {
+                format!("you added a device to your identity here (fingerprint {fp})")
+            } else {
+                format!("{} added a device (fingerprint {fp})", self.display_nick(net, &l.member))
+            };
+            self.notice(&b, "--", text);
+            changed.push(l.member);
+        }
+        for l in before.iter().filter(|l| !after.iter().any(|x| x.sig == l.sig)) {
+            if !after.iter().any(|x| x.member == l.member) {
+                continue; // they left, which the seams say
+            }
+            let fp = kdf::fingerprint(&l.sig).grouped();
+            let text = if l.member == me {
+                format!("one of your devices was removed (fingerprint {fp})")
+            } else {
+                format!("{} removed a device (fingerprint {fp})", self.display_nick(net, &l.member))
+            };
+            self.notice(&b, "--", text);
+            changed.push(l.member);
+        }
+        changed.dedup();
+        for m in changed {
+            if m != me {
+                self.check_compared(net, m);
+            }
+        }
+    }
+
+    // ===================================================================================
+    // capability: every member's client must handle several devices (SPEC §3.2)
+    // ===================================================================================
+
+    /// Tell the network once that my client handles members with several devices.
+    pub(super) async fn announce_multi_device(&mut self, net: NetworkId) -> Result<()> {
+        let n = self.net(net)?;
+        if n.md_announced || n.network_secret.is_none() {
+            return Ok(());
+        }
+        let g = GroupRef::Network(net);
+        self.send_app(&g, AppBody::MultiDevice).await?;
+        let me = self.my_member(net)?;
+        let n = self.net_mut(net)?;
+        if !n.multi_device.contains(&me) {
+            n.multi_device.push(me);
+        }
+        n.md_announced = true;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Nicks of network members whose client hasn't said it handles several devices.
+    fn without_multi_device(&self, net: NetworkId) -> Result<Vec<String>> {
+        let n = self.net(net)?;
+        let mut members = self.network_members(net)?;
+        members.sort();
+        members.dedup();
+        Ok(members
+            .iter()
+            .filter(|m| !n.multi_device.contains(m))
+            .map(|m| self.display_nick(net, m))
+            .collect())
+    }
+
+    fn require_multi_device(&self, net: NetworkId) -> Result<()> {
+        let old = self.without_multi_device(net)?;
+        if old.is_empty() {
+            return Ok(());
+        }
+        Err(ClientError::NotPermitted(format!(
+            "not yet: {} on this network {} a rainshadow that doesn't know about several \
+             devices per person, and would drop off the network. Ask them to update first",
+            old.join(", "),
+            if old.len() == 1 { "uses" } else { "use" }
+        )))
+    }
+
+    // ===================================================================================
+    // linking (SPEC §3.2)
+    // ===================================================================================
+
+    /// On a device that is on the network: a single-use link that adds another device to
+    /// my identity here.
+    pub async fn create_device_link(&mut self, net: NetworkId) -> Result<String> {
+        let n = self.net(net)?;
+        if !n.bootstrapped || n.network_secret.is_none() {
+            return Err(ClientError::Invalid("network not ready yet".into()));
+        }
+        self.require_online_net(net, "/device link")?;
+        self.sync_group(&GroupRef::Network(net)).await?;
+        self.require_multi_device(net)?;
+        let n = self.net(net)?;
+        let secret = Secret32::random();
+        let fp = kdf::fingerprint(&n.sig_pub.0);
+        let link = DeviceLink::new(&n.server_url, secret, fp, n.my_member)?;
+        let k = kdf::invite_keys(&secret);
+        let t = self.transport_for_net(net)?;
+        let (server_net, key) = match &t.scope {
+            Scope::Net { net, key: Some(key) } => (*net, *key),
+            _ => return Err(ClientError::Invalid("network not ready yet".into())),
+        };
+        t.t.register_invite(
+            &server_net,
+            &key,
+            &k.mailbox,
+            kdf::key_hash(&kdf::invite_key(&secret).0),
+            DEVICE_LINK_TTL_SECS,
+        )
+        .await?;
+        self.net_mut(net)?.invites.push(InviteRec {
+            created_ms: now_ms(),
+            secret,
+            cursor: MailboxCursor::new(k),
+            used: false,
+            expires_ms: now_ms() + DEVICE_LINK_TTL_SECS * 1000,
+            device: true,
+        });
+        self.dirty = true;
+        Ok(link.to_url())
+    }
+
+    /// On the new device: ask to join the network as the identity in the link.
+    pub async fn add_device(&mut self, link: &str) -> Result<()> {
+        let link = DeviceLink::parse(link)?;
+        let url = link.server_url();
+        self.require_online(&url, "adding this device")?;
+        if let Some((name, _)) = self.network_with_inviter(&link.device_fp) {
+            return Err(ClientError::Invalid(format!("this device is already on {name}")));
+        }
+        if self.state.pending_joins.iter().any(|p| p.inviter_fp == link.device_fp) {
+            return Err(ClientError::Invalid(
+                "this device is already waiting to be added with a link from that device".into(),
+            ));
+        }
+        self.ensure_server(&url).await?;
+        let me = link.member;
+        let signer = SignatureKeyPair::new(SignatureScheme::ED25519).map_err(mls)?;
+        signer.store(self.provider.storage()).map_err(mls)?;
+        let cred = CredentialWithKey {
+            credential: BasicCredential::new(me.0.to_vec()).into(),
+            signature_key: signer.public().into(),
+        };
+        // Last-resort, like a network join (review L1).
+        let kp = KeyPackage::builder()
+            .mark_as_last_resort()
+            .leaf_node_capabilities(capabilities(&[ExtensionType::LastResort]))
+            .build(CS, &self.provider, &signer, cred)
+            .map_err(mls)?;
+        let kp_bytes = to_bytes(&MlsMessageOut::from(kp.key_package().clone()))?;
+        let k = kdf::invite_keys(&link.secret);
+        let p = Payload::JoinRequest {
+            key_package: kp_bytes,
+            nick: self.state.device_name.clone().unwrap_or_default(),
+        };
+        let t = self.invite_link(&url, &link.secret)?;
+        let mut cursor = MailboxCursor::new(k);
+        if let AppendOutcome::Appended { seq, .. } =
+            t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await?
+        {
+            cursor.my_seqs.insert(seq);
+        }
+        self.state.pending_joins.push(PendingJoin {
+            created_ms: now_ms(),
+            server_url: url,
+            invite_secret: link.secret,
+            inviter_fp: link.device_fp,
+            member: me,
+            sig_pub: B64(signer.to_public_vec()),
+            nick: String::new(),
+            cursor,
+            device: true,
+        });
+        self.dirty = true;
+        self.emit(Event::Status {
+            buffer: BufferId::Status,
+            text: format!(
+                "device request sent; waiting for your other device (fingerprint {}) to add this one",
+                link.device_fp.grouped()
+            ),
+        });
+        Ok(())
+    }
+
+    /// On the linking device: a `JoinRequest` arrived on a device link. Add the new leaf
+    /// to the network under my member ID; the sweep then brings it into my groups.
+    pub(super) async fn handle_device_request(
+        &mut self,
+        net: NetworkId,
+        secret: &Secret32,
+        kp_bytes: &[u8],
+        name: &str,
+    ) -> Result<()> {
+        let kp = self.parse_kp(kp_bytes)?;
+        let me = self.my_member(net)?;
+        let ln = kp.leaf_node();
+        let leaf = leaf_id(ln.credential(), ln.signature_key().as_slice())
+            .ok_or_else(|| ClientError::Mls("device key package has no member id".into()))?;
+        if leaf.member != me {
+            return Err(ClientError::NotPermitted(
+                "ignored a request on a device link that isn't for this identity".into(),
+            ));
+        }
+        if self.my_device_keys(net).contains(&leaf.sig) {
+            return Ok(());
+        }
+        self.require_multi_device(net)?;
+        let w = self
+            .commit_with(&GroupRef::Network(net), |g, p, s| {
+                let (c, w, _) = g.add_members(p, s, std::slice::from_ref(&kp)).map_err(mls)?;
+                Ok(Some((c, Some(w))))
+            })
+            .await?;
+        let welcome = w.flatten().ok_or(ClientError::Mls("no welcome produced".into()))?;
+        // The new device bootstraps from my snapshot, like any joiner (SPEC §7.2).
+        let snap = self.snapshot(net)?;
+        self.send_app(&GroupRef::Network(net), AppBody::StateSnapshot(snap)).await?;
+        let meta = self.net(net)?.dir_meta.clone();
+        if !meta.is_empty() {
+            self.send_app(&GroupRef::Network(net), AppBody::ChannelMetaSnapshot(meta)).await?;
+        }
+        let k = kdf::invite_keys(secret);
+        let n = self.net(net)?;
+        let (url, server_net) = (n.server_url.clone(), n.server_net);
+        let t = self.invite_link(&url, secret)?;
+        let p = Payload::JoinAccept {
+            welcome: to_bytes(&welcome)?,
+            network: server_net.ok_or_else(|| ClientError::Invalid("network not ready".into()))?,
+        };
+        let seq = match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await? {
+            AppendOutcome::Appended { seq, .. } => seq,
+            AppendOutcome::CommitConflict { .. } => 0,
+        };
+        let _ = t.t.revoke_invite(&k.mailbox, &kdf::invite_key(secret)).await;
+        if let Some(i) = self.net_mut(net)?.invites.iter_mut().find(|i| &i.secret == secret) {
+            i.used = true;
+            i.cursor.my_seqs.insert(seq);
+        }
+        let name = names::strip_unsafe(name).trim().chars().take(MAX_DEVICE_NAME).collect::<String>();
+        if !name.is_empty() {
+            let n = self.net_mut(net)?;
+            n.device_names.retain(|(k, _)| k.0 != leaf.sig);
+            n.device_names.push((B64(leaf.sig.clone()), name));
+        }
+        self.dirty = true;
+        self.ensure_devices_group(net).await?;
+        Ok(())
+    }
+
+    // ===================================================================================
+    // key packages, one store per device
+    // ===================================================================================
+
+    /// Claim one valid KeyPackage from `store`, signed by `want` (a device key of `target`).
+    async fn claim_from(
+        &mut self,
+        net: NetworkId,
+        store: MailboxKeys,
+        target: MemberId,
+        want: &[u8],
+    ) -> Result<Option<KeyPackage>> {
+        let t = self.transport_for_net(net)?;
+        // Anyone holding the network secret can write to a store, so skip key packages that
+        // aren't signed by the expected device key (forged or junk), a few at most.
+        for _ in 0..KP_CLAIM_TRIES {
+            let Some(sealed) = t.kp_claim(&store.mailbox).await? else {
+                return Ok(None);
+            };
+            let Ok(Payload::KeyPackage(bytes)) = seal::open(&store.seal, &store.mailbox, &sealed) else {
+                continue;
+            };
+            let Ok(kp) = self.parse_kp(&bytes) else { continue };
+            let ln = kp.leaf_node();
+            let ok = leaf_id(ln.credential(), ln.signature_key().as_slice())
+                .is_some_and(|l| l.member == target && l.sig == want);
+            if ok {
+                return Ok(Some(kp));
+            }
+        }
+        Ok(None)
+    }
+
+    /// One KeyPackage for each of `target`'s devices whose key is in `want` (all of them if
+    /// `None`). A member with one device may only have the member-wide store (an older
+    /// client). Devices with nothing to claim are left out; the caller decides whether
+    /// none is an error.
+    pub(super) async fn claim_kps(
+        &mut self,
+        net: NetworkId,
+        target: MemberId,
+        want: Option<&[Vec<u8>]>,
+    ) -> Result<Vec<KeyPackage>> {
+        let secret = self
+            .net(net)?
+            .network_secret
+            .ok_or(ClientError::Invalid("network not ready".into()))?;
+        let devices = self.device_keys_of(net, &target);
+        let single = devices.len() == 1;
+        let mut out = Vec::new();
+        for key in devices {
+            if want.is_some_and(|w| !w.contains(&key)) {
+                continue;
+            }
+            let store = kdf::kp_device_keys(&secret, &target, &key);
+            let mut kp = self.claim_from(net, store, target, &key).await?;
+            if kp.is_none() && single {
+                let legacy = kdf::kp_keys(&secret, &target);
+                kp = self.claim_from(net, legacy, target, &key).await?;
+            }
+            out.extend(kp);
+        }
+        Ok(out)
+    }
+
+    /// Deposit `n` KeyPackages into my device's store, and into the member-wide store while
+    /// I'm my only device (so clients from before devices can still invite me).
+    pub(super) async fn deposit_device_kps(&mut self, net: NetworkId, n: u64, legacy: bool) -> Result<()> {
+        let rec = self.net(net)?;
+        let secret = rec.network_secret.ok_or(ClientError::Invalid("network not ready".into()))?;
+        let k = if legacy {
+            kdf::kp_keys(&secret, &rec.my_member)
+        } else {
+            kdf::kp_device_keys(&secret, &rec.my_member, &rec.sig_pub.0)
+        };
+        let kps = self.make_kps(net, n)?;
+        let sealed = kps
+            .into_iter()
+            .map(|kp| seal::seal(&k.seal, &k.mailbox, &Payload::KeyPackage(kp)))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let t = self.transport_for_net(net)?;
+        t.kp_deposit(&k.mailbox, sealed).await?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Keep my stores at `KP_LOW`..`KP_TARGET`: the device store always, the member-wide
+    /// one while I'm my only device.
+    pub(super) async fn top_up_kps(&mut self, net: NetworkId) -> Result<()> {
+        let rec = self.net(net)?;
+        let secret = rec.network_secret.ok_or(ClientError::Invalid("network not ready".into()))?;
+        let dev = kdf::kp_device_keys(&secret, &rec.my_member, &rec.sig_pub.0);
+        let legacy = kdf::kp_keys(&secret, &rec.my_member);
+        let single = self.my_device_keys(net).len() <= 1;
+        let t = self.transport_for_net(net)?;
+        let count = t.kp_count(&dev.mailbox).await?;
+        if count < KP_LOW {
+            self.deposit_device_kps(net, KP_TARGET - count, false).await?;
+        }
+        if single {
+            let count = t.kp_count(&legacy.mailbox).await?;
+            if count < KP_LOW {
+                self.deposit_device_kps(net, KP_TARGET - count, true).await?;
+            }
+        }
+        Ok(())
+    }
+
+    // ===================================================================================
+    // the sibling sweep (SPEC §3.2)
+    // ===================================================================================
+
+    /// Bring my other devices into every group I'm in that they're missing from: channels,
+    /// queries and the devices group. One of my devices in the group does it (ranked by
+    /// key, after a delay), claiming each missing device's KeyPackage and committing the
+    /// Adds; the Welcome goes to my inbox, which all my devices read.
+    pub(super) async fn sweep_siblings(&mut self, net: NetworkId) -> Result<()> {
+        let n = self.net(net)?;
+        if n.network_secret.is_none() || !n.bootstrapped {
+            return Ok(());
+        }
+        let me = n.my_member;
+        let my_key = n.sig_pub.0.clone();
+        let mine = self.my_device_keys(net);
+        if mine.len() < 2 || !mine.contains(&my_key) {
+            if let Ok(gid) = self.grec(&GroupRef::Network(net)).map(|g| g.group_id.0.clone()) {
+                self.sweep_seen.remove(&gid);
+            }
+            return Ok(());
+        }
+        self.maybe_make_devices_group(net).await?;
+        let n = self.net(net)?;
+        let members: HashSet<MemberId> = self.network_members(net)?.into_iter().collect();
+        let mut groups: Vec<GroupRef> = n.channels.iter().map(|c| GroupRef::Channel(net, cid(c))).collect();
+        groups.extend(
+            n.queries
+                .iter()
+                .filter(|q| members.contains(&q.peer))
+                .map(|q| GroupRef::Query(net, q.peer)),
+        );
+        // Last, so a new device gets its groups before it asks for history.
+        if n.devices.is_some() {
+            groups.push(GroupRef::Devices(net));
+        }
+        let now = now_ms();
+        for g in groups {
+            let Ok(grp) = self.load_gref(&g) else { continue };
+            let gid = grp.group_id().as_slice().to_vec();
+            if self.recently_parted(net, &gid) {
+                continue;
+            }
+            let mut present: Vec<Vec<u8>> = leaves(&grp)
+                .into_iter()
+                .filter(|l| l.member == me)
+                .map(|l| l.sig)
+                .collect();
+            present.sort();
+            let missing: Vec<Vec<u8>> = mine.iter().filter(|k| !present.contains(k)).cloned().collect();
+            if missing.is_empty() {
+                self.sweep_seen.remove(&gid);
+                continue;
+            }
+            let first = *self.sweep_seen.entry(gid.clone()).or_insert(now);
+            let rank = present.iter().position(|k| *k == my_key).unwrap_or(present.len()) as u64;
+            if now < first + SWEEP_FLOOR_MS + SWEEP_STEP_MS * rank {
+                continue;
+            }
+            let kps = self.claim_kps(net, me, Some(&missing)).await?;
+            if kps.is_empty() {
+                // Their stores are empty (a new device bootstraps first): next pass.
+                continue;
+            }
+            let r = self
+                .commit_with(&g, move |grp, p, s| {
+                    let have: Vec<Vec<u8>> = grp.members().map(|m| m.signature_key.clone()).collect();
+                    let add: Vec<KeyPackage> = kps
+                        .iter()
+                        .filter(|kp| !have.contains(&kp.leaf_node().signature_key().as_slice().to_vec()))
+                        .cloned()
+                        .collect();
+                    if add.is_empty() {
+                        return Ok(None);
+                    }
+                    let (c, w, _) = grp.add_members(p, s, &add).map_err(mls)?;
+                    Ok(Some((c, Some(w))))
+                })
+                .await;
+            match r {
+                Ok(Some(Some(w))) => {
+                    self.deliver_welcome(net, me, &w).await?;
+                    self.sweep_seen.remove(&gid);
+                }
+                Ok(_) => {}
+                Err(e) => self.report(Some(g.buffer()), &e),
+            }
+        }
+        Ok(())
+    }
+
+    // ===================================================================================
+    // the devices group (SPEC §3.2)
+    // ===================================================================================
+
+    /// Make my devices group if I have none (the linking device does, at linking).
+    pub(super) async fn ensure_devices_group(&mut self, net: NetworkId) -> Result<()> {
+        if self.net(net)?.devices.is_some() {
+            return Ok(());
+        }
+        let grec = self.new_group(net, &GroupLabel::Devices)?;
+        self.net_mut(net)?.devices = Some(grec);
+        self.dirty = true;
+        self.send_device_name(net).await;
+        Ok(())
+    }
+
+    /// I have other devices but no devices group: normally the linking device's Welcome is
+    /// on its way. If none came for a while, the first of my devices (by key) makes one.
+    async fn maybe_make_devices_group(&mut self, net: NetworkId) -> Result<()> {
+        let n = self.net(net)?;
+        if n.devices.is_some() {
+            return Ok(());
+        }
+        let mine = self.my_device_keys(net);
+        if mine.first() != Some(&n.sig_pub.0) {
+            return Ok(());
+        }
+        let key = [b"devices:".as_slice(), &n.group.group_id.0].concat();
+        let now = now_ms();
+        let first = *self.sweep_seen.entry(key).or_insert(now);
+        if now < first + DEVICES_GROUP_GRACE_MS {
+            return Ok(());
+        }
+        self.ensure_devices_group(net).await
+    }
+
+    /// A Welcome to a devices group (checked: only my devices). Two can exist if two of my
+    /// devices made one at once; the one with the lower group ID wins on every device.
+    pub(super) async fn accept_devices_group(
+        &mut self,
+        net: NetworkId,
+        staged: StagedWelcome,
+        gid: Vec<u8>,
+    ) -> Result<()> {
+        if let Some(existing) = self.net(net)?.devices.clone() {
+            if existing.group_id.0 <= gid {
+                return Ok(());
+            }
+            let g = GroupRef::Devices(net);
+            let _ = self.self_remove(&g).await;
+            self.drop_group_quiet(&g)?;
+        }
+        let group = staged.into_group(&self.provider).map_err(mls)?;
+        let keys = epoch_keys(&group, &self.provider)?;
+        self.net_mut(net)?.devices = Some(GroupRec {
+            group_id: B64(gid),
+            cur: MailboxCursor::new(keys),
+            prev: None,
+            prev_until_ms: 0,
+            wake: Default::default(),
+        });
+        self.dirty = true;
+        self.sync_group(&GroupRef::Devices(net)).await?;
+        self.send_device_name(net).await;
+        self.maybe_request_history(net).await;
+        Ok(())
+    }
+
+    /// Send something to my other devices (best effort: nothing to do without a group).
+    pub(super) async fn send_devices(&mut self, net: NetworkId, body: AppBody) -> Result<()> {
+        if self.net(net)?.devices.is_none() {
+            return Ok(());
+        }
+        let g = GroupRef::Devices(net);
+        if self.load_gref(&g)?.members().count() < 2 {
+            return Ok(());
+        }
+        self.send_app(&g, body).await?;
+        Ok(())
+    }
+
+    async fn send_device_name(&mut self, net: NetworkId) {
+        if let Some(name) = self.state.device_name.clone()
+            && let Err(e) = self.send_devices(net, AppBody::DeviceName { name }).await
+        {
+            self.report(Some(BufferId::Network(net)), &e);
+        }
+    }
+
+    /// Name this device (shown in `/device list` on my other devices).
+    pub async fn set_device_name(&mut self, name: &str) -> Result<()> {
+        let name = names::strip_unsafe(name).trim().to_string();
+        if name.is_empty() || name.chars().count() > MAX_DEVICE_NAME {
+            return Err(ClientError::Invalid(format!(
+                "a device name is 1 to {MAX_DEVICE_NAME} characters"
+            )));
+        }
+        self.state.device_name = Some(name);
+        self.dirty = true;
+        let nets: Vec<NetworkId> = self.state.networks.iter().map(|n| n.id.into()).collect();
+        for net in nets {
+            self.send_device_name(net).await;
+        }
+        Ok(())
+    }
+
+    /// An app message in my devices group, from `sender_key` (one of my devices: the
+    /// group admits nobody else, SPEC §8.4a).
+    pub(super) fn apply_devices_body(&mut self, net: NetworkId, sender_key: &[u8], ts_ms: u64, body: AppBody) {
+        if sender_key == self.net(net).map(|n| n.sig_pub.0.clone()).unwrap_or_default() {
+            return;
+        }
+        match body {
+            AppBody::DeviceName { name } => {
+                let name = names::strip_unsafe(&name).trim().chars().take(MAX_DEVICE_NAME).collect::<String>();
+                if name.is_empty() {
+                    return;
+                }
+                if let Ok(n) = self.net_mut(net) {
+                    n.device_names.retain(|(k, _)| k.0 != sender_key);
+                    n.device_names.push((B64(sender_key.to_vec()), name));
+                    self.dirty = true;
+                }
+            }
+            AppBody::Parted(b) => {
+                // Right away, so this pass's sweep doesn't bring my other device back in.
+                if let SyncBuffer::Channel(gid) = &b {
+                    self.note_parted(net, gid);
+                }
+                self.pending_parts.push((net, b));
+            }
+            AppBody::ReadMark(m) => self.apply_read_mark(net, m),
+            AppBody::ThreadMark(m) => self.apply_thread_mark(net, m),
+            AppBody::HistoryRequest { id, since_ms, from } => {
+                let mine = self.net(net).map(|n| kdf::fingerprint(&n.sig_pub.0)).ok();
+                if from.is_none() || from == mine {
+                    self.history_asks.push((net, id, since_ms, sender_key.to_vec()));
+                }
+            }
+            AppBody::HistoryBundle { request, secret, size, sha256 } => {
+                let _ = ts_ms;
+                if self.net(net).is_ok_and(|n| n.history_requests.contains(&request)) {
+                    self.history_gets.push((net, request, secret, size, sha256));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ===================================================================================
+    // parting and leaving on every device
+    // ===================================================================================
+
+    /// My other device left a channel or the network: do the same here (after the pass,
+    /// since parting is async).
+    pub(super) async fn apply_pending_parts(&mut self) {
+        for (net, b) in std::mem::take(&mut self.pending_parts) {
+            let r = match b {
+                SyncBuffer::Network => {
+                    if self.net(net).is_err() {
+                        continue;
+                    }
+                    self.leave_network_here(net, "you left it on another device").await
+                }
+                SyncBuffer::Channel(gid) => {
+                    let Some(id) = ChannelId::from_slice(&gid) else { continue };
+                    let buffer = BufferId::Channel { network: net, id };
+                    if self.channel(net, &id).is_none() {
+                        continue;
+                    }
+                    self.part_here(&buffer, Some("left on another device")).await
+                }
+                SyncBuffer::Query(_) => continue,
+            };
+            if let Err(e) = r {
+                self.report(Some(BufferId::Network(net)), &e);
+            }
+        }
+    }
+
+    // ===================================================================================
+    // removing a device
+    // ===================================================================================
+
+    /// Remove one of my devices from the network (a lost or retired one). Starts a new
+    /// generation (SPEC §7.4), so it loses the network secret and write key, and the
+    /// cascade takes it out of every channel and query. `fp` is a fingerprint (or a prefix
+    /// of at least 8 hex characters). This device: leave the network here only.
+    pub async fn remove_device(&mut self, net: NetworkId, fp: &str) -> Result<()> {
+        let want: String = fp.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_ascii_lowercase();
+        if want.len() < 8 {
+            return Err(ClientError::Invalid(
+                "give at least 8 hex characters of the device's fingerprint (see /device list)".into(),
+            ));
+        }
+        self.require_online_net(net, "/device remove")?;
+        self.sync_group(&GroupRef::Network(net)).await?;
+        let hits: Vec<Vec<u8>> = self
+            .my_device_keys(net)
+            .into_iter()
+            .filter(|k| kdf::fingerprint(k).to_hex().starts_with(&want))
+            .collect();
+        let key = match hits.as_slice() {
+            [one] => one.clone(),
+            [] => return Err(ClientError::Invalid(format!("none of your devices has fingerprint {fp}"))),
+            _ => return Err(ClientError::Invalid(format!("{fp} matches several of your devices; type more of it"))),
+        };
+        if key == self.net(net)?.sig_pub.0 {
+            let name = self.net(net)?.name.clone();
+            return self
+                .leave_network_here(net, &format!("this device left {name}; your other devices are still on it"))
+                .await;
+        }
+        let g = GroupRef::Network(net);
+        let target = key.clone();
+        let r = self
+            .commit_with(&g, move |grp, p, s| {
+                let idx: Vec<LeafNodeIndex> = grp
+                    .members()
+                    .filter(|m| m.signature_key == target)
+                    .map(|m| m.index)
+                    .collect();
+                if idx.is_empty() {
+                    return Ok(None);
+                }
+                let (c, w, _) = grp.remove_members(p, s, &idx).map_err(mls)?;
+                Ok(Some((c, w)))
+            })
+            .await?;
+        if r.is_none() {
+            return Err(ClientError::Invalid("that device is already gone".into()));
+        }
+        if let Ok(n) = self.net_mut(net) {
+            n.device_names.retain(|(k, _)| k.0 != key);
+        }
+        self.dirty = true;
+        Ok(())
+    }
+}
+
+/// Longest device name (characters).
+pub(crate) const MAX_DEVICE_NAME: usize = 40;
