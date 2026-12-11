@@ -142,7 +142,12 @@ Notifications in TestFlight builds: set the repository variables `RS_PUSH_RELAY_
 `RS_PUSH_RELAY_KEY_ID` and `RS_PUSH_RELAY_KEY` (`gh variable set …`; the key is the relay's
 public key). Unset, the build has no notifications. TestFlight builds use production APNs.
 
-Export compliance: `Info.plist` says `ITSAppUsesNonExemptEncryption` is true, so each build
-waits in App Store Connect as "Missing Compliance" until the encryption questions are
-answered for it. Once Apple has issued a compliance code, put it in `Info.plist` as
-`ITSEncryptionExportComplianceCode` and builds go straight to testers.
+Export compliance: `Info.plist` sets `ITSAppUsesNonExemptEncryption` to false. The app's
+encryption is standard algorithms from libraries, not Apple's; for that Apple asks only for
+the French encryption declaration, and only if the app is available in France (App Store
+Connect help, "Export compliance documentation for encryption"). Availability is limited to
+the United States and Canada, so no documentation is required. With the key true and no
+`ITSEncryptionExportComplianceCode`, App Store Connect rejects the upload. Before adding
+France: file the declaration under App Information, App Encryption Documentation, set the
+key to true and add the code Apple issues. US export rules (BIS) are a separate matter from
+Apple's form.

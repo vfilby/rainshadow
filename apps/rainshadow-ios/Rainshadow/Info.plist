@@ -22,8 +22,12 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<!-- Export compliance: the app's encryption is standard algorithms from libraries (MLS,
+	     HPKE, ChaCha20-Poly1305, Argon2id, TLS), not the OS's. Apple asks for documentation
+	     for that only where the app is sold in France, and it isn't (US and Canada), so the
+	     app is exempt from providing documentation. README, "TestFlight". -->
 	<key>ITSAppUsesNonExemptEncryption</key>
-	<true/>
+	<false/>
 	<!-- Nothing in the app container is exposed to the Files app or Finder. -->
 	<key>UIFileSharingEnabled</key>
 	<false/>
