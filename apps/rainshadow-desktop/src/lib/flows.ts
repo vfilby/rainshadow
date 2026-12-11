@@ -2,7 +2,7 @@
 
 import { cleanLink, inviteFingerprint, inviteServer } from "./format";
 
-export type LinkKind = "join" | "create";
+export type LinkKind = "join" | "create" | "device";
 
 export interface ReadLink {
   /** Empty field. */
@@ -12,13 +12,13 @@ export interface ReadLink {
   kind: LinkKind | null;
   /** host[:port] the link names. */
   host: string | null;
-  /** Inviter fingerprint (join links), grouped hex. */
+  /** Inviter fingerprint (join links) or the other device's (device links), grouped hex. */
   fingerprint: string | null;
   /** Why it can't be used, in a sentence; null when it can. */
   problem: string | null;
 }
 
-/** One smart field: links say what they are (`/join?` vs `/create?`, audit P3). */
+/** One smart field: links say what they are (`/join?`, `/create?`, `/device?`, audit P3). */
 export function readLink(text: string): ReadLink {
   const link = cleanLink(text);
   const empty = text.trim() === "";
@@ -36,12 +36,21 @@ export function readLink(text: string): ReadLink {
       return { ...base, host, kind: "join", problem: "This invite link is cut short. Copy the whole link again." };
     return { ...base, host, kind: "join", fingerprint, problem: null };
   }
+  if (/^rainshadow:\/\/[^/?#]+\/device\?/.test(link)) {
+    const fingerprint = inviteFingerprint(link);
+    const v = /[?&]v=(\d+)/.exec(link)?.[1];
+    if (v && v !== "3")
+      return { ...base, host, kind: "device", problem: "This link is from a different version of rainshadow. Make a new one." };
+    if (!fingerprint || !/[?&]s=/.test(link) || !/[?&]m=[A-Za-z0-9_-]+/.test(link))
+      return { ...base, host, kind: "device", problem: "This device link is cut short. Copy the whole link again." };
+    return { ...base, host, kind: "device", fingerprint, problem: null };
+  }
   if (/^rainshadow:\/\/[^/?#]+\/create\?/.test(link)) {
     if (!/[?&]t=[A-Za-z0-9_-]+/.test(link))
       return { ...base, host, kind: "create", problem: "This creation link is cut short. Copy the whole link again." };
     return { ...base, host, kind: "create", problem: null };
   }
-  return { ...base, host, problem: "rainshadow can't tell what this link is for. Invites contain /join?, creation links /create?." };
+  return { ...base, host, problem: "rainshadow can't tell what this link is for. Invites contain /join?, creation links /create?, device links /device?." };
 }
 
 /** Fingerprint as its groups of four, for large, unbreakable display. */

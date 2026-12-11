@@ -12,19 +12,24 @@
 
   const app = useApp();
   let step = $state<GetInStep>("paste");
-  let info = $state<GetInInfo>({ host: null, nick: "", network: null });
+  let info = $state<GetInInfo>({ host: null, nick: "", network: null, device: false });
 
   const creating = $derived(step === "create");
-  const at = $derived(step === "paste" ? 0 : step === "join" || step === "create" ? 1 : step === "waiting" ? 2 : 3);
+  const at = $derived(step === "paste" ? 0 : step === "join" || step === "create" || step === "device" ? 1 : step === "waiting" ? 2 : 3);
   const journey = $derived.by(() => {
-    const j = copy.journey.map((s) => ({ ...s }));
+    const j = (info.device ? copy.deviceJourney : copy.journey).map((s) => ({ ...s }));
     if (creating) {
       j[1] = { title: "Name it, pick a nick", body: "Only members ever see either." };
       j[2] = { title: "Invite people", body: "Each invite is a one-time link you send yourself." };
     }
-    if (at >= 1) j[0]!.body = creating ? `A creation link for ${info.host}.` : `An invite to a network on ${info.host}.`;
+    if (at >= 1)
+      j[0]!.body = creating
+        ? `A creation link for ${info.host}.`
+        : info.device
+          ? `A device link for ${info.host}.`
+          : `An invite to a network on ${info.host}.`;
     if (at >= 2 && info.nick) j[1]!.body = `You're ${info.nick}.`;
-    if (at === 2) j[2]!.body = "Waiting for your inviter's rainshadow.";
+    if (at === 2) j[2]!.body = info.device ? "Waiting for your other device." : "Waiting for your inviter's rainshadow.";
     if (at === 3) j[2]!.body = info.network ? `You're in ${info.network}.` : "You're in.";
     return j;
   });

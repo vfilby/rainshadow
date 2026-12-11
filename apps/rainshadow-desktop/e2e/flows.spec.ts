@@ -4,6 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const JOIN = "rainshadow://rain.example.org/join?v=3&tls=1&s=ncf6wYThraNp3Hvw6g3zECqKhSQwhfk-zBzUoVwStal&fp=TmUAlDh1NMWtbQSxQ7rctC";
 const JOIN_FP = "4e65 0094 3875 34c5 ad6d 04b1 43ba dcb4";
+const DEVICE = `${JOIN.replace("/join?", "/device?")}&m=0ChcG_t-jv-AKfS24Ez_iQ`;
 const CREATE = "rainshadow://127.0.0.1:7878/create?v=3&tls=0&t=Tk_9-a";
 
 async function shell(page: Page, q = "") {
@@ -121,6 +122,19 @@ test.describe("first run (REDESIGN §7)", () => {
     await page.getByTestId("create-network-submit").click();
     await expect(page.getByTestId("shell")).toBeVisible();
     await expect(page.getByTestId("buffer-title")).toHaveText("kpod");
+  });
+
+  test("a device link asks for no nick: it shows the other device's fingerprint and adds this one", async ({ page }) => {
+    await page.goto("/?fresh&empty");
+    await page.getByTestId("link-field").fill(DEVICE);
+    await page.getByTestId("link-field").dispatchEvent("paste");
+    await expect(page.getByTestId("device-submit")).toBeFocused();
+    await expect(page.getByTestId("join-nick")).toHaveCount(0);
+    await expect(page.getByTestId("device-fp-preview")).toHaveText(JOIN_FP);
+    await expect(page.getByTestId("first-run")).toContainText("A device link for rain.example.org");
+    await page.getByTestId("device-submit").click();
+    // the demo backend can't add devices: the error stays on the step
+    await expect(page.getByTestId("device-error")).toContainText("can't add devices");
   });
 });
 

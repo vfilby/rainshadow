@@ -1,16 +1,19 @@
 <!--
   Getting in (REDESIGN §7, audit P3, trust P7): one smart paste field. Links say what they
-  are (`/join?` vs `/create?`), so there's one field, not two doors. A join goes on to
+  are (`/join?`, `/create?`, `/device?`), so there's one field, not three doors. A device
+  link asks for no nick: the new device joins as the person who made it. A join goes on to
   "check who invited you" (the inviter's fingerprint, large, read aloud; the nick with a live
   preview), then a waiting room that names who it's waiting on. On first run it stays until
   `network_joined` and ends with the comparison. Used by FirstRun and the ⌘N / ⌘J sheets.
 -->
 <script lang="ts" module>
-  export type GetInStep = "paste" | "join" | "create" | "waiting" | "joined";
+  export type GetInStep = "paste" | "join" | "create" | "device" | "waiting" | "joined";
   export interface GetInInfo {
     host: string | null;
     nick: string;
     network: string | null;
+    /** Adding this device to an identity (a device link), not joining as someone new. */
+    device: boolean;
   }
 </script>
 
@@ -31,7 +34,7 @@
     initialNick = "",
     initialName = "",
     step = $bindable("paste"),
-    info = $bindable({ host: null, nick: "", network: null }),
+    info = $bindable({ host: null, nick: "", network: null, device: false }),
     oncreated,
     onclose,
     prefer = "join",
@@ -69,6 +72,7 @@
   let inviter = $state<MemberDto | null>(null);
   let mismatch = $state(false);
   let heading: HTMLElement | undefined = $state();
+  let adding = $state(false);
 
   const read = $derived(readLink(text));
   const fp = $derived(pendingJoin?.inviter_fingerprint ?? read.fingerprint);
@@ -76,12 +80,13 @@
   const joinedNet = $derived(joinedId ? app.net(joinedId) : null);
 
   $effect(() => {
-    info = { host: read.host, nick: nick.trim(), network: joinedNet?.name ?? null };
+    const device = adding || step === "device";
+    info = { host: read.host, nick: device ? "" : nick.trim(), network: joinedNet?.name ?? null, device };
   });
 
   // a prefilled link goes straight to its step
   // svelte-ignore state_referenced_locally
-  if (initialLink && !readLink(initialLink).problem) step = readLink(initialLink).kind === "create" ? "create" : "join";
+  if (initialLink && !readLink(initialLink).problem) step = readLink(initialLink).kind ?? "join";
 
   async function go(s: GetInStep) {
     step = s;
@@ -144,6 +149,33 @@
     }
   }
 
+  async function addDevice(e: SubmitEvent) {
+    e.preventDefault();
+    error = null;
+    errorDetail = null;
+    busy = true;
+    try {
+      knownNets = new Set(app.networks.map((n) => n.id));
+      if (firstRun) app.firstRunHold = true;
+      await app.backend.addDevice(read.link);
+      app.awaitingJoin = !firstRun;
+      await app.refreshPending();
+      const want = (read.fingerprint ?? "").replace(/\s+/g, "");
+      pendingJoin =
+        [...app.pending].reverse().find((p) => p.inviter_fingerprint.replace(/\s+/g, "") === want) ??
+        ({ id: "", server_url: read.host ?? "", inviter_fingerprint: read.fingerprint ?? "", nick: "", since_ms: Date.now() } as PendingJoinDto);
+      adding = true;
+      now = Date.now();
+      await go("waiting");
+    } catch (err) {
+      if (firstRun && app.networks.length === 0 && app.pending.length === 0) app.firstRunHold = false;
+      error = errText(err);
+      errorDetail = errDetail(err);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function create(e: SubmitEvent) {
     e.preventDefault();
     error = null;
@@ -177,7 +209,9 @@
     app.awaitingJoin = false;
     pendingJoin = null;
     if (firstRun) app.firstRunHold = app.networks.length === 0 && app.pending.length > 0;
-    await go("join");
+    const back = adding ? "device" : "join";
+    adding = false;
+    await go(read.kind ? back : "paste");
   }
 
   function background() {
@@ -200,6 +234,7 @@
     if (firstRun && step === "paste" && app.firstRunHold && app.pending.length > 0 && !pendingJoin) {
       pendingJoin = app.pending[app.pending.length - 1]!;
       nick = pendingJoin.nick;
+      adding = !pendingJoin.nick; // device requests carry no nick
       info = { ...info, host: pendingJoin.server_url.replace(/^https?:\/\//, "") };
       void go("waiting");
     }
@@ -212,6 +247,11 @@
     if (!fresh) return;
     joinedId = fresh.id;
     if (!firstRun) return; // the sheet closes on its own (network_joined)
+    if (adding) {
+      // my own device added me: there's no inviter to compare with
+      app.toast(`this device is on ${fresh.name} as ${fresh.my_nick}`);
+      return enter();
+    }
     void (async () => {
       const members = await app.backend.names({ kind: "network", network: fresh.id }).catch(() => [] as MemberDto[]);
       const want = (pendingJoin?.inviter_fingerprint ?? "").replace(/\s+/g, "");
@@ -257,6 +297,7 @@
   }
 
   const since = $derived(pendingJoin?.since_ms || now);
+  const waitCopy = $derived(adding ? copy.deviceWaiting : copy.waiting);
   const host = $derived(read.host ?? pendingJoin?.server_url.replace(/^https?:\/\//, "") ?? "the server");
 </script>
 
@@ -297,6 +338,8 @@
           <span class="ok"><Icon name="check" size={14} /> An invite to a network on <b>{read.host}</b> · works once</span>
         {:else if read.kind === "create"}
           <span class="ok"><Icon name="check" size={14} /> A creation link for <b>{read.host}</b> · works once</span>
+        {:else if read.kind === "device"}
+          <span class="ok"><Icon name="check" size={14} /> A device link: adds this Mac to your identity on <b>{read.host}</b> · works once</span>
         {:else}
           {copy.pasteHelp}
         {/if}
@@ -371,6 +414,28 @@
         </span>
       </div>
     </form>
+  {:else if step === "device"}
+    <p class="eyebrow">{firstRun ? "Step 2 of 3" : "Device link"}</p>
+    <h2 tabindex="-1" bind:this={heading}>Add this device</h2>
+    <form onsubmit={addDevice} data-testid="add-device-form" novalidate>
+      <textarea class="linkbox mono" readonly rows="2" value={read.link} aria-label="Device link" data-testid="device-link"></textarea>
+      <p class="banner ok"><Icon name="check" size={14} /> <span><b>Device link</b> for your identity on <b>{read.host}</b> · works once</span></p>
+      <div class="fpbox">
+        <div class="fphead"><span>Your other device's fingerprint</span><span class="aside">check it matches</span></div>
+        <div class="fp mono" data-testid="device-fp-preview">
+          {#each fpGroups(read.fingerprint) as g, i (i)}<span class="g">{g}</span>{" "}{/each}
+        </div>
+        <p class="fpnote">{copy.checkDevice}</p>
+      </div>
+      {#if error}<ErrorText text={error} detail={errorDetail} testid="device-error" />{/if}
+      <div class="foot">
+        <span class="cmd">or type <code>/device add &lt;link&gt;</code></span>
+        <span class="btns">
+          <button class="btn ghost" type="button" onclick={() => go("paste")}>Back</button>
+          <button class="btn primary" type="submit" disabled={busy} data-step-focus data-testid="device-submit">{busy ? "Asking…" : "Add this device"}</button>
+        </span>
+      </div>
+    </form>
   {:else if step === "create"}
     <p class="eyebrow">{firstRun ? "Step 2 of 3" : "Creation link"}</p>
     <h2 tabindex="-1" bind:this={heading}>Name your network</h2>
@@ -405,10 +470,10 @@
   {:else if step === "waiting"}
     <div data-testid="join-waiting">
       <p class="eyebrow">{firstRun ? "Step 3 of 3 · " : ""}waiting {waitedFor(now - since)}</p>
-      <h2 tabindex="-1" bind:this={heading}>{copy.waiting.title}</h2>
-      <p class="lead">{copy.waiting.lead}</p>
+      <h2 tabindex="-1" bind:this={heading}>{waitCopy.title}</h2>
+      <p class="lead">{waitCopy.lead}</p>
       <ol class="timeline">
-        {#each copy.waiting.steps(host) as s, i (i)}
+        {#each waitCopy.steps(host) as s, i (i)}
           <li class:done={i === 0} class:now={i === 1}>
             <span class="dot" aria-hidden="true">{#if i === 0}<Icon name="check" size={12} />{/if}</span>
             <span class="what"><b>{s.title}</b><span>{s.body}</span></span>
@@ -418,7 +483,7 @@
         {/each}
       </ol>
       <div class="fpbox">
-        <div class="fphead"><span>{copy.waiting.fingerprint}</span></div>
+        <div class="fphead"><span>{waitCopy.fingerprint}</span></div>
         <div class="fp mono small" data-testid="join-fp">{fpGroups(fp).join(" ")}</div>
       </div>
       {#if encrypted === false}

@@ -324,6 +324,12 @@ export const journey = [
   { title: "They let you in", body: "Their rainshadow admits you, usually within a minute while their app is open." },
 ];
 
+export const deviceJourney = [
+  { title: "Paste your device link", body: "Made with /device link on a device you already use." },
+  { title: "Check it's from your device", body: "Same short code on both screens." },
+  { title: "Your device adds this one", body: "Usually within a minute while rainshadow is open there." },
+];
+
 export const pasteHelp = "Wrapped or copied from a terminal is fine; extra spaces and box lines are ignored.";
 export const linkKinds = {
   invite: { title: "An invite", body: "From someone on a network. Looks like", eg: "…/join?…" },
@@ -337,6 +343,8 @@ export const serverCommand = "rainshadow-server --db rainshadow.db ticket --url 
 
 export const checkInviter =
   "Ask them to read theirs from their invite sheet. If it matches, the link really came from them. If it doesn't, don't join: someone else made this link.";
+export const checkDevice =
+  "Your other device shows this code next to the link. If it matches, the link is yours. This device joins as you: same nick, channels and the last week of history.";
 export const nickHelp = "Only members see it. You can change it later with /nick.";
 export const networkNameHelp = "Only members ever see it; the server stores no names.";
 
@@ -354,6 +362,17 @@ export const waiting = {
   fingerprint: "Inviter's fingerprint (from your link)",
   meanwhile: "lock this Mac's copy of your messages with a passcode.",
   resumes: "You can quit; it resumes next launch.",
+};
+
+export const deviceWaiting = {
+  title: "Waiting for your other device",
+  lead: "Your other device adds this one the next time rainshadow is running there. There's nothing else to do here.",
+  steps: (server: string) => [
+    { title: `Request left on ${server}`, body: "Sealed: the server can't tell who it's for or from." },
+    { title: "Your other device adds this one", body: "Happens on its own as soon as rainshadow is open on it." },
+    { title: "You're in", body: "Your networks, channels and recent history appear here." },
+  ],
+  fingerprint: "Your other device's fingerprint (from the link)",
 };
 
 export const joined = {

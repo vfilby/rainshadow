@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fpGroups, madeAt, nickProblem, readLink, waitedFor } from "./flows";
 
 const JOIN = "rainshadow://rain.example.org/join?v=3&tls=1&s=ncf6wYThraNp3Hvw6g3zECqKhSQwhfk-zBzUoVwStal&fp=TmUAlDh1NMWtbQSxQ7rctC";
+const DEVICE = "rainshadow://rain.example.org/device?v=3&tls=1&s=ncf6wYThraNp3Hvw6g3zECqKhSQwhfk-zBzUoVwStal&fp=TmUAlDh1NMWtbQSxQ7rctC&m=0ChcG_t-jv-AKfS24Ez_iQ";
 const CREATE = "rainshadow://rain.example.org/create?v=3&tls=1&t=abcDEF123";
 
 describe("readLink", () => {
@@ -14,6 +15,12 @@ describe("readLink", () => {
     const c = readLink(CREATE);
     expect(c.kind).toBe("create");
     expect(c.problem).toBeNull();
+    const d = readLink(DEVICE);
+    expect(d.kind).toBe("device");
+    expect(d.host).toBe("rain.example.org");
+    expect(d.problem).toBeNull();
+    expect(fpGroups(d.fingerprint)).toHaveLength(8);
+    expect(readLink(DEVICE.replace(/&m=.*/, "")).problem).toMatch(/cut short/);
   });
 
   it("cleans terminal copies", () => {
