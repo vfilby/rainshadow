@@ -1,0 +1,249 @@
+# The iOS app to TestFlight: bridge tests, then archive apps/rainshadow-ios (Release) and
+# upload it to App Store Connect. Internal testers get the build once Apple has processed it
+# (the internal TestFlight group has "automatically distribute" on).
+#
+# Version: the repo's, scripts/version.sh (MAJOR.MINOR from VERSION, PATCH = commits since
+# VERSION changed), the same X.Y.Z as the GitHub release and the images built from the commit.
+# The build number is the commit count on main, so it only goes up.
+#
+# Signing is manual: the distribution certificate and the two App Store provisioning
+# profiles (app + notification extension) come from repository secrets, the upload uses an
+# App Store Connect API key. What to create and which secrets to set:
+# apps/rainshadow-ios/README.md, "TestFlight". Until the secrets exist, pushes to main run
+# the tests and skip the upload; a manual run fails and lists what's missing.
+name: ios-testflight
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/rainshadow-ios/**"
+      - "crates/rainshadow-ffi/**"
+      - "crates/rainshadow-core/**"
+      - "crates/rainshadow-proto/**"
+      - "crates/rainshadow-commands/**"
+      - "crates/rainshadow-dto/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/rainshadow-version/**"
+      - "rust-toolchain.toml"
+      - "VERSION"
+      - ".github/workflows/ios-testflight.yml"
+  workflow_dispatch:
+
+# One upload at a time, in push order.
+concurrency:
+  group: ios-testflight
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # Are the signing secrets there? Secrets can't be read in a job-level `if`, so a job says.
+  gate:
+    name: Signing configured?
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID != '' }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID != '' }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 != '' }}
+          SWIFT_CERTIFICATE_P12: ${{ secrets.SWIFT_CERTIFICATE_P12 != '' }}
+          SWIFT_CERTIFICATE_PASSWORD: ${{ secrets.SWIFT_CERTIFICATE_PASSWORD != '' }}
+          SWIFT_PROVISIONING_PROFILE: ${{ secrets.SWIFT_PROVISIONING_PROFILE != '' }}
+          SWIFT_NOTIFY_PROVISIONING_PROFILE: ${{ secrets.SWIFT_NOTIFY_PROVISIONING_PROFILE != '' }}
+        run: |
+          missing=""
+          for name in APPLE_TEAM_ID ASC_KEY_ID ASC_ISSUER_ID ASC_API_KEY_P8 \
+            SWIFT_CERTIFICATE_P12 SWIFT_CERTIFICATE_PASSWORD \
+            SWIFT_PROVISIONING_PROFILE SWIFT_NOTIFY_PROVISIONING_PROFILE; do
+            [ "${!name}" = "true" ] || missing="$missing $name"
+          done
+          if [ -z "$missing" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+          msg="Missing repository secrets:$missing (apps/rainshadow-ios/README.md, TestFlight)"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "::error::$msg"
+            exit 1
+          fi
+          echo "::warning::Skipping the TestFlight upload. $msg"
+
+  test:
+    name: Bridge tests
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test -p rainshadow-ffi
+        run: cargo test -p rainshadow-ffi
+
+  testflight:
+    name: Archive and upload to TestFlight
+    needs: [gate, test]
+    if: needs.gate.outputs.ready == 'true'
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: apps/rainshadow-ios
+    env:
+      SCHEME: Rainshadow
+      PROJECT: Rainshadow.xcodeproj
+      ARCHIVE_PATH: build/Rainshadow.xcarchive
+      EXPORT_PATH: build/export
+    outputs:
+      build_number: ${{ steps.version.outputs.build_number }}
+      marketing_version: ${{ steps.version.outputs.marketing_version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # the patch and build numbers count commits
+
+      - name: Select Xcode 26
+        run: sudo xcode-select -s /Applications/Xcode_26.2.app/Contents/Developer
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      # scripts/build-rust.sh (a build phase) builds the Rust core for the device slice.
+      - name: Install the pinned Rust toolchain and the iOS target
+        working-directory: ${{ github.workspace }}
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-device
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Install certificate
+        env:
+          CERTIFICATE_P12: ${{ secrets.SWIFT_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.SWIFT_CERTIFICATE_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
+          KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          CERT_PATH=$RUNNER_TEMP/certificate.p12
+          echo -n "$CERTIFICATE_P12" | base64 --decode -o "$CERT_PATH"
+          security import "$CERT_PATH" -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+
+      - name: Install provisioning profiles (app, notification extension)
+        env:
+          APP_PROFILE: ${{ secrets.SWIFT_PROVISIONING_PROFILE }}
+          NOTIFY_PROFILE: ${{ secrets.SWIFT_NOTIFY_PROVISIONING_PROFILE }}
+        run: |
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          install_profile() {
+            local path="$RUNNER_TEMP/$1.mobileprovision"
+            echo -n "$2" | base64 --decode -o "$path"
+            local plist uuid name
+            plist=$(security cms -D -i "$path")
+            uuid=$(/usr/libexec/PlistBuddy -c "Print UUID" /dev/stdin <<< "$plist")
+            name=$(/usr/libexec/PlistBuddy -c "Print Name" /dev/stdin <<< "$plist")
+            cp "$path" ~/Library/MobileDevice/Provisioning\ Profiles/"$uuid".mobileprovision
+            echo "installed profile \"$name\" ($uuid)"
+          }
+          install_profile app "$APP_PROFILE"
+          install_profile notify "$NOTIFY_PROFILE"
+
+      # crates/rainshadow-version stamps the Rust core with the same version and hash (it
+      # reads git itself; the variables make it certain).
+      - name: Version
+        id: version
+        working-directory: ${{ github.workspace }}
+        run: |
+          read -r VERSION HASH < <(scripts/version.sh --hash)
+          BUILD=$(git rev-list --count HEAD)
+          echo "rainshadow $VERSION ($HASH), build $BUILD"
+          echo "marketing_version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_number=$BUILD" >> "$GITHUB_OUTPUT"
+          {
+            echo "APP_VERSION=$VERSION"
+            echo "APP_BUILD=$BUILD"
+            echo "RAINSHADOW_VERSION=$VERSION"
+            echo "RAINSHADOW_GIT_HASH=$HASH"
+          } >> "$GITHUB_ENV"
+
+      # The push relay this build uses (SPEC §8.9) comes from repository variables; the key
+      # is the relay's public key, so nothing here is secret. Unset: a build without
+      # notifications.
+      - name: Build archive
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          RS_PUSH_RELAY_URL: ${{ vars.RS_PUSH_RELAY_URL }}
+          RS_PUSH_RELAY_KEY_ID: ${{ vars.RS_PUSH_RELAY_KEY_ID }}
+          RS_PUSH_RELAY_KEY: ${{ vars.RS_PUSH_RELAY_KEY }}
+        run: |
+          RELAY=()
+          if [ -n "$RS_PUSH_RELAY_URL" ]; then
+            RELAY=(
+              "RS_PUSH_RELAY_URL=$RS_PUSH_RELAY_URL"
+              "RS_PUSH_RELAY_KEY_ID=${RS_PUSH_RELAY_KEY_ID:-0}"
+              "RS_PUSH_RELAY_KEY=$RS_PUSH_RELAY_KEY"
+            )
+          else
+            echo "::notice::RS_PUSH_RELAY_URL is not set: this build has no notifications"
+          fi
+          xcodebuild archive \
+            -scheme "$SCHEME" \
+            -project "$PROJECT" \
+            -archivePath "$ARCHIVE_PATH" \
+            -destination 'generic/platform=iOS' \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            MARKETING_VERSION="$APP_VERSION" \
+            CURRENT_PROJECT_VERSION="$APP_BUILD" \
+            ${RELAY[@]+"${RELAY[@]}"}
+
+      - name: Setup App Store Connect API key
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+        run: |
+          mkdir -p ~/.private_keys
+          echo -n "$ASC_API_KEY_P8" > ~/.private_keys/"AuthKey_${ASC_KEY_ID}.p8"
+
+      - name: Export and upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          xcodebuild -exportArchive \
+            -archivePath "$ARCHIVE_PATH" \
+            -exportOptionsPlist ExportOptions.plist \
+            -exportPath "$EXPORT_PATH" \
+            -authenticationKeyPath ~/.private_keys/"AuthKey_${ASC_KEY_ID}.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      - name: Cleanup
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP"/certificate.p12 "$RUNNER_TEMP"/*.mobileprovision || true
+          rm -rf ~/.private_keys || true
+
+      - name: Summary
+        run: |
+          {
+            echo "## TestFlight upload"
+            echo "- **Version:** ${APP_VERSION} (build ${APP_BUILD})"
+            echo "- **Commit:** ${{ github.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"

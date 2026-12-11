@@ -98,3 +98,51 @@ Debug builds use the APNs sandbox, Release builds production (`RS_APNS_ENV`). Si
 team with the Push Notifications capability and a keychain group
 `<team>.com.eff3.rainshadow.shared` for the app and the `RainshadowNotify` extension; the relay
 runs with that team's APNs key and `--apns-topic com.eff3.rainshadow.ios` (README "Push relay").
+
+## TestFlight
+
+`.github/workflows/ios-testflight.yml` runs on pushes to `main` that touch the app or the
+crates it links (and by hand: `gh workflow run ios-testflight`). It runs
+`cargo test -p rainshadow-ffi`, archives the Release configuration, uploads it to App Store
+Connect. The version is the repo's (`scripts/version.sh`, the same X.Y.Z as the GitHub
+release built from that commit); the build number is the commit count on `main`. Until the
+secrets below exist, pushes run the tests and skip the upload.
+
+Release is signed by hand (`project.yml`, `ExportOptions.plist`); Debug stays automatic.
+
+One-time setup, in the Apple developer portal and App Store Connect:
+
+1. App IDs `com.eff3.rainshadow.ios` (capabilities: Push Notifications, Data Protection:
+   Complete Protection) and `com.eff3.rainshadow.ios.notify` (none needed).
+2. App Store provisioning profiles for the distribution certificate, named exactly
+   `Rainshadow App Store` (app) and `Rainshadow Notify App Store` (extension).
+3. An app record in App Store Connect for `com.eff3.rainshadow.ios`, with an internal
+   TestFlight group that has "automatically distribute" on.
+
+Repository secrets (the first six are the same values as in the other iOS repos; GitHub
+can't copy them, so set them again):
+
+| Secret | |
+|---|---|
+| `APPLE_TEAM_ID` | Team ID |
+| `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_API_KEY_P8` | App Store Connect API key (the `.p8` file's text) |
+| `SWIFT_CERTIFICATE_P12`, `SWIFT_CERTIFICATE_PASSWORD` | Apple Distribution certificate, base64 `.p12`, and its password |
+| `SWIFT_PROVISIONING_PROFILE` | `Rainshadow App Store`, base64 |
+| `SWIFT_NOTIFY_PROVISIONING_PROFILE` | `Rainshadow Notify App Store`, base64 |
+
+```sh
+gh secret set APPLE_TEAM_ID                                # prompts for the value
+gh secret set ASC_API_KEY_P8 < AuthKey_XXXXXXXXXX.p8
+base64 -i dist.p12 | gh secret set SWIFT_CERTIFICATE_P12
+base64 -i Rainshadow_App_Store.mobileprovision | gh secret set SWIFT_PROVISIONING_PROFILE
+base64 -i Rainshadow_Notify_App_Store.mobileprovision | gh secret set SWIFT_NOTIFY_PROVISIONING_PROFILE
+```
+
+Notifications in TestFlight builds: set the repository variables `RS_PUSH_RELAY_URL`,
+`RS_PUSH_RELAY_KEY_ID` and `RS_PUSH_RELAY_KEY` (`gh variable set …`; the key is the relay's
+public key). Unset, the build has no notifications. TestFlight builds use production APNs.
+
+Export compliance: `Info.plist` says `ITSAppUsesNonExemptEncryption` is true, so each build
+waits in App Store Connect as "Missing Compliance" until the encryption questions are
+answered for it. Once Apple has issued a compliance code, put it in `Info.plist` as
+`ITSEncryptionExportComplianceCode` and builds go straight to testers.

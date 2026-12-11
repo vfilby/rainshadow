@@ -29,7 +29,7 @@ esac
 # macros) must not see them or they link against the wrong SDK.
 unset SDKROOT LIBRARY_PATH CPATH MACOSX_DEPLOYMENT_TARGET TVOS_DEPLOYMENT_TARGET WATCHOS_DEPLOYMENT_TARGET
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
-export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 cd "$repo"
 rustup target list --installed | grep -qx "$triple" || rustup target add "$triple"

@@ -18,11 +18,15 @@ settings:
     RS_PUSH_RELAY_URL: ""
     RS_PUSH_RELAY_KEY_ID: "0"
     RS_PUSH_RELAY_KEY: ""
+  # RS_APNS_ENV is what the app tells the relay; RS_APS_ENVIRONMENT is the aps-environment
+  # entitlement, which has to match the provisioning profile (distribution = production).
   configs:
     Debug:
       RS_APNS_ENV: sandbox
+      RS_APS_ENVIRONMENT: development
     Release:
       RS_APNS_ENV: production
+      RS_APS_ENVIRONMENT: production
 targets:
   Rainshadow:
     type: application
@@ -54,6 +58,14 @@ targets:
         ENABLE_BITCODE: NO
         GCC_GENERATE_DEBUGGING_SYMBOLS: YES
         SWIFT_STRICT_CONCURRENCY: minimal
+      # Release is what gets archived for TestFlight (.github/workflows/ios-testflight.yml):
+      # signed by hand with the distribution certificate and the App Store profile named
+      # here and in ExportOptions.plist. Debug stays automatic for simulators and devices.
+      configs:
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "Apple Distribution"
+          PROVISIONING_PROFILE_SPECIFIER: "Rainshadow App Store"
   # Notification Service Extension (SPEC §8.9): opens sealed previews with the notify keys
   # the app leaves in the shared keychain group. Builds first, so it builds the Rust library.
   RainshadowNotify:
@@ -85,6 +97,11 @@ targets:
         DEAD_CODE_STRIPPING: YES
         ENABLE_BITCODE: NO
         SWIFT_STRICT_CONCURRENCY: minimal
+      configs:
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "Apple Distribution"
+          PROVISIONING_PROFILE_SPECIFIER: "Rainshadow Notify App Store"
   # End to end against a real server and a headless peer: scripts/e2e.sh.
   RainshadowUITests:
     type: bundle.ui-testing
@@ -108,3 +125,5 @@ schemes:
     test:
       targets:
         - RainshadowUITests
+    archive:
+      config: Release

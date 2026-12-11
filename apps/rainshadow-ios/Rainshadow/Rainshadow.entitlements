@@ -6,9 +6,10 @@
 	     unreadable while the device is locked. (The app also sets it on its data dir.) -->
 	<key>com.apple.developer.default-data-protection</key>
 	<string>NSFileProtectionComplete</string>
-	<!-- Notifications (SPEC §8.9). Export for the App Store switches this to production. -->
+	<!-- Notifications (SPEC §8.9). From the build configuration (project.yml): development
+	     for Debug, production for Release, to match the provisioning profile. -->
 	<key>aps-environment</key>
-	<string>development</string>
+	<string>$(RS_APS_ENVIRONMENT)</string>
 	<!-- The app's own group first: it stays the default, so the Face ID unlock key keeps
 	     living where it always did, out of the extension's reach. The shared group holds
 	     only the notify keys. -->
