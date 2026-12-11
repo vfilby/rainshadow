@@ -521,36 +521,62 @@ impl Engine {
             if now < first + SWEEP_FLOOR_MS + SWEEP_STEP_MS * rank {
                 continue;
             }
-            let kps = self.claim_kps(net, me, Some(&missing)).await?;
-            if kps.is_empty() {
-                // Their stores are empty (a new device bootstraps first): next pass.
-                continue;
-            }
-            let r = self
-                .commit_with(&g, move |grp, p, s| {
-                    let have: Vec<Vec<u8>> = grp.members().map(|m| m.signature_key.clone()).collect();
-                    let add: Vec<KeyPackage> = kps
-                        .iter()
-                        .filter(|kp| !have.contains(&kp.leaf_node().signature_key().as_slice().to_vec()))
-                        .cloned()
-                        .collect();
-                    if add.is_empty() {
-                        return Ok(None);
-                    }
-                    let (c, w, _) = grp.add_members(p, s, &add).map_err(mls)?;
-                    Ok(Some((c, Some(w))))
-                })
-                .await;
-            match r {
-                Ok(Some(Some(w))) => {
-                    self.deliver_welcome(net, me, &w).await?;
+            match self.add_siblings(&g, &missing).await {
+                Ok(true) => {
                     self.sweep_seen.remove(&gid);
                 }
-                Ok(_) => {}
+                // Their stores are empty (a new device bootstraps first): next pass.
+                Ok(false) => {}
                 Err(e) => self.report(Some(g.buffer()), &e),
             }
         }
         Ok(())
+    }
+
+    /// Bring my other devices into a group I just made, joined or opened, in the same
+    /// breath, so nothing I say in it is sealed to an epoch they were never in (SPEC §3.2).
+    /// Best effort: the sweep catches whatever this misses.
+    pub(super) async fn add_my_devices(&mut self, g: &GroupRef) {
+        let net = g.net();
+        let Ok(n) = self.net(net) else { return };
+        let my_key = n.sig_pub.0.clone();
+        let missing: Vec<Vec<u8>> = self.my_device_keys(net).into_iter().filter(|k| *k != my_key).collect();
+        if missing.is_empty() {
+            return;
+        }
+        if let Err(e) = self.add_siblings(g, &missing).await {
+            self.report(Some(g.buffer()), &e);
+        }
+    }
+
+    /// Claim a KeyPackage for each of my devices in `missing` and Add them in one commit;
+    /// the Welcome goes to my inbox, which all my devices read. False: nothing to claim.
+    async fn add_siblings(&mut self, g: &GroupRef, missing: &[Vec<u8>]) -> Result<bool> {
+        let net = g.net();
+        let me = self.my_member(net)?;
+        let kps = self.claim_kps(net, me, Some(missing)).await?;
+        if kps.is_empty() {
+            return Ok(false);
+        }
+        let r = self
+            .commit_with(g, move |grp, p, s| {
+                let have: Vec<Vec<u8>> = grp.members().map(|m| m.signature_key.clone()).collect();
+                let add: Vec<KeyPackage> = kps
+                    .iter()
+                    .filter(|kp| !have.contains(&kp.leaf_node().signature_key().as_slice().to_vec()))
+                    .cloned()
+                    .collect();
+                if add.is_empty() {
+                    return Ok(None);
+                }
+                let (c, w, _) = grp.add_members(p, s, &add).map_err(mls)?;
+                Ok(Some((c, Some(w))))
+            })
+            .await?;
+        if let Some(Some(w)) = r {
+            self.deliver_welcome(net, me, &w).await?;
+        }
+        Ok(true)
     }
 
     // ===================================================================================

@@ -227,3 +227,65 @@ async fn joins_threads_history_and_leaving_follow_me() {
     };
     assert_eq!(leaves, 2, "bob and carol");
 }
+
+/// What I make, join or open on one device, my other devices are in from the start, even
+/// while they're closed: what I say there right away reaches them (no sweep needed).
+#[tokio::test]
+async fn my_other_devices_are_in_what_i_start() {
+    let n = setup().await;
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    let all = [&n.alice, &phone, &n.bob, &n.carol];
+    settle(&all).await;
+    let open = n.bob.create_channel(n.net, "#pod", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob]).await;
+
+    // The phone is closed: only the laptop and bob poll from here.
+    let chatter = n.alice.create_channel(n.net, "#chatter", false).await.unwrap();
+    n.alice.send(&chatter, "yo", None).await.unwrap();
+    let secret = n.alice.create_channel(n.net, "#secret", true).await.unwrap();
+    n.alice.send(&secret, "hush", None).await.unwrap();
+    let q = n.alice.open_query(n.net, "bobnick").await.unwrap();
+    n.alice.send(&q, "dm", None).await.unwrap();
+    n.alice.join_channel(n.net, "#pod").await.unwrap();
+    n.alice.send(&open, "joined", None).await.unwrap();
+    poll_all(&[&n.bob]).await;
+
+    // The phone opens and polls, without the laptop sweeping it in.
+    for _ in 0..4 {
+        phone.poll_once().await.unwrap();
+    }
+    for (b, text) in [(&chatter, "yo"), (&secret, "hush"), (&q, "dm"), (&open, "joined")] {
+        assert!(texts(&phone, b).await.contains(&text.to_string()), "phone lacks {text:?} in {b:?}");
+    }
+    // Bob, who was added with the phone in one commit, has it too.
+    let alice = n.alice.inner.engine.lock().await.net(n.net).unwrap().my_member;
+    let bob_q = BufferId::Query { network: n.net, peer: alice };
+    assert!(texts(&n.bob, &bob_q).await.contains(&"dm".to_string()));
+}
+
+/// When my other device could only be brought in late (its KeyPackages ran out), it asks
+/// for the history it missed in that channel.
+#[tokio::test]
+async fn a_device_brought_in_late_gets_what_it_missed() {
+    let n = setup().await;
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    let all = [&n.alice, &phone, &n.bob, &n.carol];
+    settle(&all).await;
+    // Use up the phone's KeyPackages, as if it had been closed for a long time.
+    {
+        let mut e = n.alice.inner.engine.lock().await;
+        let me = e.net(n.net).unwrap().my_member;
+        let phone_key = e.my_device_keys(n.net).into_iter().find(|k| *k != e.net(n.net).unwrap().sig_pub.0).unwrap();
+        while !e.claim_kps(n.net, me, Some(std::slice::from_ref(&phone_key))).await.unwrap().is_empty() {}
+    }
+    // ...and the phone tops up on its next poll, not after the usual wait.
+    phone.inner.engine.lock().await.net_mut(n.net).unwrap().last_kp_check_ms = 0;
+    let chatter = n.alice.create_channel(n.net, "#chatter", false).await.unwrap();
+    n.alice.send(&chatter, "yo", None).await.unwrap();
+    // The phone tops up, the laptop's sweep brings it in, the phone asks for history.
+    settle(&all).await;
+    assert!(phone.buffers().await.iter().any(|b| b.id == chatter), "swept in");
+    assert!(texts(&phone, &chatter).await.contains(&"yo".to_string()), "{:?}", texts(&phone, &chatter).await);
+}

@@ -142,6 +142,17 @@ describe("weather folding", () => {
     const s2 = r2[1]!;
     expect(s2.type === "seam" && seamText(s2.seam, "#offshore").head).toBe("removing granny…");
   });
+
+  it("my other device bringing this one in is not a late join", () => {
+    const change = { kind: "added", member: "me", nick: "V", me: true, actor: "me", actor_nick: "your other device", reason: null, can_read: 1, in_progress: false } as const;
+    const l: RowLine = { ...notice("-->", "#chatter added to this device", 0), change };
+    const r = buildRows([l], { density: "letter", channel: true })[1]!;
+    expect(r.type === "seam" && r.seam.action).toBe("from_device");
+    expect(r.type === "seam" && seamText(r.seam, "#chatter").head).toBe("#chatter came to this device from your other one.");
+    const other: RowLine = { ...l, change: { ...change, actor: "op" } };
+    const r2 = buildRows([other], { density: "letter", channel: true })[1]!;
+    expect(r2.type === "seam" && r2.seam.action).toBe("you_joined");
+  });
 });
 
 describe("sentences", () => {

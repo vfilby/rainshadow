@@ -210,6 +210,13 @@ devices, and a claimer falls back to it for a member with one device. Welcome in
 per member: all of a member's devices read it, and a Welcome for another device's KP
 (`NoMatchingKeyPackage`) is skipped quietly.
 
+**My devices come along.** Creating a channel, joining an open one, or opening a query
+brings my other devices in before the call returns, before I can say anything there: a
+channel gets one more commit Adding them (claimed like an invite), a query takes them in the
+same commit as the peer. They don't need to be online; the Welcome waits in my inbox, and
+whatever I said meanwhile waits in the group's mailbox at an epoch they're in. Devices with
+an empty store are left to the sweep.
+
 **The sibling sweep.** After every pass, for each channel, query and the devices group I'm
 in: if one of my devices (a bound key of my member ID) has no leaf there, one of my devices
 that is there claims that device's KP and commits the Add, delivering the Welcome to my own
@@ -217,7 +224,9 @@ inbox. Ranked like the cascade: my devices in the group sorted by key, the first
 each next one 15 s more. Channels I left on purpose in the last 24 hours (`Parted`, below)
 are skipped, and a device refuses its own siblings' Welcomes back into them. A device that
 receives a Welcome from my own member ID says "added to this device (you're in it on your
-other device)" instead of "invited".
+other device)" instead of "invited", and since anything said there before it arrived was
+sealed to epochs it never had, it asks my devices for the last 7 days of history (§8.10;
+lines it already has are skipped).
 
 **The devices group** (label `Devices`, §8.2): only my devices. The linking device makes it
 at linking time; a device with siblings but no group makes one after 60 s if it is the first

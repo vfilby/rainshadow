@@ -430,7 +430,7 @@
         </div>
       {:else if row.type === "seam"}
         {@const t = seamText(row.seam, view.dto.title)}
-        {#if row.seam.action === "created" || row.seam.action === "you_joined"}
+        {#if row.seam.action === "created" || row.seam.action === "you_joined" || row.seam.action === "from_device"}
           <div class="origin" data-testid="seam" data-action={row.seam.action}>
             <p><b>{t.head}</b> {t.after}</p>
             {#if row.seam.action === "created" && view.dto.closed}

@@ -223,6 +223,17 @@ impl Engine {
         }
     }
 
+    /// My other device brought this one into a group it was already in: whatever was said
+    /// there before that was sealed to epochs this device never had. Ask my devices for
+    /// the recent history (coalesced with any ask still pending; import skips lines I have).
+    pub(super) fn want_history_after_sibling_add(&mut self, net: NetworkId) {
+        let since = now_ms().saturating_sub(HISTORY_DEFAULT_MS);
+        if let Ok(n) = self.net_mut(net) {
+            n.history_wanted = Some(n.history_wanted.map_or(since, |w| w.min(since)));
+            self.dirty = true;
+        }
+    }
+
     /// Returns false if no other device is in the devices group yet.
     async fn send_history_request(&mut self, net: NetworkId, since_ms: u64, from: Option<Fingerprint>) -> Result<bool> {
         let g = GroupRef::Devices(net);
@@ -367,11 +378,13 @@ impl Engine {
                 count += self.import_history(net, &b, lines);
             }
         }
-        self.notice(
-            &BufferId::Network(net),
-            "--",
-            format!("{count} earlier messages arrived from your other device"),
-        );
+        if count > 0 {
+            self.notice(
+                &BufferId::Network(net),
+                "--",
+                format!("{count} earlier messages arrived from your other device"),
+            );
+        }
         Ok(())
     }
 

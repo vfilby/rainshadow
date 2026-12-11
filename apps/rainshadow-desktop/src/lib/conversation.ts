@@ -20,8 +20,8 @@ export const RUN_GAP_MS = 5 * 60_000;
 export interface Seam {
   /** `added` (someone added them), `joined` (they joined an open channel), `left`,
    *  `removed`, `removing` (removal in progress), `you_joined` (late joiner's origin),
-   *  `created` (origin card). */
-  action: "added" | "joined" | "leaving" | "left" | "removed" | "removing" | "you_joined" | "created";
+   *  `from_device` (my other device brought this one in; origin), `created` (origin card). */
+  action: "added" | "joined" | "leaving" | "left" | "removed" | "removing" | "you_joined" | "from_device" | "created";
   nick: string;
   actor: string | null;
   reason: string | null;
@@ -54,6 +54,7 @@ export function seamOf(l: RowLine, channel: boolean, myNick: string | null): Sea
         return { ...base, action: "created", nick: c.me ? "you" : c.nick };
       case "joined":
       case "added":
+        if (c.me && c.kind === "added" && c.actor !== null && c.actor === c.member) return { ...base, action: "from_device" };
         return { ...base, action: c.me ? "you_joined" : c.kind };
       case "leaving":
         return { ...base, action: c.in_progress ? "leaving" : "left" };
@@ -196,6 +197,12 @@ export function seamText(s: Seam, where: string): { mark: string; head: string; 
         mark: "",
         head: `You joined ${where} here.`,
         after: "What was said before stays with the people who were here for it.",
+      };
+    case "from_device":
+      return {
+        mark: "",
+        head: `${where} came to this device from your other one.`,
+        after: "You're in it there; anything said before this arrives from that device.",
       };
     case "added":
     case "joined":

@@ -3124,6 +3124,9 @@ impl Engine {
                 let c = local::change(ChangeKind::Added, Some(me), &my_nick, Some((sender, by.clone())), None, count);
                 self.seam(&b, "-->", text, c);
                 self.sync_group(&GroupRef::Channel(net, id)).await?;
+                if from_sibling {
+                    self.want_history_after_sibling_add(net);
+                }
                 Ok(())
             }
             GroupLabel::Query => {
@@ -3179,6 +3182,9 @@ impl Engine {
                     self.emit(Event::BufferOpened(bi));
                 }
                 self.sync_group(&GroupRef::Query(net, peer)).await?;
+                if from_sibling {
+                    self.want_history_after_sibling_add(net);
+                }
                 Ok(())
             }
             GroupLabel::Devices => {
@@ -3684,6 +3690,7 @@ impl Engine {
             let (id, msg) = self.send_app(&ng, body.clone()).await?;
             self.apply_body(&ng, me, id, msg.ts_ms, body, true);
         }
+        self.add_my_devices(&g).await;
         if let Some(bi) = self.buffer_info(&b) {
             self.emit(Event::BufferOpened(bi));
         }
@@ -3883,6 +3890,7 @@ impl Engine {
             let count = self.group_size(&g);
             let c = local::change(ChangeKind::Joined, Some(me), &nick, None, None, count);
             self.seam(&b, "-->", format!("{nick} has joined {name}"), c);
+            self.add_my_devices(&g).await;
             if !ann.topic.is_empty() {
                 self.emit(Event::Topic {
                     buffer: b.clone(),
@@ -3997,9 +4005,24 @@ impl Engine {
             return Ok(b);
         }
         self.require_online_net(net, "opening a new query")?;
-        let kps = self.claim_kps(net, target, None).await?;
+        let mut kps = self.claim_kps(net, target, None).await?;
         if kps.is_empty() {
             return Err(ClientError::NoKeyPackages);
+        }
+        // My other devices come in with the peer, in the same commit (SPEC §3.2); any
+        // without a KeyPackage to claim are left to the sweep.
+        let me = self.my_member(net)?;
+        let my_key = self.net(net)?.sig_pub.0.clone();
+        let siblings: Vec<Vec<u8>> = self.my_device_keys(net).into_iter().filter(|k| *k != my_key).collect();
+        let mut with_siblings = false;
+        if !siblings.is_empty() {
+            match self.claim_kps(net, me, Some(&siblings)).await {
+                Ok(mine) => {
+                    with_siblings = !mine.is_empty();
+                    kps.extend(mine);
+                }
+                Err(e) => self.report(Some(b.clone()), &e),
+            }
         }
         let grec = self.new_group(net, &GroupLabel::Query)?;
         self.net_mut(net)?.queries.push(QueryRec {
@@ -4025,6 +4048,9 @@ impl Engine {
             }
         };
         self.deliver_welcome(net, target, &welcome).await?;
+        if with_siblings && let Err(e) = self.deliver_welcome(net, me, &welcome).await {
+            self.report(Some(b.clone()), &e);
+        }
         self.wake_invite(&g, target);
         if let Some(bi) = self.buffer_info(&b) {
             self.emit(Event::BufferOpened(bi));
