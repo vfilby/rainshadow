@@ -3,7 +3,7 @@
 
 use async_trait::async_trait;
 use rainshadow_core::{
-    BufferId, BufferInfo, CatchUp, ChannelInfo, ChatLine, Client, DevNetworkInfo, Event, HistoryPage,
+    BufferId, BufferInfo, CatchUp, ChannelInfo, ChatLine, Client, DevNetworkInfo, DeviceInfo, Event, HistoryPage,
     InviteInfo, KeyStatus, Member, MessagePath, MsgId, NetworkId, NetworkInfo, NotifyLevel, PendingInfo,
     PendingJoinInfo, Result, ServerConnectivity, ServerEntry, ThreadSummary,
 };
@@ -129,6 +129,30 @@ pub trait Backend: Send + Sync {
     fn simulate_offline(&self, _offline: bool) -> bool {
         false
     }
+
+    // ----- several devices per person (SPEC §3.2); the fake backend has none -----
+    async fn create_device_link(&self, _network: NetworkId) -> Result<String> {
+        Err(no_devices())
+    }
+    async fn add_device(&self, _link: &str) -> Result<()> {
+        Err(no_devices())
+    }
+    async fn devices(&self, _network: NetworkId) -> Result<Vec<DeviceInfo>> {
+        Err(no_devices())
+    }
+    async fn remove_device(&self, _network: NetworkId, _fingerprint: &str) -> Result<()> {
+        Err(no_devices())
+    }
+    async fn set_device_name(&self, _name: &str) -> Result<()> {
+        Err(no_devices())
+    }
+    async fn request_history(&self, _network: NetworkId, _days: u64) -> Result<()> {
+        Err(no_devices())
+    }
+}
+
+fn no_devices() -> rainshadow_core::ClientError {
+    rainshadow_core::ClientError::Invalid("devices aren't available in this mode".into())
 }
 
 #[async_trait]
@@ -362,5 +386,23 @@ impl Backend for Client {
     }
     async fn message_path(&self, buffer: &BufferId, id: MsgId) -> Result<MessagePath> {
         Client::message_path(self, buffer, id).await
+    }
+    async fn create_device_link(&self, network: NetworkId) -> Result<String> {
+        Client::create_device_link(self, network).await
+    }
+    async fn add_device(&self, link: &str) -> Result<()> {
+        Client::add_device(self, link).await
+    }
+    async fn devices(&self, network: NetworkId) -> Result<Vec<DeviceInfo>> {
+        Client::devices(self, network).await
+    }
+    async fn remove_device(&self, network: NetworkId, fingerprint: &str) -> Result<()> {
+        Client::remove_device(self, network, fingerprint).await
+    }
+    async fn set_device_name(&self, name: &str) -> Result<()> {
+        Client::set_device_name(self, name).await
+    }
+    async fn request_history(&self, network: NetworkId, days: u64) -> Result<()> {
+        Client::request_history(self, network, days).await
     }
 }

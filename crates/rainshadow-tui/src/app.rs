@@ -225,6 +225,8 @@ pub struct App {
     pending_switch: Option<BufferId>,
     nick_dirty: bool,
     nets_dirty: bool,
+    /// History arrived from another of my devices: re-read everything.
+    reload_dirty: bool,
     need_history: Vec<BufferId>,
     need_older: Option<BufferId>,
     /// The current buffer was viewed (switched to, or got lines while shown): tell the backend.
@@ -604,6 +606,7 @@ impl App {
             pending_switch: None,
             nick_dirty: true,
             nets_dirty: false,
+            reload_dirty: false,
             need_history: vec![],
             need_older: None,
             read_dirty: true,
@@ -1465,6 +1468,7 @@ impl App {
             }
             // Notify keys only matter to a phone's notification extension.
             Event::PushKeysChanged => {}
+            Event::HistoryChanged(_) => self.reload_dirty = true,
             // Someone whose key I compared has a different one now: say it loudly, where
             // I'll see it. (The core also leaves a notice in the network buffer.)
             Event::ComparedKeyChanged { network, nick, compared_ms, .. } => {
@@ -1606,6 +1610,10 @@ impl App {
                 Ok(()) => {}
                 Err(e) => self.report(&e),
             }
+        }
+        if self.reload_dirty {
+            self.reload_dirty = false;
+            self.reload().await;
         }
         if self.nets_dirty {
             self.nets_dirty = false;
@@ -3066,7 +3074,7 @@ impl App {
                     _ => {
                         self.leave_armed = Some((net, now));
                         self.info(&format!(
-                            "this leaves {name}: you're removed from every channel and query in it, and its local history is deleted."
+                            "this leaves {name} on all your devices: you're removed from every channel and query in it, and its local history is deleted (/device remove takes just one device off)."
                         ));
                         self.info("run /network leave again within 30 seconds to confirm.");
                     }
@@ -3115,6 +3123,64 @@ impl App {
             Command::NetworkKick { nick, reason } => {
                 let net = self.need_net()?;
                 be.kick_from_network(net, &nick, reason.as_deref()).await?;
+            }
+            Command::DeviceLink => {
+                let net = self.need_net()?;
+                let link = be.create_device_link(net).await?;
+                let copied = copy_to_clipboard(&link);
+                self.push_local(None, "==", "add another device as you", false);
+                self.info("on the new device, run:  /device add <link>   (on a Mac, /device add reads the clipboard)");
+                self.info("single-use, good for 30 minutes; keep this client running until the new device is in.");
+                self.info("it joins as you, gets your channels and direct messages, and the last 7 days of history.");
+                if copied {
+                    self.info("the link is on your clipboard (don't select it below; just paste it).");
+                }
+                self.info("anyone holding this link can become you here: paste it only between your own devices.");
+                if let Some(n) = self.net_info(net) {
+                    let fp = crate::trust::fp_groups(&n.my_fingerprint.to_hex());
+                    self.info(&format!("the new device should show this device's fingerprint:  {fp}"));
+                }
+                self.info(&link);
+            }
+            Command::DeviceAdd(link) => {
+                let link = match link {
+                    Some(l) => l,
+                    None => match read_clipboard().filter(|c| c.contains("rainshadow://")) {
+                        Some(c) => command::clean_link(&c),
+                        None => {
+                            return Err(ClientError::Invalid(
+                                "no rainshadow:// link on the clipboard; use /device add <link>".into(),
+                            ));
+                        }
+                    },
+                };
+                be.add_device(&link).await?;
+                self.awaiting_join = true;
+                self.info("device request left on the server; waiting for your other device to add this one… (/network pending)");
+            }
+            Command::DeviceList => {
+                let net = self.need_net()?;
+                let devs = be.devices(net).await?;
+                self.info(&format!("your devices here ({}):", devs.len()));
+                for d in devs {
+                    let this = if d.this_device { "  (this device)" } else { "" };
+                    let fp = crate::trust::fp_groups(&d.fingerprint.to_hex());
+                    self.info(&format!("  {:<24} {fp}{this}", one_line(&d.name)));
+                }
+                self.info("add one with /device link; take one off with /device remove <fingerprint>");
+            }
+            Command::DeviceRemove(fp) => {
+                let net = self.need_net()?;
+                be.remove_device(net, &fp).await?;
+                self.info("device removed; members' apps take it out of your channels within seconds");
+            }
+            Command::DeviceName(name) => {
+                be.set_device_name(&name).await?;
+                self.info(&format!("this device is now called {} on your other devices", one_line(&name)));
+            }
+            Command::DeviceHistory(days) => {
+                let net = self.need_net()?;
+                be.request_history(net, days as u64).await?;
             }
             Command::NetworkRevoke(id) => {
                 let net = self.need_net()?;

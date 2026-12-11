@@ -18,6 +18,7 @@ import type {
   CommandEffectDto,
   ConnectivityDto,
   DevNetworkDto,
+  DeviceDto,
   EncryptionDto,
   EventDto,
   HistoryPageDto,
@@ -82,6 +83,12 @@ export class TauriBackend implements Backend {
     invoke<string>("create_network", { link, name, nick });
   createInvite = (network: string) => invoke<string>("create_invite", { network });
   joinNetwork = (link: string, nick: string) => invoke<void>("join_network", { link, nick });
+  createDeviceLink = (network: string) => invoke<string>("create_device_link", { network });
+  addDevice = (link: string) => invoke<void>("add_device", { link });
+  devices = (network: string) => invoke<DeviceDto[]>("devices", { network });
+  removeDevice = (network: string, fingerprint: string) => invoke<void>("remove_device", { network, fingerprint });
+  setDeviceName = (name: string) => invoke<void>("set_device_name", { name });
+  requestHistory = (network: string, days: number) => invoke<void>("request_history", { network, days });
   leaveNetwork = (network: string) => invoke<void>("leave_network", { network });
   pendingJoins = () => invoke<PendingJoinDto[]>("pending_joins");
   cancelJoin = (id: string) => invoke<void>("cancel_join", { id });

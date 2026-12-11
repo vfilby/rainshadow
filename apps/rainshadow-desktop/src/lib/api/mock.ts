@@ -51,6 +51,7 @@ import type {
   ConnectivityDto,
   DevMailboxDto,
   DevNetworkDto,
+  DeviceDto,
   EncryptionDto,
   ErrorDto,
   EventDto,
@@ -1133,6 +1134,35 @@ export class MockBackend implements Backend {
     this.pending = this.pending.filter((p) => p.id !== id);
     for (const [k, v] of this.usedLinks) if (k.startsWith("pending:") && v === id) this.usedLinks.delete(k);
     this.emit({ type: "status", buffer: { kind: "status" }, text: "join cancelled" });
+  }
+
+  // ----- devices (SPEC §3.2): the mock has just this one -----
+  private deviceName = "this Mac";
+
+  async createDeviceLink(network: string): Promise<string> {
+    this.needOnline("making a device link");
+    const n = this.net(network);
+    return `rainshadow://${n.dto.server_url.replace(/^https?:\/\//, "")}/device?v=3&tls=${n.dto.server_url.startsWith("https") ? 1 : 0}&s=${b64(43)}&fp=${fpToB64(n.dto.my_fingerprint)}&m=${b64(22)}`;
+  }
+
+  async addDevice(_link: string): Promise<void> {
+    throw err("invalid", "invalid input: the demo can't add devices");
+  }
+
+  async devices(network: string): Promise<DeviceDto[]> {
+    return [{ name: this.deviceName, fingerprint: this.net(network).dto.my_fingerprint, this_device: true }];
+  }
+
+  async removeDevice(_network: string, _fingerprint: string): Promise<void> {
+    throw err("invalid", "invalid input: none of your other devices has that fingerprint");
+  }
+
+  async setDeviceName(name: string): Promise<void> {
+    this.deviceName = name.trim();
+  }
+
+  async requestHistory(_network: string, _days: number): Promise<void> {
+    throw err("invalid", "invalid input: none of your other devices is on this network yet (link one with /device link)");
   }
 
   async invites(network: string): Promise<InviteDto[]> {
@@ -2281,6 +2311,20 @@ export function parseMock(input: string): Command {
         if (link && !link.includes("rainshadow://")) throw usage();
         return { kind: "network_join", args: { link: link || null, nick } };
       }
+      throw usage();
+    }
+    case "device":
+    case "devices": {
+      const [sub = ""] = args.split(/\s+/);
+      const rest = args.slice(sub.length).trim();
+      if (sub === "link" && !rest) return { kind: "device_link" };
+      if ((sub === "list" || sub === "") && !rest) return { kind: "device_list" };
+      if (sub === "add" && !rest) return { kind: "device_add", args: null };
+      if (sub === "add" && rest.includes("rainshadow://")) return { kind: "device_add", args: rest };
+      if (sub === "remove" && rest) return { kind: "device_remove", args: rest };
+      if (sub === "name" && rest) return { kind: "device_name", args: rest };
+      if (sub === "history" && !rest) return { kind: "device_history", args: 30 };
+      if (sub === "history" && /^\d+$/.test(rest) && +rest >= 1 && +rest <= 3650) return { kind: "device_history", args: +rest };
       throw usage();
     }
     case "server": {

@@ -128,11 +128,44 @@ pub const EFFECTS: &[Effect] = &[
     ),
     e(
         "network leave",
-        "Leaves {network}: asks to be removed from every channel, direct message and the network itself, then forgets all of it on this device, history included.",
+        "Leaves {network} on all your devices: each asks to be removed from every channel, direct message and the network itself, then forgets all of it, history included. To take only one device off, use /device remove.",
         "Everyone sees you leave. Once your removal is applied the network's keys change, so you can't read or write anything new.",
         None,
         "Removal requests in each of your groups' mailboxes, then you stop polling them.",
         Undo::Irreversible("Joining again takes a new invite link from an op, as a new member with a new key."),
+    ),
+    // ----- several devices per person (SPEC §3.2) -----
+    e(
+        "device link",
+        "Makes a single-use link, valid 30 minutes, that adds another device to your identity on {network}. While you're online this device lets in the first device that uses it, by itself, then brings it into your channels and direct messages and sends it the last 7 days of history.",
+        "Everyone on the network sees that you added a device, with its fingerprint. Your nick and your messages stay the same.",
+        Some("Whoever holds the link can become you on this network: paste it only between your own devices, and compare the fingerprint the new device shows."),
+        "That an invite key was registered for your network, with a 30-minute lifetime (an invite's is 7 days, so it can tell the two apart), then a request and the reply in its mailbox, then sealed membership changes in each of your groups. Not whose device it is.",
+        Undo::Reversible("/device remove <fingerprint>, from any of your devices."),
+    ),
+    e(
+        "device add",
+        "On a new device: asks your other device (the one that made the link) to add this one as you. It joins as you, with your nick, then gets your channels, direct messages and recent history.",
+        "Everyone on the network sees that you added a device, with its fingerprint.",
+        None,
+        "A request in the link's mailbox, then this device polling the network's mailboxes like any member's.",
+        Undo::Reversible("/device remove <fingerprint>, from any of your devices."),
+    ),
+    e(
+        "device remove",
+        "Takes one of your devices off {network}. The network's keys change, and members' apps take that device out of every channel and direct message within seconds. This device: leaves {network} here only.",
+        "Everyone on the network sees that you removed a device, with its fingerprint.",
+        Some("The removed device drops the network. It keeps what it saw before, and can't read or write anything after."),
+        "A sealed membership change in the network's mailbox and a new key for writing to it; the old key stops working after 300 seconds.",
+        Undo::Irreversible("A new /device link adds it back, as a new device with a new key."),
+    ),
+    e(
+        "device history",
+        "Asks one of your other devices on {network} for the history it has from the last few days, sealed for your devices only, and merges it into this device's.",
+        "Only your devices.",
+        None,
+        "A message in your devices' group mailbox, then a burst of sealed chunks the other device uploads and this one downloads, like a shared file.",
+        Undo::Local("Nothing to undo: the merged lines stay in this device's history."),
     ),
     // ----- channel settings -----
     e(

@@ -195,27 +195,37 @@ struct JoinNetworkView: View {
     @State private var error: String?
     @State private var busy = false
 
+    /// A device link (SPEC §3.2): this phone becomes another device of someone already on
+    /// the network, so there's no nick to pick.
+    private var isDeviceLink: Bool { link.contains("/device?") }
+
     var body: some View {
         Form {
             Section {
                 LinkField(title: "rainshadow://…", link: $link)
             } header: {
-                Text("Invite link")
+                Text(isDeviceLink ? "Device link" : "Invite link")
             } footer: {
-                Text("Single-use. Your inviter's app admits you when it's online; you'll see their fingerprint while you wait. Compare it with them.")
+                if isDeviceLink {
+                    Text("From /device link on your other device. This phone joins as you, with your nick, channels and the last week of history, once that device is online.")
+                } else {
+                    Text("Single-use. Your inviter's app admits you when it's online; you'll see their fingerprint while you wait. Compare it with them.")
+                }
             }
-            Section("You") {
-                TextField("Your nick", text: $nick)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("nick")
+            if !isDeviceLink {
+                Section("You") {
+                    TextField("Your nick", text: $nick)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("nick")
+                }
             }
             if let error { Section { Text(error).foregroundStyle(Theme.danger) } }
             Section {
                 Button {
                     Task { await join() }
                 } label: {
-                    if busy { ProgressView() } else { Text("Join") }
+                    if busy { ProgressView() } else { Text(isDeviceLink ? "Add this device" : "Join") }
                 }
-                .disabled(link.isEmpty || nick.isEmpty || busy)
+                .disabled(link.isEmpty || (nick.isEmpty && !isDeviceLink) || busy)
                 .accessibilityIdentifier("join-network")
             } footer: {
                 CommandHint(command: "/network join <link> <nick>")
@@ -229,7 +239,11 @@ struct JoinNetworkView: View {
         busy = true
         defer { busy = false }
         do {
-            try await Core.shared.run("join_network", ["link": .s(link), "nick": .s(nick)])
+            if isDeviceLink {
+                try await Core.shared.run("add_device", ["link": .s(link)])
+            } else {
+                try await Core.shared.run("join_network", ["link": .s(link), "nick": .s(nick)])
+            }
             await model.refreshPendingJoins()
             dismiss()
         } catch { self.error = error.localizedDescription }

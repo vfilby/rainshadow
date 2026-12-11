@@ -171,3 +171,59 @@ async fn a_device_link_only_adds_its_own_identity() {
     };
     assert_eq!(leaves, 3, "no leaf was added");
 }
+
+/// Joining an open channel, following a thread and leaving the network on one device do
+/// the same on the other; `/device history` fetches more than the first week.
+#[tokio::test]
+async fn joins_threads_history_and_leaving_follow_me() {
+    let n = setup().await;
+    let general = n.bob.create_channel(n.net, "#general", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.alice.join_channel(n.net, "#general").await.unwrap();
+    poll_all(&[&n.alice, &n.bob]).await;
+    // A message from three weeks ago (sender-claimed time).
+    {
+        let mut e = n.alice.inner.engine.lock().await;
+        let old = now_ms() - 21 * 24 * 3600 * 1000;
+        let me = e.my_member(n.net).unwrap();
+        let bob = e.t_member(n.net, "bobnick");
+        let id = MsgId::random();
+        e.apply_body(&GroupRef::from_buffer(&general).unwrap(), bob, id, old, AppBody::Privmsg { text: "ancient".into(), reply_to: None }, false);
+        let _ = me;
+    }
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    let all = [&n.alice, &phone, &n.bob, &n.carol];
+    settle(&all).await;
+    assert!(!texts(&phone, &general).await.contains(&"ancient".to_string()), "older than a week");
+    phone.request_history(n.net, 30).await.unwrap();
+    settle(&all).await;
+    assert!(texts(&phone, &general).await.contains(&"ancient".to_string()), "fetched on request");
+
+    // The phone joins an open channel: the laptop is brought in too.
+    let music = n.carol.create_channel(n.net, "#music", false).await.unwrap();
+    settle(&all).await;
+    phone.join_channel(n.net, "#music").await.unwrap();
+    settle(&all).await;
+    assert!(n.alice.buffers().await.iter().any(|b| b.id == music), "laptop joined #music");
+    assert_eq!(n.carol.names(&music).await.unwrap().len(), 2);
+
+    // Following a thread on the laptop follows it on the phone.
+    let root = n.bob.send(&general, "thread root", None).await.unwrap();
+    settle(&all).await;
+    n.alice.follow_thread(&general, root).await.unwrap();
+    settle(&all).await;
+    let followed = phone.followed_threads().await;
+    assert!(followed.iter().any(|t| t.root == root), "{followed:?}");
+
+    // Leaving the network on the phone leaves it on the laptop.
+    phone.leave_network(n.net).await.unwrap();
+    settle(&all).await;
+    assert!(phone.networks().await.is_empty());
+    assert!(n.alice.networks().await.is_empty(), "the laptop left too");
+    let leaves = {
+        let e = n.bob.inner.engine.lock().await;
+        e.load_gref(&GroupRef::Network(n.net)).unwrap().members().count()
+    };
+    assert_eq!(leaves, 2, "bob and carol");
+}

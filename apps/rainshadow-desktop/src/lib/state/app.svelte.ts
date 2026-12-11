@@ -649,6 +649,7 @@ export class AppState {
         break;
       }
       case "resync":
+      case "history_changed":
         void this.reload().then(() => this.reloadCurrent());
         break;
     }

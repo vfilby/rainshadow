@@ -631,6 +631,49 @@ pub async fn join_network(state: State<'_, AppState>, link: String, nick: String
     Ok(())
 }
 
+// ----- several devices per person (SPEC §3.2) -----
+
+/// `/device link`: a single-use link (30 minutes) adding another device to my identity.
+#[tauri::command]
+pub async fn create_device_link(state: State<'_, AppState>, network: String) -> R<String> {
+    Ok(state.client().await?.create_device_link(network_from_str(&network)?).await?)
+}
+
+/// `/device add <link>`, on the new device. Tolerant of pasted, wrapped links.
+#[tauri::command]
+pub async fn add_device(state: State<'_, AppState>, link: String) -> R<()> {
+    let link = rainshadow_commands::clean_link(&link);
+    state.client().await?.add_device(&link).await?;
+    Ok(())
+}
+
+/// `/device list`.
+#[tauri::command]
+pub async fn devices(state: State<'_, AppState>, network: String) -> R<Vec<DeviceDto>> {
+    Ok(state.client().await?.devices(network_from_str(&network)?).await?.iter().map(Into::into).collect())
+}
+
+/// `/device remove <fingerprint>`.
+#[tauri::command]
+pub async fn remove_device(state: State<'_, AppState>, network: String, fingerprint: String) -> R<()> {
+    state.client().await?.remove_device(network_from_str(&network)?, &fingerprint).await?;
+    Ok(())
+}
+
+/// `/device name <name>`.
+#[tauri::command]
+pub async fn set_device_name(state: State<'_, AppState>, name: String) -> R<()> {
+    state.client().await?.set_device_name(&name).await?;
+    Ok(())
+}
+
+/// `/device history [days]`.
+#[tauri::command]
+pub async fn request_history(state: State<'_, AppState>, network: String, days: u64) -> R<()> {
+    state.client().await?.request_history(network_from_str(&network)?, days).await?;
+    Ok(())
+}
+
 /// `/network leave`: leave a network and every channel/query in it. Expect
 /// `buffer_closed` events, then `network_left`.
 #[tauri::command]
@@ -1388,6 +1431,12 @@ macro_rules! bridge_handlers {
             $crate::bridge::unmark_compared,
             $crate::bridge::compared_marks,
             $crate::bridge::create_invite_with_note,
+            $crate::bridge::create_device_link,
+            $crate::bridge::add_device,
+            $crate::bridge::devices,
+            $crate::bridge::remove_device,
+            $crate::bridge::set_device_name,
+            $crate::bridge::request_history,
             $crate::bridge::set_invite_note,
             $crate::bridge::message_path,
             $crate::bridge::dev_info,

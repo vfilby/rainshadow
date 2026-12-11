@@ -740,6 +740,9 @@ pub enum Event {
     /// SPEC §8.9: the set of notify keys (what opens previews) changed. Re-read
     /// [`Client::push_notify_seeds`] and hand them to the notification extension.
     PushKeysChanged,
+    /// Earlier lines were merged into this buffer's history (from my other device, SPEC
+    /// §8.10): reload it with [`Client::history`].
+    HistoryChanged(BufferId),
 }
 
 // ---------------------------------------------------------------------------------------

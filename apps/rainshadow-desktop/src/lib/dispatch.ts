@@ -6,6 +6,7 @@
 
 import type { BufferRef } from "./api";
 import { bufferKey, type Command } from "./api";
+import { copySecret } from "./api/clipboard";
 import { chanName, cleanLink, hasInviteLink, isCreationLink } from "./format";
 import { type AppState, errKind, errText, threadRoot } from "./state/app.svelte";
 
@@ -169,6 +170,44 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       for (const i of inv) app.info(`${i.id}  ${new Date(i.created_ms).toLocaleString()}  ${i.used ? "used" : "unused (/network revoke " + i.id + ")"}`);
       return;
     }
+    case "device_link": {
+      const net = needNet(t);
+      const link = await be.createDeviceLink(net);
+      const copied = await copySecret(be, link);
+      app.info("add another device as you: on the new device, run /device add <link>");
+      app.info("single-use, good for 30 minutes; keep this app open until the new device is in. It joins as you, gets your channels and direct messages, and the last 7 days of history.");
+      app.info("anyone holding this link can become you here: paste it only between your own devices.");
+      app.info(`the new device should show this device's fingerprint: ${app.net(net)?.my_fingerprint ?? ""}`);
+      app.info(copied ? "the link is on your clipboard (cleared in two minutes)" : link);
+      return;
+    }
+    case "device_add": {
+      if (!cmd.args) return fail("paste the link from your other device: /device add <link>");
+      await be.addDevice(cleanLink(cmd.args));
+      app.awaitingJoin = true;
+      await app.refreshPending();
+      app.info("device request left on the server; waiting for your other device to add this one…");
+      return;
+    }
+    case "device_list": {
+      const net = needNet(t);
+      const ds = await be.devices(net);
+      app.info(`your devices on ${app.net(net)?.name ?? "this network"} (${ds.length}):`);
+      for (const d of ds) app.info(`  ${d.name}  ${d.fingerprint}${d.this_device ? "  (this device)" : ""}`);
+      app.info("add one with /device link; take one off with /device remove <fingerprint>");
+      return;
+    }
+    case "device_remove":
+      await be.removeDevice(needNet(t), cmd.args);
+      app.info("device removed; members' apps take it out of your channels within seconds");
+      return;
+    case "device_name":
+      await be.setDeviceName(cmd.args);
+      app.info(`this device is now called ${cmd.args} on your other devices`);
+      return;
+    case "device_history":
+      await be.requestHistory(needNet(t), cmd.args);
+      return;
     case "network_kick": {
       const net = needNet(t);
       await be.kickFromNetwork(net, cmd.args.nick, cmd.args.reason);

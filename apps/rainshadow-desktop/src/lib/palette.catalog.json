@@ -224,8 +224,44 @@
   {
     "name": "network leave",
     "usage": "/network leave",
-    "what": "leave this network (asks to confirm)",
+    "what": "leave this network on all your devices (asks to confirm)",
     "args": "none"
+  },
+  {
+    "name": "device link",
+    "usage": "/device link",
+    "what": "make a link that adds another device to you here",
+    "args": "none"
+  },
+  {
+    "name": "device add",
+    "usage": "/device add [<link>]",
+    "what": "on a new device: become you on a network, from a device link",
+    "args": "optional"
+  },
+  {
+    "name": "device list",
+    "usage": "/device list",
+    "what": "your devices on this network",
+    "args": "none"
+  },
+  {
+    "name": "device remove",
+    "usage": "/device remove <fingerprint>",
+    "what": "take a lost or old device off this network",
+    "args": "required"
+  },
+  {
+    "name": "device name",
+    "usage": "/device name <name>",
+    "what": "what your other devices call this one",
+    "args": "required"
+  },
+  {
+    "name": "device history",
+    "usage": "/device history [days]",
+    "what": "fetch older history from your other device",
+    "args": "optional"
   },
   {
     "name": "server list",

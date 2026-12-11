@@ -1,7 +1,8 @@
 # One person, several devices (design proposal)
 
-**Status: proposal, not built.** December 2026. Replaces the POC shortcut "Single device per
-identity" (SPEC §12).
+**Status: built** (December 2026). The normative description is SPEC §3.2 (identity, linking,
+the sweep, removal) and §8.10 (read sync, history); this page keeps the reasoning and the
+owner's decisions. Replaces the POC shortcut "Single device per identity" (SPEC §12).
 
 The owner uses a desktop, a laptop and a phone. Today each one has to join every network
 separately, so it shows up as three people: three nicks, three member IDs, three sets of
@@ -143,18 +144,28 @@ Older clients would reject a second leaf with the same member ID and fork off th
   to the network group. It could be layered onto this design later without changing the
   membership model.
 
-## Open decisions for the owner
+## Decisions (owner, 2026-12-10)
 
-1. **Who approves a new device:** the member's own existing device *(recommended)*, or an
-   op too?
-2. **History on a new device:** none, or a recent bundle (say, the last 7 days per buffer)
-   from the linking device *(recommended)*.
-3. **Ongoing sync of read positions and settings between my devices:** a private "self" MLS
-   group made up only of my devices *(recommended, second phase)*, or per-device only.
-4. **Link scope:** one link adds the device to **all** networks the linking device is in
-   *(recommended)*, or the user picks networks.
+1. **Who approves a new device:** the member's own existing device only; no op involved.
+2. **History on a new device:** the last 7 days from the linking device, and `/device history
+   [days]` fetches more from another of my devices.
+3. **Read state:** synced across my devices from the start (read positions and thread marks,
+   through the devices group).
+4. **Link scope:** per network for now; revisit later.
 
-## Work, roughly
+## As built, where it differs from the proposal above
+
+* **No protocol bump.** The credential stays the member ID, so existing members are simply
+  one device. Instead of a leaf capability, clients announce `MultiDevice` in the network
+  group, and linking is refused until every member has.
+* **No confirmation code yet.** The linking device admits the first request on a 30-minute,
+  single-use link while it is online, like an invite (SPEC §12 lists the code as the proper
+  version).
+* **Welcome inboxes stay per member**; only KeyPackage stores became per device.
+* **Membership follows the person** through the sweep plus `Parted`: there is no special
+  "join on all devices" path; whichever device joins, the others are brought in.
+
+## Work (done)
 
 1. `policy.rs`: multi-key binding, same-member Adds, all-leaves removes, a query rule based
    on member IDs, cascade on unbound keys. Adversarial tests for each rule.

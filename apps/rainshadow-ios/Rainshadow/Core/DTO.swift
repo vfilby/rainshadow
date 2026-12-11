@@ -256,6 +256,13 @@ struct PendingJoinDTO: Codable, Hashable, Identifiable {
     let sinceMs: Int
 }
 
+/// One of my devices on a network (SPEC §3.2): `/device list`.
+struct DeviceDTO: Codable, Hashable {
+    let name: String
+    let fingerprint: String
+    let thisDevice: Bool
+}
+
 struct InviteDTO: Codable, Hashable, Identifiable {
     let id: String
     let createdMs: Int
@@ -370,7 +377,7 @@ enum CoreEvent: Decodable {
         case "compared_key_changed":
             self = .comparedKeyChanged(network: try c.decode(String.self, forKey: .network), nick: try c.decode(String.self, forKey: .nick))
         case "push_keys_changed": self = .pushKeysChanged
-        case "resync": self = .resync
+        case "resync", "history_changed": self = .resync
         default: self = .other
         }
     }
@@ -399,5 +406,6 @@ enum AnyJSON: Decodable {
 
     var string: String? { if case .string(let s) = self { return s } else { return nil } }
     var bool: Bool? { if case .bool(let b) = self { return b } else { return nil } }
+    var int: Int? { if case .number(let n) = self { return Int(n) } else { return nil } }
     subscript(key: String) -> AnyJSON? { if case .object(let o) = self { return o[key] } else { return nil } }
 }

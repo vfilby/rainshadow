@@ -140,6 +140,36 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
             let a = args!(args, { network: String, note: Option<String> });
             ok(st.client().await?.create_invite_with_note(net(&a.network)?, a.note.as_deref()).await?)
         }
+        // ----- several devices per person (SPEC §3.2) -----
+        "create_device_link" => {
+            let a = args!(args, { network: String });
+            ok(st.client().await?.create_device_link(net(&a.network)?).await?)
+        }
+        "add_device" => {
+            let a = args!(args, { link: String });
+            let link = rainshadow_commands::clean_link(&a.link);
+            st.client().await?.add_device(&link).await?;
+            ok(())
+        }
+        "devices" => {
+            let a = args!(args, { network: String });
+            ok(st.client().await?.devices(net(&a.network)?).await?.iter().map(DeviceDto::from).collect::<Vec<_>>())
+        }
+        "remove_device" => {
+            let a = args!(args, { network: String, fingerprint: String });
+            st.client().await?.remove_device(net(&a.network)?, &a.fingerprint).await?;
+            ok(())
+        }
+        "set_device_name" => {
+            let a = args!(args, { name: String });
+            st.client().await?.set_device_name(&a.name).await?;
+            ok(())
+        }
+        "request_history" => {
+            let a = args!(args, { network: String, days: u64 });
+            st.client().await?.request_history(net(&a.network)?, a.days).await?;
+            ok(())
+        }
         "join_network" => {
             let a = args!(args, { link: String, nick: String });
             let link = rainshadow_commands::clean_link(&a.link);

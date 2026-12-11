@@ -219,7 +219,9 @@ Both clients take the same slash commands (the app's composer uses the shared pa
 | `/network invite` · `invites` · `revoke <id>` | single-use `rainshadow://` invite link (ops only; stay online until they join) · list · revoke |
 | `/network join [<link>] <nick>` | join a network from an invite link (pasted, even if wrapped; omit it to read the clipboard) |
 | `/network pending` · `cancel <id>` | joins waiting for an inviter · cancel one |
-| `/network list` · `/network leave` | networks you're on · leave the current one |
+| `/network list` · `/network leave` | networks you're on · leave the current one (on all your devices) |
+| `/device link` · `/device add [<link>]` | use another device as you: make a single-use link (30 minutes) on a device that's on the network · paste it on the new one, which joins with your nick, channels, DMs and the last week of history (iPhone: paste it into Join a network) |
+| `/device list` · `remove <fingerprint>` · `name <name>` · `history [days]` | your devices here · take a lost or old one off (the network's keys change) · name this one · fetch older history from your other device |
 | `/network kick <nick> [reason]` | remove someone from the whole network (ops); they're taken out of every channel and query too |
 | `/dev [on\|off]` | dev mode: network and channel IDs, epochs, key generations, mailboxes, fingerprints (no secrets) |
 | `/nick <nick>` | change your nick on the current network |

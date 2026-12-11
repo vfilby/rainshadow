@@ -128,6 +128,19 @@ pub enum Command {
     Next,
     /// `/back`: back to the previous buffer.
     Back,
+    // ----- several devices per person (SPEC §3.2) -----
+    /// `/device link`: a single-use link that adds another device to my identity here.
+    DeviceLink,
+    /// `/device add [<link>]`, on the new device; `None` means "read it from the clipboard".
+    DeviceAdd(Option<String>),
+    /// `/device [list]`: my devices on this network.
+    DeviceList,
+    /// `/device remove <fingerprint>`: take one of my devices off this network.
+    DeviceRemove(String),
+    /// `/device name <name>`: what my other devices call this one.
+    DeviceName(String),
+    /// `/device history [days]`: ask another of my devices for more history (default 30).
+    DeviceHistory(u32),
 }
 
 /// `/notify` levels (core's `NotifyLevel`).
@@ -157,6 +170,7 @@ pub enum PrivacyTopic {
 /// Command name and usage, for `/help` and error messages.
 pub const HELP: &[(&str, &str)] = &[
     ("server", "/server list | move <old url> <new url>   (servers come with creation and invite links; move: the same server at a new address, e.g. now behind HTTPS)"),
+    ("device", "/device link | add [<link>] | list | remove <fingerprint> | name <name> | history [days]   (one identity on several devices: link a new device from one that's on the network)"),
     ("network", "/network create [<creation link>] <name> [nick] | invite [note] | join [<link>] <nick> | kick <nick> [reason] | list | leave | pending | cancel <id> | invites | revoke <id>"),
     ("nick", "/nick <nick>"),
     ("join", "/join #chan [secret]   (secret: not listed; members invite others; shown as #chan~tag; +s works too)"),
@@ -324,6 +338,28 @@ pub fn parse(input: &str) -> Result<Command, String> {
             ("cancel", id) if !id.is_empty() && !id.contains(' ') => Command::NetworkCancel(id.into()),
             ("invites", "") => Command::NetworkInvites,
             ("revoke", id) if !id.is_empty() && !id.contains(' ') => Command::NetworkRevoke(id.into()),
+            _ => return bad(),
+        },
+        "device" | "devices" => match word(args) {
+            ("link", "") => Command::DeviceLink,
+            ("add", a) => {
+                let a = a.trim();
+                if a.is_empty() {
+                    Command::DeviceAdd(None)
+                } else if a.contains("rainshadow://") {
+                    Command::DeviceAdd(Some(clean_link(a)))
+                } else {
+                    return bad();
+                }
+            }
+            ("list", "") | ("", "") => Command::DeviceList,
+            ("remove", fp) if !fp.trim().is_empty() => Command::DeviceRemove(fp.trim().into()),
+            ("name", n) if !n.trim().is_empty() => Command::DeviceName(n.trim().into()),
+            ("history", "") => Command::DeviceHistory(30),
+            ("history", d) => match d.trim().parse::<u32>() {
+                Ok(days) if (1..=3650).contains(&days) => Command::DeviceHistory(days),
+                _ => return bad(),
+            },
             _ => return bad(),
         },
         "nick" => match word(args) {
@@ -805,6 +841,21 @@ mod tests {
     #[test]
     fn usability_commands() {
         assert_eq!(parse("/network leave"), Ok(Command::NetworkLeave));
+        assert_eq!(parse("/device link"), Ok(Command::DeviceLink));
+        assert_eq!(parse("/device"), Ok(Command::DeviceList));
+        assert_eq!(parse("/devices list"), Ok(Command::DeviceList));
+        assert_eq!(parse("/device add"), Ok(Command::DeviceAdd(None)));
+        assert_eq!(
+            parse("/device add rainshadow://h/device?v=3&s=x"),
+            Ok(Command::DeviceAdd(Some("rainshadow://h/device?v=3&s=x".into())))
+        );
+        assert!(parse("/device add laptop").is_err());
+        assert_eq!(parse("/device remove 1a2b 3c4d"), Ok(Command::DeviceRemove("1a2b 3c4d".into())));
+        assert_eq!(parse("/device name work laptop"), Ok(Command::DeviceName("work laptop".into())));
+        assert_eq!(parse("/device history"), Ok(Command::DeviceHistory(30)));
+        assert_eq!(parse("/device history 90"), Ok(Command::DeviceHistory(90)));
+        assert!(parse("/device history forever").is_err());
+        assert!(parse("/device remove").is_err());
         assert_eq!(parse("/network pending"), Ok(Command::NetworkPending));
         assert_eq!(parse("/network cancel 0a1b2c3d4e5f6a7b"), Ok(Command::NetworkCancel("0a1b2c3d4e5f6a7b".into())));
         assert!(parse("/network cancel").is_err());

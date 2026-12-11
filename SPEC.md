@@ -58,6 +58,16 @@ to wake it through a push relay (`rainshadow-push`). The cap travels in a new ap
 `WakeCap`, appended to `AppBody`; older clients skip it and simply don't wake anyone. The
 rainshadow server and its API are unchanged and learn nothing new.
 
+**Several devices per person** (no protocol bump; §3.2, §8.10): a member is one identity (one
+member ID, one nick) with one MLS leaf per device. A device link (`/device link` on a device
+that is on the network, `/device add` on the new one) adds a leaf under the same member ID;
+the member's devices then bring each other into every channel and query, and share read
+positions, thread marks and history through a **devices group** of their own. Clients from
+before this would reject a second leaf with an existing member ID and fork off the network,
+so every client announces `MultiDevice` in the network group and a device can only be linked
+once every member has. Nothing to migrate: an existing member is one device. The server and
+its API are unchanged.
+
 ---
 
 ## 0. Properties (do not trade these away)
@@ -82,7 +92,8 @@ rainshadow server and its API are unchanged and learn nothing new.
 |---|---|
 | **server** | A `rainshadow-server` instance: a dumb dead-drop relay. Self-hosted or central; same binary. |
 | **network** | An encrypted community, implemented as one MLS group (the "workspace"). Holds the nick table, ops, channel directory, network secret. |
-| **nick** | Your name inside one network. Backed by a per-network pseudonymous **member ID** and signature key; nothing links your nicks across networks. |
+| **nick** | Your name inside one network. Backed by a per-network pseudonymous **member ID** and one signature key per device; nothing links your nicks across networks. |
+| **device** | One install of a client acting as a member: its own MLS leaf and signature key in every group the member is in (§3.2). A member has one or more. |
 | **channel** | `#name`, its own MLS group. **Open** = announced in the network directory, self-joinable by any network member (MLS external commit). **Secret** (IRC `+s`) = never announced, its name and existence hidden from everyone outside it (other network members, ex-members, the server); any member can add others via Welcome (§8.2). The group is the channel; the name is a label several channels may share, and secret ones are shown as `#name~tag` (§8.2a). |
 | **query** | A DM: a 2-member MLS group inside a network. |
 | **op (`@`)** | Network operator. The founder is the first op. Ops can invite to the network and grant/revoke op. |
@@ -106,11 +117,15 @@ add-commit ~7.9 KB, Welcome ~8.1 KB.
 ## 3. Identities and MLS groups
 
 * **Member ID**: 16 random bytes, fresh per (person, network). It is the MLS `BasicCredential`
-  identity. Nicks are **not** in credentials; they are app messages (§8).
-* **Signature key**: Ed25519, fresh per network; the same key and credential are used in the
-  network group and in every channel/query in that network.
-* **Fingerprint** = `SHA-256("rainshadow/v1/fp" || sig_pubkey)[..16]`, shown as `xxxx xxxx …`
-  (`/whois`). Used in invite links.
+  identity of every device of that person (§3.2). Nicks are **not** in credentials; they are
+  app messages (§8).
+* **Signature key**: Ed25519, fresh per (device, network); a device uses the same key and
+  credential in the network group and in every channel/query in that network.
+* **Fingerprint** = `SHA-256("rainshadow/v1/fp" || sig_pubkey)[..16]`, shown as `xxxx xxxx …`.
+  Used in invite and device links. A member's **identity fingerprint** (`/whois`, compared
+  marks) is `kdf::identity_fingerprint` of all their device keys: with one device, that key's
+  fingerprint; with several, the fingerprint of the sorted keys, each `u16be(len) ‖ key`. It
+  changes when they add or remove a device.
 * **Group config** (all groups): ciphersuite 0x004D; `PURE_CIPHERTEXT_WIRE_FORMAT_POLICY`
   (all member commits and app messages are PrivateMessage); `use_ratchet_tree_extension(true)`
   (trees travel in Welcome/GroupInfo, never stored separately on the server);
@@ -134,25 +149,99 @@ add-commit ~7.9 KB, Welcome ~8.1 KB.
 ### 3.1 Identity binding
 
 `BasicCredential` identities are self-asserted, so a member ID means nothing by itself. The
-**network group's leaves are the root of identity**: the binding is member ID → signature
-key, read from the current network group (a member ID on two leaves binds to nothing). Only
-ops can add network leaves, a member ID can't be added twice, and no commit may change a
-leaf's credential or signature key (§8.4a), so the binding can only grow through op-approved
-joins.
+**network group's leaves are the root of identity**: the binding is member ID → the
+signature keys of that member's devices, read from the current network group. Only ops add
+new members (one leaf each); a further leaf with an existing member ID may only be added by a
+leaf of that same member (§3.2); no commit may change a leaf's credential or signature key,
+and no key may appear on two leaves (§8.4a). So the binding grows only through op-approved
+joins and a member's own device links.
 
 Every channel and query check uses it. A leaf is accepted only if its member ID is a network
-member **and** its signature key is that member's network key:
+member **and** its signature key is one of that member's device keys:
 
 | Where | Check |
 |---|---|
 | Welcome (channel or query) | the sender and **every** leaf of the offered group are bound, no member ID twice, I'm in it |
-| KeyPackage claimed for `/invite`, `/query` | credential = target's member ID, key = target's network key; up to 4 tries skip forged or junk KPs |
+| KeyPackage claimed for `/invite`, `/query` | one per device of the target, from that device's store: credential = target's member ID, key = that device's key; up to 4 tries per store skip forged or junk KPs |
 | GroupInfo before an external join | every leaf of the resulting group is bound (so its signer is too) |
 | External joiner, added member | bound (§8.4a) |
 | Application message in a channel or query | the sender's leaf is bound; otherwise dropped |
 
 A channel/query sync first refreshes its network (at most every 500 ms), so a brand-new
 network member is known before its first channel message arrives.
+
+### 3.2 Several devices per member (`engine/devices.rs`)
+
+A member is one identity on a network: one member ID, one nick, one op status, one place in
+each channel's member list. Each of their **devices** is its own MLS client: its own leaf and
+signature key in the network group and in every channel, query and devices group the member
+is in, its own MLS state, its own history. Devices never share keys or MLS state: two clients
+running one leaf would reuse ratchet secrets and fork every group.
+
+**Capability.** A client from before devices binds a member ID on two leaves to nothing and
+rejects a second leaf for an existing member, which would fork it off the network. So every
+client sends `MultiDevice` (network app message) once per network, and `/device link` is
+refused until every current member has (the error names who hasn't). Joiners send it at
+bootstrap; upgraded clients on their next pass.
+
+**Linking** (`rainshadow_proto::invite::DeviceLink`):
+
+```
+rainshadow://<host[:port]>/device?v=3&tls=<0|1>&s=<secret b64>&fp=<linking device fp b64>&m=<member ID b64>
+```
+
+1. **Existing device:** like an invite (§7.2), registers the secret's invite key (30 minutes)
+   and polls the mailbox. Any of my devices may make one, op or not.
+2. **New device:** builds a last-resort KeyPackage with credential `m` and a fresh key, and
+   appends `JoinRequest{key_package, nick: its device name}`.
+3. **Existing device**, on the first request: the KP's member ID must be mine and its key new;
+   it commits the Add to the network group (§8.4a: a member may add a leaf with its own member
+   ID), sends `StateSnapshot` (and `ChannelMetaSnapshot`) first in the new epoch, answers
+   `JoinAccept`, revokes the key, and makes my devices group if I had none.
+4. **New device:** accepts the Welcome only if its sender's fingerprint is `fp` **and** its
+   member ID is `m`; takes the snapshot from `m` (itself, §7.2's `snapshot_from`), takes its
+   nick from the snapshot (sends no `Nick`), deposits KPs, and asks for history (§8.10).
+
+**KeyPackage stores.** One per device: `kp_device_keys(network_secret, member, sig_pub)`
+(§4). Inviters claim one KP from each of the target's devices and add them all in one commit;
+a device whose store is empty is left out and brought in by the sweep. A member with a single
+device also keeps the member-wide store (`kp_keys`) filled, for clients that don't know about
+devices, and a claimer falls back to it for a member with one device. Welcome inboxes stay
+per member: all of a member's devices read it, and a Welcome for another device's KP
+(`NoMatchingKeyPackage`) is skipped quietly.
+
+**The sibling sweep.** After every pass, for each channel, query and the devices group I'm
+in: if one of my devices (a bound key of my member ID) has no leaf there, one of my devices
+that is there claims that device's KP and commits the Add, delivering the Welcome to my own
+inbox. Ranked like the cascade: my devices in the group sorted by key, the first waits 1 s,
+each next one 15 s more. Channels I left on purpose in the last 24 hours (`Parted`, below)
+are skipped, and a device refuses its own siblings' Welcomes back into them. A device that
+receives a Welcome from my own member ID says "added to this device (you're in it on your
+other device)" instead of "invited".
+
+**The devices group** (label `Devices`, §8.2): only my devices. The linking device makes it
+at linking time; a device with siblings but no group makes one after 60 s if it is the first
+of my devices by key. If two exist (two made at once), the one with the lower group ID wins
+on every device; the other is left. It carries `DeviceName`, `ReadMark`, `ThreadMark`,
+`Parted`, `HistoryRequest` and `HistoryBundle` (§8.10).
+
+**Membership follows the person.** A message from any of my devices is mine on all of them
+(edit rights, unread counts, read-over-mine). `/part` sends `Parted(channel)` to my devices
+first, then parts; each of my other devices parts too when it reads it. `/network leave`
+sends `Parted(Network)` and leaves; my other devices leave too. Invites, kicks and network
+kicks take every leaf of a member at once (they always matched leaves by member ID).
+
+**Removing a device** (`/device remove <fingerprint>`): any of my devices commits the Remove
+of that leaf in the network group (§8.4a: a member may remove its own leaves). That starts a
+generation (§7.4), so the device loses the network secret and write key, and the cascade
+removes its leaf from every channel, query and devices group: a leaf is cascaded when its
+key is no longer bound, not only when its member left. Removing this device leaves the
+network on this device only. A removed device is told "this device was removed by your
+other device".
+
+**Notices.** A network commit that adds or removes a leaf of an existing member puts "*nick*
+added a device (fingerprint …)" / "removed a device" in the network buffer for everyone, and
+rechecks compared marks (the identity fingerprint changed).
 
 ## 4. Mailbox derivation
 
@@ -170,7 +259,8 @@ Every server object is addressed by a `MailboxId` (32 bytes) and sealed with a `
 | Epoch message mailbox (any group) | `E` | `rainshadow/v1/mailbox/msg` / `rainshadow/v1/seal/msg` | append log |
 | Open-channel join slot | channel `join_secret` | `rainshadow/v1/mailbox/join` / `rainshadow/v1/seal/join` | slot |
 | Network invite mailbox | link `invite_secret` | `rainshadow/v1/mailbox/invite` / `rainshadow/v1/seal/invite` | append log |
-| Member KeyPackage store | `network_secret` | `rainshadow/v1/mailbox/kp`‖member / `rainshadow/v1/seal/kp`‖member | kp store |
+| Member KeyPackage store (one-device members, older clients) | `network_secret` | `rainshadow/v1/mailbox/kp`‖member / `rainshadow/v1/seal/kp`‖member | kp store |
+| Device KeyPackage store (§3.2) | `network_secret` | `rainshadow/v3/mailbox/kp-device`‖member‖fingerprint(device key) / `rainshadow/v3/seal/kp-device`‖… | kp store |
 | Member Welcome inbox | `network_secret` | `rainshadow/v1/mailbox/welcome`‖member / `rainshadow/v1/seal/welcome`‖member | append log |
 
 These are **inner** IDs, which clients use everywhere (cursors, seal AAD, `JoinInfo`). Every
@@ -595,7 +685,8 @@ works for open channels, same path):
 
 **Group label.** Every channel and query group carries a GroupContext extension of type
 `0xF2C5` (private-use range) holding `postcard(GroupLabel)`, with
-`GroupLabel = Channel{name, closed} | Query` (`rainshadow_proto::label`; decoding is strict,
+`GroupLabel = Channel{name, closed} | Query | Devices` (`Devices`: a member's own devices,
+§3.2) (`rainshadow_proto::label`; decoding is strict,
 trailing bytes are an error). The creator sets it in `MlsGroupCreateConfig`; nothing can change
 it afterwards, because GroupContextExtensions proposals are rejected (§8.4a). The network group
 has none. Being part of the GroupContext, the label is bound into the key schedule, so every
@@ -723,9 +814,11 @@ network buffer of anyone outside it, or any server-visible object. Tested in
 
 ### 8.3 Queries (`/query <nick>`)
 
-Claim the peer's KP (bound, §3.1) and create a 2-member group labelled `Query` (§8.2) with a
-Commit (the only Add a query ever gets). Deliver `GroupWelcome{welcome}` to their inbox. A
-`Query`-labelled Welcome is accepted only if the group is exactly {me, sender}, both bound. **An existing query is never
+Claim one KP per device of the peer (bound, §3.1) and create a 2-member group labelled
+`Query` (§8.2) with a Commit adding them. Deliver `GroupWelcome{welcome}` to their inbox. After
+that, the only Adds are a member's own devices (the sweep, §3.2). A `Query`-labelled Welcome is
+accepted only if its leaves are exactly two members, me and the other one, all bound, and the
+sender is the other one or one of my own devices. **An existing query is never
 replaced because a Welcome arrived**, with one exception: both sides opened one at once (I
 created mine), in which case the group created by the **lower member ID** wins on both
 sides. The group ID plays no part, so a sender can't win by choosing one.
@@ -751,12 +844,16 @@ come from the shared logs, so honest clients agree.
 
 | | Network | Channel | Query |
 |---|---|---|---|
-| Add | ops only; new member ID (never a second leaf for an existing ID) | added leaf must be bound (§3.1); no duplicate IDs | only the creating commit (lone creator adds one bound peer) |
-| Remove someone else | ops only | network ops or, in an open channel, its creator (from the directory entry with this group ID; secret channels have no creator here); **anyone, if the removed member is no longer a network member** (cascade, §7.4) | never |
-| Remove yourself (`/part`, by-reference proposal) | anyone may commit it | same | same |
+| Add | ops add a new member ID (one leaf); any member adds a leaf with **its own** member ID (a device, §3.2); an existing member's ID by anyone else: never | added leaf must be bound (§3.1) | the creating commit (lone creator adds the peer's bound devices), then only the committer's own devices |
+| Remove someone else | ops only | network ops or, in an open channel, its creator (from the directory entry with this group ID; secret channels have no creator here); **anyone, if the removed leaf is no longer bound** (its member left the network or that device was removed: cascade, §7.4) | anyone, if the leaf is no longer bound |
+| Remove yourself, or another device of yours (`/part`, `/device remove`) | anyone may commit a self-remove; a member may remove its own leaves | same | same |
 | External commit | never | joiner bound; only ExternalInit + its own resync Remove | never |
 | Update path | must keep the committer's credential **and** signature key | same | same |
 | Update / PSK / ReInit / GroupContextExtensions / custom proposals | rejected | rejected | rejected |
+
+In every group, no signature key may end up on two leaves; a query ends with at most two
+member IDs; a devices group (§3.2) holds one member's leaves only, added and removed by that
+member's devices (or cascaded when unbound).
 
 Rejecting GroupContextExtensions is also what keeps a group's label (§8.2) fixed for its
 lifetime.
@@ -920,6 +1017,34 @@ client wakes others. Design and threat analysis: `docs/design/proposals/notify/P
   an alert ("New activity", `mutable-content`, one constant collapse ID, 1 h expiration) with
   the sealed preview, if any, as `p`.
 * **The rainshadow server** is not involved: no API, no stored state, nothing new to see.
+* **Several devices** (§3.2): caps are kept per (group, sender's device key), so each device
+  of a member that asked is woken; a cap from a device that is no longer in the group is
+  dropped. An invitation wakes every device of the invitee with a network cap.
+
+### 8.10 Between my devices (`engine/devsync.rs`)
+
+App messages in my devices group (§3.2), appended to `AppBody` (`rainshadow_proto::app`):
+
+* **`ReadMark{buffer, upto, upto_ts, at_ms}`**: I read `buffer` up to and including message
+  `upto` (`None`: nothing). Read positions are indices into each device's own history, so the
+  position travels as a message ID, with its time for a device that lacks that line (it takes
+  the first line after `upto_ts`). The newest `at_ms` wins; marking unread travels the same
+  way. `SyncBuffer` names a buffer the same way on every device: the network, a channel by
+  group ID, a query by peer member ID. Sent at the end of the poll pass after it changed.
+* **`ThreadMark{buffer, root, seen_upto, seen_ts, following, muted, at_ms}`**: follow state
+  and how far a thread was read; `seen` only moves forward.
+* **`DeviceName{name}`**, **`Parted(SyncBuffer)`**: §3.2.
+* **`HistoryRequest{id, since_ms, from}`** / **`HistoryBundle{request, secret, size, sha256}`**:
+  a newly linked device, once it is in my devices group, asks the device that linked it for
+  the last **7 days**; `/device history [days]` (1-3650, default 30) asks again for more.
+  Only the device named in `from` answers. It builds a `HistoryBundle` (postcard: per
+  `SyncBuffer`, its chat lines since `since_ms`, with sender, time, text, reply, edits,
+  reactions and file shares, never notices), trims the oldest lines until it fits in 64 MB,
+  and stores it exactly like a shared file's chunks (§8.8) under a fresh `secret`, then posts
+  the message. The asker downloads only answers to its own outstanding requests, checks the
+  size and SHA-256, and merges the lines into each buffer by time, skipping ones it has. Its
+  read position and thread marks keep pointing at the same lines; a buffer that was empty
+  counts what arrived as read. UIs reload on `Event::HistoryChanged`.
 
 ## 9. Client local storage
 
@@ -1144,7 +1269,10 @@ opened and unlocked. Nothing is fetched in the background.
 | Join slot key: all network members can read an open channel's GroupInfo and current epoch mailbox ID (open channels are network-public anyway) | same |
 | Network invites need the op online; auto-accept | Offline invites via an external commit to the network, plus op approval UI |
 | Encryption at rest is on by default for new data dirs but can be declined on desktop and in the TUI (§9.1); plaintext dirs are owner-only files. File sizes, counts and mtimes show; no rollback protection; whole-file rewrites | Touch ID by default; per-record encryption (e.g. SQLCipher) instead of rewriting whole files; a monotonic counter against rollback |
-| Single device per identity | Per-device leaves + device linking |
+| Device links are accepted automatically by the linking device while online, like invites (§3.2); a 30-minute link is the only check | A confirmation code compared on both screens before the Add |
+| Read positions between my devices: newest wins by each device's clock (§8.10) | A per-buffer counter |
+| History for a new device comes from one sibling that must be online; it is whatever that device has | Encrypted history bundles kept by the server for a while; resync from any device |
+| A query I close on one device stays open on my others (closing a query is local) | A query-level `Parted` |
 | Topics settable by any channel member, any member may announce channels; only a listed channel's creator or a network op manages it (§8.1a) | Channel ops / modes (`+t`, `+o`) |
 | Query creation race resolved by member-ID order (§8.3) | Deterministic query group ID derived from both member IDs |
 | Authorization uses the *current* network state (ops, binding) | Evaluate each channel commit against the network state as of its epoch (needs cross-group ordering) |
@@ -1189,6 +1317,12 @@ opened and unlocked. Nothing is fetched in the background.
   hashes, with the day each network was last written to.
 * **Network creation:** a ticket was redeemed at a time, and a network ID appeared. Whoever
   minted the ticket knows whom they gave it to; the server records neither.
+* **Several devices** (§3.2): each device polls my mailboxes from its own IP, so the server
+  sees the same mailboxes polled from several places and can link my devices to each other
+  (as it links co-members, M6). A device link is an invite key with a 30-minute lifetime
+  (invites get 7 days), so the server can tell a device being linked from a person being
+  invited, but not whose. History for a new device is a burst of file-chunk slots (size and
+  timing visible, like a shared file).
 * It **never** sees member IDs, nicks, group IDs, epochs, network or channel names, topics,
   member lists or message content.
 
@@ -1217,6 +1351,11 @@ outside MLS, and the Welcome itself is readable only with *X*'s KeyPackage priva
 same holds for the **server**, which can't even open the envelope; it sees what §13 says.
 Open channels stay network-public by design: directory, join slot GroupInfo (including its
 label) and join events are visible to every network member.
+
+**Devices** (§3.2): every network member sees how many devices each member has, their
+fingerprints, and when one is added or removed. Members of a channel or query see the same for
+the people in it (a leaf per device). They don't see what a device is called; `DeviceName` stays
+in the devices group.
 
 An **ex-member of a secret channel** keeps whatever they saw while in it (name, history),
 and can't read anything after their removal (MLS FS/PCS).
@@ -1291,4 +1430,7 @@ Still open, by design or because the fix is a redesign:
 | Push metadata | With notifications on, the relay (with Apple, or with the rainshadow server) can link devices woken together, and so learn likely co-membership tied to device tokens (§13.2). | OHTTP for wakes, wider batching and decoy wakes at the relay; users who need more turn notifications off. |
 | Preview spoofing | A preview isn't signed: any member of a group (they all hold my cap and notify key) can post a wake whose preview names any sender and says anything, and my lock screen shows it. The app shows only what really arrived. Not an issue at the default `Activity` tier. | Previews signed with the sender's MLS signature key, checked by the extension against a per-group roster the app keeps in the shared keychain. |
 | Wake spam | Any member of a group can make the relay wake the other members' devices, rate-limited per cap (30 s) and device (10 s), until removed. | Per-sender limits inside the cap (needs sender-bound tokens), mute per group. |
+| Any device is you | Each of my devices can act as me in full: speak, invite, link a further device, or remove my other devices. A stolen, unlocked device (or a leaked device link, for its 30 minutes) is a stolen identity until one of my other devices removes it, which every member sees. | A confirmation code at link time; a per-member device key that cross-signs device keys, with removals needing it; encryption at rest on by default (it is). |
+| Old client joins later | Linking waits for every current member's `MultiDevice` (§3.2), but nothing stops an op from later inviting someone whose client predates devices into a network where people already use several: that client treats those members as unbound (drops their messages, rejects their commits) and forks off. Everyone on the same release avoids it. | Refuse the `JoinRequest` when the joiner's KeyPackage doesn't advertise device support (a leaf capability), once networks are old enough that every client sets it. |
+| Device sweep race | If two of my devices both open a query with the same peer at once, they may end up in different query groups with that peer; my other devices keep whichever reached them first. | A deterministic query group ID derived from both member IDs (§12). |
 | At rest | Encryption at rest (§9.1) is on by default for new data dirs (but can be declined, and older dirs stay as they were); when on, an attacker who can *write* the data dir can roll a file back to an older encrypted version, or remove the vault and plant a plaintext dir; plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. | Remember "this dir is encrypted" outside the dir (Keychain) and refuse plaintext; a monotonic counter in the vault, bound into each file's AAD. |

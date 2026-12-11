@@ -695,7 +695,7 @@ impl Engine {
             AppBody::HistoryBundle { request, secret, size, sha256 } => {
                 let _ = ts_ms;
                 if self.net(net).is_ok_and(|n| n.history_requests.contains(&request)) {
-                    self.history_gets.push((net, request, secret, size, sha256));
+                    self.history_gets.push(super::devsync::HistoryGet { net, request, secret, size, sha256 });
                 }
             }
             _ => {}

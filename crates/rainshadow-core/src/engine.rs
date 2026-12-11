@@ -465,8 +465,8 @@ pub(crate) struct Engine {
     pub(crate) pending_parts: Vec<(NetworkId, rainshadow_proto::app::SyncBuffer)>,
     /// History requests from my other devices: (network, request, since, asker's key).
     pub(crate) history_asks: Vec<(NetworkId, [u8; 16], u64, Vec<u8>)>,
-    /// History bundles to fetch: (network, request, secret, size, sha256).
-    pub(crate) history_gets: Vec<(NetworkId, [u8; 16], Secret32, u64, [u8; 32])>,
+    /// History bundles to fetch.
+    pub(crate) history_gets: Vec<devsync::HistoryGet>,
     /// Read positions and thread marks to tell my other devices, by buffer (SPEC §8.10).
     pub(crate) read_out: HashMap<BufferId, rainshadow_proto::app::ReadMark>,
     pub(crate) thread_out: HashMap<(BufferId, MsgId), rainshadow_proto::app::ThreadSync>,

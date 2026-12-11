@@ -447,7 +447,7 @@ impl Engine {
                 id: secret_handle(&p.invite_secret),
                 server_url: p.server_url.clone(),
                 inviter_fingerprint: p.inviter_fp,
-                nick: p.nick.clone(),
+                nick: if p.device { "(you, on this device)".into() } else { p.nick.clone() },
                 since_ms: p.created_ms,
             })
             .collect()
@@ -475,6 +475,8 @@ impl Engine {
             .net(net)?
             .invites
             .iter()
+            // Device links (SPEC §3.2) aren't invites to anyone.
+            .filter(|i| !i.device)
             .map(|i| {
                 let id = secret_handle(&i.secret);
                 InviteInfo { note: self.invite_note(net, &id), id, created_ms: i.created_ms, used: i.used }

@@ -22,6 +22,7 @@ import type {
   CommandEffectDto,
   ConnectivityDto,
   DevNetworkDto,
+  DeviceDto,
   EncryptionDto,
   EventDto,
   HistoryPageDto,
@@ -115,6 +116,15 @@ export interface Backend {
   pendingJoins(): Promise<PendingJoinDto[]>;
   cancelJoin(id: string): Promise<void>;
   invites(network: string): Promise<InviteDto[]>;
+  /** SPEC §3.2: a single-use link (30 minutes) adding another device to my identity here. */
+  createDeviceLink(network: string): Promise<string>;
+  /** On the new device: ask my other device to add this one (as `joinNetwork`, then pending). */
+  addDevice(link: string): Promise<void>;
+  devices(network: string): Promise<DeviceDto[]>;
+  removeDevice(network: string, fingerprint: string): Promise<void>;
+  setDeviceName(name: string): Promise<void>;
+  /** Ask another of my devices for `days` of history; it arrives as `history_changed`. */
+  requestHistory(network: string, days: number): Promise<void>;
   revokeInvite(network: string, id: string): Promise<void>;
   setNick(network: string, nick: string): Promise<void>;
   setOp(network: string, nick: string, grant: boolean): Promise<void>;

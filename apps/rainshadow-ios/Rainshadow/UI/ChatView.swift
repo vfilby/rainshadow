@@ -373,6 +373,8 @@ final class ComposerState {
     var text = ""
     var editing: ChatLine?
     var error: String?
+    /// What a command did (not an error): `/device list`, a copied link.
+    var notice: String?
     var sending: String?
 }
 
@@ -411,6 +413,9 @@ struct Composer: View {
             }
             if let e = state.error {
                 Text(e).font(.caption).foregroundStyle(Theme.danger)
+            }
+            if let n = state.notice {
+                Text(n).font(.caption).foregroundStyle(Theme.muted).textSelection(.enabled)
             }
             HStack(alignment: .bottom, spacing: 8) {
                 if threadRoot == nil && state.editing == nil {
@@ -475,6 +480,7 @@ struct Composer: View {
         let text = state.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         state.error = nil
+        state.notice = nil
         do {
             if let e = state.editing, let id = e.id {
                 try await Core.shared.run("edit", ["buffer": buffer.json, "target": .s(id), "text": .s(text)])
@@ -544,6 +550,25 @@ struct Composer: View {
         case "list": if let n = buffer.network { homeSheet = .directory(n) }
         case "network_invite", "network_invite_note": if let n = buffer.network { homeSheet = .invite(n) }
         case "network_join": homeSheet = .join(link: a?["link"]?.string ?? "")
+        // Several devices per person (SPEC §3.2).
+        case "device_add": homeSheet = .join(link: a?.string ?? "")
+        case "device_link":
+            let link: String = try await Core.shared.call("create_device_link", ["network": net])
+            UIPasteboard.general.string = link
+            state.notice = "Device link copied (single use, 30 minutes). On your new device: /device add <link>. Anyone holding it can become you here: paste it only between your own devices."
+        case "device_list":
+            let ds: [DeviceDTO] = try await Core.shared.call("devices", ["network": net])
+            state.notice = ds.map { "\($0.name)  \($0.fingerprint)\($0.thisDevice ? "  (this device)" : "")" }.joined(separator: "\n")
+        case "device_remove":
+            try await Core.shared.run("remove_device", ["network": net, "fingerprint": .s(a?.string ?? "")])
+            state.notice = "Device removed. Members' apps take it out of your channels within seconds."
+        case "device_name":
+            try await Core.shared.run("set_device_name", ["name": .s(a?.string ?? "")])
+            state.notice = "Your other devices will call this one \(a?.string ?? "")."
+        case "device_history":
+            try await Core.shared.run("request_history", ["network": net, "days": .i(a?.int ?? 30)])
+            state.notice = "Asked your other device for older history."
+
         case "network_create": homeSheet = .create(link: a?["link"]?.string ?? "")
         case "network_leave", "network_list": if let n = buffer.network { homeSheet = .network(n) }
         case "catch_up": homeSheet = .forYou

@@ -918,6 +918,21 @@ impl From<&InviteInfo> for InviteDto {
     }
 }
 
+/// One of my devices on a network (SPEC §3.2): `/device list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DeviceDto {
+    pub name: String,
+    /// Grouped hex.
+    pub fingerprint: String,
+    pub this_device: bool,
+}
+
+impl From<&rainshadow_core::DeviceInfo> for DeviceDto {
+    fn from(d: &rainshadow_core::DeviceInfo) -> Self {
+        DeviceDto { name: clean(&d.name), fingerprint: d.fingerprint.grouped(), this_device: d.this_device }
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Dev mode (SPEC §10.1): display only, never secrets
 // ---------------------------------------------------------------------------------------
@@ -1131,6 +1146,8 @@ pub enum EventDto {
     PushKeysChanged,
     /// The event stream lagged and dropped events: re-query everything.
     Resync,
+    /// Earlier lines arrived in this buffer's history (from another of my devices): reload it.
+    HistoryChanged { buffer: BufferRef },
 }
 
 impl From<&Event> for EventDto {
@@ -1180,6 +1197,7 @@ impl From<&Event> for EventDto {
                 compared_ms: *compared_ms,
             },
             Event::PushKeysChanged => EventDto::PushKeysChanged,
+            Event::HistoryChanged(b) => EventDto::HistoryChanged { buffer: b.into() },
         }
     }
 }

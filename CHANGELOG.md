@@ -5,6 +5,18 @@ Releases are tagged `vX.Y.Z`; container images are tagged `X.Y.Z`, `X.Y` and `la
 
 ## Unreleased
 
+### Several devices per person
+
+- Use the same identity (nick, channels, DMs, op status) on a desktop, a laptop and a phone:
+  `/device link` on a device that's on the network makes a single-use link, `/device add <link>`
+  on the new device (iPhone: paste it into Join a network) brings it in with the last 7 days
+  of history; `/device history [days]` fetches more. Reading on one device marks it read on the
+  others; leaving a channel or the network leaves it everywhere; `/device remove` takes a lost
+  device off (SPEC §3.2, §8.10). Each device has its own keys; others see "added a device"
+  with its fingerprint.
+- Linking waits until everyone on the network has updated (older clients would drop off the
+  network). Nothing to migrate.
+
 ### Moved to GitHub
 
 - The repository is now https://github.com/vfilby/rainshadow (AGPL-3.0-or-later, `LICENSE`)

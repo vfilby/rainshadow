@@ -17,6 +17,15 @@ pub(crate) const HISTORY_DEFAULT_MS: u64 = 7 * 24 * 3600 * 1000;
 /// Most history one request may ask for (`/device history`).
 pub(crate) const HISTORY_MAX_DAYS: u64 = 3650;
 
+/// A history bundle my other device posted for one of my requests, to fetch.
+pub(crate) struct HistoryGet {
+    pub net: NetworkId,
+    pub request: [u8; 16],
+    pub secret: Secret32,
+    pub size: u64,
+    pub sha256: [u8; 32],
+}
+
 impl Engine {
     fn sync_buffer(b: &BufferId) -> Option<(NetworkId, SyncBuffer)> {
         Some(match b {
@@ -178,9 +187,9 @@ impl Engine {
                 self.report(Some(BufferId::Network(net)), &e);
             }
         }
-        for (net, request, secret, size, sha) in std::mem::take(&mut self.history_gets) {
-            if let Err(e) = self.fetch_history(net, request, secret, size, sha).await {
-                self.report(Some(BufferId::Network(net)), &e);
+        for g in std::mem::take(&mut self.history_gets) {
+            if let Err(e) = self.fetch_history(g.net, g.request, g.secret, g.size, g.sha256).await {
+                self.report(Some(BufferId::Network(g.net)), &e);
             }
         }
         let nets: Vec<NetworkId> = self.state.networks.iter().map(|n| n.id.into()).collect();
@@ -432,6 +441,7 @@ impl Engine {
         }
         self.local_dirty = true;
         self.recount_and_report(b);
+        self.emit(Event::HistoryChanged(b.clone()));
         count
     }
 }

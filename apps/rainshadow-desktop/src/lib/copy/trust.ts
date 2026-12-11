@@ -44,7 +44,7 @@ export function serverCanSee(network: string): Claim[] {
     {
       lead: "Which mailboxes your device checks, from which IP.",
       rest:
-        " Your app asks for all of them every 2 s. That links your channels to each other, and shows which devices check the same mailbox: who shares a group with whom, without names.",
+        " Your app asks for all of them every 2 s. That links your channels to each other, and shows which devices check the same mailbox: who shares a group with whom, without names. If you use several devices, it can tell they're one person's.",
       note: "A fix is planned (relays, jitter).",
     },
     {

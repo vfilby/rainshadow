@@ -205,6 +205,82 @@
     }
   },
   {
+    "input": "/device link",
+    "ok": {
+      "kind": "device_link"
+    }
+  },
+  {
+    "input": "/device",
+    "ok": {
+      "kind": "device_list"
+    }
+  },
+  {
+    "input": "/devices list",
+    "ok": {
+      "kind": "device_list"
+    }
+  },
+  {
+    "input": "/device add",
+    "ok": {
+      "args": null,
+      "kind": "device_add"
+    }
+  },
+  {
+    "input": "/device add rainshadow://h:1/device?v=3&tls=0&s=x",
+    "ok": {
+      "args": "rainshadow://h:1/device?v=3&tls=0&s=x",
+      "kind": "device_add"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/device add laptop"
+  },
+  {
+    "input": "/device remove 1a2b 3c4d",
+    "ok": {
+      "args": "1a2b 3c4d",
+      "kind": "device_remove"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/device remove"
+  },
+  {
+    "input": "/device name work laptop",
+    "ok": {
+      "args": "work laptop",
+      "kind": "device_name"
+    }
+  },
+  {
+    "input": "/device history",
+    "ok": {
+      "args": 30,
+      "kind": "device_history"
+    }
+  },
+  {
+    "input": "/device history 90",
+    "ok": {
+      "args": 90,
+      "kind": "device_history"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/device history forever"
+  },
+  {
+    "error": "usage",
+    "input": "/device bogus"
+  },
+  {
     "error": "usage",
     "input": "/network bogus"
   },
