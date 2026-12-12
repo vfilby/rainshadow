@@ -181,7 +181,10 @@ Each channel and direct message has a notify level:
 | For you | `/notify you` | Only what's for you |
 | Quiet | `/notify quiet` | Nothing |
 
-On the desktop, set the level from the conversation's **⋯** menu.
+On the desktop, set the level from the conversation's **⋯** menu. On iOS, set it in the
+conversation's details. A quiet conversation also sends no push notifications to that
+device: the other members' apps can't wake it for that conversation (see
+[Notifications](Notifications#ios-app)).
 
 ### Add highlight words
 

@@ -24,6 +24,9 @@ services:
       RAINSHADOW_PUSH_APNS_KEY_ID: ${RAINSHADOW_PUSH_APNS_KEY_ID:?set RAINSHADOW_PUSH_APNS_KEY_ID (Apple developer portal, Keys)}
       RAINSHADOW_PUSH_APNS_TEAM_ID: ${RAINSHADOW_PUSH_APNS_TEAM_ID:?set RAINSHADOW_PUSH_APNS_TEAM_ID}
       RAINSHADOW_PUSH_APNS_TOPIC: ${RAINSHADOW_PUSH_APNS_TOPIC:-com.eff3.rainshadow.ios}
+      # Behind a reverse proxy that sets X-Forwarded-For, set this to true so the per-source
+      # rate limit sees client addresses rather than the proxy's (wiki: Run a push relay).
+      RAINSHADOW_PUSH_TRUST_PROXY: ${RAINSHADOW_PUSH_TRUST_PROXY:-false}
       RUST_LOG: ${RUST_LOG:-info}
     secrets:
       - apns_key

@@ -783,7 +783,7 @@ pub enum Event {
     /// a member claiming the nick I compared). A notice also goes to the network buffer.
     ComparedKeyChanged { network: NetworkId, member: MemberId, nick: String, compared_ms: u64 },
     /// SPEC §8.9: the set of notify keys (what opens previews) changed. Re-read
-    /// [`Client::push_notify_seeds`] and hand them to the notification extension.
+    /// [`Client::push_notify_keys`] and hand them to the notification extension.
     PushKeysChanged,
     /// Earlier lines were merged into this buffer's history (from my other device, SPEC
     /// §8.10): reload it with [`Client::history`].
@@ -1679,9 +1679,14 @@ impl Client {
         self.inner.engine.lock().await.followed_threads()
     }
 
-    /// C17 `/notify all|you|quiet`.
+    /// C17 `/notify all|you|quiet`. A quiet buffer also publishes no wake cap (SPEC §8.9),
+    /// so its members can't wake this device.
     pub async fn set_notify(&self, buffer: &BufferId, level: NotifyLevel) -> Result<()> {
-        with_engine!(self, |e| e.set_notify(buffer, level))
+        with_engine!(self, |e| {
+            e.set_notify(buffer, level)?;
+            e.push_upkeep().await;
+            Ok(())
+        })
     }
 
     /// C17 `/highlight add <word>`: lines containing it (word boundary, case-insensitive)
@@ -1760,11 +1765,12 @@ impl Client {
         })
     }
 
-    /// Seeds of my live notify keys: give them to the notification extension so it can
-    /// open previews ([`rainshadow_proto::wake::open_preview`]). Changes are announced
-    /// with [`Event::PushKeysChanged`].
-    pub async fn push_notify_seeds(&self) -> zeroize::Zeroizing<Vec<[u8; 32]>> {
-        self.inner.engine.lock().await.push_notify_seeds()
+    /// My live notify keys, each with the cap it was published for: give them to the
+    /// notification extension so it can open previews
+    /// ([`rainshadow_proto::wake::open_preview`] with the cap as associated data). Changes
+    /// are announced with [`Event::PushKeysChanged`].
+    pub async fn push_notify_keys(&self) -> zeroize::Zeroizing<Vec<crate::push::NotifyKey>> {
+        self.inner.engine.lock().await.push_notify_keys()
     }
 
     /// C21 `/why <msgid>`: the path a line took, from local knowledge.

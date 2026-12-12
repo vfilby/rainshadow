@@ -211,6 +211,11 @@ pub struct MyWake {
     pub expires_ms: u64,
     /// Seed of this group's notify key (opens previews); `Some` iff tier isn't Activity.
     pub notify_seed: Option<Secret32>,
+    /// The sealed cap as published: what previews for it are bound to, and what retracts it
+    /// at the relay when it is replaced. `None` for caps stored before retraction existed
+    /// (republished on the next upkeep).
+    #[serde(default)]
+    pub cap: Option<B64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

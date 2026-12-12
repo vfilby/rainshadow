@@ -285,8 +285,8 @@ final class AppModel {
     }
 
     private func syncNotifyKeys() async {
-        guard live, let seeds: [String] = try? await core.call("push_notify_seeds") else { return }
-        NotifyKeys.save(seeds)
+        guard live, let keys: [NotifyKey] = try? await core.call("push_notify_keys") else { return }
+        NotifyKeys.save(keys)
     }
 
     func setPushWanted(_ on: Bool) async {

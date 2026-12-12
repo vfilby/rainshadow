@@ -1094,7 +1094,11 @@ client wakes others. Design and threat analysis: `docs/design/proposals/notify/P
   cap in a group when none is published, when the settings for its network differ from what
   was published, when it expires within 2 days, or when the group's membership changed since
   (joins too: a joiner never saw the earlier cap; removals: the ex-member holds it). Send a
-  retraction when notifications are turned off, globally or for that network.
+  retraction when notifications are turned off, globally or for that network, or when the
+  group's buffer is set to `/notify quiet` (a per-group mute: no cap, so nobody there can
+  wake me). The device keeps each published cap's bytes; whenever a cap is replaced or
+  withdrawn, the device also retracts it at the relay (`POST /v1/retract {cap, token}`,
+  below), so a copy kept by an ex-member stops working at once rather than at expiry.
 * **Allowlist.** A client posts wakes only to relays on its own list
   (`ClientConfig::push_relays`, default `RAINSHADOW_PUSH_RELAYS`, comma-separated) plus the
   relay in its own settings; caps naming any other relay are ignored. Otherwise a member could
@@ -1106,21 +1110,43 @@ client wakes others. Design and threat analysis: `docs/design/proposals/notify/P
   Welcome to a channel or query, the invitee is woken through their **network-group** cap,
   whatever its level, with `invite = true`. Each wake is its own `POST <relay>/v1/wake
   {cap, preview?}` (JSON, base64url), sent after a random 0-3 s delay; failures are dropped.
-* **Previews.** `Where`: `Preview{network, channel (None for queries), sender, invite}`;
-  `Full`: plus `text`, cut to 300 bytes. Plaintext `u16 len ‖ postcard(Preview)` padded with
-  zeros to a multiple of 64, sealed with HPKE to the member's `notify_pk`, info
-  `"rainshadow/v1/preview"`, at most 2048 bytes. Names are the sender's view. Notify seeds live
-  in `state.json` (encrypted at rest when that's on); the iOS app copies them to a keychain
-  group shared with its Notification Service Extension (readable after first unlock, this
-  device only), which opens previews with `rs_open_preview` and nothing else.
+* **Previews.** `Where`: `Preview{network, channel (None for queries), sender, invite,
+  ts_ms}`; `Full`: plus `text`, cut to 300 bytes. `ts_ms` is the sender's clock at sealing.
+  Plaintext `u16 len ‖ postcard(Preview)` padded with zeros to a multiple of 64, sealed with
+  HPKE to the member's `notify_pk`, info `"rainshadow/v1/preview"`, **AAD = the member's
+  sealed `cap` bytes** (from the same `WakeCap`), at most 2048 bytes. Names are the sender's
+  view. The opener drops a preview whose `ts_ms` is more than an hour from its own clock,
+  either way: the relay holds the latest sealed preview per device and could re-attach an
+  old one to a later push; binding the cap means it can't move a preview to another of the
+  device's caps either (the notify key is fresh per cap anyway). Notify seeds live in
+  `state.json` (encrypted at rest when that's on) next to the cap they were published with;
+  the iOS app copies the `(cap, seed)` pairs to a keychain group shared with its
+  Notification Service Extension (readable after first unlock, this device only), which
+  opens previews with `rs_open_preview` and nothing else, each seed under its own cap.
 * **Relay behaviour.** `POST /v1/wake` answers 202 to every well-formed request, live cap or
   not; `GET /v1/info` lists `{key_id, public_key}`. A cap that names an unknown key, fails to
-  open or has expired is ignored. Per device token, at most one push per cap per 30 s and one
-  per token per 10 s, each after a further 0-2 s; wakes inside the window fold into the
-  scheduled push (latest preview wins). Rate state is in memory and forgotten 5 minutes after
-  a device's last push; nothing about tokens, caps, IPs or timing is logged. The APNs push is
-  an alert ("New activity", `mutable-content`, one constant collapse ID, 1 h expiration) with
-  the sealed preview, if any, as `p`.
+  open, has expired or was retracted is ignored. Per device token, at most one push per cap
+  per 30 s and one per token per 10 s, each after a further 0-2 s; wakes inside the window
+  fold into the scheduled push (latest preview wins). Rate state is in memory and forgotten
+  5 minutes after a device's last push; nothing about tokens, caps, IPs or timing is logged.
+  The APNs push is an alert ("New activity", `mutable-content`, one constant collapse ID,
+  1 h expiration) with the sealed preview, if any, as `p`.
+* **Retraction.** `POST /v1/retract {cap, token}` (JSON, base64url) asks the relay to stop
+  honouring `cap` until it would have expired. The relay opens the cap and records its
+  `cap_id` only if `token` equals the APNs token inside (constant-time): every member holds
+  the cap, but only the publishing device and the relay know the token, so a member can't
+  silence another's notifications. Retractions live in a bounded in-memory deny-list
+  (`max_retracted`, default 65 536; when full, the one expiring soonest goes). 202 whatever
+  happened. This is the one call a device makes to the relay itself, so the relay can tie
+  that device's IP to its token (§13.2).
+* **Minted caps.** The relay's public key is public and nothing proves a cap came from the
+  app, so the relay bounds what a source can cost it: a token bucket per client IP for every
+  `POST` (default 10/s sustained, 100 at once; 429 beyond; the connection's peer, or the
+  last `X-Forwarded-For` entry only when run with `trust_proxy`); when APNs answers
+  `BadDeviceToken` (or `DeviceTokenNotForTopic`) for a token, wakes for it are dropped for
+  `bad_token_pause` (default 1 h, in a bounded table); and `bad_token_burst` such answers
+  within a minute (default 32) hold every push back for 30 s. A real token that stopped
+  existing (410 `Unregistered`) is not a bad token.
 * **The rainshadow server** is not involved: no API, no stored state, nothing new to see.
 * **Several devices** (§3.2): caps are kept per (group, sender's device key), so each device
   of a member that asked is woken; a cap from a device that is no longer in the group is
@@ -1486,17 +1512,23 @@ The rainshadow server learns nothing new: caps travel inside MLS and wakes go el
 * **The push relay** sees device tokens and when each is woken; how many caps a token has
   (one per group, distinct `cap_id`s); preview sizes (padded); and, until OHTTP, the IP of
   each sender. From timing it can infer which devices are woken together, i.e. who is likely
-  in a group with whom. It never sees groups, mailboxes, names, text or which server.
+  in a group with whom. When a device retracts a cap (§8.9) the relay also sees that
+  device's IP next to its token, once per republish. It never sees groups, mailboxes, names,
+  text or which server.
 * **Apple** sees that the app on a device it can tie to an Apple ID got pushes, and when.
 * **Relay and rainshadow server together** could match an append at *t* to pushes at
   *t* + ε and so tie a mailbox's group to device tokens. The server already infers
   co-membership by IP from polling (M6); this would tie it to tokens, and with Apple's help to
   Apple IDs. That is the cost of notifications, and why they can be turned off (per network
   or for the device).
-* **Ex-members** keep the cap they held when removed. Republishing doesn't invalidate it: the
-  relay has no revocation state and honours any cap that opens and hasn't expired. So until
-  that cap expires (7 days at most, §8.9) they can trigger rate-limited wakes, and if my tier
-  was `Where` or `Full` they still hold the notify key and can send previews.
+* **Ex-members** keep the cap they held when removed. My device republishes on the
+  membership change and retracts the old cap at the relay (§8.9), so their copy stops
+  working as soon as that retraction lands; until then (or for as long as my device is
+  offline, at most the cap's 7 days), they can trigger rate-limited wakes, and if my tier
+  was `Where` or `Full` they still hold the old notify key and can send previews that my
+  extension opens only while that key is still in its keychain (it is replaced with the
+  cap). Current members can wake me at the relay's rate limit until I set the buffer to
+  `/notify quiet` or leave.
 
 ## 14. Known limitations / roadmap (security review, phase 4)
 

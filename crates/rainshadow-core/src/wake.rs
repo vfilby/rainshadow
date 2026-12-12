@@ -5,21 +5,25 @@
 //!   compares what I published with what my [`PushSettings`] want and sends a fresh
 //!   `WakeCap` when they differ, when the cap is near expiry, or when the group's
 //!   membership changed (ex-members hold the old cap; joiners never saw it). Turning
-//!   notifications off sends a retraction.
+//!   notifications off, or setting the buffer to `/notify quiet`, sends a retraction.
+//!   Whenever a published cap is replaced or withdrawn, the relay is told to stop
+//!   honouring it (`POST /v1/retract`), so whoever kept a copy can't wake me with it.
 //! * **Receiving.** Each member's latest valid cap is kept per group.
 //! * **Waking.** After one of my chat lines or files lands on the server, each other
 //!   current member with a live cap on an allowed relay gets one wake, posted after a
-//!   random delay, with a preview sealed to them if their tier asks for one.
+//!   random delay, with a preview sealed to them (bound to their cap, timestamped) if
+//!   their tier asks for one.
 
 use rainshadow_proto::wake::{
-    self as pw, CAP_LIFETIME_MS, CAP_REFRESH_MS, CapInner, KeyPair, PreviewTier, WakeCap,
-    WakeLevel, WakeRequest,
+    self as pw, CAP_LIFETIME_MS, CAP_REFRESH_MS, CapInner, KeyPair, PreviewTier,
+    RetractRequest, WakeCap, WakeLevel, WakeRequest,
 };
 use rand::Rng;
 
 use super::usability::mentions_nick;
 use super::*;
-use crate::push::{NetworkPush, PushSettings};
+use crate::api::NotifyLevel;
+use crate::push::{NetworkPush, NotifyKey, PushSettings};
 use crate::store::{MyWake, NetworkIdS, PeerCap};
 
 /// What my settings want published in one network's groups.
@@ -100,23 +104,35 @@ impl Engine {
         Ok(())
     }
 
-    /// Seeds of every notify key I have published and not replaced: what the
-    /// notification extension needs to open previews.
-    pub fn push_notify_seeds(&self) -> zeroize::Zeroizing<Vec<[u8; 32]>> {
-        let mut v: zeroize::Zeroizing<Vec<[u8; 32]>> = zeroize::Zeroizing::new(
+    /// Every notify key I have published and not replaced, with the cap it was published
+    /// for: what the notification extension needs to open previews.
+    pub fn push_notify_keys(&self) -> zeroize::Zeroizing<Vec<NotifyKey>> {
+        let mut v: zeroize::Zeroizing<Vec<NotifyKey>> = zeroize::Zeroizing::new(
             self.all_grefs()
                 .iter()
                 .filter_map(|g| self.grec(g).ok())
-                .filter_map(|r| r.wake.mine.as_ref()?.notify_seed.map(|s| s.0))
+                .filter_map(|r| {
+                    let m = r.wake.mine.as_ref()?;
+                    Some(NotifyKey {
+                        cap: m.cap.as_ref()?.0.clone(),
+                        seed: m.notify_seed?.0,
+                    })
+                })
                 .collect(),
         );
-        v.sort();
-        v.dedup();
+        v.sort_by(|a, b| a.seed.cmp(&b.seed));
+        v.dedup_by(|a, b| a.seed == b.seed);
         v
     }
 
-    fn desired_wake(&self, net: NetworkId) -> Option<Desired> {
+    fn desired_wake(&self, g: &GroupRef) -> Option<Desired> {
         let s = self.state.push.as_ref()?;
+        // A quiet buffer (`/notify quiet`) wants nothing from this group: no cap there, so
+        // its members can't wake me (SPEC §8.9).
+        if self.notify_level(&g.buffer()) == NotifyLevel::Quiet {
+            return None;
+        }
+        let net = g.net();
         let key: NetworkIdS = net.into();
         let (tier, level) = match self.state.push_networks.iter().find(|(n, _)| *n == key) {
             Some((_, p)) if !p.enabled => return None,
@@ -149,7 +165,7 @@ impl Engine {
 
     /// Bring my published caps in line with my settings (see the module docs).
     pub(crate) async fn push_upkeep(&mut self) {
-        let before = self.push_notify_seeds();
+        let before = self.push_notify_keys();
         let now = now_ms();
         for g in self.all_grefs() {
             let net = g.net();
@@ -160,12 +176,15 @@ impl Engine {
                 continue;
             }
             let Ok(rec) = self.grec(&g) else { continue };
-            let desired = self.desired_wake(net);
+            let desired = self.desired_wake(&g);
             let need = match (&desired, &rec.wake.mine) {
                 (None, None) => false,
                 (None, Some(_)) => true,
                 (Some(d), Some(m)) => {
-                    rec.wake.dirty || !d.matches(m) || m.expires_ms < now + CAP_REFRESH_MS
+                    rec.wake.dirty
+                        || !d.matches(m)
+                        || m.cap.is_none() // stored before caps were kept: can't be retracted
+                        || m.expires_ms < now + CAP_REFRESH_MS
                 }
                 (Some(_), None) => true,
             };
@@ -176,7 +195,7 @@ impl Engine {
                 self.report(Some(g.buffer()), &e);
             }
         }
-        if self.push_notify_seeds() != before {
+        if self.push_notify_keys() != before {
             self.emit(Event::PushKeysChanged);
         }
     }
@@ -186,9 +205,10 @@ impl Engine {
             self.send_app(g, AppBody::WakeCap(WakeCap::retract()))
                 .await?;
             let w = &mut self.grec_mut(g)?.wake;
-            w.mine = None;
+            let old = w.mine.take();
             w.dirty = false;
             self.dirty = true;
+            self.retract_at_relay(old);
             return Ok(());
         };
         let expires_ms = now_ms() + CAP_LIFETIME_MS;
@@ -202,7 +222,7 @@ impl Engine {
             }
         };
         let body = WakeCap {
-            cap: Some(cap),
+            cap: Some(cap.clone()),
             tier: d.tier,
             notify_pk,
             level: d.level,
@@ -211,7 +231,7 @@ impl Engine {
         };
         self.send_app(g, AppBody::WakeCap(body)).await?;
         let w = &mut self.grec_mut(g)?.wake;
-        w.mine = Some(MyWake {
+        let old = w.mine.replace(MyWake {
             relay: d.relay.clone(),
             relay_key_id: d.key_id,
             token: B64(d.token.clone()),
@@ -220,10 +240,30 @@ impl Engine {
             level: d.level,
             expires_ms,
             notify_seed: seed,
+            cap: Some(B64(cap)),
         });
         w.dirty = false;
         self.dirty = true;
+        self.retract_at_relay(old);
         Ok(())
+    }
+
+    /// A cap I replaced or withdrew is retracted at its relay (SPEC §8.9): the relay keeps
+    /// no table of caps, so without this anyone who kept a copy (an ex-member) could wake
+    /// me with it until it expired. Proof is the token the cap seals, which only this
+    /// device and the relay know. Best effort, like wakes.
+    fn retract_at_relay(&self, old: Option<MyWake>) {
+        let Some(old) = old else { return };
+        let Some(cap) = old.cap else { return };
+        let req = RetractRequest {
+            cap,
+            token: old.token,
+        };
+        let sink = self.wake_sink.clone();
+        let relay = old.relay;
+        tokio::spawn(async move {
+            sink.retract(&relay, req).await;
+        });
     }
 
     /// The group's membership changed: publish a fresh cap on the next upkeep.
@@ -409,7 +449,10 @@ fn seal_preview_for(
         sender: sender.to_string(),
         text,
         invite,
+        ts_ms: now_ms(),
     }
     .clamp();
-    pw::seal_preview(&pk.0, &preview).ok().map(B64)
+    // Bound to the recipient's cap: the relay can't re-attach it to a push for another of
+    // their caps, and its timestamp lets the opener drop it once it is old (SPEC §8.9).
+    pw::seal_preview(&pk.0, &p.cap.0, &preview).ok().map(B64)
 }

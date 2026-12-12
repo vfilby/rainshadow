@@ -1,3 +1,4 @@
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -5,19 +6,23 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use rainshadow_proto::b64::B64;
-use rainshadow_proto::wake::{ApnsEnv, CapInner, KeyPair, RelayInfo, WakeRequest, seal_cap};
+use rainshadow_proto::wake::{
+    ApnsEnv, CapInner, KeyPair, RelayInfo, RetractRequest, WakeRequest, seal_cap,
+};
 use tower::ServiceExt;
 
 use super::*;
 
+/// Records pushes; answers `BadToken` for tokens starting with 0xbb.
 #[derive(Default)]
 struct Recorder(Mutex<Vec<(Instant, Push)>>);
 
 #[async_trait::async_trait]
 impl Pusher for Recorder {
     async fn push(&self, push: Push) -> PushOutcome {
+        let bad = push.token.first() == Some(&0xbb);
         self.0.lock().unwrap().push((Instant::now(), push));
-        PushOutcome::Sent
+        if bad { PushOutcome::BadToken } else { PushOutcome::Sent }
     }
 }
 
@@ -59,17 +64,26 @@ fn cap(f: &Fixture, token: u8) -> (Vec<u8>, CapInner) {
     (seal_cap(4, &f.key.public_key(), &inner).unwrap(), inner)
 }
 
+/// A POST from `source` (the connection's peer, as the server would attach it).
+async fn post_from<T: serde::Serialize>(f: &Fixture, path: &str, source: IpAddr, req: &T) -> StatusCode {
+    let mut r = Request::post(path)
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(req).unwrap()))
+        .unwrap();
+    r.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::new(source, 40_000)));
+    router(f.relay.clone()).oneshot(r).await.unwrap().status()
+}
+
 async fn post_wake(f: &Fixture, req: &WakeRequest) -> StatusCode {
-    router(f.relay.clone())
-        .oneshot(
-            Request::post("/v1/wake")
-                .header("content-type", "application/json")
-                .body(Body::from(serde_json::to_vec(req).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
-        .status()
+    post_from(f, "/v1/wake", IpAddr::from([10, 0, 0, 1]), req).await
+}
+
+fn wake_req(cap: &[u8]) -> WakeRequest {
+    WakeRequest {
+        cap: B64(cap.to_vec()),
+        preview: None,
+    }
 }
 
 /// Let spawned pushes run on the paused clock.
@@ -314,6 +328,237 @@ async fn caps_folded_into_one_push_are_bounded() {
 fn the_default_rate_table_fits_in_memory() {
     let worst = Limits::default().max_tokens * crate::MAX_TOKEN_STATE_BYTES;
     assert!(worst <= 64 * 1024 * 1024, "{worst} bytes");
+}
+
+/// The publisher retracts a cap (`POST /v1/retract` with the cap and the token it seals):
+/// the relay stops honouring it until its expiry. Any other token proves nothing, and the
+/// device's other caps still wake it.
+#[tokio::test(start_paused = true)]
+async fn retracted_cap_no_longer_wakes() {
+    let f = fixture(no_jitter());
+    let (a, inner_a) = cap(&f, 1); // device 1, group A
+    let (b, _) = cap(&f, 1); // device 1, group B
+    post_wake(&f, &wake_req(&a)).await;
+    advance(Duration::from_millis(1)).await;
+    assert_eq!(f.rec.take().len(), 1);
+    advance(Duration::from_secs(60)).await;
+
+    // A member who holds the cap but not the token can't retract it.
+    let st = post_from(
+        &f,
+        "/v1/retract",
+        IpAddr::from([10, 0, 0, 2]),
+        &RetractRequest {
+            cap: B64(a.clone()),
+            token: B64(vec![2; 32]),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "202 whatever happened");
+    assert_eq!(f.relay.stats().retracted, 0);
+    post_wake(&f, &wake_req(&a)).await;
+    advance(Duration::from_millis(1)).await;
+    assert_eq!(f.rec.take().len(), 1, "still live");
+    advance(Duration::from_secs(60)).await;
+
+    // The publisher can.
+    let st = post_from(
+        &f,
+        "/v1/retract",
+        IpAddr::from([10, 0, 0, 3]),
+        &RetractRequest {
+            cap: B64(a.clone()),
+            token: B64(inner_a.apns_token.clone()),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    assert_eq!(f.relay.stats().retracted, 1);
+    post_wake(&f, &wake_req(&a)).await;
+    advance(Duration::from_secs(1)).await;
+    assert_eq!(f.rec.count(), 0, "retracted: no push");
+    post_wake(&f, &wake_req(&b)).await;
+    advance(Duration::from_millis(1)).await;
+    assert_eq!(f.rec.take().len(), 1, "the device's other cap still wakes it");
+}
+
+/// The deny list is bounded: minted caps can be retracted too (the minter knows the token),
+/// so when it is full the retraction expiring soonest goes.
+#[test]
+fn retractions_are_bounded() {
+    let f = fixture(Limits {
+        max_retracted: 3,
+        ..no_jitter()
+    });
+    let now = now_ms();
+    let mk = |i: u8, exp: u64| {
+        let mut inner = CapInner::new(vec![i; 32], ApnsEnv::Sandbox, exp);
+        inner.cap_id = [i; 16];
+        inner
+    };
+    for (i, exp) in [(1, now + 50_000), (2, now + 10_000), (3, now + 30_000)] {
+        let inner = mk(i, exp);
+        assert!(f.relay.retract(&inner, &inner.apns_token));
+    }
+    let late = mk(4, now + 40_000);
+    assert!(f.relay.retract(&late, &late.apns_token));
+    assert_eq!(f.relay.stats().retracted, 3);
+    assert!(!f.relay.is_retracted(&[2; 16]), "the soonest to expire went");
+    assert!(f.relay.is_retracted(&[1; 16]));
+    assert!(f.relay.is_retracted(&[4; 16]));
+    let wrong = mk(5, now + 1000);
+    assert!(!f.relay.retract(&wrong, &[9; 32]), "token mismatch records nothing");
+    let expired = mk(6, now - 1);
+    assert!(!f.relay.retract(&expired, &expired.apns_token), "nothing to deny");
+    assert_eq!(f.relay.stats().retracted, 3);
+}
+
+/// Each client IP has a token bucket for POSTs: past its burst it gets 429 until the bucket
+/// refills, while other sources are untouched.
+#[tokio::test(start_paused = true)]
+async fn source_bucket_limits_posts_per_ip() {
+    let f = fixture(Limits {
+        source_rate: 1.0,
+        source_burst: 3,
+        ..no_jitter()
+    });
+    let (c, _) = cap(&f, 1);
+    let a = IpAddr::from([10, 0, 0, 1]);
+    let b = IpAddr::from([10, 0, 0, 2]);
+    for _ in 0..3 {
+        assert_eq!(post_from(&f, "/v1/wake", a, &wake_req(&c)).await, StatusCode::ACCEPTED);
+    }
+    assert_eq!(
+        post_from(&f, "/v1/wake", a, &wake_req(&c)).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // Retractions draw on the same bucket.
+    let r = RetractRequest {
+        cap: B64(c.clone()),
+        token: B64(vec![0; 32]),
+    };
+    assert_eq!(post_from(&f, "/v1/retract", a, &r).await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(post_from(&f, "/v1/wake", b, &wake_req(&c)).await, StatusCode::ACCEPTED);
+    advance(Duration::from_millis(1100)).await;
+    assert_eq!(post_from(&f, "/v1/wake", a, &wake_req(&c)).await, StatusCode::ACCEPTED, "refilled one");
+    assert_eq!(
+        post_from(&f, "/v1/wake", a, &wake_req(&c)).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(f.relay.stats().sources, 2);
+    // Idle buckets refill and are swept.
+    advance(Duration::from_secs(10)).await;
+    f.relay.sweep();
+    assert_eq!(f.relay.stats().sources, 0);
+}
+
+/// `X-Forwarded-For` names the source only when the relay is told to trust its proxy;
+/// otherwise anyone could pick a fresh bucket per request.
+#[tokio::test(start_paused = true)]
+async fn forwarded_for_counts_only_when_trusted() {
+    let limits = Limits {
+        source_rate: 1.0,
+        source_burst: 1,
+        ..no_jitter()
+    };
+    let post = |f: &Fixture, xff: &str| {
+        let mut r = Request::post("/v1/wake")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", xff)
+            .body(Body::from(serde_json::to_vec(&wake_req(&[])).unwrap()))
+            .unwrap();
+        r.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::new(IpAddr::from([10, 0, 0, 1]), 1)));
+        router(f.relay.clone()).oneshot(r)
+    };
+    let f = fixture(limits.clone());
+    assert_eq!(post(&f, "1.1.1.1").await.unwrap().status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        post(&f, "2.2.2.2").await.unwrap().status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "untrusted header: same peer, same bucket"
+    );
+    let f = fixture(Limits {
+        trust_proxy: true,
+        ..limits
+    });
+    assert_eq!(post(&f, "1.1.1.1").await.unwrap().status(), StatusCode::ACCEPTED);
+    assert_eq!(post(&f, "9.9.9.9, 2.2.2.2").await.unwrap().status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        post(&f, "3.3.3.3, 2.2.2.2").await.unwrap().status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "the last entry (set by our proxy) is the source"
+    );
+}
+
+/// A `BadDeviceToken` answer pauses that token; wakes for it are dropped without a push.
+#[tokio::test(start_paused = true)]
+async fn bad_device_tokens_are_paused() {
+    let f = fixture(Limits {
+        bad_token_pause: Duration::from_secs(600),
+        bad_token_burst: 0,
+        ..no_jitter()
+    });
+    let (bad, _) = cap(&f, 0xbb);
+    post_wake(&f, &wake_req(&bad)).await;
+    advance(Duration::from_millis(1)).await;
+    assert_eq!(f.rec.take().len(), 1, "Apple had to be asked once");
+    let s = f.relay.stats();
+    assert_eq!((s.bad_tokens, s.bad_token_answers), (1, 1));
+    for _ in 0..5 {
+        advance(Duration::from_secs(60)).await;
+        post_wake(&f, &wake_req(&bad)).await;
+    }
+    advance(Duration::from_secs(1)).await;
+    assert_eq!(f.rec.count(), 0, "paused: nothing sent");
+    assert_eq!(f.relay.stats().bad_token_answers, 1);
+    // A second cap for the same token is paused with it; another device isn't.
+    let (bad2, _) = cap(&f, 0xbb);
+    let (good, _) = cap(&f, 1);
+    post_wake(&f, &wake_req(&bad2)).await;
+    post_wake(&f, &wake_req(&good)).await;
+    advance(Duration::from_millis(1)).await;
+    let p = f.rec.take();
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0].1.token, vec![1; 32]);
+    // The pause ends.
+    advance(Duration::from_secs(600)).await;
+    f.relay.sweep();
+    assert_eq!(f.relay.stats().bad_tokens, 0);
+    post_wake(&f, &wake_req(&bad)).await;
+    advance(Duration::from_millis(1)).await;
+    assert_eq!(f.rec.take().len(), 1);
+}
+
+/// Bad tokens in bulk mean someone is spending our pushes on minted caps: every push is
+/// held back for a while.
+#[tokio::test(start_paused = true)]
+async fn a_burst_of_bad_tokens_slows_all_pushing() {
+    let f = fixture(Limits {
+        bad_token_burst: 3,
+        bad_token_window: Duration::from_secs(60),
+        bad_token_slowdown: Duration::from_secs(30),
+        ..no_jitter()
+    });
+    // Three distinct bad tokens (0xbb first byte, different tails) within the window.
+    for i in 0..3u8 {
+        let mut inner = CapInner::new(vec![0xbb, i, 0, 0], ApnsEnv::Sandbox, now_ms() + 60_000);
+        inner.cap_id = [i; 16];
+        f.relay.wake(inner, None);
+        advance(Duration::from_millis(1)).await;
+    }
+    assert_eq!(f.rec.take().len(), 3);
+    assert!(f.relay.stats().slowed);
+    let t0 = Instant::now();
+    let (good, _) = cap(&f, 1);
+    post_wake(&f, &wake_req(&good)).await;
+    advance(Duration::from_secs(29)).await;
+    assert_eq!(f.rec.count(), 0, "held");
+    advance(Duration::from_secs(2)).await;
+    let p = f.rec.take();
+    assert_eq!(p.len(), 1);
+    assert!(p[0].0 - t0 >= Duration::from_secs(29), "{:?}", p[0].0 - t0);
+    assert!(!f.relay.stats().slowed);
 }
 
 /// A relay at its in-flight cap refuses the next request at once (503) instead of queueing

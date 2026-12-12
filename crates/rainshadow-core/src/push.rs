@@ -13,8 +13,12 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rainshadow_proto::wake::{ApnsEnv, PreviewTier, WakeLevel, WakeRequest, relay_wake_path};
+use rainshadow_proto::wake::{
+    ApnsEnv, PreviewTier, RetractRequest, WakeLevel, WakeRequest, relay_retract_path,
+    relay_wake_path,
+};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 /// How this device is woken. `None` everywhere = notifications off.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,12 +45,31 @@ pub struct NetworkPush {
     pub level: WakeLevel,
 }
 
-/// Where senders post wakes.
+/// What the notification extension needs to open the previews sealed for one of my caps:
+/// the cap itself (the preview's associated data) and the seed of the notify key published
+/// with it. Wiped on drop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotifyKey {
+    pub cap: Vec<u8>,
+    pub seed: [u8; 32],
+}
+
+impl Zeroize for NotifyKey {
+    fn zeroize(&mut self) {
+        self.cap.zeroize();
+        self.seed.zeroize();
+    }
+}
+
+/// Where senders post wakes, and where a device retracts its own caps.
 #[async_trait]
 pub trait WakeSink: Send + Sync {
     /// Post one wake. Best effort: failures are dropped (a missed wake costs one
     /// notification).
     async fn wake(&self, relay_url: &str, req: WakeRequest);
+    /// Tell the relay to stop honouring one of my caps (SPEC §8.9). Best effort: a missed
+    /// retraction leaves the cap live until it expires, as before retraction existed.
+    async fn retract(&self, relay_url: &str, req: RetractRequest);
 }
 
 /// Posts to `<relay>/v1/wake` with the same rules as server connections (SPEC §6.6): TLS 1.3
@@ -71,30 +94,45 @@ impl Default for HttpWakeSink {
     }
 }
 
-#[async_trait]
-impl WakeSink for HttpWakeSink {
-    async fn wake(&self, relay_url: &str, req: WakeRequest) {
+impl HttpWakeSink {
+    async fn post<T: Serialize + Sync>(&self, relay_url: &str, path: String, what: &str, req: &T) {
         let Some(http) = &self.http else { return };
         if let Err(e) = crate::transport::check_server_url(relay_url) {
-            tracing::debug!("wake not sent: {e}");
+            tracing::debug!("{what} not sent: {e}");
             return;
         }
-        let url = format!("{}{}", relay_url.trim_end_matches('/'), relay_wake_path());
-        if let Err(e) = http.post(url).json(&req).send().await {
-            tracing::debug!("wake not delivered: {e}");
+        let url = format!("{}{path}", relay_url.trim_end_matches('/'));
+        if let Err(e) = http.post(url).json(req).send().await {
+            tracing::debug!("{what} not delivered: {e}");
         }
     }
 }
 
-/// Records wakes instead of sending them (tests).
+#[async_trait]
+impl WakeSink for HttpWakeSink {
+    async fn wake(&self, relay_url: &str, req: WakeRequest) {
+        self.post(relay_url, relay_wake_path(), "wake", &req).await;
+    }
+
+    async fn retract(&self, relay_url: &str, req: RetractRequest) {
+        self.post(relay_url, relay_retract_path(), "retraction", &req).await;
+    }
+}
+
+/// Records wakes and retractions instead of sending them (tests).
 #[derive(Default)]
 pub struct MemWakeSink {
     pub sent: Mutex<Vec<(String, WakeRequest)>>,
+    pub retracted: Mutex<Vec<(String, RetractRequest)>>,
 }
 
 impl MemWakeSink {
     pub fn take(&self) -> Vec<(String, WakeRequest)> {
         std::mem::take(&mut *self.sent.lock().unwrap())
+    }
+
+    pub fn take_retracted(&self) -> Vec<(String, RetractRequest)> {
+        std::mem::take(&mut *self.retracted.lock().unwrap())
     }
 }
 
@@ -102,6 +140,10 @@ impl MemWakeSink {
 impl WakeSink for MemWakeSink {
     async fn wake(&self, relay_url: &str, req: WakeRequest) {
         self.sent.lock().unwrap().push((relay_url.to_string(), req));
+    }
+
+    async fn retract(&self, relay_url: &str, req: RetractRequest) {
+        self.retracted.lock().unwrap().push((relay_url.to_string(), req));
     }
 }
 

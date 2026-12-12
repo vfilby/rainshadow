@@ -314,23 +314,30 @@ fn push_settings_through_the_c_abi() {
     assert_eq!(s["tier"], "full");
     assert_eq!(s["level"], "direct");
     assert!(s.get("apns_token").is_none(), "settings never echo the token");
-    let seeds = app.call("push_notify_seeds", json!({}));
-    assert_eq!(seeds.as_array().unwrap().len(), 1, "one group: the network");
+    let keys = app.call("push_notify_keys", json!({}));
+    assert_eq!(keys.as_array().unwrap().len(), 1, "one group: the network");
 
-    // The extension's entry point opens a preview sealed to that key.
-    let seed: [u8; 32] = b64::decode_array(seeds[0].as_str().unwrap()).unwrap();
+    // The extension's entry point opens a preview sealed to that key, for that cap.
+    let seed: [u8; 32] = b64::decode_array(keys[0]["seed"].as_str().unwrap()).unwrap();
+    let cap = b64::decode(keys[0]["cap"].as_str().unwrap()).unwrap();
+    assert!(cap.len() > wake::ENC_LEN, "the published cap itself");
     let sealed = wake::seal_preview(
         &wake::KeyPair::from_seed(seed).public_key(),
+        &cap,
         &wake::Preview {
             network: "jpod".into(),
             channel: None,
             sender: "blackberry".into(),
             text: Some("hi".into()),
             invite: false,
+            ts_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64,
         },
     )
     .unwrap();
-    let args = json!({"seeds": seeds, "preview": b64::encode(&sealed)}).to_string();
+    let args = json!({"keys": keys, "preview": b64::encode(&sealed)}).to_string();
     let (tx, rx) = mpsc::channel::<Reply>();
     let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
     unsafe { rs_open_preview(args.as_ptr(), args.len(), on_done, ctx) };
@@ -342,7 +349,7 @@ fn push_settings_through_the_c_abi() {
 
     app.call("set_push", json!({"settings": null}));
     assert_eq!(app.call("push_settings", json!({}))["enabled"], false);
-    assert_eq!(app.call("push_notify_seeds", json!({})), json!([]));
+    assert_eq!(app.call("push_notify_keys", json!({})), json!([]));
 }
 
 /// A call takes its cancellation token before it can touch the `Client`. If a `lock` runs to

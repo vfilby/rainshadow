@@ -61,6 +61,11 @@ To turn on notifications, do the following:
 
 You're always notified when someone invites you to a channel or direct message.
 
+To silence one conversation on this iPhone, open its details and set its notify level to
+**Quiet**. The other members' apps then can't wake this phone for that conversation until
+you set the level back. Notify levels are kept per device, so this doesn't change your
+other devices.
+
 Opening the app after a notification fetches the messages. The app doesn't fetch in the
 background, because it locks when it leaves the foreground.
 
@@ -70,7 +75,8 @@ relay.
 **Caution:** With **Network, channel and who** or **The message itself**, the preview
 isn't verified. Any member of a conversation could make your lock screen show any sender
 and any text. Open the app to see what really arrived. The default, **Only that something
-happened**, isn't affected.
+happened**, isn't affected. Previews older than an hour are never shown, so the push relay
+can't show you an old message as new.
 
 ## Terminal client
 

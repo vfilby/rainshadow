@@ -1,5 +1,7 @@
-// Notify keys (SPEC §8.9): the seeds that open notification previews, in a keychain group
-// shared with the Notification Service Extension. Compiled into both targets.
+// Notify keys (SPEC §8.9): what opens notification previews, in a keychain group shared
+// with the Notification Service Extension. Compiled into both targets. Each entry is the
+// seed of a notify key and the wake cap it was published with (the preview's associated
+// data), both base64url, as the core hands them out.
 //
 // They open previews and nothing else (not messages, not the data dir). They stay readable
 // after the first unlock since boot, because the extension runs while rainshadow is locked;
@@ -8,9 +10,14 @@
 import Foundation
 import Security
 
+struct NotifyKey: Codable {
+    let cap: String
+    let seed: String
+}
+
 enum NotifyKeys {
     private static let service = "rainshadow.notify-keys"
-    private static let account = "seeds"
+    private static let account = "keys"
 
     /// `$(AppIdentifierPrefix)com.eff3.rainshadow.shared`, from Info.plist.
     private static var group: String? {
@@ -28,10 +35,10 @@ enum NotifyKeys {
         return q
     }
 
-    /// Replace the stored seeds (base64url strings, as the core hands them out).
-    static func save(_ seeds: [String]) {
+    /// Replace the stored keys.
+    static func save(_ keys: [NotifyKey]) {
         SecItemDelete(query() as CFDictionary)
-        guard !seeds.isEmpty, let data = try? JSONEncoder().encode(seeds) else { return }
+        guard !keys.isEmpty, let data = try? JSONEncoder().encode(keys) else { return }
         var add = query()
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
@@ -39,13 +46,13 @@ enum NotifyKeys {
         if status != errSecSuccess { NSLog("rainshadow: saving notify keys failed: %d", status) }
     }
 
-    static func load() -> [String] {
+    static func load() -> [NotifyKey] {
         var q = query()
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return [] }
-        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+        return (try? JSONDecoder().decode([NotifyKey].self, from: data)) ?? []
     }
 
     static func clear() {
