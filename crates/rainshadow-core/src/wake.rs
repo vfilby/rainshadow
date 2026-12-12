@@ -102,13 +102,14 @@ impl Engine {
 
     /// Seeds of every notify key I have published and not replaced: what the
     /// notification extension needs to open previews.
-    pub fn push_notify_seeds(&self) -> Vec<[u8; 32]> {
-        let mut v: Vec<[u8; 32]> = self
-            .all_grefs()
-            .iter()
-            .filter_map(|g| self.grec(g).ok())
-            .filter_map(|r| r.wake.mine.as_ref()?.notify_seed.map(|s| s.0))
-            .collect();
+    pub fn push_notify_seeds(&self) -> zeroize::Zeroizing<Vec<[u8; 32]>> {
+        let mut v: zeroize::Zeroizing<Vec<[u8; 32]>> = zeroize::Zeroizing::new(
+            self.all_grefs()
+                .iter()
+                .filter_map(|g| self.grec(g).ok())
+                .filter_map(|r| r.wake.mine.as_ref()?.notify_seed.map(|s| s.0))
+                .collect(),
+        );
         v.sort();
         v.dedup();
         v

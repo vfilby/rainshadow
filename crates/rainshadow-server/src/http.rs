@@ -448,6 +448,11 @@ async fn invite_append(
     if req.commit {
         return Err(ApiError::BadRequest("no_commits_here"));
     }
+    // Invite mailboxes carry JoinRequests, not a group's traffic: a smaller payload cap than
+    // a network's (the entry cap is per kind too, in `Db::append`).
+    if req.payload.0.len() > rainshadow_proto::api::MAX_INVITE_PAYLOAD {
+        return Err(ApiError::TooLarge);
+    }
     do_append(&state, id, req, MailboxKind::Invite).await
 }
 

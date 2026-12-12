@@ -30,10 +30,12 @@ pub const MAX_CAP_LEN: usize = ENC_LEN + 1 + 512;
 pub const MAX_PREVIEW_LEN: usize = 2048;
 /// Preview text is cut (at a char boundary) to this many bytes before sealing.
 pub const PREVIEW_TEXT_LEN: usize = 300;
-/// A cap lives at most this long; receivers drop caps that claim longer.
-pub const CAP_LIFETIME_MS: u64 = 30 * 24 * 3600 * 1000;
+/// A cap lives at most this long; receivers and the relay drop caps that claim longer.
+/// Short, because the relay can't revoke a cap: an ex-member who kept one can wake the
+/// device, at the relay's rate limit, until it expires (SPEC §13.2).
+pub const CAP_LIFETIME_MS: u64 = 7 * 24 * 3600 * 1000;
 /// Clients republish a cap this long before it expires.
-pub const CAP_REFRESH_MS: u64 = 7 * 24 * 3600 * 1000;
+pub const CAP_REFRESH_MS: u64 = 2 * 24 * 3600 * 1000;
 
 const CAP_INFO: &[u8] = b"rainshadow/v1/wake-cap";
 const PREVIEW_INFO: &[u8] = b"rainshadow/v1/preview";

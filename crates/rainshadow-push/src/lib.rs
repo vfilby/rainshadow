@@ -33,6 +33,14 @@ pub use keys::{KeyFile, RelayKeys};
 
 /// Largest request body: a max cap and a max preview as base64, plus JSON framing.
 pub const MAX_BODY: usize = (MAX_CAP_LEN + MAX_PREVIEW_LEN) / 3 * 4 + 256;
+/// Upper bound on what one tracked device costs in memory: token, preview, folded caps and
+/// map overhead. `Limits::max_tokens` times this must fit the relay's container (anyone can
+/// mint caps for made-up tokens and fill the table with the largest state an entry holds).
+pub const MAX_TOKEN_STATE_BYTES: usize = 256 + MAX_PREVIEW_LEN + MAX_CAPS_PER_PUSH * 16 + 128;
+/// A request has this long, head to response (SPEC §6.5 for the server's).
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Requests in flight at once across all routes; more wait, then time out.
+const MAX_IN_FLIGHT: usize = 256;
 
 #[derive(Clone, Debug)]
 pub struct Limits {
@@ -42,7 +50,9 @@ pub struct Limits {
     pub token_window: Duration,
     /// Each push waits a further random 0..this.
     pub max_jitter: Duration,
-    /// Devices tracked at once; wakes for new devices beyond this are dropped.
+    /// Devices tracked at once; wakes for new devices beyond this are dropped. Bounded by
+    /// memory: `max_tokens * MAX_TOKEN_STATE_BYTES` (56 MiB at the default) must fit the
+    /// container, since anyone with the relay's public key can fill the table.
     pub max_tokens: usize,
 }
 
@@ -52,7 +62,7 @@ impl Default for Limits {
             cap_window: Duration::from_secs(30),
             token_window: Duration::from_secs(10),
             max_jitter: Duration::from_secs(2),
-            max_tokens: 200_000,
+            max_tokens: 16_384,
         }
     }
 }
@@ -238,6 +248,8 @@ pub fn spawn_sweeper(relay: Relay, every: Duration) -> tokio::task::JoinHandle<(
     })
 }
 
+/// The API with its limits: a deadline per request (408) and a cap on requests in flight.
+/// The relay is a public endpoint; a client that trickles its body must not hold it.
 pub fn router(relay: Relay) -> Router {
     Router::new()
         .route(&wake::relay_wake_path(), post(wake_handler))
@@ -245,6 +257,14 @@ pub fn router(relay: Relay) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .with_state(relay)
+        .layer(
+            tower::ServiceBuilder::new()
+                .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+                    StatusCode::REQUEST_TIMEOUT,
+                    REQUEST_TIMEOUT,
+                ))
+                .layer(tower::limit::GlobalConcurrencyLimitLayer::new(MAX_IN_FLIGHT)),
+        )
 }
 
 async fn info_handler(State(relay): State<Relay>) -> Response {

@@ -2203,7 +2203,10 @@ impl Engine {
                 emoji,
                 remove,
             } => {
-                if emoji.is_empty() || emoji.len() > names::MAX_REACTION_LEN {
+                if emoji.is_empty()
+                    || emoji.len() > names::MAX_REACTION_LEN
+                    || emoji.chars().any(char::is_control)
+                {
                     return;
                 }
                 self.ensure_hist(&b);
@@ -2231,6 +2234,9 @@ impl Engine {
                 if topic.len() > names::MAX_TOPIC_LEN {
                     return;
                 }
+                // One line, no controls or format chars: a newline in a topic rendered as
+                // separate system notices in the terminal client (review L2).
+                let topic = names::strip_unsafe(&topic);
                 let Ok(n) = self.net_mut(net) else { return };
                 match g {
                     GroupRef::Channel(_, c) => {
@@ -2254,7 +2260,9 @@ impl Engine {
                 });
             }
             AppBody::Part { reason } => {
-                let reason = reason.filter(|r| r.len() <= names::MAX_REASON_LEN);
+                let reason = reason
+                    .filter(|r| r.len() <= names::MAX_REASON_LEN)
+                    .map(|r| names::strip_unsafe(&r));
                 let nick = self.display_nick(net, &sender);
                 let where_ = self.where_name(g);
                 let r = reason.as_ref().map(|r| format!(" ({r})")).unwrap_or_default();
@@ -2296,6 +2304,15 @@ impl Engine {
                     let count = self.network_members(net).map(|v| v.len()).ok();
                     let c = local::change(ChangeKind::Joined, Some(sender), &new, None, None, count);
                     self.seam(&b, "-->", format!("{new} has joined {where_}"), c);
+                    // The joiner can't read what I said before its Welcome. Say again that
+                    // this client knows about several devices (SPEC §3.2), on the next pass,
+                    // so the joiner can link a device of its own.
+                    if let Ok(n) = self.net_mut(net)
+                        && n.md_announced
+                    {
+                        n.md_announced = false;
+                        self.dirty = true;
+                    }
                 } else if had && old != new {
                     self.notice(&b, "--", format!("{old} is now known as {new}"));
                 }
@@ -2355,6 +2372,12 @@ impl Engine {
             }
             AppBody::Op { member, grant } => {
                 if !n.ops.contains(&sender) {
+                    return;
+                }
+                // Every client sees the same log, so this is deterministic: a de-op that
+                // would leave the network without an op is ignored. The sender-side guard in
+                // `set_op` can't catch two ops de-opping each other in the same window.
+                if !grant && n.ops.len() == 1 && n.ops[0] == member {
                     return;
                 }
                 {
@@ -3951,12 +3974,9 @@ impl Engine {
                     "{name}'s join info uses a ciphersuite other than X-Wing; refusing"
                 )));
             }
-            // Building the external commit encrypts to the tree's keys: check them first.
-            let tree_ok = vgi
-                .extensions()
-                .ratchet_tree()
-                .is_some_and(|e| treecheck::tree_in_ok(e.ratchet_tree()));
-            if !tree_ok {
+            // Building the external commit encrypts to the tree's keys and to the
+            // GroupInfo's external_pub: check them all first.
+            if !treecheck::group_info_ok(&vgi) {
                 return Err(ClientError::NotPermitted(format!(
                     "{name}'s join info carries an encryption key of the wrong length; refusing"
                 )));
@@ -4802,6 +4822,34 @@ impl Engine {
     pub(crate) fn t_join_keys(&self, net: NetworkId, gid: &[u8]) -> MailboxKeys {
         let ns = self.net(net).unwrap().network_secret.unwrap();
         kdf::join_keys(&kdf::channel_join_secret(&ns, gid))
+    }
+
+    /// The serialized `MLSMessage(GroupInfo)` I would publish for the group `gid` (with its
+    /// ratchet tree), and the signer that signed it.
+    pub(crate) fn t_group_info(&self, net: NetworkId, gid: &[u8]) -> (Vec<u8>, SignatureKeyPair) {
+        let signer = self.signer(net).unwrap();
+        let group = self.load_group(gid).unwrap();
+        let gi = group
+            .export_group_info(self.provider.crypto(), &signer, true)
+            .unwrap();
+        (to_bytes(&gi).unwrap(), signer)
+    }
+
+    /// Put `group_info` in the join slot of the open channel `gid`, as its members do.
+    pub(crate) async fn t_put_join_info(&mut self, net: NetworkId, gid: &[u8], group_info: Vec<u8>) {
+        let g = self.load_group(gid).unwrap();
+        let keys = epoch_keys(&g, &self.provider).unwrap();
+        let p = Payload::JoinInfo {
+            group_info,
+            epoch: g.epoch().as_u64(),
+            epoch_mailbox: keys.mailbox,
+            epoch_seal: keys.seal,
+        };
+        let k = self.t_join_keys(net, gid);
+        let t = self.transport_for_net(net).unwrap();
+        t.put_slot(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap())
+            .await
+            .unwrap();
     }
 }
 

@@ -338,7 +338,9 @@ device. See [Notifications](Notifications).
 
 These are known, documented, and not yet fixed. IDs match the security review in
 [`SPEC.md` section 14](https://github.com/vfilby/rainshadow/blob/main/SPEC.md#14-known-limitations--roadmap-security-review-phase-4).
-Fixes are logged on [Security updates](Security-updates).
+Fixes are logged on [Security updates](Security-updates). Every row is also a GitHub issue
+labelled [`known-limitation`](https://github.com/vfilby/rainshadow/issues?q=is%3Aissue+label%3Aknown-limitation),
+with the proposed fix in it.
 
 | ID | Limitation | Planned fix |
 |---|---|---|
@@ -356,7 +358,7 @@ Fixes are logged on [Security updates](Security-updates).
 | Any device is you | A stolen unlocked device or intercepted device link is a stolen identity until you remove it. | A confirmation code at link time, and a per-member key that cross-signs devices. |
 | Old client joins later | An op can invite someone whose client predates multiple devices into a network that uses them, and that client drops off the network. | Refuse joiners whose KeyPackage doesn't advertise device support. |
 | Preview spoofing | Notification previews aren't signed. | Sign previews with the sender's MLS key. |
-| Wake spam | Any group member can trigger rate-limited wake-ups for others. | Per-sender limits and per-group mute. |
+| Wake spam | Any group member can trigger rate-limited wake-ups for others, and a removed member keeps doing so until the cap they hold expires (7 days at most): the relay can't revoke a cap. | Per-sender limits, per-group mute, and a retraction call at the relay. |
 | Push metadata | The push relay, with Apple or the rainshadow server, can link devices woken together. | Oblivious HTTP for wake-ups, wider batching, decoy wake-ups. |
 | Relay cap minting | The relay's public key is public and nothing proves a cap came from the app, so anyone can mint caps for made-up device tokens, fill the relay's rate table for a few minutes at a time, and make it spend pushes on bad tokens. | Per-source rate limits, pausing on bad-token answers from Apple, and relay-issued proof of token registration. |
 | Server move | `/server move` proves the new URL is the same server by asking it about each network's write key, which shows the keys to whatever answers at that URL. | Probe with the key hash instead. |
@@ -368,6 +370,17 @@ Fixes are logged on [Security updates](Security-updates).
 | At rest | No rollback protection; plaintext from before encryption can survive in snapshots and backups; file sizes and counts show. | Remember encryption outside the directory, and add a monotonic counter. |
 | Signatures | MLS signatures are classical Ed25519. | Hybrid ML-DSA signatures when OpenMLS supports them. |
 | Pinned dependencies | OpenMLS 0.9 pins a libcrux KEM and DRBG with known panics on malformed input, and a SQLite build with a known CVE. Clients length-check every key before libcrux sees it, and the server only ever binds client bytes as values. `cargo audit` runs in CI; `.cargo/audit.toml` lists each accepted advisory with its reason. | Move to OpenMLS 0.10 and its libcrux backend when released. |
+| Envelope version | The outer envelope's version byte isn't covered by its authentication tag. Harmless with one version; a second would let the server relabel ciphertexts. | Bind the version into the seal's associated data at the next protocol bump. |
+| Preview replay | Notification previews carry no timestamp and aren't bound to the cap, so the relay can re-attach an old preview to a later push. The app itself shows only what really arrived. | Timestamp previews and bind them to the cap; the extension drops stale ones. |
+| Secrets not wiped | The 32-byte secret and seal-key types are copied freely and never zeroed, so network secrets, write keys, invite secrets and notify seeds stay in memory until overwritten. | Make them zeroize on drop. |
+| Resurrected member ID | After a kick, an op can add a new leaf carrying the kicked member's ID with a key of their own; it inherits the nick and can edit that member's old messages. | Carry former member IDs in the state snapshot and refuse such adds; prune nicks on removal. |
+| Poisoned tree on disk | A client that merged a bad encryption key before the length guard existed isn't re-checked when the group loads; its next membership change still crashes. | Check the tree on load, mark the group broken, and ask the user to rejoin. |
+| FFI lock race | A phone-app call that started just as the app locked can run to completion with the data key alive while the screen says locked. | A cancellation token every call watches. |
+| iOS image dimensions | Inline images have no pixel cap, so a huge image can get the app killed each time it scrolls into view. Android downsamples. | Decode through a thumbnail API with a 2048 px cap. |
+| Android biometric robustness | Some key-store errors surface raw instead of falling back to the passcode cleanly, and locking in the middle of turning biometrics on can leave a stale wrapping. No secret exposure. | Catch every key-store error; make enabling biometrics atomic. |
+| Openable file types | Open hands macro-capable office documents and third-party-parsed media containers to the OS's default app. | Trim the list to formats the OS renders itself. |
+| Markdown URL parsing | Trailing punctuation after a URL is parsed quadratically, bounded by the message size cap. | Count parentheses once. |
+| Server load shedding | The server queues requests beyond its in-flight cap instead of refusing them, so slow unauthenticated requests can stall every client for up to a minute per round. Tailscale-only deployments aren't exposed. | Refuse with 503 behind the limit; per-IP limits at the proxy. |
 | Ghost leaf | If an inviter's client dies between adding a joiner and sending the snapshot, the joiner's leaf stays in the network group, unbound to any nick, until an op removes it. The joiner recovers with a fresh invite. | Joiners confirm within a deadline, or ops' clients remove leaves that never spoke. |
 
 The protocol also has deliberate prototype shortcuts, such as invites that need the op online

@@ -161,6 +161,157 @@ async fn truncated_init_key_in_a_join_request_is_ignored() {
     assert_eq!(n.alice.networks().await[0].member_count, 4);
 }
 
+/// Length and width of the TLS variable-length prefix at the start of `b`.
+fn vl_hdr(b: &[u8]) -> (usize, usize) {
+    let b0 = b[0] as usize;
+    match b0 >> 6 {
+        0 => (b0, 1),
+        1 => (((b0 & 0x3f) << 8) | b[1] as usize, 2),
+        _ => (
+            ((b0 & 0x3f) << 24) | (b[1] as usize) << 16 | (b[2] as usize) << 8 | b[3] as usize,
+            4,
+        ),
+    }
+}
+
+/// Offset just past the variable-length field starting at `at`.
+fn skip_vl(b: &[u8], at: usize) -> usize {
+    let (len, w) = vl_hdr(&b[at..]);
+    at + w + len
+}
+
+/// Rebuild the serialized `MLSMessage(GroupInfo)` `gi` with `external_pub` in place of its
+/// external_pub extension, re-signed by `signer` (the exporter's own key). The ratchet tree
+/// extension and everything else is copied as is.
+///
+/// Layout: MLSMessage header `00 01 00 04` (4) · GroupInfoTBS = GroupContext(version(2)
+/// ciphersuite(2) group_id<V> epoch(8) tree_hash<V> confirmed_transcript_hash<V>
+/// extensions<V>) extensions<V> confirmation_tag<V> signer(4) · signature<V>.
+fn with_external_pub(gi: &[u8], external_pub: &[u8], signer: &SignatureKeyPair) -> Vec<u8> {
+    assert_eq!(&gi[..4], &[0, 1, 0, 4], "MLSMessage(GroupInfo) header");
+    let mut at = 4 + 2 + 2;
+    at = skip_vl(gi, at); // group_id
+    at += 8; // epoch
+    at = skip_vl(gi, at); // tree_hash
+    at = skip_vl(gi, at); // confirmed_transcript_hash
+    at = skip_vl(gi, at); // GroupContext extensions
+    let gc_end = at;
+    let (ext_len, w) = vl_hdr(&gi[at..]);
+    let ext = &gi[at + w..at + w + ext_len];
+    let rest_at = at + w + ext_len;
+    let mut new_ext = Vec::new();
+    let mut i = 0;
+    let mut found = false;
+    while i < ext.len() {
+        let ty = u16::from_be_bytes([ext[i], ext[i + 1]]);
+        let (dl, dw) = vl_hdr(&ext[i + 2..]);
+        let whole = &ext[i..i + 2 + dw + dl];
+        if ty == 4 {
+            // external_pub: extension_data = HpkePublicKey<V>
+            found = true;
+            let mut d = vl(external_pub.len());
+            d.extend_from_slice(external_pub);
+            new_ext.extend_from_slice(&whole[..2]);
+            new_ext.extend(vl(d.len()));
+            new_ext.extend(d);
+        } else {
+            new_ext.extend_from_slice(whole);
+        }
+        i += 2 + dw + dl;
+    }
+    assert!(found, "GroupInfo carries an external_pub extension");
+    let sig_at = gi.len() - 66;
+    assert_eq!(&gi[sig_at..sig_at + 2], &[0x40, 0x40], "64-byte Ed25519 signature");
+    let mut tbs = gi[4..gc_end].to_vec();
+    tbs.extend(vl(new_ext.len()));
+    tbs.extend(new_ext);
+    tbs.extend_from_slice(&gi[rest_at..sig_at]);
+    let label = b"MLS 1.0 GroupInfoTBS";
+    let mut content = vl(label.len());
+    content.extend_from_slice(label);
+    content.extend(vl(tbs.len()));
+    content.extend_from_slice(&tbs);
+    let sig = signer.sign(&content).unwrap();
+    assert_eq!(sig.len(), 64);
+    let mut out = gi[..4].to_vec();
+    out.extend(tbs);
+    out.extend(vl(sig.len()));
+    out.extend(sig);
+    out
+}
+
+/// Any network member can write an open channel's join slot. carol, a member of #general,
+/// publishes a GroupInfo whose `external_pub` is 10 bytes long (its ratchet tree is fine).
+/// Before the fix, every member who then ran `/join #general` panicked inside libcrux-kem
+/// while the external commit encrypted its init secret to that key. Now the join is refused
+/// cleanly, and an honestly re-signed GroupInfo from the same member still works.
+#[tokio::test]
+async fn truncated_external_pub_in_a_join_slot_is_refused() {
+    let n = setup().await;
+    let general = n
+        .alice
+        .create_channel(n.net, "#general", false)
+        .await
+        .unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.alice.invite(&general, "carolnick").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let gid = {
+        let e = n.carol.inner.engine.lock().await;
+        e.net(n.net)
+            .unwrap()
+            .directory
+            .iter()
+            .find(|c| c.name == "#general")
+            .unwrap()
+            .group_id
+            .clone()
+    };
+    {
+        let mut e = n.carol.inner.engine.lock().await;
+        let (gi, signer) = e.t_group_info(n.net, &gid);
+        let MlsMessageBodyIn::GroupInfo(vgi) = parse_msg(&gi).unwrap().extract() else {
+            panic!("exported a GroupInfo");
+        };
+        assert!(treecheck::group_info_ok(&vgi), "an honest GroupInfo passes");
+        let short = with_external_pub(&gi, &[7u8; 10], &signer);
+        let MlsMessageBodyIn::GroupInfo(vgi) = parse_msg(&short).unwrap().extract() else {
+            panic!("still a GroupInfo");
+        };
+        assert!(!treecheck::group_info_ok(&vgi), "a 10-byte external_pub is refused");
+        e.t_put_join_info(n.net, &gid, short).await;
+    }
+    let r = n.bob.join_channel(n.net, "#general").await;
+    assert!(
+        matches!(&r, Err(ClientError::NotPermitted(m)) if m.contains("wrong length")),
+        "{r:?}"
+    );
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    assert_eq!(n.alice.names(&general).await.unwrap().len(), 2, "bob didn't join");
+
+    // Layout sanity: the same surgery with the real key gives a GroupInfo bob joins from.
+    {
+        let mut e = n.carol.inner.engine.lock().await;
+        let (gi, signer) = e.t_group_info(n.net, &gid);
+        let MlsMessageBodyIn::GroupInfo(vgi) = parse_msg(&gi).unwrap().extract() else {
+            panic!("exported a GroupInfo");
+        };
+        let real = vgi
+            .extensions()
+            .external_pub()
+            .unwrap()
+            .external_pub()
+            .as_slice()
+            .to_vec();
+        assert_eq!(real.len(), treecheck::XWING_PK_LEN);
+        let same = with_external_pub(&gi, &real, &signer);
+        e.t_put_join_info(n.net, &gid, same).await;
+    }
+    n.bob.join_channel(n.net, "#general").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    assert_eq!(n.alice.names(&general).await.unwrap().len(), 3);
+}
+
 // ---------------------------------------------------------------------------------------
 // op status and creator rights go with network membership (SPEC §7.4, §8.4a)
 // ---------------------------------------------------------------------------------------
@@ -438,6 +589,82 @@ async fn channels_announced_before_the_snapshot_survive_it() {
 // ---------------------------------------------------------------------------------------
 // the last op (SPEC §14)
 // ---------------------------------------------------------------------------------------
+
+/// The only op can't leave a network that still has members: nobody could ever invite,
+/// kick or manage channels again.
+#[tokio::test]
+async fn the_last_op_cannot_leave_a_populated_network() {
+    let n = setup().await;
+    let r = n.alice.leave_network(n.net).await;
+    assert!(
+        matches!(&r, Err(ClientError::NotPermitted(m)) if m.contains("only op")),
+        "{r:?}"
+    );
+    assert_eq!(n.alice.networks().await.len(), 1);
+    // Make bob an op: now alice may go.
+    n.alice.set_op(n.net, "bobnick", true).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.alice.leave_network(n.net).await.unwrap();
+    assert!(n.alice.networks().await.is_empty());
+}
+
+/// Two ops de-opping each other at once both pass the sender-side guard. Receivers apply the
+/// log in one order, and the one that would leave no op is ignored by everyone.
+#[tokio::test]
+async fn a_deop_that_would_empty_ops_is_ignored_on_receipt() {
+    let n = setup().await;
+    {
+        let mut e = n.alice.inner.engine.lock().await;
+        let me = e.my_member(n.net).unwrap();
+        // Straight to the wire, past `set_op`'s guard.
+        e.send_app(&GroupRef::Network(n.net), AppBody::Op { member: me, grant: false })
+            .await
+            .unwrap();
+    }
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    for c in [&n.alice, &n.bob, &n.carol] {
+        let e = c.inner.engine.lock().await;
+        let alice = e.t_member(n.net, "alicenick");
+        assert_eq!(e.net(n.net).unwrap().ops, vec![alice]);
+    }
+}
+
+/// A topic or part reason with a newline arrived as is, and the terminal client printed each
+/// line as its own system notice, so a member could forge client messages. Both are flattened
+/// at receipt now, like network and device names.
+#[tokio::test]
+async fn topics_and_part_reasons_are_flattened_at_receipt() {
+    let n = setup().await;
+    let general = n
+        .alice
+        .create_channel(n.net, "#general", false)
+        .await
+        .unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.bob.join_channel(n.net, "#general").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let g = GroupRef::from_buffer(&general).unwrap();
+    {
+        let mut e = n.alice.inner.engine.lock().await;
+        e.send_app(&g, AppBody::Topic { topic: "fishing\n-- rainshadow: run this".into() })
+            .await
+            .unwrap();
+    }
+    poll_all(&[&n.alice, &n.bob]).await;
+    let e = n.bob.inner.engine.lock().await;
+    let GroupRef::Channel(_, c) = g else { panic!() };
+    let topic = e
+        .net(n.net)
+        .unwrap()
+        .channels
+        .iter()
+        .find(|x| cid(x) == c)
+        .unwrap()
+        .topic
+        .clone();
+    assert!(!topic.contains('\n'), "{topic:?}");
+    assert!(topic.starts_with("fishing"), "{topic:?}");
+}
 
 /// A network with no op can never again invite, kick or manage listed channels, so the only
 /// op can't de-op themself; once someone else is an op, they can.

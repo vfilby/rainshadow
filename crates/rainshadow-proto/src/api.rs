@@ -51,6 +51,11 @@ pub const MAX_KP_PER_DEPOSIT: usize = 32;
 pub const MAX_COMMITS_PER_MAILBOX: u64 = 16;
 /// Max live entries per mailbox; appends beyond it get 507 `mailbox_full`.
 pub const MAX_ENTRIES_PER_MAILBOX: u64 = 16384;
+/// Live entries an invite mailbox holds: a handful of JoinRequests and their answers (SPEC
+/// §7.2, §3.2), not a group's traffic.
+pub const MAX_INVITE_ENTRIES: u64 = 64;
+/// Largest payload an invite mailbox accepts. A sealed JoinRequest is under 16 KiB.
+pub const MAX_INVITE_PAYLOAD: usize = 64 * 1024;
 /// A fetch response carries at most this many payload bytes (at least one entry), then
 /// sets `more = true`.
 pub const MAX_FETCH_BYTES: usize = 4 * 1024 * 1024;

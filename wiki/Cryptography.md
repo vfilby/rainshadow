@@ -368,7 +368,7 @@ network commit and when a snapshot is applied, and a channel's creator keeps kic
 while they're on the network, so a kicked op or creator loses them with the removal commit, not
 when the cascade reaches each channel.
 
-Every encryption key in a ratchet tree, KeyPackage, Welcome, or GroupInfo must be a 1216-byte
+Every encryption key in a ratchet tree, KeyPackage, Welcome, or GroupInfo, and a GroupInfo's external init key, must be a 1216-byte
 X-Wing key. Clients check this before the key reaches the KEM library, because the libcrux
 version that OpenMLS 0.9 pins panics on a shorter key (RUSTSEC-2026-0331) and OpenMLS doesn't
 check lengths itself. A KeyPackage, commit, Welcome, or GroupInfo that fails the check is
@@ -418,7 +418,7 @@ public key.
 1. **Wake capability.** A device that wants notifications publishes a `WakeCap` in each group as
    an MLS application message. The cap is HPKE-sealed to the relay's key (info
    `rainshadow/v1/wake-cap`) and contains a random 16-byte cap ID, the device's APNs token, and
-   an expiry of at most 30 days. Only the relay can open it, and group members can't see the
+   an expiry of at most 7 days. Only the relay can open it, and group members can't see the
    token.
 1. **Unlinkability.** Every publication uses a new cap ID, a new HPKE encapsulation, and a new
    notify key, so nothing in two caps from the same device matches, within a group or across
@@ -434,7 +434,7 @@ public key.
 The relay answers `202` to every well-formed request whether the cap is valid or not, rate-limits
 per cap and per device token, and logs nothing about tokens, caps, IP addresses, or timing.
 Because anyone with the relay's public key can mint a cap, the relay bounds what a cap can
-claim: an expiry at most 30 days plus one day of clock skew in the future, and at most 64 caps
+claim: an expiry at most 7 days plus one day of clock skew in the future, and at most 64 caps
 folded into one pending push per device. Clients accept a relay URL only as a bare `https`
 authority, `https://host[:port]` with no path.
 

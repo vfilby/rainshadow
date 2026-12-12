@@ -307,3 +307,11 @@ async fn caps_folded_into_one_push_are_bounded() {
     let st = tokens.get(&vec![9u8; 32]).unwrap();
     assert!(st.caps.len() <= MAX_CAPS_PER_PUSH, "{}", st.caps.len());
 }
+
+/// The default rate table fits the relay's container (128 MiB in docker/push.compose.yaml)
+/// with room to spare, even when every entry holds the largest state it can.
+#[test]
+fn the_default_rate_table_fits_in_memory() {
+    let worst = Limits::default().max_tokens * crate::MAX_TOKEN_STATE_BYTES;
+    assert!(worst <= 64 * 1024 * 1024, "{worst} bytes");
+}

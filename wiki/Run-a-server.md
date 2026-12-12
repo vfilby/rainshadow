@@ -200,6 +200,9 @@ write path created each mailbox so that invite keys and network keys can't reach
 mailboxes. It's applied on first start with the usual backup. From that release, a client that
 tries to register an invite key for a mailbox another live key already holds gets
 `409 invite_taken`.
+Since 0.2.30, a network's own write takes back a mailbox that an invite key registered after
+the sweep had forgotten it, a mailbox a network is writing to can't be registered as an invite
+mailbox, and invite mailboxes hold at most 64 entries of 64 KiB each.
 
 If a release changes the client API, clients that can't talk to the server say so and keep
 their messages queued until one side is updated.

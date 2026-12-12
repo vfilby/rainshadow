@@ -8,6 +8,37 @@ release lists its commits.
 
 ## Unreleased
 
+### Security audit, second pass (December 2026)
+
+A re-review after the audit fixes landed. No protocol change; details in SPEC.md §14 and the
+wiki's Security updates page.
+
+- Joining an open channel checks the GroupInfo's external init key as well as its tree:
+  one of the wrong length crashed every member who ran `/join` on that channel.
+- Server: a dormant group's mailbox can no longer be locked by registering an invite key for
+  its leaked ID; the group's next write takes it back. Invite mailboxes accept 64 entries of
+  at most 64 KiB, not a group's 16384 × 1 MiB.
+- Clients read at most 8 MiB of any server response instead of whatever the server sends.
+- Devices: `/device remove` retries networks whose server was unreachable instead of
+  silently skipping them; members who joined after the network's creator can link devices;
+  a sibling's Welcome into an offered network must be for that network.
+- Push relay: failed requests are logged without the URL (it named the device token); the
+  rate table defaults to 16384 devices (`--max-tokens`) so minted caps can't exhaust the
+  container's memory; requests get a deadline, an in-flight cap and a header-read timeout.
+  Wake caps live 7 days (was 30) and are refreshed every 2.
+- The only op can't `/network leave` while others remain, and a de-op that would leave no
+  op is ignored by every client, closing the two-ops-at-once race.
+- Topics and part reasons are flattened at receipt: a newline in them printed as separate
+  system notices in the terminal client. Reactions with control characters are dropped.
+- Saving a file never follows a planted symlink; the terminal client links only files it
+  would open; a failed quarantine tag is reported and the file isn't opened.
+- iOS: "Copy device link" is now local-only and clears after two minutes, like invite links.
+- Phone apps: secret replies are built in exact-size wiped buffers; a failed Android array
+  copy is an error instead of an empty message body.
+- Dependencies: `postcard` no longer pulls the unsound `heapless`; the relay signs with p256
+  0.14; `.cargo/audit.toml` rationales corrected; Actions pinned by commit SHA with
+  Dependabot; `*.p8` ignored; `SECURITY.md` added and private vulnerability reporting enabled.
+
 ### Security audit (December 2026)
 
 A review of the cryptography, the authorization rules, the server and the dependency tree.

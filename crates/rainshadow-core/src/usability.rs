@@ -285,6 +285,19 @@ impl Engine {
     /// Leave the network on every device of mine (SPEC §3.2).
     pub async fn leave_network(&mut self, net: NetworkId) -> Result<()> {
         self.require_online_net(net, "/network leave")?;
+        // Like `/deop` of the last op: a network with no op could never again invite, kick
+        // or manage listed channels.
+        let n = self.net(net)?;
+        if n.ops.len() == 1
+            && n.ops[0] == n.my_member
+            && self.network_members(net).is_ok_and(|m| m.len() > 1)
+        {
+            return Err(ClientError::NotPermitted(
+                "you are the only op: make someone else an op first (/op <nick>), or the \
+                 network could never again invite, kick or manage channels"
+                    .into(),
+            ));
+        }
         let body = AppBody::Parted(rainshadow_proto::app::SyncBuffer::Network);
         if let Err(e) = self.send_devices(net, body).await {
             self.report(Some(BufferId::Network(net)), &e);

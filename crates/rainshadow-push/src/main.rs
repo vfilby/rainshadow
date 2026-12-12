@@ -54,6 +54,9 @@ struct ServeArgs {
     /// The iOS app's bundle ID.
     #[arg(long, env = "RAINSHADOW_PUSH_APNS_TOPIC")]
     apns_topic: Option<String>,
+    /// Devices tracked in the rate table at once; bounds the relay's memory [default: 16384].
+    #[arg(long, env = "RAINSHADOW_PUSH_MAX_TOKENS")]
+    max_tokens: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -194,26 +197,41 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    let relay = Relay::new(keys, pusher, Limits::default());
+    let mut limits = Limits::default();
+    if let Some(n) = s.max_tokens.or(f.max_tokens) {
+        limits.max_tokens = n.max(1);
+    }
+    let relay = Relay::new(keys, pusher, limits);
     let sweeper = spawn_sweeper(relay.clone(), Duration::from_secs(60));
-    let listener = tokio::net::TcpListener::bind(listen)
-        .await
-        .with_context(|| format!("binding {listen}"))?;
     tracing::info!(%listen, keys = %keys_path.display(), "rainshadow-push listening");
-    axum::serve(listener, router(relay))
-        .with_graceful_shutdown(async {
-            let ctrl_c = tokio::signal::ctrl_c();
-            #[cfg(unix)]
-            {
-                let mut term =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                        .expect("SIGTERM handler");
-                tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {} }
-            }
-            #[cfg(not(unix))]
-            let _ = ctrl_c.await;
-        })
-        .await?;
+    let handle = axum_server::Handle::new();
+    tokio::spawn({
+        let handle = handle.clone();
+        async move {
+            shutdown_signal().await;
+            handle.graceful_shutdown(Some(Duration::from_secs(10)));
+        }
+    });
+    let mut server = axum_server::bind(listen).handle(handle);
+    // A client gets this long to send its request head (slow loris).
+    server
+        .http_builder()
+        .http1()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(10));
+    let served = server.serve(router(relay).into_make_service()).await;
     sweeper.abort();
-    Ok(())
+    served.with_context(|| format!("serving on {listen}"))
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = tokio::signal::ctrl_c();
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM handler");
+        tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {} }
+    }
+    #[cfg(not(unix))]
+    let _ = ctrl_c.await;
 }

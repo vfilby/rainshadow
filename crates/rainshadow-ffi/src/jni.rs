@@ -76,11 +76,19 @@ pub extern "system" fn Java_com_eff3_rainshadow_core_Native_call(
     let Ok(method) = env.get_string(&method).map(String::from) else {
         return fail(&vm, ErrorDto::invalid("Native.call: bad method"));
     };
-    let copy = |a: &JByteArray| -> Vec<u8> {
-        if a.is_null() { Vec::new() } else { env.convert_byte_array(a).unwrap_or_default() }
+    // A failed copy (an OutOfMemoryError on a large body) is an error, not an empty array:
+    // an empty `send_file` body would publish an empty file under the user's name.
+    let copy = |a: &JByteArray| -> Option<Vec<u8>> {
+        if a.is_null() { Some(Vec::new()) } else { env.convert_byte_array(a).ok() }
     };
     // Args can hold a passcode or a wrapping key: wiped once the call is over.
-    let args = zeroize::Zeroizing::new(copy(&args));
-    let body = copy(&body);
+    let Some(args) = copy(&args).map(zeroize::Zeroizing::new) else {
+        let _ = env.exception_clear();
+        return fail(&vm, ErrorDto::invalid("Native.call: couldn't read args"));
+    };
+    let Some(body) = copy(&body) else {
+        let _ = env.exception_clear();
+        return fail(&vm, ErrorDto::invalid("Native.call: couldn't read body"));
+    };
     crate::spawn_call(state, method, args, body, move |ok, data| deliver(&vm, &target, ok, data));
 }

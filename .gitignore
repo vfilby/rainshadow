@@ -3,3 +3,5 @@ target/
 .claude/
 docker/.env
 .DS_Store
+# The push relay's APNs auth key (docker/README.md puts it at docker/apns.p8). Never commit it.
+*.p8

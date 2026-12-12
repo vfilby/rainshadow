@@ -216,7 +216,10 @@ async fn joins_threads_history_and_leaving_follow_me() {
     let followed = phone.followed_threads().await;
     assert!(followed.iter().any(|t| t.root == root), "{followed:?}");
 
-    // Leaving the network on the phone leaves it on the laptop.
+    // Leaving the network on the phone leaves it on the laptop. (alice is the only op, and
+    // the only op can't leave while others remain: bob takes over first.)
+    n.alice.set_op(n.net, "bobnick", true).await.unwrap();
+    settle(&all).await;
     phone.leave_network(n.net).await.unwrap();
     settle(&all).await;
     assert!(phone.networks().await.is_empty());
@@ -439,6 +442,122 @@ async fn a_device_link_replicates_the_whole_account() {
     // ...and it isn't offered the networks again: it's no longer one of mine.
     settle_account(&all).await;
     assert!(tablet.networks().await.is_empty());
+}
+
+/// `/device remove` on one network removes the device from my other networks too. When one
+/// of those servers is unreachable at the time, that removal is kept and retried, not
+/// dropped: a stolen device must not keep a network because its server blinked.
+#[tokio::test]
+async fn removing_a_device_reaches_offline_networks_later() {
+    let n = setup().await;
+    let pod_url = "http://pod.test:7878";
+    let pod = n
+        .alice
+        .create_network(&n.t.creation_link(pod_url), "pod", "alicenick")
+        .await
+        .unwrap();
+    poll_all(&[&n.alice]).await;
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    let all = [&n.alice, &phone, &n.bob, &n.carol];
+    settle_account(&all).await;
+    assert_eq!(n.alice.devices(pod).await.unwrap().len(), 2);
+
+    // pod's server goes dark for alice; she removes the phone on fnet.
+    n.alice.inner.engine.lock().await.mark_offline(pod_url);
+    let phone_fp = n
+        .alice
+        .devices(n.net)
+        .await
+        .unwrap()
+        .iter()
+        .find(|d| !d.this_device)
+        .unwrap()
+        .fingerprint
+        .to_hex();
+    n.alice.remove_device(n.net, &phone_fp).await.unwrap();
+    {
+        let e = n.alice.inner.engine.lock().await;
+        assert_eq!(e.state.pending_device_removals.len(), 1, "pod's removal is kept");
+        let leaves = e.load_gref(&GroupRef::Network(pod)).unwrap().members().count();
+        assert_eq!(leaves, 2, "not removed from pod yet");
+    }
+    // The server comes back: the next passes finish the job.
+    n.alice.inner.engine.lock().await.mark_online(pod_url);
+    settle_account(&all).await;
+    assert!(
+        n.alice.inner.engine.lock().await.state.pending_device_removals.is_empty(),
+        "retried and done"
+    );
+    assert_eq!(n.alice.devices(pod).await.unwrap().len(), 1);
+    assert!(phone.networks().await.is_empty(), "{:?}", phone.networks().await);
+}
+
+/// Linking isn't only for the network's creator. bob joined after alice said her client
+/// knows about several devices, and could never read that; members say it again whenever
+/// someone joins, so bob's client can link a device too.
+#[tokio::test]
+async fn a_joiner_can_link_a_device() {
+    let n = setup().await;
+    let phone = n.dave().await;
+    link_device(&n, &n.bob, &phone).await;
+    let all = [&n.alice, &n.bob, &phone, &n.carol];
+    settle(&all).await;
+    let names = n.alice.names(&BufferId::Network(n.net)).await.unwrap();
+    let bob = names.iter().find(|m| m.nick == "bobnick").unwrap();
+    assert_eq!(bob.devices.len(), 2, "{names:?}");
+}
+
+/// A Welcome my sibling sends for an offered network must be for that network: one for some
+/// other group is dropped and the offer stays pending.
+#[tokio::test]
+async fn an_offered_welcome_must_match_the_offer() {
+    let n = setup().await;
+    let pod_url = "http://pod.test:7878";
+    let pod = n
+        .alice
+        .create_network(&n.t.creation_link(pod_url), "pod", "alicenick")
+        .await
+        .unwrap();
+    poll_all(&[&n.alice]).await;
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    // pod's server is unreachable for the phone (and stays so: no reconnect probe, which
+    // the in-memory server would answer): it answers alice's offer and keeps the Welcome
+    // she sends back, but can't join yet.
+    {
+        let mut e = phone.inner.engine.lock().await;
+        e.mark_offline(pod_url);
+        let mut st = e.conn_state(pod_url);
+        st.next_probe_ms = u64::MAX;
+        e.conn.insert(pod_url.to_string(), st);
+    }
+    settle_account(&[&n.alice, &phone, &n.bob, &n.carol]).await;
+    let wrong = [0xEE; 16];
+    {
+        let mut e = phone.inner.engine.lock().await;
+        let p = e
+            .state
+            .pending_net_joins
+            .iter_mut()
+            .find(|p| p.net == pod.0)
+            .expect("pod's offer is pending");
+        assert!(p.welcome.is_some(), "the Welcome arrived");
+        // As if the sibling had been talked into sending the wrong group: the Welcome is
+        // for pod, the offer it answers names another network.
+        p.net = wrong;
+        e.mark_online(pod_url);
+    }
+    phone.poll_once().await.unwrap();
+    assert!(network_named(&phone, "pod").await.is_none(), "{:?}", phone.networks().await);
+    let e = phone.inner.engine.lock().await;
+    let p = e
+        .state
+        .pending_net_joins
+        .iter()
+        .find(|p| p.net == wrong)
+        .expect("still pending");
+    assert!(p.welcome.is_none(), "the mismatched Welcome was dropped");
 }
 
 /// Someone else's device can't ride an offer: an offer addressed to another device is

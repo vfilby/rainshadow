@@ -1,29 +1,42 @@
 # `cargo audit` configuration. Every ignored advisory is one the dependency tree can't fix
 # yet; each entry says why it doesn't apply or how rainshadow mitigates it. Re-check when
 # openmls moves past 0.9 (it pins the libcrux line) and drop entries as they resolve.
+# Rationales checked against the lockfile and the advisory texts on 2026-12-12.
 [advisories]
 ignore = [
-    # libcrux-kem 0.0.9 panics on short hybrid public keys / seeds. Pinned (`=0.0.9`) by
-    # hpke-rs-libcrux 0.7, which openmls_libcrux_crypto 0.4 (openmls 0.9) requires. Every
-    # remote X-Wing public key is length-checked before OpenMLS or hpke-rs can encapsulate to
-    # it: rainshadow-core/src/treecheck.rs (trees, Welcomes, GroupInfo, KeyPackages) and
-    # rainshadow-proto/src/wake.rs (notify keys, relay keys).
+    # libcrux-kem 0.0.9 panics in `XWingKemDraft06PublicKey::decode` on a public key shorter
+    # than 1216 bytes. Pinned (`=0.0.9`) by hpke-rs-libcrux 0.7, which openmls_libcrux_crypto
+    # 0.4 (openmls 0.9) requires. Every remote X-Wing public key is length-checked before
+    # OpenMLS or hpke-rs can encapsulate to it: rainshadow-core/src/treecheck.rs (trees,
+    # Welcomes, GroupInfo including its external_pub, KeyPackages) and
+    # rainshadow-proto/src/wake.rs (notify keys, relay keys). Ciphertexts are decoded with a
+    # fixed-size `try_into` and fail cleanly.
     "RUSTSEC-2026-0331",
+    # libcrux-kem 0.0.9 panics in `encapsulate_derand` on a seed shorter than 32 bytes. The
+    # seed always comes from the local RNG (hpke-rs-libcrux draws it; wake.rs derives key
+    # pairs from a fixed 32-byte seed). No remote input reaches it.
     "RUSTSEC-2026-0330",
-    # libcrux-hmac-drbg 0.0.1: the auto-reseeding DRBG can panic for some output lengths.
-    # Pinned by openmls_libcrux_crypto 0.4. OpenMLS only asks it for fixed, small lengths
-    # (nonces, key material); no remote input chooses a length.
+    # libcrux-hmac-drbg 0.0.1: the DRBG panics for non-zero output lengths divisible by
+    # 65536. Pinned by openmls_libcrux_crypto 0.4, which asks it for 10, 16 or 32 bytes;
+    # HPKE key generation uses hpke-rs's own system RNG. No remote input chooses a length.
     "RUSTSEC-2026-0329",
-    # curve25519-dalek 4.1.3 (via ed25519-dalek, openmls_basic_credential): arithmetic bug
-    # in the AVX-512 backend only, which needs an explicit `curve25519_dalek_backend` cfg.
-    # Builds use the default serial backend on every platform.
+    # curve25519-dalek 4.1.3 (via ed25519-dalek, openmls_basic_credential): the arithmetic
+    # bug is in the AVX-512 IFMA backend, which the crate compiles only on a nightly
+    # toolchain (`cfg(nightly)` from its build script) for CPUs with avx512ifma. Every
+    # rainshadow build uses stable rustc (rust-toolchain.toml, the Docker images, Homebrew),
+    # where x86_64 gets the AVX2 backend and other targets the serial one; both are fine.
     "RUSTSEC-2026-0620",
-    # crypto-bigint 0.5.5 via p256 (openmls_basic_credential supports P-256 signatures).
-    # rainshadow pins ciphersuite 0x004D with Ed25519 and never signs or verifies with P-256.
+    # crypto-bigint 0.5.5 via elliptic-curve 0.13 / p256 0.13, pulled by
+    # openmls_basic_credential for P-256 credentials. rainshadow never creates or verifies
+    # one: ciphersuite 0x004D is Ed25519 only. The push relay, which does sign with P-256
+    # (ES256 APNs provider tokens from the .p8 key), uses its own p256 0.14 / crypto-bigint
+    # 0.7, which is patched.
     "RUSTSEC-2026-0387",
-    # libsqlite3-sys 0.35 (bundled SQLite) via rusqlite 0.37, which openmls 0.9's optional
-    # sqlite storage pins (links = sqlite3 forbids two versions). The server is the only
-    # SQLite user; it runs prepared statements over trusted schema with client-supplied
-    # values only as bound blobs and integers. Bump rusqlite with the openmls upgrade.
+    # libsqlite3-sys 0.35 (bundled SQLite < 3.54) via rusqlite 0.37: CVE-2026-119375, a
+    # page cache initialised from a sibling `-wal` file whose page size differs, which needs
+    # an attacker able to write files beside the database. The server's data directory is
+    # 0700 and only the server writes there. rusqlite stays at 0.37 because openmls 0.9's
+    # optional sqlite storage is resolved into the lockfile even with its feature off, and
+    # `links = sqlite3` allows one version; it moves with the openmls upgrade.
     "RUSTSEC-2026-0459",
 ]

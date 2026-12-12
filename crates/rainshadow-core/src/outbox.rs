@@ -125,7 +125,7 @@ impl Engine {
     // connectivity
     // ===================================================================================
 
-    fn conn_state(&self, url: &str) -> ConnState {
+    pub(crate) fn conn_state(&self, url: &str) -> ConnState {
         self.conn.get(url).cloned().unwrap_or_else(ConnState::assumed_up)
     }
 

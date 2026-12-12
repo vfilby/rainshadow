@@ -1041,8 +1041,11 @@ whose message they saw while still in the group.
   server's TTL once seen. These are private files like history (encrypted at rest, §9.1).
 * **Saving** (`/save`, the app's Save) writes under the sanitized name into a directory
   (default `~/Downloads`), adding ` (1)`, ` (2)`… instead of overwriting, and on macOS tags
-  the result `com.apple.quarantine` so Gatekeeper checks it like a browser download. Neither
-  client opens or runs a received file.
+  the result `com.apple.quarantine` so Gatekeeper checks it like a browser download; if the
+  tag can't be set, the save is reported as failed and nothing opens. Files are created
+  with `create_new`, so a planted symlink is never followed. Neither client runs a received
+  file; "Open" (TUI `/open`, the app's Open) hands a saved file of a document, image, audio
+  or video type to the OS's default app, and refuses other types.
 * **Inline images (app):** shown only if the bytes sniff as PNG, JPEG, GIF or WebP (magic
   bytes, whatever `mime` says; never SVG) and the file is at most 16 MB. Such images are
   fetched when their line scrolls into view.
@@ -1065,15 +1068,15 @@ client wakes others. Design and threat analysis: `docs/design/proposals/notify/P
   postcard(CapInner{cap_id[16] random, apns_token, apns_env, expires_ms}))`, at most 1633
   bytes. `cap = None` retracts. `tier` is `Activity | Where | Full`; `notify_pk` (X-Wing, 1216
   bytes) is present iff the tier isn't `Activity`. `level` is `All | Direct`. `relay` is the
-  relay's base URL (≤ 256 bytes). `expires_ms` ≤ now + 30 days. Every publication is fresh: a
+  relay's base URL (≤ 256 bytes). `expires_ms` ≤ now + 7 days. Every publication is fresh: a
   new `cap_id`, a new encapsulation and a new notify key, so nothing in two caps of the same
   device matches, within a group or across networks.
 * **Receiving.** Keep the latest valid cap per (group, sender); drop it on retraction, on
   expiry, or once the sender is no longer in the group. Valid: shape as above, expiry in the
-  future and ≤ the message's time + 30 days + 1 day of skew. Own caps are ignored.
+  future and ≤ the message's time + 7 days + 1 day of skew. Own caps are ignored.
 * **Publishing** (after every poll pass, and right away when settings change): send a fresh
   cap in a group when none is published, when the settings for its network differ from what
-  was published, when it expires within 7 days, or when the group's membership changed since
+  was published, when it expires within 2 days, or when the group's membership changed since
   (joins too: a joiner never saw the earlier cap; removals: the ex-member holds it). Send a
   retraction when notifications are turned off, globally or for that network.
 * **Allowlist.** A client posts wakes only to relays on its own list
@@ -1474,8 +1477,10 @@ The rainshadow server learns nothing new: caps travel inside MLS and wakes go el
   co-membership by IP from polling (M6); this would tie it to tokens, and with Apple's help to
   Apple IDs. That is the cost of notifications, and why they can be turned off (per network
   or for the device).
-* **Ex-members** hold a removed member's view of my cap until the next membership change makes
-  me republish (the next poll pass); until then they can trigger rate-limited wakes.
+* **Ex-members** keep the cap they held when removed. Republishing doesn't invalidate it: the
+  relay has no revocation state and honours any cap that opens and hasn't expired. So until
+  that cap expires (7 days at most, §8.9) they can trigger rate-limited wakes, and if my tier
+  was `Where` or `Full` they still hold the notify key and can send previews.
 
 ## 14. Known limitations / roadmap (security review, phase 4)
 
@@ -1558,7 +1563,82 @@ Fixed in the December 2026 audit (no protocol change; tests in
   Android biometric wrapping key) serialize it by hand into a zeroizing buffer instead of a
   `serde_json::Value`, so no unwiped copy is left on the Rust heap.
 
-Still open, by design or because the fix is a redesign:
+Fixed in the second pass of the audit (2026-12-12, release 0.2.30; no protocol change):
+* **External join to a truncated `external_pub`.** The join-slot check covered the
+  GroupInfo's ratchet tree but not its `external_pub` extension, to which the external commit
+  encapsulates its init secret. Any network member can write a channel's join slot, so a
+  GroupInfo with a 10-byte `external_pub` crashed every member who ran `/join` on that open
+  channel (libcrux-kem, RUSTSEC-2026-0331). `treecheck::group_info_ok` now requires a
+  1216-byte `external_pub` as well. Test: `truncated_external_pub_in_a_join_slot_is_refused`.
+* **Server: squatted dormant mailboxes.** The sweep forgot idle mailbox rows after two TTLs,
+  kind included, so anyone with a network key and a dormant group's leaked outer ID could
+  register an invite key for it and append once; every member write then came back 401 and
+  the group could never move to a new epoch. A scoped stored ID is a hash nobody can pick, so
+  a scoped append now takes such a mailbox back (junk and registration dropped), and a live
+  scoped mailbox can't be registered at all (409 `invite_taken`). Tests:
+  `a_dormant_scoped_mailbox_cannot_be_squatted_by_an_invite_key`,
+  `invite_keys_cannot_write_into_scoped_mailboxes`.
+* **Server: invite mailbox caps.** Whoever holds an invite link could store 16384 × 1 MiB in
+  its mailbox. Invite mailboxes now take 64 live entries of at most 64 KiB
+  (`MAX_INVITE_ENTRIES`, `MAX_INVITE_PAYLOAD`). Test: `invite_mailboxes_have_small_caps`.
+* **Client: response size.** Every server response was read to its end into memory, so a
+  hostile or broken server could crash the app on each 2-second poll. Bodies are now capped at
+  8 MiB, by declared length and as they stream. Tests: `tests/transport_cap.rs`.
+* **Devices: removal reaches every network.** `/device remove` skipped networks whose server
+  was marked offline at that moment, with no retry and no warning, so a stolen device kept
+  those networks. The removal is now kept in `pending_device_removals`, said in the status
+  buffer, and retried every pass. Test: `removing_a_device_reaches_offline_networks_later`.
+* **Devices: joiners can link.** `MultiDevice` was announced once, and a joiner can't read
+  epochs before its Welcome, so only the network's creator (and whoever joined before everyone
+  else) could ever link a device. Members now re-announce when someone joins. Test:
+  `a_joiner_can_link_a_device`.
+* **Devices: offered Welcomes.** A Welcome my sibling sends for an offered network must carry
+  that network's group ID, and the offer's name is sanitized before it is shown. Test:
+  `an_offered_welcome_must_match_the_offer`.
+* **Relay: tokens in logs.** A failed APNs request was logged with reqwest's error text, whose
+  URL ends in the device token, against §8.9. The URL is stripped. Test:
+  `request_errors_do_not_name_the_token`.
+* **Relay: memory.** The rate table's default of 200 000 devices could reach about 680 MiB of
+  self-minted state against a 128 MiB container, an OOM kill rather than dropped wakes. The
+  default is 16 384 (`--max-tokens`), bounded by `MAX_TOKEN_STATE_BYTES`; requests get a 10 s
+  deadline, a cap of 256 in flight and a 10 s header-read timeout, like the server's. Test:
+  `the_default_rate_table_fits_in_memory`.
+* **Relay: cap lifetime.** `CAP_LIFETIME_MS` is 7 days (was 30) and `CAP_REFRESH_MS` 2 days
+  (was 7), bounding how long an ex-member's copy of a cap keeps working (§13.2).
+* **Last op leaving.** `/network leave` by the only op of a network that still has members
+  is refused, like `/deop`. And a de-op that would leave no op is ignored on receipt by every
+  client (all see the same log, so this can't fork), which closes the race of two ops
+  de-opping each other in the same window. Tests:
+  `the_last_op_cannot_leave_a_populated_network`,
+  `a_deop_that_would_empty_ops_is_ignored_on_receipt`.
+* **Remote strings in the terminal client.** A topic or part reason was only length-checked
+  at receipt, and the TUI printed each of its lines as a separate `--` system notice, so a
+  member could forge client messages. Topics and reasons are flattened with `strip_unsafe`
+  at receipt, like network and device names; a reaction with control characters is dropped.
+  Test: `topics_and_part_reasons_are_flattened_at_receipt`.
+* **Saved files.** Saves create the file with `create_new`, so a planted symlink (dangling
+  ones pass an `exists()` check) is never followed. The TUI's `file://` links on saved paths
+  cover only files `/open` would open. `open` is called by absolute path. A failed
+  quarantine tag is reported and the file isn't opened. Test:
+  `save_does_not_follow_a_dangling_symlink`.
+* **iOS device link copy.** "Copy device link" went to the general pasteboard with no
+  local-only flag or expiry (Universal Clipboard would sync a 30-minute identity grant to
+  every signed-in device); it now copies like the invite link: this device only, cleared
+  after two minutes.
+* **FFI buffers.** The two secret-bearing replies are built in exact-capacity buffers (a
+  growing `String` frees its earlier buffers unwiped) and the core returns notify seeds in a
+  `Zeroizing` vector. A JNI array copy that fails is an error, not an empty body: an empty
+  `send_file` body would have published an empty file under the user's name.
+* **Dependencies.** `postcard` without default features drops `heapless` (nine unsound
+  advisories) from every binary; the relay signs APNs tokens with p256 0.14 (crypto-bigint
+  0.7, RUSTSEC-2026-0387 patched); `.cargo/audit.toml` rationales corrected (the
+  curve25519-dalek bug needs a nightly compiler, not a cfg; the SQLite CVE is a local `-wal`
+  file attack; the second libcrux panic is on a locally drawn seed). Actions are pinned by
+  commit SHA with Dependabot keeping them current; `*.p8` is ignored by git; `SECURITY.md`
+  points at private vulnerability reporting, which is now enabled on the repository.
+
+Still open, by design or because the fix is a redesign. Each row is a GitHub issue labelled
+`known-limitation` (https://github.com/vfilby/rainshadow/issues?q=label%3Aknown-limitation):
 
 | ID | Limitation | Intended fix |
 |---|---|---|
@@ -1576,7 +1656,7 @@ Still open, by design or because the fix is a redesign:
 | Tag grinding | An inviter can choose a group ID whose tag collides with one of my secret channels of the same name on the shown characters (§8.2a), so both show longer tags on my screen. Cosmetic and local; it reveals nothing to the inviter. | None needed; tags could be longer by default at the cost of noise. |
 | Push metadata | With notifications on, the relay (with Apple, or with the rainshadow server) can link devices woken together, and so learn likely co-membership tied to device tokens (§13.2). | OHTTP for wakes, wider batching and decoy wakes at the relay; users who need more turn notifications off. |
 | Preview spoofing | A preview isn't signed: any member of a group (they all hold my cap and notify key) can post a wake whose preview names any sender and says anything, and my lock screen shows it. The app shows only what really arrived. Not an issue at the default `Activity` tier. | Previews signed with the sender's MLS signature key, checked by the extension against a per-group roster the app keeps in the shared keychain. |
-| Wake spam | Any member of a group can make the relay wake the other members' devices, rate-limited per cap (30 s) and device (10 s), until removed. | Per-sender limits inside the cap (needs sender-bound tokens), mute per group. |
+| Wake spam | Any member of a group can make the relay wake the other members' devices, rate-limited per cap (30 s) and device (10 s). Removal doesn't end it: the relay keeps no revocation state, so a removed member's copy of my cap works until it expires (7 days at most, §8.9). | Per-sender limits inside the cap (needs sender-bound tokens), mute per group; a `retract` call so the owner can deny-list a cap at the relay. |
 | Relay cap minting | The relay's public key is public (`GET /v1/info`) and nothing proves a cap was made by the app, so anyone can mint caps for made-up tokens: filling the in-memory rate table (`max_tokens`, forgotten after 5 min) drops wakes for real devices meanwhile, and the relay spends APNs pushes on bad tokens. | A per-source token bucket; pause pushing when APNs answers `BadDeviceToken` in bulk; longer term, caps that carry a relay-issued proof of token registration. |
 | `/server move` shows keys | Moving a client's networks to a new URL probes it with each network's live write key (`GET /v2/n/{net}/key`) before anything proves it is the same server; a hostile or mistyped HTTPS host running rainshadow-server would receive the keys. | Probe with the key *hash* (a new read-only endpoint), or confirm with the user before the probe. |
 | Secrets in app runtimes | On Android the biometric wrapping key crosses to Kotlin as a base64 `String` (immutable, lives until GC; the `ByteArray` copies are wiped); the iOS and Android apps hold the passcode and seeds in their own runtimes while unlocking. Rust-side copies are `Zeroizing`, except what serde and the webview make (§9.1). | Pass the key as a byte array through the FFI; keep the review of app-side copies per release. |
@@ -1590,3 +1670,14 @@ Still open, by design or because the fix is a redesign:
 | Pinned crypto deps | openmls 0.9 pins `libcrux-kem 0.0.9` and `libcrux-hmac-drbg 0.0.1` (panics on malformed or odd-length input, RUSTSEC-2026-0329/0330/0331) and, through its optional sqlite storage's `links = sqlite3`, `rusqlite 0.37` (bundled SQLite with CVE-2026-119375). The client never hands libcrux an unchecked key length (treecheck) and the server only binds client bytes as blobs. `.cargo/audit.toml` lists each ignored advisory with its reason; CI runs `cargo audit`. | Move to openmls 0.10 / `openmls_libcrux_crypto` 0.5 when released, then drop the ignores. |
 | Ghost leaf after an unfinished join | If the inviter's client dies between the Add commit and the snapshot, the joiner's leaf stays in the network group (it holds no secret and is unbound to any nick) until an op removes it; the joiner itself recovers with a fresh invite (above). | Joiner confirms with a `Nick` within a deadline, or any op's client removes leaves that never spoke. |
 | At rest | Encryption at rest (§9.1) is on by default for new data dirs (but can be declined, and older dirs stay as they were); when on, an attacker who can *write* the data dir can roll a file back to an older encrypted version, or remove the vault and plant a plaintext dir; plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. | Remember "this dir is encrypted" outside the dir (Keychain) and refuse plaintext; a monotonic counter in the vault, bound into each file's AAD. |
+| Envelope version | The outer envelope's version byte (§5) sits outside the AEAD's associated data. Harmless while one version exists; once a second does, a server could relabel a ciphertext's version and the receiver's parser would diverge unnoticed. The at-rest format binds its version. | Bind `ENVELOPE_VERSION` into the seal AAD at the next protocol bump. |
+| Preview replay | A sealed preview (§8.9) carries no timestamp and empty associated data, so the relay can re-attach an old sealed preview to a later push and the lock screen shows an old message as new. The app shows only what really arrived. | A timestamp in the preview and the cap ID in its AAD; the extension drops stale or mismatched previews. |
+| Secrets not wiped | `Secret32` and `SealKey` are `Copy` and never zeroized: network secrets, write keys, invite secrets, seal keys and notify seeds stay in memory until overwritten, and the seed list behind `push_notify_seeds` is built in a plain `Vec` before the FFI wraps a copy. §9.1's "Rust-side copies are Zeroizing" doesn't hold for them. | Drop `Copy`, implement `ZeroizeOnDrop`, return seeds in zeroizing buffers. |
+| Resurrected member ID | After a kick, an op can add a leaf carrying the kicked member's ID with a key the op controls (§8.4a sees a new member). Nicks aren't pruned on removal, so the leaf inherits the nick and, since `Edit` matches by member ID, can edit that member's old messages. Refusing such Adds client-side would fork unless every client, joiners included, knows the removal. | Carry former member IDs in the state snapshot and refuse network Adds for them; prune nicks on removal. |
+| Poisoned tree on disk | A client that merged a leaf with a truncated key before 0.2.24 keeps it: `load_group` doesn't re-run `tree_ok`, so its first path commit still panics in libcrux-kem. Needs a hostile member from before the guard. | `tree_ok` on load (or once at startup); mark the group broken, refuse path commits and tell the user to leave and rejoin. |
+| FFI lock race | A call that cloned the `Client` before `lock` took the slot but registered its abort handle after `lock` drained the in-flight list runs to completion (a 64 MB `send_file`, say) with the data key alive while the UI says locked. | A cancellation token every call selects against, or re-check the generation after obtaining the client. |
+| iOS image dimensions | Inline images are decoded with `UIImage(data:)` from core-sniffed bytes of up to 16 MB with no pixel cap; a 20000×20000 PNG decodes to about 1.6 GB and the app is killed each time the line scrolls into view. Android downsamples to 2048 px. | Decode through `CGImageSourceCreateThumbnailAtIndex` with a 2048 px cap, or have the core's image sniff refuse oversized dimensions for every client. |
+| Android biometric robustness | `existingKey()` runs outside `runCatching`, so a KeyStore exception shows as a raw string and skips `forget()`; `enable_biometric_key` is abortable, so a lock between the vault update and the callback leaves an orphan wrapping (biometrics offered, always failing over to the passcode). No secret exposure. | Wrap in `runCatching`; make `enable_biometric_key` non-abortable or turn biometrics off on any failure. |
+| Openable file types | "Open" hands macro-capable office formats and third-party-parsed containers (`mkv`, `webm`, `heic`, `tiff`) to the OS's default app. | Trim `OPENABLE_EXTS` to formats the OS renders itself. |
+| Markdown URL parsing | `url_end` recounts parentheses over the URL for every trailing character it strips: quadratic, bounded by the 4 KiB text cap to tens of milliseconds, paid per redraw in the TUI. | Count once. |
+| Server load shedding | The server's in-flight cap queues requests instead of refusing them, so 256 slow unauthenticated requests stall every client for up to the 60 s deadline per round. Tailscale-only deployments aren't exposed; public proxies are. | `load_shed` (503) behind the limit; per-IP limits at the proxy. |

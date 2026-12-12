@@ -38,6 +38,7 @@
 //! removed on every network where its ID is known.
 
 use super::*;
+use crate::store::PendingDeviceRemoval;
 use crate::store::PendingNetJoin;
 
 /// Offer a network to a sibling again after this long with no sign of it there.
@@ -182,6 +183,7 @@ impl Engine {
         }
         self.join_offered().await;
         self.offer_networks().await;
+        self.retry_device_removals().await;
     }
 
     // ===================================================================================
@@ -491,10 +493,16 @@ impl Engine {
         };
         let sender = staged.welcome_sender().map_err(mls)?;
         let inviter = member_id_of(sender.credential());
-        if inviter != Some(p.member) || staged.group_context().ciphersuite() != CS {
+        // From my identity there, with our ciphersuite, and for the network the offer named
+        // (not some other group my sibling was talked into sending me).
+        if inviter != Some(p.member)
+            || staged.group_context().ciphersuite() != CS
+            || staged.group_context().group_id().as_slice() != gid
+        {
             drop_welcome(self);
             return Err(ClientError::NotPermitted(
-                "ignored a Welcome into an offered network that wasn't from your identity there"
+                "ignored a Welcome into an offered network that wasn't from your identity \
+                 there, or wasn't for that network"
                     .into(),
             ));
         }
@@ -503,20 +511,22 @@ impl Engine {
         self.ensure_server(&p.server_url).await?;
         self.state.pending_net_joins.retain(|p| p.net != gid);
         self.dirty = true;
+        // The offer's name is shown until the snapshot brings the real one (review L2).
+        let name = names::strip_unsafe(&p.name);
         let j = NetworkJoin {
             server_url: p.server_url.clone(),
             server_net,
             member: p.member,
             sig_pub: p.sig_pub.clone(),
             nick: String::new(),
-            name: p.name.clone(),
+            name: name.clone(),
             inviter: p.member,
             device: Some(fp),
         };
         self.adopt_network_welcome(staged, j).await?;
         self.emit(Event::Status {
             buffer: BufferId::Status,
-            text: format!("your other device added this one to {}", p.name),
+            text: format!("your other device added this one to {name}"),
         });
         Ok(())
     }
@@ -557,6 +567,7 @@ impl Engine {
         let mut left = Vec::new();
         for (o, k, name) in targets {
             if self.net(o).is_ok_and(|n| self.is_offline(&n.server_url)) {
+                self.defer_device_removal(id, o, &name);
                 continue;
             }
             match self.remove_leaf(o, &k).await {
@@ -568,9 +579,73 @@ impl Engine {
                     self.dirty = true;
                     left.push(name);
                 }
-                Err(e) => self.report(Some(BufferId::Network(o)), &e),
+                Err(e) => {
+                    self.report(Some(BufferId::Network(o)), &e);
+                    self.defer_device_removal(id, o, &name);
+                }
             }
         }
         left
+    }
+
+    /// Remember that device `id` still has to go from `net`, and say so: a removed device
+    /// that keeps a network because its server blinked would be a stolen device that still
+    /// reads (SPEC §3.2). Retried by [`Self::retry_device_removals`].
+    fn defer_device_removal(&mut self, id: [u8; 16], net: NetworkId, name: &str) {
+        let rec = PendingDeviceRemoval {
+            device_id: id,
+            net: net.0,
+            name: name.to_string(),
+        };
+        if self.state.pending_device_removals.contains(&rec) {
+            return;
+        }
+        self.state.pending_device_removals.push(rec);
+        self.dirty = true;
+        self.emit(Event::Status {
+            buffer: BufferId::Status,
+            text: format!(
+                "the device is not yet removed from {name}: its server can't be reached; \
+                 trying again every pass"
+            ),
+        });
+    }
+
+    /// Finish device removals that couldn't reach their network's server.
+    async fn retry_device_removals(&mut self) {
+        for p in self.state.pending_device_removals.clone() {
+            let net = NetworkId(p.net);
+            let forget = |e: &mut Self| {
+                e.state.pending_device_removals.retain(|q| *q != p);
+                e.dirty = true;
+            };
+            let Ok(n) = self.net(net) else {
+                forget(self);
+                continue;
+            };
+            if self.is_offline(&n.server_url) {
+                continue;
+            }
+            // Already gone from there (someone else removed it, or the ID was pruned).
+            let Some((k, _)) = n.device_ids.iter().find(|(_, x)| *x == p.device_id).cloned() else {
+                forget(self);
+                continue;
+            };
+            match self.remove_leaf(net, &k.0).await {
+                Ok(_) => {
+                    if let Ok(n) = self.net_mut(net) {
+                        n.device_names.retain(|(x, _)| x.0 != k.0);
+                        n.device_ids.retain(|(x, _)| x.0 != k.0);
+                    }
+                    forget(self);
+                    self.notice(
+                        &BufferId::Network(net),
+                        "--",
+                        format!("removed the device from {} as well", p.name),
+                    );
+                }
+                Err(e) => self.report(Some(BufferId::Network(net)), &e),
+            }
+        }
     }
 }

@@ -1,0 +1,16 @@
+# Keeps the SHA-pinned Actions and the Rust dependencies current. Cargo updates arrive as
+# one grouped pull request a week; CI (tests, clippy, cargo audit) gates them.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      rust-dependencies:
+        patterns: ["*"]

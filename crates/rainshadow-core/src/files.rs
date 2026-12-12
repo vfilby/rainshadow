@@ -139,38 +139,75 @@ impl Engine {
 }
 
 /// macOS: tag a saved file as downloaded (`com.apple.quarantine`), so Gatekeeper checks it
-/// before it runs, as it would a browser download. Best effort; elsewhere a no-op.
-pub(crate) async fn mark_downloaded(path: &std::path::Path) {
+/// before it runs, as it would a browser download. False if the tag couldn't be set (the
+/// caller then doesn't open the file); elsewhere a no-op that returns true.
+pub(crate) async fn mark_downloaded(path: &std::path::Path) -> bool {
     #[cfg(target_os = "macos")]
     {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let _ = tokio::process::Command::new("/usr/bin/xattr")
+        tokio::process::Command::new("/usr/bin/xattr")
             .arg("-w")
             .arg("com.apple.quarantine")
             .arg(format!("0081;{secs:08x};rainshadow;"))
             .arg(path)
             .status()
-            .await;
+            .await
+            .is_ok_and(|s| s.success())
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = path;
+    {
+        let _ = path;
+        true
+    }
 }
 
-/// A name for `name` in `dir` that doesn't exist yet: `a.pdf`, `a (1).pdf`, ...
-pub(crate) fn unique_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
-    let p = dir.join(name);
-    if !p.exists() {
-        return p;
-    }
+/// Write `bytes` to a new file called `name` in `dir`: `a.pdf`, `a (1).pdf`, ... whichever
+/// doesn't exist yet. Created with `create_new`, so a pre-planted symlink (dangling ones pass
+/// an `exists()` check) or a file that appears in between is never followed or overwritten.
+pub(crate) async fn write_new(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    use tokio::io::AsyncWriteExt as _;
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
         _ => (name, ""),
     };
-    (1..)
-        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
-        .find(|p| !p.exists())
-        .unwrap()
+    for n in 0..10_000u32 {
+        let p = if n == 0 { dir.join(name) } else { dir.join(format!("{stem} ({n}){ext}")) };
+        match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&p).await {
+            Ok(mut f) => {
+                f.write_all(bytes).await?;
+                f.flush().await?;
+                return Ok(p);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "too many files with that name",
+    ))
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::write_new;
+
+    /// A dangling symlink planted under the name a file would be saved as isn't followed:
+    /// `exists()` says no for it, `create_new` says it's taken.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn save_does_not_follow_a_dangling_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("elsewhere").join("planted.txt");
+        std::os::unix::fs::symlink(&target, dir.path().join("a.txt")).unwrap();
+        let p = write_new(dir.path(), "a.txt", b"hello").await.unwrap();
+        assert_eq!(p, dir.path().join("a (1).txt"));
+        assert!(!target.exists(), "nothing was written through the link");
+        assert_eq!(std::fs::read(&p).unwrap(), b"hello");
+        let q = write_new(dir.path(), "a.txt", b"again").await.unwrap();
+        assert_eq!(q, dir.path().join("a (2).txt"));
+    }
 }

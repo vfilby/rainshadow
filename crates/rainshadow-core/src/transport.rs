@@ -279,7 +279,7 @@ impl HttpTransport {
             401 => TransportError::Unauthorized,
             413 => TransportError::TooLarge,
             _ => {
-                let message = match resp.json::<api::ErrorBody>().await {
+                let message = match read_json::<api::ErrorBody>(resp).await {
                     Ok(b) => b.error,
                     Err(_) => String::new(),
                 };
@@ -385,8 +385,26 @@ mod net_err_tests {
         }
     }
 }
-fn proto_err(e: reqwest::Error) -> TransportError {
-    TransportError::Protocol(e.to_string())
+/// Largest response body the client reads into memory. The server never sends more than
+/// one fetch page ([`api::MAX_FETCH_BYTES`] of payload plus base64 and framing); a hostile
+/// or broken server gets no further than this instead of filling the client's memory.
+const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Reads a JSON response body, refusing more than [`MAX_RESPONSE_BYTES`]: by the declared
+/// length first, then as the body streams in.
+async fn read_json<T: serde::de::DeserializeOwned>(mut resp: reqwest::Response) -> Result<T, TransportError> {
+    let too_large = || TransportError::Protocol("response too large".into());
+    if resp.content_length().is_some_and(|n| n > MAX_RESPONSE_BYTES as u64) {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(net_err)? {
+        if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|e| TransportError::Protocol(e.to_string()))
 }
 
 #[async_trait]
@@ -409,7 +427,7 @@ impl Transport for HttpTransport {
         if !resp.status().is_success() {
             return Err(Self::error_for(resp).await);
         }
-        let info: ServerInfo = resp.json().await.map_err(proto_err)?;
+        let info: ServerInfo = read_json(resp).await?;
         if info.software != "rainshadow" {
             return Err(TransportError::Protocol(format!(
                 "not a rainshadow server ({})",
@@ -440,7 +458,7 @@ impl Transport for HttpTransport {
         if !resp.status().is_success() {
             return Err(Self::error_for(resp).await);
         }
-        let r: CreateNetworkResponse = resp.json().await.map_err(proto_err)?;
+        let r: CreateNetworkResponse = read_json(resp).await?;
         Ok(r.network)
     }
 
@@ -455,7 +473,7 @@ impl Transport for HttpTransport {
         if !resp.status().is_success() {
             return Err(Self::error_for(resp).await);
         }
-        resp.json().await.map_err(proto_err)
+        read_json(resp).await
     }
 
     async fn rotate_key(&self, net: &ServerNetId, key: &Secret32, next_hash: [u8; 32]) -> Result<(), TransportError> {
@@ -529,14 +547,14 @@ impl Transport for HttpTransport {
             .map_err(net_err)?;
         match resp.status().as_u16() {
             200 | 201 => {
-                let r: AppendResponse = resp.json().await.map_err(proto_err)?;
+                let r: AppendResponse = read_json(resp).await?;
                 Ok(AppendOutcome::Appended {
                     seq: r.seq,
                     first_commit_seq: r.first_commit_seq,
                 })
             }
             409 => {
-                let c: CommitConflict = resp.json().await.map_err(proto_err)?;
+                let c: CommitConflict = read_json(resp).await?;
                 Ok(AppendOutcome::CommitConflict {
                     commit_seq: c.commit_seq,
                 })
@@ -556,7 +574,7 @@ impl Transport for HttpTransport {
         if !resp.status().is_success() {
             return Err(Self::error_for(resp).await);
         }
-        let r: FetchResponse = resp.json().await.map_err(proto_err)?;
+        let r: FetchResponse = read_json(resp).await?;
         Ok(FetchPage {
             entries: r
                 .entries
@@ -598,7 +616,7 @@ impl Transport for HttpTransport {
         if !resp.status().is_success() {
             return Err(Self::error_for(resp).await);
         }
-        let b: SlotBody = resp.json().await.map_err(proto_err)?;
+        let b: SlotBody = read_json(resp).await?;
         Ok(Some(b.payload.0))
     }
 
@@ -622,7 +640,7 @@ impl Transport for HttpTransport {
         if !resp.status().is_success() {
             return Err(Self::error_for(resp).await);
         }
-        let r: KpCountResponse = resp.json().await.map_err(proto_err)?;
+        let r: KpCountResponse = read_json(resp).await?;
         Ok(r.count)
     }
 
@@ -640,7 +658,7 @@ impl Transport for HttpTransport {
         if !resp.status().is_success() {
             return Err(Self::error_for(resp).await);
         }
-        let b: SlotBody = resp.json().await.map_err(proto_err)?;
+        let b: SlotBody = read_json(resp).await?;
         Ok(Some(b.payload.0))
     }
 
@@ -654,7 +672,7 @@ impl Transport for HttpTransport {
         if !resp.status().is_success() {
             return Err(Self::error_for(resp).await);
         }
-        let r: KpCountResponse = resp.json().await.map_err(proto_err)?;
+        let r: KpCountResponse = read_json(resp).await?;
         Ok(r.count)
     }
 }

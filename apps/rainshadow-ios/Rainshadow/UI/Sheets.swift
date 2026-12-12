@@ -431,10 +431,10 @@ struct DeviceLinkView: View {
                             .accessibilityLabel("Device link QR code")
                     }
                     Button {
-                        UIPasteboard.general.string = link
+                        Platform.copySecret(link)
                         copied = true
                     } label: {
-                        Label(copied ? "Copied" : "Copy device link", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        Label(copied ? "Copied (clears in 2 minutes)" : "Copy device link", systemImage: copied ? "checkmark" : "doc.on.doc")
                     }
                     .accessibilityIdentifier("copy-device-link")
                 } footer: {

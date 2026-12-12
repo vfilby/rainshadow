@@ -472,7 +472,7 @@ pub async fn copy_secret(app: AppHandle, text: String) -> R<()> {
 #[tauri::command]
 pub async fn reveal_data_dir(state: State<'_, AppState>) -> R<()> {
     let dir = state.data_dir();
-    std::process::Command::new("open")
+    std::process::Command::new("/usr/bin/open")
         .arg(&dir)
         .status()
         .map_err(|e| ErrorDto { kind: "io".into(), message: format!("opening {}: {e}", dir.display()) })
@@ -996,7 +996,7 @@ pub async fn reveal_file(state: State<'_, AppState>, path: String) -> R<()> {
     if !state.saved_files.lock().expect("saved files lock").contains(&p) {
         return Err(ErrorDto::invalid("only files saved from rainshadow can be shown"));
     }
-    std::process::Command::new("open")
+    std::process::Command::new("/usr/bin/open")
         .arg("-R")
         .arg(&p)
         .status()

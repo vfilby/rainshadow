@@ -15,6 +15,114 @@ Report security problems privately through the repository's
 [security advisories](https://github.com/vfilby/rainshadow/security/advisories/new), not in a
 public issue.
 
+## 0.2.30 (2026-12-12): audit, second pass
+
+A re-review after the audit fixes landed, covering the fixes themselves, the multi-device
+code that landed during the audit, the project's own cryptography, the server and relay, the
+app layers, and the dependency tree. No protocol change. Tests are named below; they live in
+[`hardening_tests.rs`](https://github.com/vfilby/rainshadow/blob/main/crates/rainshadow-core/src/hardening_tests.rs),
+[`devices_tests.rs`](https://github.com/vfilby/rainshadow/blob/main/crates/rainshadow-core/src/devices_tests.rs)
+and [`tests/transport_cap.rs`](https://github.com/vfilby/rainshadow/blob/main/crates/rainshadow-core/tests/transport_cap.rs)
+in the core crate, the server's
+[`tests/api.rs`](https://github.com/vfilby/rainshadow/blob/main/crates/rainshadow-server/tests/api.rs),
+and the push relay's `src/tests.rs` and `src/apns.rs`.
+
+### Clients
+
+- **Truncated external key in a join slot (High).** The December audit's key-length guard
+  covered a GroupInfo's ratchet tree but not its `external_pub`, the key an external commit
+  encrypts its init secret to. Any network member can write an open channel's join slot, so
+  a GroupInfo with a 10-byte `external_pub` crashed every member who then ran `/join` on that
+  channel (same libcrux panic as before, RUSTSEC-2026-0331). The join now checks that key
+  too. Test: `truncated_external_pub_in_a_join_slot_is_refused`.
+- **Unbounded server responses (Medium).** Every response from the server was read to its
+  end into memory, so a hostile or broken server could crash the app on each poll. Responses
+  are capped at 8 MiB, by declared length and as they stream. Tests: `tests/transport_cap.rs`.
+- **Device removal skipped unreachable networks (Medium).** Removing a device on one network
+  removes it from your others too, but a network whose server was marked offline at that
+  moment was skipped, with no retry and no warning, so a stolen device kept it. The removal
+  is now kept, reported in the status buffer, and retried every pass. Test:
+  `removing_a_device_reaches_offline_networks_later`.
+- **Only the creator could link a device (Medium, functional).** Clients announce that they
+  understand several devices once, when they join, and a joiner can't read messages from
+  before its Welcome, so anyone who joined after the others could never satisfy the linking
+  check. Members now say it again whenever someone joins. Test: `a_joiner_can_link_a_device`.
+- **Last op leaving (Low).** `/network leave` by the only op of a network with members is
+  refused, and a de-op that would leave no op is ignored by every client on receipt, which
+  closes the race of two ops de-opping each other at once. Tests:
+  `the_last_op_cannot_leave_a_populated_network`,
+  `a_deop_that_would_empty_ops_is_ignored_on_receipt`.
+- **Forged system notices in the terminal client (Low).** A topic or part reason containing
+  a newline was shown as separate `--` system notices with their own timestamps, so a member
+  could forge client messages such as an update prompt. Topics and reasons are flattened at
+  receipt; reactions with control characters are dropped. Test:
+  `topics_and_part_reasons_are_flattened_at_receipt`.
+- **Saved files (Low).** Saving creates the file with `create_new`, so a planted symlink is
+  never followed; the terminal client's clickable links cover only files it would open; a
+  failed quarantine tag is reported and nothing opens. Test:
+  `save_does_not_follow_a_dangling_symlink`.
+- **iOS device link copy (Medium).** "Copy device link" wrote the link, which makes its holder
+  you on every network for 30 minutes, to the general pasteboard with no local-only flag or
+  expiry, so Universal Clipboard would sync it to every signed-in Apple device. It now copies
+  like the invite link: this device only, cleared after two minutes.
+- **Phone app buffers (Low).** The two secret-bearing replies to the apps are built in
+  exact-size wiped buffers, and notify seeds leave the core in a wiped vector. On Android a
+  failed array copy is an error rather than an empty body.
+- **Offered Welcomes (Low).** A Welcome one of your devices sends for an offered network must
+  be for that network's group, and the offer's name is sanitized before it is shown. Test:
+  `an_offered_welcome_must_match_the_offer`.
+
+### Server
+
+- **Squatted dormant mailboxes (Medium).** The sweep forgets mailboxes idle for two TTLs,
+  including which write path owns them. Anyone with a network key and a dormant group's
+  leaked outer ID could then register an invite key for it and append once, after which every
+  member write came back 401 and the group could never change epoch. A network's own write
+  now takes such a mailbox back, dropping the junk and the registration, and a live network
+  mailbox can't be registered as an invite mailbox at all. Tests:
+  `a_dormant_scoped_mailbox_cannot_be_squatted_by_an_invite_key`,
+  `invite_keys_cannot_write_into_scoped_mailboxes`.
+- **Invite mailbox caps (Medium).** Whoever held an invite link could store 16 GiB in its
+  mailbox. Invite mailboxes now take 64 entries of at most 64 KiB. Test:
+  `invite_mailboxes_have_small_caps`.
+
+### Push relay
+
+- **Device tokens in logs (Medium).** A failed APNs request was logged with the HTTP
+  library's error text, which ends in the request URL, which ends in the device token. The
+  URL is stripped. Test: `request_errors_do_not_name_the_token`.
+- **Memory (Medium).** The rate table allowed 200 000 devices; with the largest state each
+  can hold (anyone can mint caps) that is about 680 MiB against the 128 MiB container, an
+  out-of-memory kill rather than the dropped wakes the known limitation described. The
+  default is 16 384 (`--max-tokens`), and requests get a 10-second deadline, a cap of 256 in
+  flight and a header-read timeout. Test: `the_default_rate_table_fits_in_memory`.
+- **Cap lifetime (Medium).** Republishing a cap doesn't invalidate the old one, so a removed
+  member could wake your device for the cap's remaining life, up to 30 days; the spec claimed
+  "until the next republish". Caps now live 7 days and are refreshed every 2, and the spec
+  says what really happens. A relay-side retraction is tracked as a known limitation.
+
+### Dependencies and supply chain
+
+- `postcard` is built without default features, which drops `heapless` (nine unsound
+  advisories) from every binary. The relay signs APNs tokens with p256 0.14, whose
+  crypto-bigint is patched; the earlier audit note that nothing signs with P-256 was wrong.
+- Three `.cargo/audit.toml` rationales reached the right conclusion for the wrong reason and
+  are corrected: the curve25519-dalek bug needs a nightly compiler, not a backend setting; the
+  SQLite CVE is a local `-wal` file attack, unrelated to bound parameters; the second libcrux
+  panic is on a locally drawn seed, not a key length.
+- GitHub Actions are pinned by commit SHA, with Dependabot keeping them and the Rust
+  dependencies current. The relay's APNs key path is ignored by git. `SECURITY.md` points at
+  private vulnerability reporting, which this page already named but which was disabled on the
+  repository until now.
+
+Still open from this pass, each with an issue: the envelope version byte isn't authenticated,
+notification previews can be replayed by the relay, `Secret32` keys aren't wiped, an op can
+re-add a kicked member's ID, the server queues rather than sheds load, a tree poisoned before
+0.2.24 isn't re-checked on load, an in-flight phone-app call can outlive `lock`, iOS inline
+images have no pixel cap, Android biometric errors aren't all caught, and the openable file
+types and the markdown URL parser deserve a trim. See
+[Known limitations](Security-deep-dive#known-limitations).
+
 ## 0.2.27 (2026-12-11): audit follow-up
 
 The remaining Low and Info findings of the audit, recorded in
@@ -96,7 +204,7 @@ and the push relay's
 
 ### Push relay
 
-- **Cap bounds (Low).** A cap's claimed expiry is bounded to the protocol's 30-day lifetime
+- **Cap bounds (Low).** A cap's claimed expiry is bounded to the protocol's cap lifetime (30 days then, 7 since 0.2.30)
   plus a day of clock skew, and the caps folded into one scheduled push are capped at 64 per
   device. Anyone with the relay's public key can mint caps, so these bounds limit what a minted
   cap can cost. Tests: `caps_claiming_a_far_future_expiry_are_refused`,

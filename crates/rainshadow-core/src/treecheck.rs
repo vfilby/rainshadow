@@ -14,6 +14,7 @@
 //! be encrypted to, so the group it is in would be broken for everyone anyway.
 
 use openmls::prelude::tls_codec::Serialize as _;
+use openmls::prelude::group_info::VerifiableGroupInfo;
 use openmls::prelude::{KeyPackage, Member, Node, ParentNode, RatchetTreeIn};
 use openmls::treesync::{EncryptionKey, RatchetTree};
 
@@ -94,6 +95,19 @@ pub(crate) fn members_ok(members: impl Iterator<Item = Member>) -> bool {
 pub(crate) fn key_package_ok(kp: &KeyPackage) -> bool {
     kp.hpke_init_key().as_slice().len() == XWING_PK_LEN
         && encryption_key_ok(kp.leaf_node().encryption_key())
+}
+
+/// A GroupInfo fetched from a join slot, before an external commit is built from it. The
+/// commit encrypts its path to the tree ([`tree_in_ok`]) and its init secret to the
+/// `external_pub` extension, so both must carry X-Wing keys; a GroupInfo without an
+/// `external_pub` can't be joined externally at all.
+pub(crate) fn group_info_ok(gi: &VerifiableGroupInfo) -> bool {
+    let ext = gi.extensions();
+    ext.external_pub()
+        .is_some_and(|e| e.external_pub().as_slice().len() == XWING_PK_LEN)
+        && ext
+            .ratchet_tree()
+            .is_some_and(|e| tree_in_ok(e.ratchet_tree()))
 }
 
 #[cfg(test)]

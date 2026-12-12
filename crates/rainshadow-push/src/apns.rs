@@ -189,7 +189,11 @@ impl Pusher for ApnsPusher {
             let jwt = self.jwt(force_new);
             let resp = match self.send_once(&push, &jwt).await {
                 Ok(r) => r,
-                Err(e) => return PushOutcome::Failed(format!("apns request: {e}")),
+                // reqwest's error text ends in the request URL, which names the device
+                // token: strip it (SPEC §8.9: nothing about tokens is logged).
+                Err(e) => {
+                    return PushOutcome::Failed(format!("apns request: {}", e.without_url()));
+                }
             };
             let status = resp.status();
             if status.is_success() {
@@ -226,9 +230,14 @@ mod tests {
     use p256::ecdsa::VerifyingKey;
     use p256::ecdsa::signature::Verifier;
 
+    /// A fixed P-256 key for tests (any 32-byte scalar below the group order).
+    fn test_key() -> SigningKey {
+        SigningKey::from_slice(&[0x42; 32]).unwrap()
+    }
+
     #[test]
     fn provider_token_verifies() {
-        let key = SigningKey::random(&mut rand::rngs::OsRng);
+        let key = test_key();
         let t = provider_token(&key, "TEAM123456", "KEY1234567", 1_700_000_000);
         let parts: Vec<&str> = t.split('.').collect();
         assert_eq!(parts.len(), 3);
@@ -243,6 +252,34 @@ mod tests {
         VerifyingKey::from(&key)
             .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig)
             .unwrap();
+    }
+
+    /// A request that fails before APNs answers (here: connection refused) is reported
+    /// without the URL, which would name the device token.
+    #[tokio::test]
+    async fn request_errors_do_not_name_the_token() {
+        let key = test_key();
+        let cfg = ApnsConfig {
+            key_id: "KEY1234567".into(),
+            team_id: "TEAM123456".into(),
+            topic: "app".into(),
+        };
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let p = ApnsPusher::with_key(cfg, key, Some(format!("http://127.0.0.1:{port}"))).unwrap();
+        let push = Push {
+            env: ApnsEnv::Sandbox,
+            token: vec![0xab; 32],
+            preview: None,
+        };
+        match p.push(push).await {
+            PushOutcome::Failed(msg) => {
+                assert!(!msg.contains("abab"), "{msg}");
+                assert!(!msg.contains("127.0.0.1"), "{msg}");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     /// A fake APNs: checks the request, answers by token: `aa…` ok, `bb…` 410, `cc…`
@@ -299,7 +336,7 @@ mod tests {
                 key_id: "KEY1234567".into(),
                 topic: "co.example.rainshadow".into(),
             },
-            SigningKey::random(&mut rand::rngs::OsRng),
+            test_key(),
             Some(format!("http://{addr}")),
         )
         .unwrap();

@@ -939,27 +939,38 @@ async fn invite_keys_cannot_write_into_scoped_mailboxes() {
     // The attacker knows the outer ID and holds a network key (here: the same network's,
     // which is the strongest case; any other network's key works the same way).
     let ik = [6u8; 32];
-    assert_eq!(reg(&s, &victim, &ik, TOKEN).await.status, StatusCode::NO_CONTENT);
+    // A live network mailbox can't be registered as an invite mailbox at all...
+    assert_eq!(reg(&s, &victim, &ik, TOKEN).await.status, StatusCode::CONFLICT);
+    assert_eq!(post(&s, ik, false, victim).await.status, StatusCode::UNAUTHORIZED);
+    // ...and even a registration from before the row had a kind can't write into it.
+    s.state
+        .db()
+        .raw_execute(
+            "INSERT INTO invites (mailbox, hash, expires) VALUES (?1, ?2, ?3)",
+            &[&&victim.as_bytes()[..], &&kdf::key_hash(&ik)[..], &((T0 + 3600) as i64)],
+        )
+        .unwrap();
     assert_eq!(post(&s, ik, false, victim).await.status, StatusCode::UNAUTHORIZED);
     let r = call(&s.app, Method::GET, &api::mailbox_path(&victim), None, None).await;
     assert_eq!(r.json::<FetchResponse>().entries.len(), 1, "nothing was appended");
     // The members keep writing as before.
     assert_eq!(append(&s.app, &inner, b"more", false).await.status, StatusCode::OK);
 
-    // The other way round: a mailbox created through an invite key stays an invite mailbox.
-    // (A network write can't name it anyway, since its stored ID is a hash of the inner
-    // one; this pins the rule at the storage layer.)
+    // The other way round: a scoped write takes an invite mailbox over, junk and registration
+    // included. A stored scoped ID is a hash of the inner one, so only the network itself can
+    // produce one; an invite registration under it can only be a squat (see
+    // `a_dormant_scoped_mailbox_cannot_be_squatted_by_an_invite_key`).
     let inv = mid(91);
     assert_eq!(reg(&s, &inv, &ik, TOKEN).await.status, StatusCode::NO_CONTENT);
     assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::OK);
-    assert_eq!(
+    assert!(matches!(
         s.state
             .db()
             .append(inv.as_bytes(), b"x", false, MailboxKind::Scoped, T0, TTL)
             .unwrap(),
-        rainshadow_server::db::AppendOutcome::WrongKind
-    );
-    assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::OK);
+        rainshadow_server::db::AppendOutcome::Appended { .. }
+    ));
+    assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::UNAUTHORIZED);
 
     // A mailbox from before the rule (kind unknown) takes the kind of its next append.
     let legacy = mid(92);
@@ -973,13 +984,14 @@ async fn invite_keys_cannot_write_into_scoped_mailboxes() {
         .unwrap();
     assert_eq!(reg(&s, &legacy, &ik, TOKEN).await.status, StatusCode::NO_CONTENT);
     assert_eq!(post(&s, ik, false, legacy).await.status, StatusCode::OK);
-    assert_eq!(
+    // ...and, like any invite mailbox, yields to a scoped write.
+    assert!(matches!(
         s.state
             .db()
             .append(legacy.as_bytes(), b"x", false, MailboxKind::Scoped, T0, TTL)
             .unwrap(),
-        rainshadow_server::db::AppendOutcome::WrongKind
-    );
+        rainshadow_server::db::AppendOutcome::Appended { .. }
+    ));
 }
 
 /// The first key registered for an invite mailbox keeps it until it expires: a holder of
@@ -1029,4 +1041,54 @@ async fn idle_networks_are_forgotten() {
     s.state.sweep().unwrap();
     assert_eq!(net_append(&s, &NET, &KEY, &mid(1)).await, StatusCode::UNAUTHORIZED);
     assert_eq!(key_status(&s, &NET, &KEY).await.status, StatusCode::UNAUTHORIZED);
+}
+
+/// The sweep forgets idle mailboxes, kind included. Someone holding any network key and a
+/// dormant group's leaked outer ID could then register an invite key for it and append,
+/// which used to lock the group out of its own epoch mailbox (every member write came back
+/// 401). The group's next write takes the mailbox back and drops the junk and the
+/// registration.
+#[tokio::test]
+async fn a_dormant_scoped_mailbox_cannot_be_squatted_by_an_invite_key() {
+    let s = server();
+    let inner = mid(93);
+    assert_eq!(append(&s.app, &inner, b"chat", false).await.status, StatusCode::OK);
+    let victim = outer(&inner);
+    let ik = [6u8; 32];
+    // Idle for two TTLs: the sweep forgets the mailbox row, and with it the kind.
+    s.clock.advance(2 * TTL + 1);
+    s.state.sweep().unwrap();
+    assert_eq!(reg(&s, &victim, &ik, TOKEN).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(post(&s, ik, false, victim).await.status, StatusCode::OK);
+    // The members' next write wins the mailbox back...
+    assert_eq!(append(&s.app, &inner, b"more", false).await.status, StatusCode::OK);
+    let r = call(&s.app, Method::GET, &api::mailbox_path(&victim), None, None).await;
+    let entries = r.json::<FetchResponse>().entries;
+    assert_eq!(entries.len(), 1, "the squatter's entry is gone: {entries:?}");
+    // ...the invite key is out, and the members keep writing.
+    assert_eq!(post(&s, ik, false, victim).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reg(&s, &victim, &ik, TOKEN).await.status, StatusCode::CONFLICT);
+    assert_eq!(append(&s.app, &inner, b"again", false).await.status, StatusCode::OK);
+}
+
+/// Invite mailboxes carry a handful of JoinRequests, so whoever holds an invite link gets
+/// small caps: 64 KiB per entry and 64 live entries, not a group mailbox's 1 MiB and 16384.
+#[tokio::test]
+async fn invite_mailboxes_have_small_caps() {
+    let s = server();
+    let inv = mid(94);
+    let ik = [6u8; 32];
+    assert_eq!(reg(&s, &inv, &ik, TOKEN).await.status, StatusCode::NO_CONTENT);
+    let k = key_b64(&ik);
+    let path = api::invite_path(&inv);
+    let big = vec![1u8; api::MAX_INVITE_PAYLOAD + 1];
+    let r = call(&s.app, Method::POST, &path, Some(&k), Some(append_body(&big, false))).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let ok = vec![1u8; api::MAX_INVITE_PAYLOAD];
+    let r = call(&s.app, Method::POST, &path, Some(&k), Some(append_body(&ok, false))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    for _ in 1..api::MAX_INVITE_ENTRIES {
+        assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::OK);
+    }
+    assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::INSUFFICIENT_STORAGE);
 }

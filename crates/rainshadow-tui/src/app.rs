@@ -470,7 +470,7 @@ fn os_open(path: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     use std::process::{Command, Stdio};
-    let prog = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let prog = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
     // Absolute, so it can't be taken for an option.
     let path = std::path::absolute(path)?;
     let mut child = Command::new(prog).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
@@ -2897,7 +2897,12 @@ impl App {
     /// Paths of the files saved this session, as shown (`~/…`) and as `file://` URLs.
     pub fn saved_links(&self) -> Vec<(String, String)> {
         let Ok(m) = self.saved.lock() else { return vec![] };
-        m.values().map(|p| (tilde(p), file_url(&std::path::absolute(p).unwrap_or_else(|_| p.clone())))).collect()
+        // Only files `/open` would open: a ⌘-click on the link hands the path to the
+        // terminal's URL handler, outside this client's policy.
+        m.values()
+            .filter(|p| openable(p))
+            .map(|p| (tilde(p), file_url(&std::path::absolute(p).unwrap_or_else(|_| p.clone()))))
+            .collect()
     }
 
     /// Where this session saved a line's file, if it's still there.

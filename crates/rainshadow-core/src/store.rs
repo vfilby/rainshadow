@@ -391,6 +391,17 @@ pub struct PendingNetJoin {
     pub welcome: Option<(Vec<u8>, ServerNetId)>,
 }
 
+/// A removal of one of my devices from a network that couldn't be done when the device was
+/// removed elsewhere (its server was unreachable, or the commit failed).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingDeviceRemoval {
+    /// The device's ID (`DeviceId`), the same on every network.
+    pub device_id: [u8; 16],
+    /// The network's group ID.
+    pub net: [u8; 16],
+    pub name: String,
+}
+
 /// Serde-friendly NetworkId.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkIdS(pub MemberId);
@@ -442,6 +453,10 @@ pub struct State {
     /// Networks my other devices offered me that I'm not on yet.
     #[serde(default)]
     pub pending_net_joins: Vec<PendingNetJoin>,
+    /// Devices of mine removed on one network but not yet on another whose server couldn't
+    /// be reached at the time (SPEC §3.2); retried every pass until done.
+    #[serde(default)]
+    pub pending_device_removals: Vec<PendingDeviceRemoval>,
     /// Messages queued while their server was unreachable, oldest first. Plaintext
     /// intents (encrypted at send time, so epoch changes while offline are fine); this
     /// file is 0600 like the rest of local state.

@@ -1444,14 +1444,23 @@ impl Client {
         let bytes = self.fetch_file(buffer, id).await?;
         let path = if dest.is_dir() {
             let name = self.inner.engine.lock().await.file_share(buffer, id)?.name;
-            crate::engine::files::unique_path(dest, &name)
+            crate::engine::files::write_new(dest, &name, &bytes)
+                .await
+                .map_err(|e| ClientError::Invalid(format!("{}: {e}", dest.join(&name).display())))?
         } else {
+            // A path the user named: written as asked, over whatever is there.
+            tokio::fs::write(dest, &bytes)
+                .await
+                .map_err(|e| ClientError::Invalid(format!("{}: {e}", dest.display())))?;
             dest.to_path_buf()
         };
-        tokio::fs::write(&path, &bytes)
-            .await
-            .map_err(|e| ClientError::Invalid(format!("{}: {e}", path.display())))?;
-        crate::engine::files::mark_downloaded(&path).await;
+        if !crate::engine::files::mark_downloaded(&path).await {
+            return Err(ClientError::Invalid(format!(
+                "saved {} but couldn't mark it as a download (Gatekeeper won't check it); \
+                 open it yourself if you trust it",
+                path.display()
+            )));
+        }
         Ok(path)
     }
 
@@ -1747,7 +1756,7 @@ impl Client {
     /// Seeds of my live notify keys: give them to the notification extension so it can
     /// open previews ([`rainshadow_proto::wake::open_preview`]). Changes are announced
     /// with [`Event::PushKeysChanged`].
-    pub async fn push_notify_seeds(&self) -> Vec<[u8; 32]> {
+    pub async fn push_notify_seeds(&self) -> zeroize::Zeroizing<Vec<[u8; 32]>> {
         self.inner.engine.lock().await.push_notify_seeds()
     }
 

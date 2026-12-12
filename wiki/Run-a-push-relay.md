@@ -125,14 +125,22 @@ Separate several URLs with commas. If the variable is unset, these clients wake 
 The relay's public key is public, and nothing proves a cap was made by the app, so anyone can
 mint caps for made-up device tokens. The relay bounds what a cap can cost it:
 
-- A cap whose expiry lies more than 30 days plus one day of clock skew in the future is
+- A cap whose expiry lies more than 7 days plus one day of clock skew in the future is
   refused.
 - At most 64 caps are folded into one pending push per device.
 - Wake-ups are rate-limited to one per 30 seconds per cap and one per 10 seconds per device.
+- The rate table holds at most 16384 devices (`--max-tokens`, or `max_tokens` in the config
+  file), about 56 MiB when every entry holds the most it can, so minted caps can't grow it
+  past the container's 128 MiB.
+- Requests time out after 10 seconds, at most 256 are served at once, and a client gets 10
+  seconds to send its request head.
 
-Minted caps can still fill the relay's in-memory rate table for a few minutes and make it
-spend pushes on bad tokens. See
+Minted caps can still fill the rate table for a few minutes, dropping wake-ups for real
+devices meanwhile, and make the relay spend pushes on bad tokens. See
 [Known limitations](Security-deep-dive#known-limitations), under "Relay cap minting".
+
+The relay logs nothing about device tokens, caps, or senders; failed Apple requests are
+logged without their URL, which would name the token.
 
 Clients accept a relay URL only in the form `https://host[:port]`, with no path.
 
@@ -140,7 +148,7 @@ Clients accept a relay URL only in the form `https://host[:port]`, with no path.
 
 1. Run `key new` to add a key. App builds seal to the newest key they were built with.
 1. Ship an app build with the new key.
-1. After no build uses the old key and 30 days have passed, retire it:
+1. After no build uses the old key and 7 days have passed (a cap's lifetime), retire it:
 
    ```sh
    rainshadow-push --keys relay-keys.json key retire <id>

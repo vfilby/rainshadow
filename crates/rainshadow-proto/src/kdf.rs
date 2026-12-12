@@ -209,6 +209,44 @@ pub fn identity_fingerprint(keys: &[Vec<u8>]) -> Fingerprint {
 mod tests {
     use super::*;
 
+    /// `expand` concatenates `info || suffix` without a length prefix, so no label may be a
+    /// prefix of another: `…/kp` next to `…/kp2` would let a chosen suffix alias derivations.
+    #[test]
+    fn labels_are_prefix_free() {
+        let labels: &[&[u8]] = &[
+            INFO_MAILBOX_MSG,
+            INFO_SEAL_MSG,
+            INFO_MAILBOX_JOIN,
+            INFO_SEAL_JOIN,
+            INFO_MAILBOX_INVITE,
+            INFO_SEAL_INVITE,
+            INFO_MAILBOX_KP,
+            INFO_SEAL_KP,
+            INFO_MAILBOX_WELCOME,
+            INFO_SEAL_WELCOME,
+            INFO_MAILBOX_KP_DEVICE,
+            INFO_SEAL_KP_DEVICE,
+            INFO_NETWORK_SECRET,
+            INFO_WRITE_KEY,
+            INFO_JOIN_SECRET,
+            INFO_INVITE_KEY,
+            SCOPE_DOMAIN,
+            KEY_HASH_DOMAIN,
+            MSGID_DOMAIN,
+            FINGERPRINT_DOMAIN,
+        ];
+        for (i, a) in labels.iter().enumerate() {
+            for (j, b) in labels.iter().enumerate() {
+                assert!(
+                    i == j || !b.starts_with(a),
+                    "{} is a prefix of {}",
+                    String::from_utf8_lossy(a),
+                    String::from_utf8_lossy(b)
+                );
+            }
+        }
+    }
+
     #[test]
     fn derivations_are_deterministic_and_distinct() {
         let s = Secret32([7u8; 32]);

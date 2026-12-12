@@ -11,7 +11,7 @@
 use std::sync::Mutex;
 
 use rainshadow_proto::api::{
-    KEY_GRACE_SECS, MAX_COMMITS_PER_MAILBOX, MAX_ENTRIES_PER_MAILBOX, MAX_FETCH_BYTES,
+    KEY_GRACE_SECS, MAX_COMMITS_PER_MAILBOX, MAX_ENTRIES_PER_MAILBOX, MAX_FETCH_BYTES, MAX_INVITE_ENTRIES,
     REKEY_WINDOW_SECS,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -98,14 +98,26 @@ const SCHEMA_2: &str = "
 ALTER TABLE mailboxes ADD COLUMN kind INTEGER;
 ";
 
-/// Which write path an append comes through. A mailbox keeps the kind of its first append
-/// and refuses the other path from then on.
+/// Which write path an append comes through. A mailbox keeps the kind of its first append;
+/// an invite append to a scoped mailbox is refused, while a scoped append to an invite
+/// mailbox takes it over (a scoped stored ID is a hash nobody can pick, so the invite
+/// registration under it can only be a squat, made after the sweep forgot the mailbox).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailboxKind {
     /// `POST /v2/n/{net}/mailbox/{id}` with the network key (stored under the outer ID).
     Scoped = 0,
     /// `POST /v2/invite/{id}` with the invite key registered for that raw ID.
     Invite = 1,
+}
+
+impl MailboxKind {
+    /// Live entries a mailbox of this kind holds.
+    pub fn max_entries(self) -> u64 {
+        match self {
+            MailboxKind::Scoped => MAX_ENTRIES_PER_MAILBOX,
+            MailboxKind::Invite => MAX_INVITE_ENTRIES,
+        }
+    }
 }
 
 /// Runs the migrations `conn` hasn't had, each in its own transaction. `path` is the file
@@ -331,14 +343,27 @@ impl Db {
         if let Some((_, Some(k))) = existing
             && k != kind as i64
         {
-            return Ok(AppendOutcome::WrongKind);
+            match kind {
+                // An invite key never writes into a network's mailbox.
+                MailboxKind::Invite => return Ok(AppendOutcome::WrongKind),
+                // The network takes back a mailbox that an invite key squatted while the
+                // sweep had forgotten it (see `MailboxKind`): junk and registration go.
+                MailboxKind::Scoped => {
+                    tx.execute("DELETE FROM entries WHERE mailbox = ?1", [&id[..]])?;
+                    tx.execute("DELETE FROM invites WHERE mailbox = ?1", [&id[..]])?;
+                    tx.execute(
+                        "UPDATE mailboxes SET kind = ?2 WHERE id = ?1",
+                        params![&id[..], kind as i64],
+                    )?;
+                }
+            }
         }
         let live: i64 = tx.query_row(
             "SELECT COUNT(*) FROM entries WHERE mailbox = ?1 AND created > ?2",
             params![&id[..], cutoff(now, ttl)],
             |r| r.get(0),
         )?;
-        if live as u64 >= MAX_ENTRIES_PER_MAILBOX {
+        if live as u64 >= kind.max_entries() {
             return Ok(AppendOutcome::Full);
         }
         let mut first_commit_seq = None;
@@ -672,12 +697,27 @@ impl Db {
         expires: u64,
         now: u64,
     ) -> rusqlite::Result<bool> {
-        let n = self.conn().execute(
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        // A mailbox a network writes through its scope is not up for registration.
+        let scoped = tx
+            .query_row(
+                "SELECT 1 FROM mailboxes WHERE id = ?1 AND kind = ?2",
+                params![&mailbox[..], MailboxKind::Scoped as i64],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if scoped {
+            return Ok(false);
+        }
+        let n = tx.execute(
             "INSERT INTO invites (mailbox, hash, expires) VALUES (?1, ?2, ?3)
              ON CONFLICT (mailbox) DO UPDATE SET hash = excluded.hash, expires = excluded.expires
              WHERE invites.hash = excluded.hash OR invites.expires <= ?4",
             params![&mailbox[..], &hash[..], clamp_i64(expires), clamp_i64(now)],
         )?;
+        tx.commit()?;
         Ok(n > 0)
     }
 

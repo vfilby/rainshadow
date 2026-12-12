@@ -113,7 +113,14 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
             let (account, kek) = st.enable_biometric_key().await?;
             let kek_b64 = Zeroizing::new(rainshadow_proto::b64::encode(kek.as_slice()));
             let account = serde_json::to_string(&account).map_err(|e| ErrorDto::invalid(e.to_string()))?;
-            let json = Zeroizing::new(format!(r#"{{"account":{account},"kek":"{}"}}"#, *kek_b64));
+            // Exact capacity: a growing String frees its earlier buffers unwiped.
+            let mut json = Zeroizing::new(String::with_capacity(account.len() + kek_b64.len() + 24));
+            json.push_str(r#"{"account":"#);
+            json.push_str(&account);
+            json.push_str(r#","kek":""#);
+            json.push_str(&kek_b64);
+            json.push_str("\"}");
+            debug_assert_eq!(json.capacity(), account.len() + kek_b64.len() + 24);
             Ok(Out::Secret(Zeroizing::new(json.as_bytes().to_vec())))
         }
         "lock" => {
@@ -449,8 +456,11 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
         // the Notification Service Extension reads (see push.rs).
         "push_notify_seeds" => {
             let seeds = st.client().await?.push_notify_seeds().await;
-            // base64url of raw bytes needs no JSON escaping.
-            let mut json = Zeroizing::new(String::from("["));
+            // base64url of raw bytes needs no JSON escaping. Exact capacity (43 chars of
+            // base64url, two quotes, a comma): a growing String frees earlier buffers unwiped.
+            let cap = 2 + seeds.len() * 46;
+            let mut json = Zeroizing::new(String::with_capacity(cap));
+            json.push('[');
             for (i, s) in seeds.iter().enumerate() {
                 if i > 0 {
                     json.push(',');
@@ -460,6 +470,7 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
                 json.push('"');
             }
             json.push(']');
+            debug_assert_eq!(json.capacity(), cap);
             Ok(Out::Secret(Zeroizing::new(json.as_bytes().to_vec())))
         }
 
