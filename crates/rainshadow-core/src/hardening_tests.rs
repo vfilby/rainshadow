@@ -434,3 +434,22 @@ async fn channels_announced_before_the_snapshot_survive_it() {
     let names = dave.names(&late).await.unwrap();
     assert_eq!(names.len(), 2, "{names:?}");
 }
+
+// ---------------------------------------------------------------------------------------
+// the last op (SPEC §14)
+// ---------------------------------------------------------------------------------------
+
+/// A network with no op can never again invite, kick or manage listed channels, so the only
+/// op can't de-op themself; once someone else is an op, they can.
+#[tokio::test]
+async fn the_last_op_cannot_be_deopped() {
+    let n = setup().await;
+    let r = n.alice.set_op(n.net, "alicenick", false).await;
+    assert!(matches!(r, Err(ClientError::NotPermitted(_))), "{r:?}");
+    let ops = |ms: Vec<crate::Member>| ms.into_iter().filter(|m| m.op).map(|m| m.nick).collect::<Vec<_>>();
+    assert_eq!(ops(n.alice.names(&BufferId::Network(n.net)).await.unwrap()), ["alicenick"]);
+    n.alice.set_op(n.net, "bobnick", true).await.unwrap();
+    n.alice.set_op(n.net, "alicenick", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    assert_eq!(ops(n.bob.names(&BufferId::Network(n.net)).await.unwrap()), ["bobnick"]);
+}

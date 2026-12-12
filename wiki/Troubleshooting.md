@@ -65,6 +65,21 @@ also have been able to reach the server.
   desktop app.
 - Invite links expire after 7 days. If yours expired, ask for a new one.
 
+If the inviter's app admitted you but then quit or lost the server before it sent you the
+network's state, your join stays unfinished. Ask for a new invite link. Your client replaces
+the unfinished join with the new one and says "replaced an unfinished join with this
+invite".
+
+## An invite link stops working with invite_taken
+
+**Message:** a server error with status 409 and the text "invite_taken"
+
+When your client makes an invite link, it registers a key for the link's mailbox on the
+server. The server refused because another live key already holds that mailbox. Only the key
+that registered first can replace it until it expires. Make a new link; it gets a fresh
+mailbox. If this happens to a link you just made, its mailbox ID leaked to someone who
+registered first, or it's an extreme coincidence.
+
 ## A device link is refused because someone hasn't updated
 
 **Message:** "not yet: … on this network uses a rainshadow that doesn't know about several
@@ -131,6 +146,15 @@ codesign --force --deep --sign - /Applications/rainshadow.app
 - Senders' clients wake you only through push relays on their allowlist. If someone's
   terminal client or desktop app doesn't wake you, they may need to add the relay. See
   [Run a push relay](Run-a-push-relay).
+
+## A relay URL is refused
+
+**Message:** "bad relay URL: …"
+
+A push relay URL must be `https://host[:port]`, with no path. Remove anything after the host
+and port, such as a trailing `/v1`, and try again. The same rule applies to each URL in
+`RAINSHADOW_PUSH_RELAYS` for the desktop app and the terminal client, but there a URL with a
+path isn't refused: wake-ups to it are silently never sent.
 
 ## Related pages
 

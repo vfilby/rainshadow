@@ -34,6 +34,13 @@ No protocol change; details in SPEC.md §14 and the wiki's Security deep dive.
 - Push relay: a cap can't claim an expiry past the protocol's 30 days, and the caps one
   device's pending push remembers are capped at 64. A relay URL with a path is refused in
   settings rather than silently never used.
+- `/deop` of the only op is refused: a network without an op could never again invite,
+  kick, or manage listed channels. Make someone else an op first.
+- The two FFI calls that hand the phone apps a secret (notify seeds, the Android biometric
+  wrapping key) now build their reply in a wiped buffer instead of leaving JSON copies on
+  the heap.
+- The wiki has a [Security updates](https://github.com/vfilby/rainshadow/wiki/Security-updates)
+  page that logs every security fix with the release it shipped in.
 - `cargo audit` runs in CI (`.github/workflows/ci.yml`, which also runs the Rust tests);
   `.cargo/audit.toml` lists the advisories the openmls 0.9 pins make unavoidable, with why
   each doesn't apply.

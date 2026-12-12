@@ -363,6 +363,22 @@ so honest clients agree.
 
 In every group, no signature key may appear on two leaves.
 
+Op and channel-creator rights belong to current network members. The op list is pruned on every
+network commit and when a snapshot is applied, and a channel's creator keeps kick rights only
+while they're on the network, so a kicked op or creator loses them with the removal commit, not
+when the cascade reaches each channel.
+
+Every encryption key in a ratchet tree, KeyPackage, Welcome, or GroupInfo must be a 1216-byte
+X-Wing key. Clients check this before the key reaches the KEM library, because the libcrux
+version that OpenMLS 0.9 pins panics on a shorter key (RUSTSEC-2026-0331) and OpenMLS doesn't
+check lengths itself. A KeyPackage, commit, Welcome, or GroupInfo that fails the check is
+rejected.
+
+A message from a past epoch (`max_past_epochs`) is accepted only if its signer, which OpenMLS
+verifies against the leaf of that epoch, is still the member at that leaf. Otherwise it's
+dropped, so a late message from a removed member is never shown as coming from whoever took
+over the leaf.
+
 When someone is removed from the network, the remaining members remove their leaves from every
 channel and direct message. This **cascade** is allowed for anyone, because whether a leaf is
 still bound is a fact every member can check. To avoid every member committing at once, each
@@ -417,6 +433,10 @@ public key.
 
 The relay answers `202` to every well-formed request whether the cap is valid or not, rate-limits
 per cap and per device token, and logs nothing about tokens, caps, IP addresses, or timing.
+Because anyone with the relay's public key can mint a cap, the relay bounds what a cap can
+claim: an expiry at most 30 days plus one day of clock skew in the future, and at most 64 caps
+folded into one pending push per device. Clients accept a relay URL only as a bare `https`
+authority, `https://host[:port]` with no path.
 
 **Caution:** previews aren't signed. Any member of a group can send a wake whose preview names
 any sender and says anything. The default tier shows no preview, so it isn't affected.
@@ -427,8 +447,8 @@ New data directories are encrypted by default. The format is in
 [`SPEC.md` section 9.1](https://github.com/vfilby/rainshadow/blob/main/SPEC.md#91-encryption-at-rest).
 
 - **Data key.** 32 random bytes, created when encryption is turned on, never written to disk
-  unwrapped, and zeroed in memory when dropped. HKDF-SHA256 derives a file key, a history-name
-  key, and a public key ID from it.
+  unwrapped, and zeroed in memory when dropped. HKDF-SHA256 (extract with an empty salt, then
+  expand) derives a file key, a history-name key, and a public key ID from it.
 - **Private files** (MLS state, client state, history, shared-file copies) are each stored as:
 
   ```
@@ -436,7 +456,11 @@ New data directories are encrypted by default. The format is in
   AAD = "rainshadow/v1/at-rest/file\0" ‖ header (29 bytes) ‖ relative path
   ```
 
-  The path in the AAD stops an attacker from swapping one encrypted file for another.
+  The path in the AAD stops an attacker from swapping one encrypted file for another. Whether
+  a directory is encrypted is decided by its vault and its own state files, never by the bytes
+  of a cached shared file: those come from a peer, so `files/` is never sniffed for the `RSAR`
+  magic. A plaintext `local.json` found inside an encrypted directory is replaced by an
+  encrypted one at the next save.
 - **History file names** are encrypted with AES-256 as a single block, so a buffer keeps a
   stable file name without revealing which channel it belongs to.
 - **The vault** (`vault.json`) holds one or more wrappings of the data key, each with

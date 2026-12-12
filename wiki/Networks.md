@@ -96,7 +96,8 @@ Ops can invite people, remove members from the network, and grant or remove op s
 creator of a network is its first op. Ops show with `@` before their nick.
 
 - To make someone an op, enter `/op <nick>`.
-- To remove someone's op status, enter `/deop <nick>`.
+- To remove someone's op status, enter `/deop <nick>`. The last op can't be de-opped; make
+  someone else an op first.
 
 Only current ops can run these commands.
 

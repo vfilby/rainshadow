@@ -338,6 +338,7 @@ device. See [Notifications](Notifications).
 
 These are known, documented, and not yet fixed. IDs match the security review in
 [`SPEC.md` section 14](https://github.com/vfilby/rainshadow/blob/main/SPEC.md#14-known-limitations--roadmap-security-review-phase-4).
+Fixes are logged on [Security updates](Security-updates).
 
 | ID | Limitation | Planned fix |
 |---|---|---|
@@ -359,6 +360,11 @@ These are known, documented, and not yet fixed. IDs match the security review in
 | Push metadata | The push relay, with Apple or the rainshadow server, can link devices woken together. | Oblivious HTTP for wake-ups, wider batching, decoy wake-ups. |
 | Relay cap minting | The relay's public key is public and nothing proves a cap came from the app, so anyone can mint caps for made-up device tokens, fill the relay's rate table for a few minutes at a time, and make it spend pushes on bad tokens. | Per-source rate limits, pausing on bad-token answers from Apple, and relay-issued proof of token registration. |
 | Server move | `/server move` proves the new URL is the same server by asking it about each network's write key, which shows the keys to whatever answers at that URL. | Probe with the key hash instead. |
+| Secrets in app runtimes | On Android the biometric wrapping key crosses to Kotlin as an immutable string that lives until garbage collection, and the phone apps hold the passcode and seeds in their own runtimes while unlocking. The Rust side wipes its copies. | Pass the key as a byte array, and review app-side copies each release. |
+| At-rest migration failure | If turning encryption on or off fails after the commit point and recovery fails too, the running client's next save writes a file in the old format until the next open rolls it forward. Needs an I/O failure at exactly that moment. | Refuse further saves after a failed recovery until restart. |
+| KeyPackage burned by a bad Welcome | OpenMLS deletes a KeyPackage's private key when a Welcome to it is staged, before the client's checks run. A malicious server that hands one KeyPackage to two claimers can silently break the honest Welcome while the inviter believes it was delivered. | Count unexpected failures and warn; peer confirmation of Welcomes. |
+| IDs in error text | Transport error messages carry the request URL, so an error shown in a buffer can name a mailbox ID or network scope. A client log written to disk would hold them. | Strip URLs from transport error messages. |
+| Unbounded op grants | Ops can grant op to any member ID, including ones not on the network, and the op list only grows until a de-op, so a hostile op can bloat it. | Ignore grants to non-members, and cap the list to current members on every network commit. |
 | At rest | No rollback protection; plaintext from before encryption can survive in snapshots and backups; file sizes and counts show. | Remember encryption outside the directory, and add a monotonic counter. |
 | Signatures | MLS signatures are classical Ed25519. | Hybrid ML-DSA signatures when OpenMLS supports them. |
 | Pinned dependencies | OpenMLS 0.9 pins a libcrux KEM and DRBG with known panics on malformed input, and a SQLite build with a known CVE. Clients length-check every key before libcrux sees it, and the server only ever binds client bytes as values. `cargo audit` runs in CI; `.cargo/audit.toml` lists each accepted advisory with its reason. | Move to OpenMLS 0.10 and its libcrux backend when released. |
@@ -391,6 +397,8 @@ and history for new devices coming from one other device. They're listed in
   [`crates/rainshadow-e2e`](https://github.com/vfilby/rainshadow/tree/main/crates/rainshadow-e2e)
   run real clients against a real server over HTTP, then scan the server's database for any
   plaintext name, nick, or message.
+- [Security updates](Security-updates) lists every fix with the release it shipped in and the
+  test that pins it.
 
 ## Report a vulnerability
 

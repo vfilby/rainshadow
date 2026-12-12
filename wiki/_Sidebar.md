@@ -34,6 +34,7 @@
 
 - [Security deep dive](Security-deep-dive)
 - [Cryptography](Cryptography)
+- [Security updates](Security-updates)
 
 **Contribute**
 

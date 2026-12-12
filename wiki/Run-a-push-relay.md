@@ -120,6 +120,22 @@ export RAINSHADOW_PUSH_RELAYS=https://push.example.org
 
 Separate several URLs with commas. If the variable is unset, these clients wake nobody.
 
+## Limits
+
+The relay's public key is public, and nothing proves a cap was made by the app, so anyone can
+mint caps for made-up device tokens. The relay bounds what a cap can cost it:
+
+- A cap whose expiry lies more than 30 days plus one day of clock skew in the future is
+  refused.
+- At most 64 caps are folded into one pending push per device.
+- Wake-ups are rate-limited to one per 30 seconds per cap and one per 10 seconds per device.
+
+Minted caps can still fill the relay's in-memory rate table for a few minutes and make it
+spend pushes on bad tokens. See
+[Known limitations](Security-deep-dive#known-limitations), under "Relay cap minting".
+
+Clients accept a relay URL only in the form `https://host[:port]`, with no path.
+
 ## Rotate the relay's key
 
 1. Run `key new` to add a key. App builds seal to the newest key they were built with.

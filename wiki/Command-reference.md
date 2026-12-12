@@ -86,7 +86,7 @@ To see help for one command in the client, enter `/help <command>`.
 | Command | Description |
 |---|---|
 | `/op <nick>` | Ops only. Make a member an op. |
-| `/deop <nick>` | Ops only. Remove a member's op status. |
+| `/deop <nick>` | Ops only. Remove a member's op status. The only op can't be de-opped: make someone else an op first. |
 | `/kick <nick> [#channel] [reason]` | Ops, or the creator of a listed channel. Remove someone from a channel. Alias: `/k`. |
 | `/network kick <nick> [reason]` | Ops only. Remove someone from the whole network, including every channel and direct message. |
 | `/nick <nick>` | Change your nick on the current network. |

@@ -52,6 +52,8 @@ Download the macOS and Android apps from the
 - [Security deep dive](Security-deep-dive): the threat model, what each party can see, and known
   limitations.
 - [Cryptography](Cryptography): algorithms, key derivation, and every encryption layer in detail.
+- [Security updates](Security-updates): every security fix, the release it shipped in, and the
+  tests that pin it.
 - [Protocol specification](https://github.com/vfilby/rainshadow/blob/main/SPEC.md): the full
   protocol, for implementers.
 

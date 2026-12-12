@@ -195,7 +195,11 @@ minor release.
 
 When a release changes the database schema, the server first copies the database to
 `/data/rainshadow.db.schema<N>-<time>.bak` and logs the path. A server refuses to open a
-database written by a newer version.
+database written by a newer version. Release 0.2.24 introduced schema 2, which records which
+write path created each mailbox so that invite keys and network keys can't reach each other's
+mailboxes. It's applied on first start with the usual backup. From that release, a client that
+tries to register an invite key for a mailbox another live key already holds gets
+`409 invite_taken`.
 
 If a release changes the client API, clients that can't talk to the server say so and keep
 their messages queued until one side is updated.

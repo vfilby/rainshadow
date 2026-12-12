@@ -17,6 +17,9 @@ use crate::state::{R, State};
 pub enum Out {
     Json(Value),
     Bytes(Vec<u8>),
+    /// JSON that holds a secret (notify seeds, the biometric wrapping key): built by hand,
+    /// never through a `serde_json::Value`, and wiped once handed to the app.
+    Secret(Zeroizing<Vec<u8>>),
 }
 
 fn ok<T: serde::Serialize>(v: T) -> R<Out> {
@@ -108,7 +111,10 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
         // Android only: turn biometric unlock on; the app seals the returned key.
         "enable_biometric_key" => {
             let (account, kek) = st.enable_biometric_key().await?;
-            ok(serde_json::json!({ "account": account, "kek": rainshadow_proto::b64::encode(kek.as_slice()) }))
+            let kek_b64 = Zeroizing::new(rainshadow_proto::b64::encode(kek.as_slice()));
+            let account = serde_json::to_string(&account).map_err(|e| ErrorDto::invalid(e.to_string()))?;
+            let json = Zeroizing::new(format!(r#"{{"account":{account},"kek":"{}"}}"#, *kek_b64));
+            Ok(Out::Secret(Zeroizing::new(json.as_bytes().to_vec())))
         }
         "lock" => {
             st.lock().await;
@@ -438,14 +444,21 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
         }
         // The one call that hands Swift secrets: the notify seeds, for the keychain group
         // the Notification Service Extension reads (see push.rs).
-        "push_notify_seeds" => ok(st
-            .client()
-            .await?
-            .push_notify_seeds()
-            .await
-            .iter()
-            .map(|s| rainshadow_proto::b64::encode(s))
-            .collect::<Vec<_>>()),
+        "push_notify_seeds" => {
+            let seeds = st.client().await?.push_notify_seeds().await;
+            // base64url of raw bytes needs no JSON escaping.
+            let mut json = Zeroizing::new(String::from("["));
+            for (i, s) in seeds.iter().enumerate() {
+                if i > 0 {
+                    json.push(',');
+                }
+                json.push('"');
+                json.push_str(&Zeroizing::new(rainshadow_proto::b64::encode(s)));
+                json.push('"');
+            }
+            json.push(']');
+            Ok(Out::Secret(Zeroizing::new(json.as_bytes().to_vec())))
+        }
 
         "set_notify" => {
             let a = args!(args, { buffer: BufferRef, level: NotifyLevelDto });

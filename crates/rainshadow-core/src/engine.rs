@@ -3720,6 +3720,13 @@ impl Engine {
             return Err(ClientError::NotPermitted("you are not an op".into()));
         }
         let target = self.member_by_nick(net, nick)?;
+        // A network with no op can't invite, kick or manage channels again, ever: the
+        // last op stays one until someone else is made op.
+        if !grant && n.ops.len() == 1 && n.ops[0] == target {
+            return Err(ClientError::NotPermitted(
+                "the last op can't be de-opped; make someone else an op first".into(),
+            ));
+        }
         let body = AppBody::Op {
             member: target,
             grant,

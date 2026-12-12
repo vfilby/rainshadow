@@ -161,6 +161,8 @@ pub(crate) fn spawn_call(
                 done(true, &json);
             }
             Ok(Ok(dispatch::Out::Bytes(b))) => done(true, &b),
+            // Wiped when `b` drops, right after the app has copied it.
+            Ok(Ok(dispatch::Out::Secret(b))) => done(true, &b[..]),
             Ok(Err(e)) => done(false, &fail(e)),
             Err(e) => done(false, &fail(ErrorDto { kind: "internal".into(), message: format!("rainshadow failed: {e}") })),
         }
