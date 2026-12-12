@@ -1,0 +1,8 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+*.keystore
+*.jks
+# Built by scripts/build-rust.sh.
+app/src/main/jniLibs/

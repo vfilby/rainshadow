@@ -1,0 +1,727 @@
+package com.eff3.rainshadow.ui
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.AddReaction
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MarkEmailUnread
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.exifinterface.media.ExifInterface
+import com.eff3.rainshadow.core.AppModel
+import com.eff3.rainshadow.core.BufferRef
+import com.eff3.rainshadow.core.ChatLine
+import com.eff3.rainshadow.core.Core
+import com.eff3.rainshadow.core.CoreError
+import com.eff3.rainshadow.core.DeviceDTO
+import com.eff3.rainshadow.core.FileDTO
+import com.eff3.rainshadow.core.Fmt
+import com.eff3.rainshadow.core.ImageCache
+import com.eff3.rainshadow.core.ParsedCommand
+import com.eff3.rainshadow.core.Platform
+import com.eff3.rainshadow.core.Sheet
+import com.eff3.rainshadow.core.args
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatScreen(buffer: BufferRef, showBack: Boolean) {
+    val info = AppModel.buffers[buffer.key]
+    val composer = remember(buffer.key) { ComposerState() }
+    LaunchedEffect(buffer.key) {
+        AppModel.loadIfNeeded(buffer)
+        AppModel.markRead(buffer)
+    }
+    Column(Modifier.fillMaxSize().background(T.chat).imePadding()) {
+        TopAppBar(
+            navigationIcon = {
+                if (showBack) IconButton(onClick = { AppModel.selection = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            },
+            title = {
+                Column(Modifier.clickable { AppModel.present(Sheet.BufferInfo(buffer)) }.testTag("chat-title")) {
+                    Text(info?.title ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    val t = info?.topic
+                    if (!t.isNullOrEmpty()) Text(t, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = T.muted)
+                }
+            },
+            actions = {
+                IconButton(onClick = { AppModel.present(Sheet.BufferInfo(buffer)) }) { Icon(Icons.Outlined.Info, "Details") }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = T.bg),
+        )
+        // Thread replies live in the thread sheet; the main list shows roots and the rest.
+        val lines = AppModel.lines[buffer.key].orEmpty().filter { it.replyTo == null }
+        Messages(buffer, lines, Modifier.weight(1f), composer)
+        Composer(buffer, composer, threadRoot = null)
+    }
+}
+
+@Composable
+private fun Messages(buffer: BufferRef, lines: List<ChatLine>, modifier: Modifier, composer: ComposerState) {
+    val state = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var loadingOlder by remember { mutableStateOf(false) }
+    val newest = lines.lastOrNull()
+    // Newest at the bottom (reversed list). A reader at the bottom stays there as lines
+    // arrive; my own sends jump there even when scrolled up.
+    LaunchedEffect(newest?.key) {
+        if (newest != null && (state.firstVisibleItemIndex <= 1 || newest.mine)) state.animateScrollToItem(0)
+    }
+    val reversed = lines.asReversed()
+    LazyColumn(modifier.fillMaxWidth(), state = state, reverseLayout = true) {
+        itemsIndexed(reversed, key = { _, l -> l.key }) { i, l ->
+            val prev = reversed.getOrNull(i + 1) // the one above it
+            Column {
+                if (prev == null || Fmt.dayOf(prev.instant) != Fmt.dayOf(l.instant)) DaySeparator(l)
+                MessageRow(l, continued = continues(prev, l), inThread = false, composer = composer)
+            }
+        }
+        item(key = "top") {
+            when {
+                AppModel.hasOlder(buffer) -> Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                    if (loadingOlder) CircularProgressIndicator(Modifier.size(20.dp))
+                    else TextButton(onClick = {
+                        scope.launch { loadingOlder = true; AppModel.loadOlder(buffer); loadingOlder = false }
+                    }) { Text("Load earlier messages", fontSize = 13.sp) }
+                }
+                AppModel.lines[buffer.key] != null -> Text(
+                    "This is the beginning of what this device has.", color = T.faint, fontSize = 12.sp,
+                    textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(16.dp),
+                )
+            }
+        }
+    }
+}
+
+/** Same sender within five minutes: no repeated nick header (Letter layout). */
+private fun continues(prev: ChatLine?, l: ChatLine): Boolean {
+    if (prev == null || prev.kind != "privmsg" || l.kind != "privmsg" || prev.from != l.from || prev.change != null) return false
+    return l.tsMs - prev.tsMs < 5 * 60 * 1000
+}
+
+@Composable
+private fun DaySeparator(l: ChatLine) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f).height(1.dp).background(T.border))
+        Text(Fmt.day(l.instant), color = T.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 8.dp))
+        Box(Modifier.weight(1f).height(1.dp).background(T.border))
+    }
+}
+
+/** The reactions offered first (the desktop's picker). */
+val quickEmoji = listOf("👍", "🌊", "😂", "👀", "❤️")
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+fun MessageRow(line: ChatLine, continued: Boolean, inThread: Boolean, composer: ComposerState) {
+    if (line.kind == "notice" || line.change != null) {
+        Text(
+            line.text, color = T.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
+        )
+        return
+    }
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.fillMaxWidth()
+                .background(if (line.mentionsMe) T.accent.copy(alpha = 0.07f) else Color.Transparent)
+                .combinedClickable(onClick = {}, onLongClick = { menu = true })
+                .alpha(if (line.state == "pending") 0.6f else 1f),
+        ) {
+            Box(Modifier.width(3.dp).heightIn(min = 24.dp).background(if (line.mentionsMe) T.accent else Color.Transparent))
+            Column(Modifier.padding(start = 13.dp, end = 16.dp, top = 2.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (!continued) {
+                    Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.Bottom) {
+                        Text(line.nick, color = nickColor(line.nick), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(Fmt.time(line.instant), color = T.muted, fontSize = 11.sp)
+                    }
+                }
+                if (!inThread && line.replyTo != null) ReplyQuote(line.buffer, line.replyTo)
+                if (line.kind == "action") {
+                    val nickC = nickColor(line.nick)
+                    val p = T
+                    Text(buildAnnotatedString {
+                        withStyle(SpanStyle(color = p.muted)) { append("* ") }
+                        withStyle(SpanStyle(color = nickC)) { append(line.nick) }
+                        append(" ")
+                        append(Markdown.inline(line.text, p.link, p.muted, p.sunk))
+                    }, color = T.fg, fontStyle = FontStyle.Italic, fontSize = 15.sp)
+                } else if (line.text.isNotEmpty()) {
+                    MarkdownText(line.text)
+                }
+                line.file?.let { FileView(line, it) }
+                if (line.edited) Text("(edited)", color = T.muted, fontSize = 11.sp)
+                if (line.reactions.isNotEmpty()) {
+                    val me = AppModel.network(line.buffer.network)?.myNick
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (r in line.reactions) {
+                            val mine = me != null && me in r.nicks
+                            Text(
+                                "${r.emoji} ${r.nicks.size}", fontSize = 13.sp, color = T.fg,
+                                modifier = Modifier.clip(CircleShape)
+                                    .background(if (mine) T.accent.copy(alpha = 0.18f) else T.raised)
+                                    .border(1.dp, if (mine) T.accent else T.border, CircleShape)
+                                    .clickable { AppModel.react(line, r.emoji) }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+                if (!inThread && line.replyCount > 0) {
+                    Row(
+                        Modifier.clickable { AppModel.present(Sheet.Thread(line.buffer, line)) }.padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Reply, null, tint = T.link, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("${line.replyCount} repl${if (line.replyCount == 1) "y" else "ies"}", color = T.link, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                LineState(line)
+            }
+        }
+        DropdownMenu(menu, onDismissRequest = { menu = false }) {
+            val close = { menu = false }
+            if (line.id != null) {
+                if (!inThread) MenuItem("Reply in thread", Icons.AutoMirrored.Filled.Reply) { close(); AppModel.present(Sheet.Thread(line.buffer, line)) }
+                Row(Modifier.padding(horizontal = 8.dp)) {
+                    for (e in quickEmoji) TextButton(onClick = { close(); AppModel.react(line, e) }) { Text(e, fontSize = 18.sp) }
+                }
+                MenuItem("Other reaction…", Icons.Outlined.AddReaction) { close(); AppModel.present(Sheet.React(line)) }
+                if (line.mine && line.kind != "notice" && line.file == null) {
+                    MenuItem("Edit", Icons.Outlined.Edit) { close(); composer.editing = line; composer.text = line.text }
+                }
+            }
+            if (line.text.isNotEmpty()) MenuItem("Copy text", Icons.Outlined.ContentCopy) { close(); Platform.copy(line.text) }
+            if (line.id != null) {
+                MenuItem("Message info", Icons.Outlined.Info) { close(); AppModel.present(Sheet.Path(line)) }
+                if (!inThread) MenuItem("Mark unread from here", Icons.Outlined.MarkEmailUnread) {
+                    close()
+                    AppModel.launch { Core.run("mark_unread", args("buffer" to line.buffer, "from" to line.id)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LineState(line: ChatLine) {
+    when (line.state) {
+        "pending" -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Schedule, null, tint = T.rain, modifier = Modifier.size(12.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Waiting to send", color = T.rain, fontSize = 11.sp)
+        }
+        "failed" -> Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.ErrorOutline, null, tint = T.danger, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Not sent${line.failure?.let { ": $it" } ?: ""}", color = T.danger, fontSize = 12.sp)
+            }
+            line.id?.let { id ->
+                Row {
+                    TextButton(onClick = {
+                        AppModel.launch {
+                            Core.run("retry_pending", args("id" to id))
+                            Core.run("retry_now")
+                        }
+                    }) { Text("Retry", fontSize = 12.sp) }
+                    TextButton(onClick = { AppModel.launch { Core.run("discard_pending", args("id" to id)) } }) {
+                        Text("Discard", color = T.danger, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReplyQuote(buffer: BufferRef, parentId: String) {
+    val p = AppModel.line(buffer, parentId)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.AutoMirrored.Filled.Reply, null, tint = T.muted, modifier = Modifier.size(12.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(p?.let { "${it.nick}: ${it.text}" } ?: "an earlier message", color = T.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+// ----- composer -----
+
+@Stable
+class ComposerState {
+    var text by mutableStateOf("")
+    var editing by mutableStateOf<ChatLine?>(null)
+    var error by mutableStateOf<String?>(null)
+    /** What a command did (not an error): `/device list`. */
+    var notice by mutableStateOf<String?>(null)
+    var sending by mutableStateOf<String?>(null)
+}
+
+@Composable
+fun Composer(buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var attach by remember { mutableStateOf(false) }
+    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch { sendPhoto(context, uri, buffer, state, threadRoot) }
+    }
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch { sendFile(context, uri, buffer, state, threadRoot) }
+    }
+    val trimmed = state.text.trim()
+    // A pasted invite or device link is never sent to a conversation by accident.
+    val isLink = trimmed.startsWith("rainshadow://") && !trimmed.contains(" ")
+    val canSend = trimmed.isNotEmpty() && state.sending == null && !isLink
+    Column(
+        Modifier.fillMaxWidth().background(T.bg).navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        state.editing?.let { e ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Edit, null, tint = T.accent, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Editing", color = T.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(8.dp))
+                Text(e.text, color = T.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                IconButton(onClick = { state.editing = null; state.text = "" }) { Icon(Icons.Filled.Close, "Cancel edit", tint = T.muted) }
+            }
+        }
+        state.sending?.let {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(it, color = T.muted, fontSize = 12.sp)
+            }
+        }
+        if (isLink) Text("That's a rainshadow link. Sending it here would share it with everyone in this conversation.", color = T.danger, fontSize = 12.sp)
+        state.error?.let { Text(it, color = T.danger, fontSize = 12.sp) }
+        state.notice?.let { Text(it, color = T.muted, fontSize = 12.sp) }
+        Row(verticalAlignment = Alignment.Bottom) {
+            if (threadRoot == null && state.editing == null) {
+                Box {
+                    IconButton(onClick = { attach = true }) { Icon(Icons.Filled.AttachFile, "Attach", tint = T.dim) }
+                    DropdownMenu(attach, onDismissRequest = { attach = false }) {
+                        MenuItem("Photo", Icons.Outlined.Image) {
+                            attach = false
+                            AppModel.beginExcursion()
+                            photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                        MenuItem("File", Icons.Outlined.Description) {
+                            attach = false
+                            AppModel.beginExcursion()
+                            files.launch(arrayOf("*/*"))
+                        }
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = state.text,
+                onValueChange = { state.text = it; state.error = null },
+                placeholder = { Text(if (threadRoot != null) "Reply in thread" else "Message ${AppModel.buffers[buffer.key]?.title ?: ""}") },
+                maxLines = 6,
+                shape = RoundedCornerShape(20.dp),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = T.raised, unfocusedContainerColor = T.raised,
+                    focusedBorderColor = T.border, unfocusedBorderColor = T.border,
+                ),
+                modifier = Modifier.weight(1f).testTag("composer"),
+            )
+            IconButton(
+                onClick = { scope.launch { submit(buffer, state, threadRoot) } }, enabled = canSend,
+                modifier = Modifier.testTag("send"),
+            ) {
+                Icon(
+                    if (state.editing == null) Icons.AutoMirrored.Filled.Send else Icons.Filled.Check,
+                    if (state.editing == null) "Send" else "Save edit",
+                    tint = if (canSend) T.accent else T.faint,
+                )
+            }
+        }
+    }
+}
+
+private suspend fun submit(buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
+    val text = state.text.trim()
+    if (text.isEmpty()) return
+    state.error = null
+    state.notice = null
+    try {
+        val e = state.editing
+        if (e?.id != null) {
+            Core.run("edit", args("buffer" to buffer, "target" to e.id, "text" to text))
+            state.editing = null
+        } else if (text.startsWith("/") && !text.startsWith("//")) {
+            runCommand(text, buffer, state, threadRoot)
+        } else {
+            // `//text` sends a literal leading slash, like IRC clients.
+            AppModel.send(buffer, if (text.startsWith("//")) text.drop(1) else text, threadRoot?.id)
+        }
+        state.text = ""
+    } catch (e: CoreError) {
+        state.error = e.message
+    } catch (e: Exception) {
+        state.error = e.message
+    }
+}
+
+/** Slash commands, parsed by the shared Rust parser (as in the iOS app). */
+private suspend fun runCommand(text: String, buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
+    val c: ParsedCommand = Core.call("parse_command", args("input" to text))
+    val net = buffer.network
+    when (c.kind) {
+        "say" -> AppModel.send(buffer, c.string ?: "", threadRoot?.id)
+        "me" -> AppModel.send(buffer, c.string ?: "", threadRoot?.id, action = true)
+        "nick" -> Core.run("set_nick", args("network" to net, "nick" to (c.string ?: "")))
+        "topic" -> c.string?.let { Core.run("set_topic", args("channel" to buffer, "topic" to it)) } ?: AppModel.present(Sheet.BufferInfo(buffer))
+        "join" -> if (net != null) AppModel.select(AppModel.joinOrCreate(net, c.field("channel") ?: "", c.flag("closed") ?: false))
+        "part", "close" -> Core.run("part", args("buffer" to buffer, "reason" to c.string))
+        "query" -> if (net != null) AppModel.select(Core.call("open_query", args("network" to net, "nick" to (c.string ?: ""))))
+        "msg" -> {
+            val target = c.field("target") ?: ""
+            val b: BufferRef = if (target.startsWith("#")) Core.call("resolve_channel", args("network" to net, "input" to target))
+            else Core.call("open_query", args("network" to net, "nick" to target))
+            AppModel.send(b, c.field("text") ?: "")
+        }
+        "invite" -> {
+            val ch: BufferRef = c.field("channel")?.let { Core.call("resolve_channel", args("network" to net, "input" to it)) } ?: buffer
+            Core.run("invite", args("channel" to ch, "nick" to (c.field("nick") ?: "")))
+        }
+        "kick" -> Core.run("kick", args("channel" to buffer, "nick" to (c.field("nick") ?: ""), "reason" to c.field("reason")))
+        "network_kick" -> Core.run("kick_from_network", args("network" to net, "nick" to (c.field("nick") ?: ""), "reason" to c.field("reason")))
+        "op", "deop" -> Core.run("set_op", args("network" to net, "nick" to (c.string ?: ""), "grant" to (c.kind == "op")))
+        "rename" -> Core.call<BufferRef>("rename_channel", args("channel" to buffer, "newName" to (c.string ?: "")))
+        "mode" -> c.bool?.let { Core.run("set_channel_invite_only", args("channel" to buffer, "inviteOnly" to it)) } ?: AppModel.present(Sheet.BufferInfo(buffer))
+        "group" -> Core.run("set_channel_group", args("channel" to buffer, "group" to c.string))
+        "ungroup" -> Core.run("set_channel_group", args("channel" to buffer, "group" to null))
+        "notify" -> {
+            val s = c.string
+            if (s == null) AppModel.present(Sheet.BufferInfo(buffer))
+            else Core.run("set_notify", args("buffer" to buffer, "level" to (mapOf("all" to "all", "you" to "for_you", "quiet" to "quiet")[s] ?: "all")))
+        }
+        "names", "whois", "verify", "unverify" -> AppModel.present(Sheet.BufferInfo(buffer))
+        "list" -> net?.let { AppModel.present(Sheet.Directory(it)) }
+        "network_invite", "network_invite_note" -> net?.let { AppModel.present(Sheet.Invite(it)) }
+        "network_join" -> AppModel.present(Sheet.Join(c.field("link") ?: ""))
+        // Several devices per person (SPEC §3.2).
+        "device_add" -> AppModel.present(Sheet.Join(c.string ?: ""))
+        "device_link" -> net?.let { AppModel.present(Sheet.DeviceLink(it)) }
+        "device_list" -> {
+            val ds: List<DeviceDTO> = Core.call("devices", args("network" to net))
+            state.notice = ds.joinToString("\n") { "${it.name}  ${it.fingerprint}${if (it.thisDevice) "  (this device)" else ""}" }
+        }
+        "device_remove" -> {
+            Core.run("remove_device", args("network" to net, "fingerprint" to (c.string ?: "")))
+            state.notice = "Device removed. Members' apps take it out of your channels within seconds."
+        }
+        "device_name" -> {
+            Core.run("set_device_name", args("name" to (c.string ?: "")))
+            state.notice = "Your other devices will call this one ${c.string ?: ""}."
+        }
+        "device_history" -> {
+            Core.run("request_history", args("network" to net, "days" to (c.int ?: 30)))
+            state.notice = "Asked your other device for older history."
+        }
+        "network_create" -> AppModel.present(Sheet.Create(c.field("link") ?: ""))
+        "network_leave", "network_list" -> net?.let { AppModel.present(Sheet.Network(it)) }
+        "catch_up" -> AppModel.present(Sheet.ForYou)
+        "done" -> Core.run("mark_all_read", args("network" to net))
+        "poll" -> Core.run("poll_now")
+        "dev" -> AppModel.changeDevMode(c.bool ?: !AppModel.devMode)
+        "reply", "edit", "react", "thread", "why" ->
+            throw CoreError("usage", "Long-press a message to reply, edit, react or see its info.")
+        "help" -> throw CoreError(
+            "usage",
+            "Commands work as in the terminal and desktop clients: /me /join /part /topic /nick /query /msg /invite /kick /op /rename /mode /group /notify /list /names /done /device /dev …",
+        )
+        else -> throw CoreError("usage", "/${c.kind.replace('_', ' ')} isn't available on Android yet.")
+    }
+}
+
+// ----- files -----
+
+private const val MAX_FILE = 64L * 1024 * 1024
+
+private suspend fun upload(name: String, data: ByteArray, buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
+    val caption = state.text.trim()
+    state.sending = "Encrypting and uploading $name…"
+    try {
+        Core.call<String>("send_file", args("buffer" to buffer, "name" to name, "caption" to caption, "replyTo" to threadRoot?.id), body = data)
+        state.text = ""
+    } catch (e: Exception) {
+        state.error = e.message
+    } finally {
+        state.sending = null
+    }
+}
+
+private fun nameAndSize(context: Context, uri: Uri): Pair<String, Long> {
+    var name = "file"
+    var size = -1L
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+        if (c.moveToFirst()) {
+            c.getString(0)?.let { name = it }
+            if (!c.isNull(1)) size = c.getLong(1)
+        }
+    }
+    return name to size
+}
+
+private suspend fun sendFile(context: Context, uri: Uri, buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
+    val (name, size) = withContext(Dispatchers.IO) { runCatching { nameAndSize(context, uri) }.getOrDefault("file" to -1L) }
+    if (size > MAX_FILE) {
+        state.error = "Files can be at most 64 MB."
+        return
+    }
+    val data = withContext(Dispatchers.IO) {
+        runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+    }
+    if (data == null || data.size > MAX_FILE) {
+        state.error = if (data == null) "Couldn't read that file." else "Files can be at most 64 MB."
+        return
+    }
+    upload(name, data, buffer, state, threadRoot)
+}
+
+/** Photos are re-encoded before sending: that drops EXIF/GPS and whatever else they carry. */
+private suspend fun sendPhoto(context: Context, uri: Uri, buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
+    val jpeg = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 4096) sample *= 2
+            var bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?: return@runCatching null
+            val rotation = ExifInterface(bytes.inputStream()).rotationDegrees
+            if (rotation != 0) {
+                bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(rotation.toFloat()) }, true)
+            }
+            ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+        }.getOrNull()
+    }
+    if (jpeg == null) {
+        state.error = "That photo couldn't be prepared."
+        return
+    }
+    val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))
+    upload("Photo $stamp.jpg", jpeg, buffer, state, threadRoot)
+}
+
+/** Decode at most ~2048 px on the long side: previews stay in memory only. */
+fun decodePreview(bytes: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+}
+
+@Composable
+private fun FileView(line: ChatLine, file: FileDTO) {
+    var image by remember(line.key) { mutableStateOf(ImageCache.get(line.key)) }
+    var failed by remember(line.key) { mutableStateOf(false) }
+    if (file.previewable && !failed) {
+        LaunchedEffect(line.key) {
+            if (image != null) return@LaunchedEffect
+            val gen = ImageCache.generation
+            try {
+                val data = Core.raw("file_preview", args("buffer" to line.buffer, "id" to (line.id ?: "")))
+                val bmp = withContext(Dispatchers.Default) { decodePreview(data) }
+                if (bmp != null) { if (ImageCache.put(line.key, bmp, gen)) image = bmp } else failed = true
+            } catch (e: Exception) {
+                failed = true
+            }
+        }
+        val img = image
+        if (img != null) {
+            Image(
+                img.asImageBitmap(), "Image ${file.name}", contentScale = ContentScale.Fit,
+                modifier = Modifier.widthIn(max = 280.dp).heightIn(max = 280.dp).clip(RoundedCornerShape(10.dp))
+                    .clickable { AppModel.present(Sheet.Image(line)) },
+            )
+        } else {
+            Box(Modifier.size(200.dp, 140.dp).background(T.raised, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(24.dp))
+            }
+        }
+    } else {
+        FileCard(line, file)
+    }
+}
+
+@Composable
+private fun FileCard(line: ChatLine, file: FileDTO) {
+    var error by remember { mutableStateOf<String?>(null) }
+    val export = rememberFileExport(line, file) { error = it }
+    Row(
+        Modifier.widthIn(max = 340.dp).background(T.raised, RoundedCornerShape(12.dp)).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Description, null, tint = T.dim, modifier = Modifier.size(28.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(file.name, color = T.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(Fmt.size(file.size), color = T.muted, fontSize = 12.sp)
+            error?.let { Text(it, color = T.danger, fontSize = 12.sp) }
+        }
+        if (export.working) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        else {
+            IconButton(onClick = export.save) { Icon(Icons.Outlined.Download, "Save ${file.name}", tint = T.dim) }
+            IconButton(onClick = export.share) { Icon(Icons.Outlined.Share, "Share ${file.name}", tint = T.dim) }
+        }
+    }
+}
+
+class FileExport(val save: () -> Unit, val share: () -> Unit, val working: Boolean)
+
+/**
+ * Nothing is opened or run from the app. Save writes the decrypted file where the user picks
+ * (the system file picker); Share hands a temporary copy to the app the user picks, and the
+ * copy is deleted on the next lock.
+ */
+@Composable
+fun rememberFileExport(line: ChatLine, file: FileDTO, onError: (String?) -> Unit): FileExport {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var working by remember { mutableStateOf(false) }
+    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(file.mime.ifEmpty { "application/octet-stream" })) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            working = true
+            try {
+                val data = Core.raw("fetch_file", args("buffer" to line.buffer, "id" to (line.id ?: "")))
+                withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(data) } }
+                onError(null)
+            } catch (e: Exception) {
+                onError(e.message)
+            } finally {
+                working = false
+            }
+        }
+    }
+    return FileExport(
+        save = {
+            AppModel.beginExcursion()
+            saver.launch(file.name)
+        },
+        share = {
+            scope.launch {
+                working = true
+                try {
+                    val data = Core.raw("fetch_file", args("buffer" to line.buffer, "id" to (line.id ?: "")))
+                    val uri = withContext(Dispatchers.IO) { Platform.exportFile(file.name, data) }
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = file.mime.ifEmpty { "application/octet-stream" }
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    AppModel.beginExcursion()
+                    context.startActivity(Intent.createChooser(send, file.name))
+                    onError(null)
+                } catch (e: Exception) {
+                    onError(e.message)
+                } finally {
+                    working = false
+                }
+            }
+        },
+        working = working,
+    )
+}

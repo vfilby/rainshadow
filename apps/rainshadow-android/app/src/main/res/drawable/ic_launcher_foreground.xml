@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from assets/rainshadow.svg (by hand: keep in step with it). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="1236" android:viewportHeight="1236">
+    <group android:translateX="106" android:translateY="106">
+        <clip-path android:pathData="M100,100 H924 V1130 H100 Z" />
+        <!-- lee side: clear sky, moon, stars -->
+        <path android:pathData="M555,315 a160,160 0 1,0 320,0 a160,160 0 1,0 -320,0 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="radial" android:centerX="715" android:centerY="315" android:gradientRadius="160">
+                    <item android:offset="0.6" android:color="#4DECE6D3" />
+                    <item android:offset="1" android:color="#00ECE6D3" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:fillColor="#ECE6D3" android:pathData="M615,315 a100,100 0 1,0 200,0 a100,100 0 1,0 -200,0 Z" />
+        <path android:fillColor="#ECE6D3" android:pathData="M838,215 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0 Z M580,190 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 Z M860,425 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 Z" />
+        <!-- windward side: rain out of the cloud onto the slope -->
+        <path android:strokeColor="#8D97C4" android:strokeWidth="13" android:strokeLineCap="round" android:pathData="M147,417 l-15,53 M196,428 l-15,53 M246,417 l-15,53 M295,428 l-15,53 M170,500 l-12,43 M221,513 l-12,43 M271,504 l-12,43" />
+        <path android:fillColor="#C9CFE6" android:pathData="M52,405 C52,363 94,341 136,350 C149,308 204,293 240,316 C266,279 333,281 353,322 C394,314 421,347 409,382 C428,392 424,411 405,413 L52,413 Z" />
+        <!-- moonlit rim on the skyline -->
+        <path android:strokeColor="#A3ACD6" android:strokeWidth="40" android:strokeLineJoin="miter" android:strokeMiterLimit="8" android:pathData="M40,720 L170,630 L250,670 L370,520 L430,560 L520,360 L610,500 L670,455 L790,600 L850,575 L990,690" />
+        <!-- the range -->
+        <path android:fillColor="#07080C" android:pathData="M40,1130 L40,720 L170,630 L250,670 L370,520 L430,560 L520,360 L610,500 L670,455 L790,600 L850,575 L990,690 L990,1130 Z" />
+        <path android:fillColor="#ECE6D3" android:pathData="M520,360 L572,437 L549,425 L529,452 L505,424 L482,438 Z" />
+    </group>
+</vector>

@@ -143,6 +143,7 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+      # Shared with android.yml, which releases the same version's APK (scripts/github-release.sh).
       - name: Release
         if: env.RELEASE == 'true'
         env:
@@ -150,28 +151,14 @@ jobs:
           VERSION: ${{ steps.v.outputs.version }}
           MODE: ${{ steps.sign.outputs.mode }}
         run: |
-          TAG="v$VERSION"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            PREV="$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)"
-            {
-              echo "Built from $GITHUB_SHA."
-              echo
-              if [ -n "$PREV" ]; then
-                echo "### Changes since $PREV"
-                echo
-                git log --no-merges --format='- %s (%h)' "$PREV..HEAD"
-              fi
-              if [ "$MODE" = ad-hoc ]; then
-                echo
-                echo "### Installing"
-                echo
-                echo "\`rainshadow-$VERSION-macos-universal.dmg\` (or \`.zip\`) runs on Apple silicon and Intel, macOS 13+."
-                echo "It isn't notarized, so macOS blocks the first launch: open it once, then"
-                echo "System Settings → Privacy & Security → \"Open Anyway\". Or clear the download flag:"
-                echo "\`xattr -dr com.apple.quarantine /Applications/rainshadow.app\`."
-              fi
-            } > notes.md
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "rainshadow $VERSION" \
-              --notes-file notes.md --latest
-          fi
-          gh release upload "$TAG" out/* --clobber
+          {
+            echo "### macOS"
+            echo
+            echo "\`rainshadow-$VERSION-macos-universal.dmg\` (or \`.zip\`) runs on Apple silicon and Intel, macOS 13+."
+            if [ "$MODE" = ad-hoc ]; then
+              echo "It isn't notarized, so macOS blocks the first launch: open it once, then"
+              echo "System Settings → Privacy & Security → \"Open Anyway\". Or clear the download flag:"
+              echo "\`xattr -dr com.apple.quarantine /Applications/rainshadow.app\`."
+            fi
+          } > "$RUNNER_TEMP/section.md"
+          scripts/github-release.sh "$VERSION" "$RUNNER_TEMP/section.md" out/*

@@ -1,0 +1,183 @@
+# The Android app (apps/rainshadow-android), sideloaded: every build on main is attached to
+# the same GitHub release vX.Y.Z as the desktop app built from the commit
+# (scripts/github-release.sh), as
+#   rainshadow-X.Y.Z-android.apk   phones and tablets, Android 7.0+, arm64 / arm32 / x86_64
+#   SHA256SUMS-android
+# The version is scripts/version.sh; the version code is the commit count, so each APK
+# installs over the last. The app checks GitHub for newer releases (Settings → Updates).
+#
+# Run by hand on main to (re)release the current commit; on any other branch it builds and
+# keeps the APK as a workflow artifact only.
+#
+# Signing: the release key comes from repository secrets and is applied with apksigner
+# after Gradle (it never reaches Gradle). apps/rainshadow-android/scripts/release-key.sh
+# makes the key and sets them:
+#   ANDROID_KEYSTORE           base64 of the PKCS12 keystore
+#   ANDROID_KEYSTORE_PASSWORD  its password (the key's too)
+#   ANDROID_KEY_ALIAS          the key's alias
+# If apps/rainshadow-android/release-cert.sha256 is committed, the APK's signer must be
+# that certificate: a changed secret can't quietly change the key users install from.
+# Without the secrets the APK is signed with a throwaway key and kept as a workflow artifact
+# only: a release signed that way couldn't be updated by the next one.
+name: android
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/rainshadow-android/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "VERSION"
+      - "scripts/github-release.sh"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One release at a time, in push order.
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  APP_DIR: apps/rainshadow-android
+  RELEASE: ${{ github.ref == 'refs/heads/main' }}
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the patch number and version code count commits
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # rust-toolchain.toml pins the version; build-rust.sh adds the Android targets.
+      - name: Rust targets
+        run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+
+      # RAINSHADOW_VERSION / _GIT_HASH stamp the core (crates/rainshadow-version).
+      - name: Version
+        id: v
+        run: |
+          read -r VERSION HASH < <(scripts/version.sh --hash)
+          CODE=$(git rev-list --count HEAD)
+          {
+            echo "RAINSHADOW_VERSION=$VERSION"
+            echo "RAINSHADOW_GIT_HASH=$HASH"
+          } >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "name=rainshadow-$VERSION-android" >> "$GITHUB_OUTPUT"
+          echo "rainshadow $VERSION ($HASH), version code $CODE"
+
+      # The runner image's newest NDK. Clippy first: the Android-only code (the JNI layer,
+      # the core's flock) isn't compiled anywhere else.
+      - name: Rust core (rainshadow-ffi) for arm64-v8a, armeabi-v7a, x86_64
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "NDK: $ANDROID_NDK_HOME"
+          CARGO_CMD=clippy "$APP_DIR/scripts/build-rust.sh" arm64-v8a
+          "$APP_DIR/scripts/build-rust.sh"
+
+      - name: Build the APK (unsigned)
+        working-directory: ${{ env.APP_DIR }}
+        run: ./gradlew assembleRelease -PskipRust=true -PunsignedRelease=true --no-configuration-cache
+
+      - name: Sign
+        id: sign
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          NAME: ${{ steps.v.outputs.name }}
+        run: |
+          build_tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          echo "BUILD_TOOLS=$build_tools" >> "$GITHUB_ENV"
+          ks="$RUNNER_TEMP/release.p12"
+          trap 'rm -f "$ks"' EXIT
+          if [ -n "$KEYSTORE" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+            base64 -d <<<"$KEYSTORE" > "$ks"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No Android release key (ANDROID_KEYSTORE…): signing with a throwaway key, no release. See apps/rainshadow-android/README.md, Releases."
+            KS_PASS="$(openssl rand -hex 16)"
+            KEY_ALIAS=throwaway
+            keytool -genkeypair -keystore "$ks" -storetype PKCS12 -storepass "$KS_PASS" -alias "$KEY_ALIAS" \
+              -keyalg EC -groupname secp256r1 -validity 30 -dname "CN=rainshadow test build" >/dev/null
+            echo "mode=throwaway" >> "$GITHUB_OUTPUT"
+          fi
+          mkdir -p out
+          # Gradle zipaligned it; apksigner signs with schemes v2 (Android 7.0+) and v3.
+          KS_PASS="$KS_PASS" "$build_tools/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KS_PASS --key-pass env:KS_PASS --min-sdk-version 24 \
+            --out "out/$NAME.apk" "$APP_DIR/app/build/outputs/apk/release/app-release-unsigned.apk"
+
+      - name: Check the APK
+        env:
+          NAME: ${{ steps.v.outputs.name }}
+          VERSION: ${{ steps.v.outputs.version }}
+          CODE: ${{ steps.v.outputs.code }}
+          MODE: ${{ steps.sign.outputs.mode }}
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          apk="out/$NAME.apk"
+          badging="$("$BUILD_TOOLS/aapt2" dump badging "$apk")"
+          grep -q "package: name='com.eff3.rainshadow' versionCode='$CODE' versionName='$VERSION'" <<<"$badging" \
+            || fail "expected com.eff3.rainshadow $VERSION ($CODE): $(head -1 <<<"$badging")"
+          grep -q "minSdkVersion:'24'" <<<"$badging" || fail "minSdk isn't 24"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            unzip -l "$apk" "lib/$abi/librainshadow_ffi.so" >/dev/null || fail "no rainshadow core for $abi"
+          done
+          certs="$("$BUILD_TOOLS/apksigner" verify --print-certs "$apk")" || fail "the signature doesn't verify"
+          signers="$(grep -cE '^Signer #[0-9]+ certificate SHA-256 digest: ' <<<"$certs" || true)"
+          [ "$signers" = 1 ] || fail "$signers signers, expected one"
+          cert="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$certs")"
+          pin="$APP_DIR/release-cert.sha256"
+          if [ "$MODE" = release ] && [ -f "$pin" ]; then
+            grep -qix "$cert" "$pin" || fail "signed by $cert, not the pinned key in $pin: has the key changed?"
+          fi
+          echo "CERT=$cert" >> "$GITHUB_ENV"
+          (cd out && sha256sum -- *.apk > SHA256SUMS-android && cat SHA256SUMS-android)
+          {
+            echo "## Android"
+            echo "- **APK:** $NAME.apk ($VERSION, version code $CODE)"
+            echo "- **Signer:** $MODE, certificate SHA-256 \`$cert\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.v.outputs.name }}
+          path: out/*
+          if-no-files-found: error
+
+      - name: Release
+        if: env.RELEASE == 'true' && steps.sign.outputs.mode == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          {
+            echo "### Android"
+            echo
+            echo "\`rainshadow-$VERSION-android.apk\` runs on phones and tablets with Android 7.0 or newer."
+            echo "Download it on the device and open it; Android asks once to allow installs from your browser"
+            echo "or file manager. Later versions install over it, keeping your data."
+            echo "Signing certificate SHA-256 (\`apksigner verify --print-certs\`, or AppVerifier on the device):"
+            echo "\`$CERT\`"
+          } > "$RUNNER_TEMP/section.md"
+          scripts/github-release.sh "$VERSION" "$RUNNER_TEMP/section.md" out/*

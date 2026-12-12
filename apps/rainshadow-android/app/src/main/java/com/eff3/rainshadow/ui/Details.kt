@@ -1,0 +1,408 @@
+package com.eff3.rainshadow.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
+import com.eff3.rainshadow.core.AppModel
+import com.eff3.rainshadow.core.BufferRef
+import com.eff3.rainshadow.core.ChannelDTO
+import com.eff3.rainshadow.core.ChatLine
+import com.eff3.rainshadow.core.Core
+import com.eff3.rainshadow.core.CoreError
+import com.eff3.rainshadow.core.Fmt
+import com.eff3.rainshadow.core.ImageCache
+import com.eff3.rainshadow.core.MemberDTO
+import com.eff3.rainshadow.core.MessagePathDTO
+import com.eff3.rainshadow.core.Sheet
+import com.eff3.rainshadow.core.args
+import kotlinx.coroutines.launch
+
+// ----- image -----
+
+@Composable
+fun ImageSheet(line: ChatLine) {
+    val file = line.file
+    var error by remember { mutableStateOf<String?>(null) }
+    val export = if (file != null) rememberFileExport(line, file) { error = it } else null
+    SheetScaffold(file?.name ?: "", scroll = false, actions = {
+        if (export != null) IconButton(onClick = export.share) { Icon(Icons.Outlined.Share, "Share") }
+    }) {
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            ImageCache.get(line.key)?.let { Image(it.asImageBitmap(), file?.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
+            error?.let { Text(it, color = T.danger, modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp)) }
+        }
+    }
+}
+
+// ----- thread -----
+
+@Composable
+fun ThreadSheet(buffer: BufferRef, root: ChatLine) {
+    var lines by remember { mutableStateOf(listOf(root)) }
+    val composer = remember { ComposerState() }
+    LaunchedEffect(AppModel.threadVersion) {
+        val id = root.id ?: return@LaunchedEffect
+        lines = runCatching { Core.call<List<ChatLine>>("thread", args("buffer" to buffer, "root" to id)) }.getOrNull()?.ifEmpty { null } ?: listOf(root)
+        runCatching { Core.run("mark_thread_read", args("buffer" to buffer, "msg" to id)) }
+    }
+    SheetScaffold("Thread", scroll = false) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().background(T.chat)) {
+            itemsIndexed(lines, key = { _, l -> l.key }) { i, l ->
+                MessageRow(l, continued = false, inThread = true, composer = composer)
+                if (i == 0) {
+                    Text(
+                        if (lines.size > 1) "${lines.size - 1} repl${if (lines.size == 2) "y" else "ies"}" else "No replies yet",
+                        color = T.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                    Divider()
+                }
+            }
+        }
+        Composer(buffer, composer, threadRoot = root)
+    }
+}
+
+// ----- reactions -----
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ReactionSheet(line: ChatLine) {
+    var custom by remember { mutableStateOf("") }
+    val more = listOf("👍", "🌊", "😂", "👀", "❤️", "🎉", "🙏", "😮", "😢", "🔥", "✅", "🌧️", "⛰️", "🌙", "🤝", "💯")
+    fun pick(e: String) {
+        val t = e.trim()
+        if (t.isEmpty()) return
+        AppModel.react(line, t)
+        AppModel.dismiss()
+    }
+    SheetScaffold("React") {
+        FormSection {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (e in more) TextButton(onClick = { pick(e) }) { Text(e, fontSize = 24.sp) }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Field(custom, { custom = it }, "Any emoji", Modifier.weight(1f))
+                TextButton(onClick = { pick(custom) }, enabled = custom.isNotBlank()) { Text("React") }
+            }
+        }
+    }
+}
+
+// ----- message info (/why) -----
+
+@Composable
+fun MessagePathSheet(line: ChatLine) {
+    var path by remember { mutableStateOf<MessagePathDTO?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        try { path = Core.call("message_path", args("buffer" to line.buffer, "id" to (line.id ?: ""))) } catch (e: Exception) { error = e.message }
+    }
+    SheetScaffold("Message info") {
+        path?.let { p ->
+            FormSection("This message") {
+                LabeledValue("From", line.nick)
+                LabeledValue("Written", Fmt.dateTime(p.writtenMs))
+                p.sentMs?.let { LabeledValue("Sent", Fmt.dateTime(it)) }
+                LabeledValue("State", p.state)
+                p.failure?.let { Text(it, color = T.danger) }
+            }
+            FormSection("What the server sees") {
+                Text(
+                    "Sealed end to end before it left the sender. ${Fmt.host(p.serverUrl)} stored an opaque blob under a rotating address and can't read it or tell who sent it.",
+                    color = T.fg, fontSize = 14.sp,
+                )
+                LabeledValue("Server keeps it until", Fmt.dateTime(p.heldUntilMs))
+            }
+            FormSection("Who can read it now (${p.membersNow.size})") {
+                for (n in p.membersNow) Text(n, color = nickColor(n))
+            }
+            FormSection("ID") { Text(p.id, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = T.fg) }
+        }
+        ErrorText(error)
+    }
+}
+
+// ----- channel / conversation details -----
+
+@Composable
+fun BufferInfoSheet(buffer: BufferRef) {
+    val info = AppModel.buffers[buffer.key]
+    val net = buffer.network ?: ""
+    var members by remember { mutableStateOf<List<MemberDTO>>(emptyList()) }
+    var networkMembers by remember { mutableStateOf<List<MemberDTO>>(emptyList()) }
+    var channel by remember { mutableStateOf<ChannelDTO?>(null) }
+    var topic by remember { mutableStateOf(info?.topic ?: "") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var confirmLeave by remember { mutableStateOf(false) }
+    var addMenu by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    suspend fun load() {
+        members = runCatching { Core.call<List<MemberDTO>>("names", args("buffer" to buffer)) }.getOrDefault(emptyList())
+        if (buffer.isChannel) {
+            networkMembers = runCatching { Core.call<List<MemberDTO>>("names", args("buffer" to BufferRef.network(net))) }.getOrDefault(emptyList())
+            channel = runCatching { Core.call<List<ChannelDTO>>("list_channels", args("network" to net)) }.getOrNull()?.firstOrNull { it.buffer == buffer }
+        }
+    }
+    fun run(method: String, a: kotlinx.serialization.json.JsonObject) = scope.launch {
+        try { Core.run(method, a); load() } catch (e: Exception) { error = e.message }
+    }
+    LaunchedEffect(AppModel.membersVersion[buffer.key]) { load() }
+    SheetScaffold(info?.title ?: "") {
+        if (buffer.isChannel) FormSection("Topic", hint("/topic <text>")) {
+            Field(topic, { topic = it }, "Topic", singleLine = false)
+            if (topic != (info?.topic ?: "")) ActionRow("Save topic") { run("set_topic", args("channel" to buffer, "topic" to topic)) }
+        }
+        FormSection("Show as for you") {
+            for ((level, label) in listOf("all" to "Everything new", "for_you" to "Only mentions and replies", "quiet" to "Quiet")) {
+                Row(Modifier.fillMaxWidth().clickable { run("set_notify", args("buffer" to buffer, "level" to level)) }, verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = (info?.notify ?: "all") == level, onClick = { run("set_notify", args("buffer" to buffer, "level" to level)) })
+                    Text(label, color = T.fg)
+                }
+            }
+        }
+        val c = channel
+        if (c != null && buffer.isChannel) FormSection(
+            footer = when {
+                c.closed -> "Not listed; only members know it exists. Members add people."
+                c.canManage -> "Invite-only channels stay listed, but only members can add people."
+                else -> "Only the channel's creator or a network op can change this."
+            },
+        ) {
+            LabeledValue("Kind", if (c.closed) "Secret" else if (c.inviteOnly) "Invite-only" else "Open")
+            if (c.canManage && !c.closed) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Invite-only", color = T.fg, modifier = Modifier.weight(1f))
+                Switch(c.inviteOnly, { run("set_channel_invite_only", args("channel" to buffer, "inviteOnly" to it)) })
+            }
+        }
+        FormSection("Members (${members.size})") {
+            for (m in members) Box(Modifier.clickable { AppModel.present(Sheet.Member(net, m.nick)) }) { MemberRow(m) }
+        }
+        if (buffer.isChannel) {
+            val candidates = networkMembers.filter { nm -> members.none { it.id == nm.id } }
+            if (candidates.isNotEmpty()) FormSection(footer = hint("/invite <nick>")) {
+                Box {
+                    ActionRow("Add someone to this channel…") { addMenu = true }
+                    DropdownMenu(addMenu, onDismissRequest = { addMenu = false }) {
+                        for (m in candidates) MenuItem(m.nick) {
+                            addMenu = false
+                            run("invite", args("channel" to buffer, "nick" to m.nick))
+                        }
+                    }
+                }
+            }
+        }
+        ErrorText(error)
+        FormSection {
+            ActionRow(if (buffer.isChannel) "Leave channel" else "Close conversation", color = T.danger) { confirmLeave = true }
+        }
+    }
+    if (confirmLeave) AlertDialog(
+        onDismissRequest = { confirmLeave = false },
+        title = { Text(if (buffer.isChannel) "Leave this channel?" else "Close this conversation?") },
+        text = {
+            Text(
+                if (buffer.isChannel) "Its history on this device is removed. You can rejoin an open channel; a secret one needs someone to add you."
+                else "Its history on this device is removed.",
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                confirmLeave = false
+                scope.launch {
+                    try {
+                        Core.run("part", args("buffer" to buffer, "reason" to null))
+                        AppModel.dismissAll()
+                    } catch (e: Exception) { error = e.message }
+                }
+            }) { Text(if (buffer.isChannel) "Leave" else "Close", color = T.danger) }
+        },
+        dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("Cancel") } },
+    )
+}
+
+// ----- settings -----
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = if (enabled) T.fg else T.muted, modifier = Modifier.weight(1f))
+        Switch(checked, onChange, enabled = enabled)
+    }
+}
+
+@Composable
+fun SettingsSheet(activity: FragmentActivity) {
+    var error by remember { mutableStateOf<String?>(null) }
+    var biometricBusy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    SheetScaffold("Settings") {
+        FormSection("Security", "Everything on this device is encrypted with your passcode. rainshadow locks whenever you leave it.") {
+            if (AppModel.biometricOffered) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Unlock with fingerprint or face", color = T.fg, modifier = Modifier.weight(1f))
+                    if (biometricBusy) CircularProgressIndicator(Modifier.padding(end = 12.dp).width(20.dp))
+                    Switch(AppModel.biometricReady, { on ->
+                        scope.launch {
+                            biometricBusy = true
+                            error = null
+                            try { AppModel.setBiometric(on, activity) } catch (e: CoreError) {
+                                if (e.kind != "cancelled") error = e.message
+                            } catch (e: Exception) { error = e.message }
+                            biometricBusy = false
+                        }
+                    }, enabled = !biometricBusy)
+                }
+            } else {
+                LabeledValue("Biometric unlock", "Unavailable")
+                Text(AppModel.info?.biometricUnavailableReason ?: "", color = T.muted, fontSize = 12.sp)
+            }
+            ActionRow("Change passcode") { AppModel.present(Sheet.ChangePasscode) }
+            ActionRow("Lock now") { AppModel.lock() }
+        }
+        FormSection("Privacy", "With this on, Android doesn't allow screenshots or screen recordings of rainshadow, and the app switcher shows a blank card.") {
+            SwitchRow("Block screenshots", AppModel.blockScreenshots) { AppModel.changeBlockScreenshots(it) }
+        }
+        FormSection("Notifications", "Not available on Android yet. rainshadow checks its mailboxes only while it's open and unlocked.") {
+            LabeledValue("Notifications", "Not in this build")
+        }
+        FormSection("Advanced", "Developer mode shows IDs, epochs and mailboxes in Network details (never secrets).") {
+            Text("Check for messages", color = T.fg)
+            for ((ms, label) in listOf(1000 to "Every second", 2000 to "Every 2 seconds", 5000 to "Every 5 seconds", 15000 to "Every 15 seconds")) {
+                Row(Modifier.fillMaxWidth().clickable { AppModel.changePollMs(ms) }, verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = AppModel.pollMs == ms, onClick = { AppModel.changePollMs(ms) })
+                    Text(label, color = T.fg)
+                }
+            }
+            SwitchRow("Developer mode", AppModel.devMode) { AppModel.changeDevMode(it) }
+        }
+        FormSection("Updates", "Asks GitHub for the newest release every few hours while rainshadow is unlocked. Nothing about you is sent beyond the request itself.") {
+            SwitchRow("Check for updates", AppModel.checkUpdates) { AppModel.changeCheckUpdates(it) }
+        }
+        ErrorText(error)
+        FormSection(footer = "Removes your identity, keys, networks and history from this device. It can't be undone.") {
+            ActionRow("Erase everything on this device…", color = T.danger) { AppModel.present(Sheet.Erase) }
+        }
+        FormSection("About") {
+            LabeledValue("Version", AppModel.info?.version ?: "")
+            Text(
+                "MLS with the X-Wing post-quantum ciphersuite, relayed through a server that stores only sealed blobs. Keys never leave this device.",
+                color = T.muted, fontSize = 12.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SecretField(value: String, onChange: (String) -> Unit, label: String) {
+    androidx.compose.material3.OutlinedTextField(
+        value = value, onValueChange = onChange, label = { Text(label) }, singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+fun ChangePasscodeSheet() {
+    var old by remember { mutableStateOf("") }
+    var new by remember { mutableStateOf("") }
+    var again by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val minLen = AppModel.info?.minPasscodeLen ?: 8
+    SheetScaffold("Change passcode") {
+        FormSection {
+            SecretField(old, { old = it }, "Current passcode")
+            SecretField(new, { new = it }, "New passcode ($minLen+ characters)")
+            SecretField(again, { again = it }, "New passcode again")
+        }
+        ErrorText(error)
+        Box(Modifier.padding(16.dp)) {
+            PrimaryButton("Change passcode", busy = busy, enabled = old.isNotEmpty() && new.length >= minLen && new == again, onClick = {
+                scope.launch {
+                    busy = true
+                    try {
+                        AppModel.changePasscode(old, new)
+                        AppModel.dismiss()
+                    } catch (e: CoreError) {
+                        error = if (e.kind == "wrong_passcode") "The current passcode isn't right." else e.message
+                    } finally {
+                        busy = false
+                    }
+                }
+            })
+        }
+    }
+}
+
+@Composable
+fun EraseSheet() {
+    var passcode by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    SheetScaffold("Erase") {
+        FormSection {
+            Text(
+                "This removes your identity and every network, channel and message from this device. Other members keep their copies. There's no undo.",
+                color = T.fg,
+            )
+            SecretField(passcode, { passcode = it }, "Passcode")
+        }
+        ErrorText(error)
+        FormSection {
+            ActionRow("Erase everything", color = if (passcode.isEmpty()) T.faint else T.danger) {
+                if (passcode.isEmpty()) return@ActionRow
+                scope.launch {
+                    try {
+                        AppModel.eraseAll(passcode)
+                    } catch (e: CoreError) {
+                        error = if (e.kind == "wrong_passcode") "That passcode isn't right." else e.message
+                    }
+                }
+            }
+        }
+    }
+}

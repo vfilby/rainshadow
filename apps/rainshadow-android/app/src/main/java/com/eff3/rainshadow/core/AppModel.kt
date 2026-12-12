@@ -1,0 +1,500 @@
+// App state rendered from core queries plus events (GUI.md §2.4: re-query on structural
+// events, apply line events incrementally). Main thread only; the twin of the iOS AppModel.
+package com.eff3.rainshadow.core
+
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.fragment.app.FragmentActivity
+import com.eff3.rainshadow.BuildConfig
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+object AppModel {
+    private val scope = MainScope()
+    private val main = Handler(Looper.getMainLooper())
+
+    // ----- lifecycle -----
+    var info by mutableStateOf<AppInfo?>(null)
+        private set
+    private var booted = false
+    /** The last lock-screen / setup error, shown inline. */
+    var authError by mutableStateOf<String?>(null)
+    var busy by mutableStateOf(false)
+        private set
+
+    // ----- state (empty whenever locked) -----
+    var networks by mutableStateOf<List<NetworkDTO>>(emptyList())
+        private set
+    val buffers = mutableStateMapOf<String, BufferDTO>()
+    val lines = mutableStateMapOf<String, List<ChatLine>>()
+    /** Paging cursor per buffer: absent once the start of history is loaded. */
+    private val older = mutableStateMapOf<String, Long>()
+    val offline = mutableStateMapOf<String, Int>()
+    var pendingJoins by mutableStateOf<List<PendingJoinDTO>>(emptyList())
+        private set
+    /** Bumped on `members_changed` / `directory_changed` so open screens re-query. */
+    val membersVersion = mutableStateMapOf<String, Int>()
+    val directoryVersion = mutableStateMapOf<String, Int>()
+    /** Bumped on any thread-relevant line event, so an open thread re-queries. */
+    var threadVersion by mutableIntStateOf(0)
+        private set
+    /** A transient notice ("You were removed from #x", background errors). */
+    var toast by mutableStateOf<String?>(null)
+    /** The buffer on screen, so its lines are marked read as they arrive. */
+    var visibleBuffer by mutableStateOf<BufferRef?>(null)
+    /** A newer release on GitHub (sideloaded: nothing else says so). */
+    var update by mutableStateOf<UpdateCheck?>(null)
+        private set
+
+    /** Screens stacked over the home screen (the iOS app's sheets). */
+    val sheets = mutableStateListOf<Sheet>()
+
+    // ----- settings (not secrets: plain preferences, known while locked) -----
+    var devMode by mutableStateOf(Platform.prefs.getBoolean("devMode", false))
+        private set
+    var pollMs by mutableIntStateOf(Platform.prefs.getInt("pollMs", 2000))
+        private set
+    /** FLAG_SECURE: no screenshots, screen recording or app-switcher thumbnails. */
+    var blockScreenshots by mutableStateOf(Platform.prefs.getBoolean("blockScreenshots", true))
+        private set
+    var checkUpdates by mutableStateOf(Platform.prefs.getBoolean("checkUpdates", true))
+        private set
+
+    fun changeDevMode(on: Boolean) { devMode = on; Platform.prefs.edit().putBoolean("devMode", on).apply() }
+    fun changeBlockScreenshots(on: Boolean) { blockScreenshots = on; Platform.prefs.edit().putBoolean("blockScreenshots", on).apply() }
+    fun changeCheckUpdates(on: Boolean) {
+        checkUpdates = on
+        Platform.prefs.edit().putBoolean("checkUpdates", on).apply()
+        if (on) scope.launch { checkForUpdate(force = true) } else update = null
+    }
+
+    val phase: String? get() = info?.phase
+
+    fun boot() {
+        if (booted) return
+        booted = true
+        Platform.cleanExports()
+        Core.start(Platform.dataDir().absolutePath, pollMs.toLong()) { bytes ->
+            // Rust thread → main looper, FIFO, so events apply in order.
+            val ev = CoreEvent.parse(bytes) ?: return@start
+            main.post { apply(ev) }
+        }
+        scope.launch {
+            syncBiometricAvailability()
+            refreshInfo()
+        }
+    }
+
+    suspend fun refreshInfo() {
+        info = runCatching { Core.call<AppInfo>("app_info") }.getOrNull()
+    }
+
+    /** Tell the core whether this device can do strong biometric unlock right now. */
+    suspend fun syncBiometricAvailability() {
+        val reason = Biometric.unavailableReason()
+        runCatching { info = Core.call("set_biometric_availability", args("available" to (reason == null), "reason" to reason)) }
+    }
+
+    // ----- setup, unlock, lock -----
+
+    fun setup(passcode: String) = auth { info = Core.call("setup", args("passcode" to passcode)) }
+
+    fun unlock(passcode: String) = auth { info = Core.call("unlock", args("passcode" to passcode)) }
+
+    /** Offer biometric unlock: the vault has the wrapping, this device has the sealed key. */
+    val biometricReady: Boolean get() = info?.biometricUnlock == true && Biometric.hasSealedKey()
+    val biometricOffered: Boolean get() = info?.biometricAvailable == true
+
+    fun unlockBiometric(activity: FragmentActivity) {
+        if (!biometricReady) return
+        auth(quietCancel = true) { info = Biometric.unlock(activity) }
+    }
+
+    private fun auth(quietCancel: Boolean = false, f: suspend () -> Unit): Job = scope.launch {
+        busy = true
+        authError = null
+        val gen = lockGen
+        try {
+            f()
+            // Locked while this was running: whatever it returned is stale.
+            if (gen != lockGen) {
+                refreshInfo()
+                return@launch
+            }
+            if (phase == "running") {
+                live = true
+                // Biometrics changed and the sealed key was dropped: drop the core's wrapping too.
+                if (info?.biometricUnlock == true && !Biometric.hasSealedKey()) {
+                    runCatching { info = Core.call("set_biometric", args("enabled" to false)) }
+                }
+                reloadAll()
+                checkForUpdate()
+            }
+        } catch (e: CoreError) {
+            if (gen != lockGen) return@launch
+            if (!(quietCancel && e.kind == "cancelled")) {
+                authError = if (e.kind == "wrong_passcode") "That passcode isn't right." else e.message
+            }
+        } catch (e: Exception) {
+            authError = e.message ?: "Something went wrong."
+        } finally {
+            busy = false
+        }
+    }
+
+    /** Core events and reloads are applied only between an unlock and the next lock. */
+    private var live = false
+    /** Bumped by every lock: results of calls that started before it are dropped. */
+    var lockGen = 0
+        private set
+
+    /** Stop the core (dropping the data key) and forget everything decrypted. */
+    fun lock(): Job {
+        live = false
+        lockGen++
+        wipeMemory()
+        return scope.launch {
+            try {
+                info = Core.call("lock")
+            } catch (e: Exception) {
+                Log.w("rainshadow", "lock failed: $e")
+            }
+            // Anything a reload in flight brought back while the core was stopping.
+            wipeMemory()
+        }
+    }
+
+    private fun wipeMemory() {
+        networks = emptyList()
+        buffers.clear()
+        lines.clear()
+        older.clear()
+        offline.clear()
+        pendingJoins = emptyList()
+        toast = null
+        visibleBuffer = null
+        sheets.clear()
+        ImageCache.clear()
+        Platform.cleanExports()
+    }
+
+    suspend fun eraseAll(passcode: String) {
+        val i: AppInfo = Core.call("erase_all", args("passcode" to passcode))
+        live = false
+        lockGen++
+        wipeMemory()
+        Biometric.forget()
+        info = i
+    }
+
+    suspend fun changePasscode(old: String, new: String) {
+        info = Core.call("change_passcode", args("old" to old, "new" to new))
+    }
+
+    suspend fun setBiometric(on: Boolean, activity: FragmentActivity) {
+        info = if (on) Biometric.enable(activity) else Biometric.disable()
+    }
+
+    fun changePollMs(ms: Int) {
+        pollMs = ms
+        Platform.prefs.edit().putInt("pollMs", ms).apply()
+        scope.launch { runCatching { Core.raw("set_poll_ms", args("ms" to ms)) } }
+    }
+
+    // ----- leaving the foreground -----
+
+    /**
+     * Leaving the foreground locks: the core stops and drops the data key, and every
+     * decrypted line is dropped from memory. Opening a system screen on purpose (photo or
+     * file picker, share sheet, the camera permission) is an *excursion*: the lock waits up
+     * to two minutes for the user to come back, then happens anyway.
+     */
+    private var excursionUntil = 0L
+    private var pendingLock: Job? = null
+
+    fun beginExcursion() {
+        excursionUntil = SystemClock.elapsedRealtime() + 5_000
+    }
+
+    fun onBackground() {
+        if (phase == null) return
+        pendingLock?.cancel()
+        // Always, not only when running: an unlock may be in flight (Argon2id takes a
+        // moment), and the core refuses to start after a lock it didn't see coming.
+        if (SystemClock.elapsedRealtime() < excursionUntil && phase == "running") {
+            pendingLock = scope.launch {
+                delay(120_000)
+                lock()
+            }
+        } else {
+            lock()
+        }
+        excursionUntil = 0
+    }
+
+    fun onForeground() {
+        pendingLock?.cancel()
+        pendingLock = null
+        if (booted) scope.launch {
+            syncBiometricAvailability()
+            if (info == null) refreshInfo()
+        }
+    }
+
+    // ----- updates -----
+
+    private var lastUpdateCheck = 0L
+
+    /** Ask GitHub (through the core) at most every 6 hours; release builds only. */
+    suspend fun checkForUpdate(force: Boolean = false) {
+        if (!checkUpdates || (BuildConfig.DEBUG && !force)) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && lastUpdateCheck != 0L && now - lastUpdateCheck < 6 * 3600_000L) return
+        lastUpdateCheck = now
+        update = runCatching { Core.call<UpdateCheck>("check_update") }.getOrNull()?.takeIf { it.newer }
+    }
+
+    // ----- loading -----
+
+    suspend fun reloadAll() {
+        if (!live || phase != "running") return
+        val gen = lockGen
+        val n = scope.async { runCatching { Core.call<List<NetworkDTO>>("networks") }.getOrNull() }
+        val b = scope.async { runCatching { Core.call<List<BufferDTO>>("buffers") }.getOrNull() }
+        val c = scope.async { runCatching { Core.call<List<ConnectivityDTO>>("connectivity") }.getOrNull() }
+        val p = scope.async { runCatching { Core.call<List<PendingJoinDTO>>("pending_joins") }.getOrNull() }
+        val (nets, bufs, conn, joins) = listOf(n.await(), b.await(), c.await(), p.await())
+        if (!live || gen != lockGen) return
+        @Suppress("UNCHECKED_CAST")
+        networks = (nets as List<NetworkDTO>?).orEmpty()
+        buffers.clear()
+        @Suppress("UNCHECKED_CAST")
+        (bufs as List<BufferDTO>?).orEmpty().forEach { buffers[it.id.key] = it }
+        offline.clear()
+        @Suppress("UNCHECKED_CAST")
+        (conn as List<ConnectivityDTO>?).orEmpty().filter { !it.online }.forEach { offline[it.url] = it.queued }
+        @Suppress("UNCHECKED_CAST")
+        pendingJoins = (joins as List<PendingJoinDTO>?).orEmpty()
+        // Loaded buffers: reload their newest page.
+        for (key in lines.keys.toList()) {
+            val ref = buffers[key]?.id
+            if (ref != null) loadNewest(ref) else lines.remove(key)
+        }
+    }
+
+    suspend fun refreshPendingJoins() {
+        pendingJoins = runCatching { Core.call<List<PendingJoinDTO>>("pending_joins") }.getOrDefault(pendingJoins)
+    }
+
+    suspend fun loadNewest(b: BufferRef) {
+        val gen = lockGen
+        val page = runCatching { Core.call<HistoryPage>("history_before", args("buffer" to b, "limit" to 100)) }.getOrNull() ?: return
+        if (!live || gen != lockGen) return
+        lines[b.key] = page.lines
+        if (page.before != null) older[b.key] = page.before else older.remove(b.key)
+    }
+
+    suspend fun loadIfNeeded(b: BufferRef) {
+        if (lines[b.key] == null) loadNewest(b)
+    }
+
+    suspend fun loadOlder(b: BufferRef) {
+        val cursor = older[b.key] ?: return
+        val gen = lockGen
+        val page = runCatching {
+            Core.call<HistoryPage>("history_before", args("buffer" to b, "before" to cursor, "limit" to 100))
+        }.getOrNull() ?: return
+        if (!live || gen != lockGen) return
+        val have = lines[b.key].orEmpty().map { it.key }.toSet()
+        lines[b.key] = page.lines.filter { it.key !in have } + lines[b.key].orEmpty()
+        if (page.before != null) older[b.key] = page.before else older.remove(b.key)
+    }
+
+    fun hasOlder(b: BufferRef) = older.containsKey(b.key)
+
+    fun markRead(b: BufferRef) {
+        val buf = buffers[b.key] ?: return
+        if (buf.unread == 0 && buf.mentions == 0 && buf.forYou == 0) return
+        scope.launch { runCatching { Core.run("mark_read", args("buffer" to b)) } }
+    }
+
+    // ----- derived -----
+
+    fun network(id: String?): NetworkDTO? = networks.firstOrNull { it.id == id }
+
+    /** Channels of a network, by group then name; queries by last activity. */
+    fun channels(net: String): List<BufferDTO> = buffers.values
+        .filter { it.id.isChannel && it.id.network == net && !it.closed }
+        .sortedWith(compareBy({ it.group ?: "" }, { it.title.lowercase() }))
+
+    fun queries(net: String): List<BufferDTO> = buffers.values
+        .filter { it.id.isQuery && it.id.network == net && !it.closed }
+        .sortedByDescending { it.lastActivityMs }
+
+    val forYouTotal: Int get() = buffers.values.sumOf { it.forYou }
+
+    fun line(b: BufferRef, id: String): ChatLine? = lines[b.key]?.firstOrNull { it.id == id }
+
+    // ----- events -----
+
+    fun apply(ev: CoreEvent) {
+        if (!live || phase != "running") return
+        when (ev) {
+            is CoreEvent.Line -> {
+                if (lines[ev.line.buffer.key] != null) upsert(ev.line, append = true)
+                if (ev.line.replyTo != null) threadVersion++
+                if (visibleBuffer == ev.line.buffer) markRead(ev.line.buffer)
+            }
+            is CoreEvent.LineUpdated -> { upsert(ev.line, append = false); threadVersion++ }
+            is CoreEvent.LineRemoved -> {
+                lines[ev.buffer.key]?.let { l -> lines[ev.buffer.key] = l.filter { it.id != ev.id } }
+                threadVersion++
+            }
+            is CoreEvent.BufferChanged -> buffers[ev.buffer.id.key] = ev.buffer
+            is CoreEvent.BufferClosed -> {
+                buffers.remove(ev.buffer.key)
+                lines.remove(ev.buffer.key)
+                if (visibleBuffer == ev.buffer) visibleBuffer = null
+            }
+            is CoreEvent.BufferRenamed -> {
+                buffers.remove(ev.from.key)
+                buffers[ev.to.id.key] = ev.to
+            }
+            is CoreEvent.Topic -> buffers[ev.buffer.key]?.let { buffers[ev.buffer.key] = it.copy(topic = ev.topic) }
+            is CoreEvent.MembersChanged -> {
+                membersVersion[ev.buffer.key] = (membersVersion[ev.buffer.key] ?: 0) + 1
+                ev.buffer.network?.let { n -> membersVersion["net:$n"] = (membersVersion["net:$n"] ?: 0) + 1 }
+            }
+            is CoreEvent.NetworkChanged -> {
+                val i = networks.indexOfFirst { it.id == ev.network.id }
+                networks = if (i >= 0) networks.toMutableList().also { it[i] = ev.network } else networks + ev.network
+                if (ev.joined) scope.launch { refreshPendingJoins() }
+            }
+            is CoreEvent.NetworkLeft -> {
+                networks = networks.filter { it.id != ev.network }
+                buffers.entries.filter { it.value.id.network == ev.network }.map { it.key }.forEach { buffers.remove(it); lines.remove(it) }
+            }
+            is CoreEvent.DirectoryChanged -> directoryVersion[ev.network] = (directoryVersion[ev.network] ?: 0) + 1
+            is CoreEvent.Error -> toast = ev.text
+            is CoreEvent.Connectivity -> if (ev.online) offline.remove(ev.serverUrl) else offline[ev.serverUrl] = ev.queued
+            CoreEvent.ThreadUpdated -> threadVersion++
+            is CoreEvent.ComparedKeyChanged ->
+                toast = "${ev.nick}'s key changed since you compared fingerprints. Compare again before trusting it."
+            CoreEvent.Resync -> scope.launch { reloadAll() }
+            CoreEvent.Other -> {}
+        }
+    }
+
+    private fun upsert(l: ChatLine, append: Boolean) {
+        val arr = lines[l.buffer.key]?.toMutableList() ?: return
+        val i = arr.indexOfLast { it.key == l.key || (it.seq == l.seq && it.id == null) }
+        when {
+            i >= 0 -> arr[i] = l
+            append -> arr.add(l)
+            else -> return
+        }
+        lines[l.buffer.key] = arr
+    }
+
+    // ----- actions (thin wrappers; screens call the core directly for one-offs) -----
+
+    fun launch(f: suspend () -> Unit): Job = scope.launch {
+        try { f() } catch (e: CoreError) { toast = e.message } catch (e: Exception) { toast = e.message }
+    }
+
+    suspend fun send(b: BufferRef, text: String, replyTo: String? = null, action: Boolean = false) {
+        Core.run(if (action) "send_action" else "send", args("buffer" to b, "text" to text, "replyTo" to replyTo))
+    }
+
+    /**
+     * `/join #name [secret]`: a secret channel is always new; an open one is joined if it
+     * exists, else created (as in the other clients).
+     */
+    suspend fun joinOrCreate(network: String, name: String, secret: Boolean): BufferRef {
+        val n = if (name.startsWith("#")) name else "#$name"
+        if (secret) return Core.call("create_channel", args("network" to network, "name" to n, "closed" to true))
+        return try {
+            Core.call("join_channel", args("network" to network, "name" to n))
+        } catch (e: CoreError) {
+            if (e.kind != "no_such_channel") throw e
+            Core.call("create_channel", args("network" to network, "name" to n, "closed" to false))
+        }
+    }
+
+    fun react(l: ChatLine, emoji: String) {
+        val id = l.id ?: return
+        val me = network(l.buffer.network)?.myNick ?: ""
+        val mine = l.reactions.firstOrNull { it.emoji == emoji }?.nicks?.contains(me) ?: false
+        launch { Core.run("react", args("buffer" to l.buffer, "target" to id, "emoji" to emoji, "remove" to mine)) }
+    }
+
+    // ----- sheets -----
+
+    fun present(s: Sheet) { sheets.add(s) }
+    fun dismiss() { sheets.removeLastOrNull() }
+    fun dismissAll() { sheets.clear() }
+
+    /** Select from a sheet: close every sheet and show the buffer. */
+    var selection by mutableStateOf<String?>(null)
+    fun select(b: BufferRef) {
+        sheets.clear()
+        selection = b.key
+    }
+}
+
+/** Decrypted image previews, in memory only (never written to disk), dropped on lock. */
+object ImageCache {
+    private val images = LinkedHashMap<String, Bitmap>()
+    /** Bumped by [clear]: a preview fetched before a lock isn't kept after it. */
+    var generation = 0
+        private set
+
+    @Synchronized fun get(k: String): Bitmap? = images[k]
+
+    @Synchronized fun put(k: String, b: Bitmap, gen: Int): Boolean {
+        if (gen != generation) return false
+        if (images.size > 60) images.clear()
+        images[k] = b
+        return true
+    }
+
+    @Synchronized fun clear() {
+        images.clear()
+        generation++
+    }
+}
+
+/** What is stacked over the home screen. */
+sealed interface Sheet {
+    data class Create(val link: String = "") : Sheet
+    data class Join(val link: String = "") : Sheet
+    data object Settings : Sheet
+    data class Network(val network: String) : Sheet
+    data class Invite(val network: String) : Sheet
+    data class DeviceLink(val network: String) : Sheet
+    data class NewChannel(val network: String) : Sheet
+    data class NewQuery(val network: String) : Sheet
+    data class Directory(val network: String) : Sheet
+    data object ForYou : Sheet
+    data class Member(val network: String, val nick: String) : Sheet
+    data class BufferInfo(val buffer: BufferRef) : Sheet
+    data class Thread(val buffer: BufferRef, val root: ChatLine) : Sheet
+    data class Path(val line: ChatLine) : Sheet
+    data class React(val line: ChatLine) : Sheet
+    data class Image(val line: ChatLine) : Sheet
+    data object ChangePasscode : Sheet
+    data object Erase : Sheet
+    data class Scan(val found: (String) -> Unit) : Sheet
+}

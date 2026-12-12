@@ -53,6 +53,22 @@ release: deps
 icons: deps
     cd "{{ desktop }}" && pnpm icons
 
+# Android debug APK for one ABI (arm64-v8a: phones and Apple-silicon emulators) -> apps/rainshadow-android/app/build/outputs/apk/debug/
+[group('build')]
+android abi="arm64-v8a":
+    cd apps/rainshadow-android && ./gradlew assembleDebug -PrustAbis={{ abi }}
+
+# Android release APK, every ABI, signed with the debug key (CI signs with the release key)
+[group('build')]
+android-release:
+    cd apps/rainshadow-android && ./gradlew assembleRelease
+
+# build and install the Android debug app on the connected device or emulator
+[group('run')]
+android-run abi="arm64-v8a":
+    cd apps/rainshadow-android && ./gradlew installDebug -PrustAbis={{ abi }}
+    adb shell am start -n com.eff3.rainshadow.debug/com.eff3.rainshadow.MainActivity
+
 # --- run -----------------------------------------------------------------------------
 
 # the real desktop app, hot-reloading the UI

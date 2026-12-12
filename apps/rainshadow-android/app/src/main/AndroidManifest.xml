@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- The core talks to rainshadow servers itself (Rust, rustls); nothing else uses the network. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Scanning invite and device QR codes. Asked for only when Scan is tapped. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <!-- Tablets and Chromebooks without a touchscreen are fine. -->
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+    <!--
+      Security (README "Security model"):
+      * allowBackup=false and dataExtractionRules / fullBackupContent exclude everything: restored MLS
+        state would fork groups, and nothing here should leave the device in a backup or a phone-to-phone
+        transfer. The data dir is also under noBackupFilesDir.
+      * No intent filters for rainshadow:// links: other apps can't push links into rainshadow.
+      * The activity isn't exported beyond the launcher entry, and there's no other component but the
+        FileProvider (not exported; grants are per share, read-only).
+    -->
+    <application
+        android:name=".App"
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:hasFragileUserData="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="rainshadow"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Rainshadow"
+        android:usesCleartextTraffic="false"
+        android:enableOnBackInvokedCallback="true"
+        tools:targetApi="33">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|density|uiMode"
+            android:resizeableActivity="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Files handed to another app (Share) are a temporary copy under cache/exports, deleted on lock. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.exports"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>

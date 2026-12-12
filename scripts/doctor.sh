@@ -131,6 +131,25 @@ else
   fail "node_modules" "JS dependencies not installed" "just setup   (pnpm install --frozen-lockfile)"
 fi
 
+echo "Android app (optional: apps/rainshadow-android)"
+sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+if have java && java -version 2>&1 | grep -qE 'version "(1[7-9]|[2-9][0-9])'; then
+  ok "JDK 17+" "$(java -version 2>&1 | head -n 1)"
+else
+  warn "JDK 17+" "Gradle and the Android build need Java 17 or newer" "brew install openjdk@17"
+fi
+if [[ -d "$sdk/platforms" ]]; then
+  ok "Android SDK" "$sdk"
+else
+  warn "Android SDK" "no SDK at $sdk (set ANDROID_HOME)" "Android Studio, or: brew install android-commandlinetools"
+fi
+ndk="${ANDROID_NDK_HOME:-$(ls -d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -1)}"
+if [[ -n "$ndk" && -d "$ndk" ]]; then
+  ok "Android NDK" "$ndk"
+else
+  warn "Android NDK" "scripts/build-rust.sh needs it for the Rust core" "sdkmanager 'ndk;27.1.12297006'"
+fi
+
 echo "Optional"
 if have just; then
   ok "just" "$(first_line just --version)"

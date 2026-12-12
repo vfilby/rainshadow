@@ -1,0 +1,294 @@
+// Display DTOs from rainshadow-dto (crates/rainshadow-dto; Swift twin:
+// apps/rainshadow-ios/Rainshadow/Core/DTO.swift). Decoded with snake_case names. Remote
+// strings were already stripped of control and bidi characters in Rust.
+package com.eff3.rainshadow.core
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.time.Instant
+
+/** A UI window: status, a network, a channel (by group ID, never by name) or a query. */
+@Serializable
+data class BufferRef(val kind: String, val network: String? = null, val id: String? = null, val peer: String? = null) {
+    val key: String
+        get() = when (kind) {
+            "network" -> "net:$network"
+            "channel" -> "chan:$network:$id"
+            "query" -> "query:$network:$peer"
+            else -> kind
+        }
+    val isChannel get() = kind == "channel"
+    val isQuery get() = kind == "query"
+
+    val json: JsonObject
+        get() = args("kind" to kind, "network" to network, "id" to id, "peer" to peer)
+            .let { o -> JsonObject(o.filterValues { it !is kotlinx.serialization.json.JsonNull }) }
+
+    companion object {
+        fun network(n: String) = BufferRef("network", network = n)
+    }
+}
+
+@Serializable
+data class ReadPosition(val seq: Long = 0, val atMs: Long = 0, val prevSeq: Long = 0, val prevAtMs: Long = 0)
+
+@Serializable
+data class BufferDTO(
+    val id: BufferRef,
+    val title: String,
+    val topic: String? = null,
+    val unread: Int = 0,
+    val closed: Boolean = false,
+    val inviteOnly: Boolean = false,
+    val group: String? = null,
+    val mentions: Int = 0,
+    val lastActivityMs: Long = 0,
+    val forYou: Int = 0,
+    /** `all` | `for_you` | `quiet`. */
+    val notify: String = "all",
+    val read: ReadPosition = ReadPosition(),
+)
+
+@Serializable
+data class NetworkDTO(
+    val id: String,
+    val name: String,
+    val serverUrl: String,
+    val myMember: String,
+    val myNick: String,
+    val myFingerprint: String,
+    val iAmOp: Boolean = false,
+    val memberCount: Int = 0,
+)
+
+@Serializable
+data class ChannelDTO(
+    val name: String,
+    val display: String,
+    val buffer: BufferRef? = null,
+    val topic: String = "",
+    val closed: Boolean = false,
+    val joined: Boolean = false,
+    val memberCount: Int? = null,
+    val iCreated: Boolean = false,
+    val inviteOnly: Boolean = false,
+    val group: String? = null,
+    val canManage: Boolean = false,
+) {
+    val key get() = buffer?.key ?: "listed:$name"
+}
+
+/** `never` | `yes` | `key_changed`, with when. */
+@Serializable
+data class Compared(val state: String = "never", val atMs: Long? = null)
+
+@Serializable
+data class MemberDTO(
+    val id: String,
+    val nick: String,
+    val op: Boolean = false,
+    val fingerprint: String = "",
+    val isMe: Boolean = false,
+    val compared: Compared = Compared(),
+)
+
+@Serializable
+data class ReactionDTO(val emoji: String, val nicks: List<String>)
+
+@Serializable
+data class FileDTO(val name: String, val mime: String, val size: Long, val cached: Boolean = false, val previewable: Boolean = false)
+
+@Serializable
+data class MemberChangeDTO(val kind: String, val nick: String = "", val me: Boolean = false)
+
+@Serializable
+data class ForYouReason(val kind: String, val word: String? = null, val root: String? = null) {
+    val label: String
+        get() = when (kind) {
+            "mention" -> "mentions you"
+            "highlight" -> "highlight: $word"
+            "reply_to_me" -> "replied to you"
+            "followed_thread" -> "thread you follow"
+            else -> "direct message"
+        }
+}
+
+@Serializable
+data class ChatLine(
+    val id: String? = null,
+    val buffer: BufferRef,
+    val from: String? = null,
+    val nick: String = "",
+    val tsMs: Long = 0,
+    /** `privmsg` | `action` | `notice`. */
+    val kind: String = "privmsg",
+    val text: String = "",
+    val replyTo: String? = null,
+    val replyCount: Int = 0,
+    val edited: Boolean = false,
+    val reactions: List<ReactionDTO> = emptyList(),
+    val mine: Boolean = false,
+    val mentionsMe: Boolean = false,
+    val seq: Long = 0,
+    /** `sent` | `pending` | `failed`. */
+    val state: String = "sent",
+    val failure: String? = null,
+    val file: FileDTO? = null,
+    val change: MemberChangeDTO? = null,
+    val forYou: ForYouReason? = null,
+) {
+    /** Stable within a buffer: msgid when there is one, else the local sequence number. */
+    val key get() = id ?: "seq:$seq"
+    val instant: Instant get() = Instant.ofEpochMilli(tsMs)
+}
+
+@Serializable
+data class ForYouItem(val line: ChatLine, val reason: ForYouReason)
+
+@Serializable
+data class CatchUpDTO(val forYou: List<ForYouItem> = emptyList())
+
+@Serializable
+data class ThreadSummary(val buffer: BufferRef, val root: String, val following: Boolean = false)
+
+@Serializable
+data class MessagePathDTO(
+    val id: String,
+    val buffer: BufferRef,
+    val mine: Boolean = false,
+    val state: String = "sent",
+    val failure: String? = null,
+    val writtenMs: Long = 0,
+    val sentMs: Long? = null,
+    val serverUrl: String = "",
+    val ttlSecs: Long = 0,
+    val heldUntilMs: Long = 0,
+    val membersNow: List<String> = emptyList(),
+)
+
+@Serializable
+data class HistoryPage(val lines: List<ChatLine>, val before: Long? = null)
+
+@Serializable
+data class PendingJoinDTO(val id: String, val serverUrl: String, val inviterFingerprint: String, val nick: String, val sinceMs: Long = 0)
+
+@Serializable
+data class DeviceDTO(val name: String, val fingerprint: String, val thisDevice: Boolean = false)
+
+@Serializable
+data class InviteDTO(val id: String, val createdMs: Long = 0, val used: Boolean = false, val note: String? = null)
+
+@Serializable
+data class ConnectivityDTO(val url: String, val online: Boolean, val sinceMs: Long = 0, val queued: Int = 0)
+
+@Serializable
+data class DevMailbox(val inner: String = "", val stored: String = "", val cursor: Long = 0)
+
+@Serializable
+data class DevGroup(val buffer: BufferRef, val title: String, val kind: String, val groupId: String, val epoch: Long, val members: Int)
+
+@Serializable
+data class DevNetworkDTO(
+    val networkId: String,
+    val name: String,
+    val serverUrl: String,
+    val serverNetwork: String,
+    val generation: Long,
+    val epoch: Long,
+    val writeKeyId: String,
+    val keyRegistered: Boolean,
+    val networkMailbox: DevMailbox,
+    val groups: List<DevGroup> = emptyList(),
+)
+
+/** From the bridge (crates/rainshadow-ffi/src/state.rs `AppInfo`). */
+@Serializable
+data class AppInfo(
+    val version: String,
+    /** `setup` | `locked` | `running` | `error`. */
+    val phase: String,
+    val startupError: String? = null,
+    val biometricUnlock: Boolean = false,
+    val biometricAvailable: Boolean = false,
+    val biometricUnavailableReason: String? = null,
+    val minPasscodeLen: Int = 8,
+)
+
+/** `check_update` (crates/rainshadow-ffi/src/dispatch.rs). */
+@Serializable
+data class UpdateCheck(val current: String, val latest: String? = null, val url: String? = null, val newer: Boolean = false)
+
+/** `enable_biometric_key`: the wrapping key to seal in the Keystore, once. */
+@Serializable
+data class BiometricKey(val account: String, val kek: String)
+
+/** Core events (`EventDto`, tagged by `type`). Unknown types are [Other]. */
+sealed interface CoreEvent {
+    data class Line(val line: ChatLine) : CoreEvent
+    data class LineUpdated(val line: ChatLine) : CoreEvent
+    data class LineRemoved(val buffer: BufferRef, val id: String) : CoreEvent
+    data class BufferChanged(val buffer: BufferDTO) : CoreEvent
+    data class BufferClosed(val buffer: BufferRef) : CoreEvent
+    data class BufferRenamed(val from: BufferRef, val to: BufferDTO) : CoreEvent
+    data class Topic(val buffer: BufferRef, val topic: String) : CoreEvent
+    data class MembersChanged(val buffer: BufferRef) : CoreEvent
+    data class NetworkChanged(val network: NetworkDTO, val joined: Boolean) : CoreEvent
+    data class NetworkLeft(val network: String) : CoreEvent
+    data class DirectoryChanged(val network: String) : CoreEvent
+    data class Error(val text: String) : CoreEvent
+    data class Connectivity(val serverUrl: String, val online: Boolean, val queued: Int) : CoreEvent
+    data object ThreadUpdated : CoreEvent
+    data class ComparedKeyChanged(val nick: String) : CoreEvent
+    data object Resync : CoreEvent
+    data object Other : CoreEvent
+
+    companion object {
+        fun parse(bytes: ByteArray): CoreEvent? = runCatching {
+            val o = Core.json.parseToJsonElement(bytes.decodeToString()).jsonObject
+            fun <T> get(k: String, d: kotlinx.serialization.DeserializationStrategy<T>): T = Core.json.decodeFromJsonElement(d, o.getValue(k))
+            fun str(k: String) = o.getValue(k).jsonPrimitive.content
+            fun ref(k: String) = get(k, BufferRef.serializer())
+            when (o["type"]?.jsonPrimitive?.content) {
+                "line" -> Line(get("line", ChatLine.serializer()))
+                "line_updated", "seam_updated" -> LineUpdated(get("line", ChatLine.serializer()))
+                "line_removed" -> LineRemoved(ref("buffer"), str("id"))
+                "buffer_opened", "buffer_updated" -> BufferChanged(get("buffer", BufferDTO.serializer()))
+                "buffer_closed" -> BufferClosed(ref("buffer"))
+                "buffer_renamed" -> BufferRenamed(ref("from"), get("to", BufferDTO.serializer()))
+                "topic" -> Topic(ref("buffer"), str("topic"))
+                "members_changed" -> MembersChanged(ref("buffer"))
+                "network_joined" -> NetworkChanged(get("network", NetworkDTO.serializer()), joined = true)
+                "network_updated" -> NetworkChanged(get("network", NetworkDTO.serializer()), joined = false)
+                "network_left" -> NetworkLeft(str("network"))
+                "directory_changed" -> DirectoryChanged(str("network"))
+                "error" -> Error(str("text"))
+                "connectivity" -> Connectivity(str("server_url"), o.getValue("online").jsonPrimitive.booleanOrNull == true,
+                    o["queued"]?.jsonPrimitive?.intOrNull ?: 0)
+                "thread_updated" -> ThreadUpdated
+                "compared_key_changed" -> ComparedKeyChanged(str("nick"))
+                "resync", "history_changed" -> Resync
+                else -> Other
+            }
+        }.getOrNull()
+    }
+}
+
+/** `/command` parsed by the shared Rust parser: `{"kind": "...", "args": ...}`. */
+@Serializable
+data class ParsedCommand(val kind: String, val args: JsonElement? = null) {
+    /** The args when they're a plain string. */
+    val string: String? get() = (args as? JsonPrimitive)?.takeIf { it.isString }?.content
+    val bool: Boolean? get() = (args as? JsonPrimitive)?.booleanOrNull
+    val int: Int? get() = (args as? JsonPrimitive)?.intOrNull
+    fun field(k: String): String? = ((args as? JsonObject)?.get(k) as? JsonPrimitive)?.takeIf { it.isString }?.content
+    fun flag(k: String): Boolean? = ((args as? JsonObject)?.get(k) as? JsonPrimitive)?.booleanOrNull
+}
+
+inline fun <reified T> JsonElement.decode(): T = Core.json.decodeFromJsonElement(this)

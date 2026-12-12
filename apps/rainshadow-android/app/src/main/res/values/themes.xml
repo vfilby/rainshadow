@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose draws everything; this only sets the window before the first frame (the night sky). -->
+    <style name="Theme.Rainshadow" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/sky_bottom</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <color name="sky_top">#232B4D</color>
+    <color name="sky_bottom">#0C1022</color>
+</resources>
