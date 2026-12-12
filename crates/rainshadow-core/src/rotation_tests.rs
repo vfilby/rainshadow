@@ -173,3 +173,79 @@ async fn network_kick_rules() {
     assert!(matches!(e, ClientError::Invalid(_)), "{e:?}");
     assert_eq!(n.alice.networks().await[0].member_count, 3);
 }
+
+/// SPEC §7.4: the committer of a network removal cascades in the same call. When
+/// `/network kick` returns, carol is already out of #general on alice's side (no poll pass
+/// in between), the channel moved to an epoch carol's saved state can't derive, and what
+/// alice says next lands in a mailbox carol can't compute. Bob, polling later, finds nothing
+/// left to cascade.
+#[tokio::test]
+async fn a_kick_removes_the_member_from_shared_channels_in_the_same_pass() {
+    let n = setup().await;
+    let all = [&n.alice, &n.bob, &n.carol];
+    let general = n.alice.create_channel(n.net, "#general", false).await.unwrap();
+    poll_all(&all).await;
+    n.bob.join_channel(n.net, "#general").await.unwrap();
+    n.carol.join_channel(n.net, "#general").await.unwrap();
+    poll_all(&all).await;
+    assert_eq!(names_of(&n.alice, &general).await.len(), 3);
+    let g = GroupRef::from_buffer(&general).unwrap();
+    // Carol's view of the channel as of now: her epoch and mailbox.
+    let (carol_mb, carol_epoch, sn) = {
+        let e = n.carol.inner.engine.lock().await;
+        let r = e.grec(&g).unwrap().clone();
+        let grp = e.load_group(&r.group_id.0).unwrap();
+        (r.cur.clone(), grp.epoch().as_u64(), e.net(n.net).unwrap().server_net.unwrap())
+    };
+
+    n.alice.kick_from_network(n.net, "carolnick", None).await.unwrap();
+
+    // No poll pass: the cascade commit landed inside the kick call.
+    let names = names_of(&n.alice, &general).await;
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(!names.iter().any(|x| x.contains("carol")), "{names:?}");
+    let (alice_mb, alice_epoch) = {
+        let e = n.alice.inner.engine.lock().await;
+        let r = e.grec(&g).unwrap().clone();
+        (r.cur.clone(), e.load_group(&r.group_id.0).unwrap().epoch().as_u64())
+    };
+    assert_eq!(alice_epoch, carol_epoch + 1, "one commit: the cascade");
+    assert_ne!(alice_mb.mailbox, carol_mb.mailbox, "the channel moved mailboxes");
+    n.alice.send(&general, "after the kick", None).await.unwrap();
+
+    // Carol's old mailbox holds nothing new but the commit that removed her; alice's
+    // message went to the new epoch's mailbox, whose ID carol can't derive.
+    let link = Link {
+        t: n.t.clone(),
+        scope: Scope::Net { net: sn, key: None },
+    };
+    let page = link.fetch(&carol_mb.mailbox, carol_mb.cursor, FETCH_LIMIT).await.unwrap();
+    let new: Vec<_> = page
+        .entries
+        .iter()
+        .filter(|e| !carol_mb.my_seqs.contains(&e.seq))
+        .collect();
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert!(new[0].commit, "only the cascade commit");
+    let page = link.fetch(&alice_mb.mailbox, 0, FETCH_LIMIT).await.unwrap();
+    assert!(page.entries.iter().any(|e| !e.commit), "the message is in the new mailbox");
+
+    // Bob's delayed cascade finds nothing to do; he still gets the seam from the commit.
+    poll_all(&[&n.alice, &n.bob]).await;
+    for v in n.bob.inner.engine.lock().await.cascade_seen.values_mut() {
+        *v = 0;
+    }
+    n.bob.poll_once().await.unwrap();
+    let names = names_of(&n.bob, &general).await;
+    assert_eq!(names.len(), 2, "{names:?}");
+    let h = n.bob.history(&general, 50).await.unwrap();
+    assert!(h.iter().any(|l| l.text == "after the kick"), "{h:?}");
+    assert!(
+        h.iter().any(|l| l.text.contains("carolnick was removed from #general")),
+        "{h:?}"
+    );
+    // Alice's channel epoch didn't move again: bob committed nothing.
+    let e = n.alice.inner.engine.lock().await;
+    let r = e.grec(&g).unwrap().clone();
+    assert_eq!(e.load_group(&r.group_id.0).unwrap().epoch().as_u64(), alice_epoch);
+}

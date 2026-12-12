@@ -371,6 +371,10 @@ pub struct NetworkRec {
     /// I said my device ID in this network's devices group.
     #[serde(default)]
     pub id_announced: bool,
+    /// New members whose Add I saw and who haven't sent a `Nick` yet, with when (ms). An
+    /// op's client removes one that stays silent past `GHOST_LEAF_MS` (SPEC §7.4).
+    #[serde(default)]
+    pub silent_since: Vec<(MemberId, u64)>,
 }
 
 /// A network one of my devices offered me (SPEC §3.2 "Account-wide devices"): the

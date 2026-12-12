@@ -798,3 +798,89 @@ async fn the_last_op_cannot_be_deopped() {
     poll_all(&[&n.alice, &n.bob, &n.carol]).await;
     assert_eq!(ops(n.bob.names(&BufferId::Network(n.net)).await.unwrap()), ["bobnick"]);
 }
+
+// ---------------------------------------------------------------------------------------
+// leaves that never finished joining (SPEC §7.4)
+// ---------------------------------------------------------------------------------------
+
+/// Set every silent-joiner timer of `c` on the network to `at`.
+async fn silent_since(c: &crate::Client, net: NetworkId, at: u64) -> usize {
+    let mut e = c.inner.engine.lock().await;
+    let n = e.net_mut(net).unwrap();
+    for (_, t) in n.silent_since.iter_mut() {
+        *t = at;
+    }
+    n.silent_since.len()
+}
+
+/// dave's join never finished (alice's snapshot didn't go out), so his leaf has no nick and
+/// never speaks. Nobody removes it before the deadline; after it an op does and a non-op
+/// doesn't; a second op trying at the same time finds the leaf gone and commits nothing. A
+/// joiner that did say its nick keeps its leaf past the deadline.
+#[tokio::test]
+async fn an_op_removes_a_leaf_that_never_spoke() {
+    let n = setup().await;
+    n.alice.set_op(n.net, "bobnick", true).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let dave = n.dave().await;
+    let link = n.alice.create_invite(n.net).await.unwrap();
+    dave.join_network(&link, "davenick").await.unwrap();
+    n.alice.inner.engine.lock().await.t_skip_snapshot = true;
+    poll_ok(&n.alice).await; // adds dave, no snapshot
+    poll_all(&[&n.alice, &n.bob, &n.carol, &dave]).await;
+    assert_eq!(n.alice.networks().await[0].member_count, 4);
+    assert!(dave.inner.engine.lock().await.net(n.net).unwrap().network_secret.is_none());
+    async fn members(c: &crate::Client) -> usize {
+        c.networks().await[0].member_count
+    }
+
+    // Everyone who saw the Add noted it; nobody acts before the deadline.
+    for c in [&n.alice, &n.bob, &n.carol] {
+        assert_eq!(c.inner.engine.lock().await.net(n.net).unwrap().silent_since.len(), 1);
+    }
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    assert_eq!(members(&n.alice).await, 4, "not before the deadline");
+
+    // Past the deadline: carol (not an op) does nothing; alice removes the leaf.
+    let past = now_ms() - rotation::GHOST_LEAF_MS - 1;
+    for c in [&n.alice, &n.bob, &n.carol] {
+        assert_eq!(silent_since(c, n.net, past).await, 1);
+    }
+    poll_ok(&n.carol).await;
+    assert_eq!(members(&n.carol).await, 4, "a non-op never removes");
+    poll_ok(&n.alice).await;
+    assert_eq!(members(&n.alice).await, 3, "the op removed the silent leaf");
+    // Bob, an op too, tries from a stale view (as if at the same time): the leaf is gone
+    // by the time his commit is built, so he commits nothing and nothing breaks.
+    {
+        let mut e = n.bob.inner.engine.lock().await;
+        assert_eq!(e.net(n.net).unwrap().silent_since.len(), 1, "bob hasn't seen the removal");
+        e.remove_ghost_leaves(n.net).await.unwrap();
+        assert!(e.net(n.net).unwrap().silent_since.is_empty());
+    }
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    for c in [&n.alice, &n.bob, &n.carol] {
+        assert_eq!(members(c).await, 3);
+        assert!(c.inner.engine.lock().await.net(n.net).unwrap().silent_since.is_empty());
+    }
+    let g = {
+        let e = n.alice.inner.engine.lock().await;
+        e.net(n.net).unwrap().generation
+    };
+    assert_eq!(g, 1, "a removal like any other: a new generation");
+    let h = n.alice.history(&BufferId::Network(n.net), 50).await.unwrap();
+    assert!(h.iter().any(|l| l.text.contains("never finished joining")), "{h:?}");
+
+    // A fresh invite finishes dave's join; a member with a nick is never a ghost.
+    let link = n.alice.create_invite(n.net).await.unwrap();
+    dave.join_network(&link, "davenick").await.unwrap();
+    poll_ok(&n.alice).await;
+    poll_all(&[&n.alice, &n.bob, &n.carol, &dave]).await;
+    assert_eq!(members(&n.alice).await, 4);
+    for c in [&n.alice, &n.bob, &n.carol] {
+        silent_since(c, n.net, past).await;
+    }
+    poll_all(&[&n.alice, &n.bob, &n.carol, &dave]).await;
+    assert_eq!(members(&n.alice).await, 4, "dave said his nick and stays");
+    assert_eq!(dave.networks().await[0].name, "fnet-network");
+}
