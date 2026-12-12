@@ -1,0 +1,254 @@
+# Run a server
+
+This page shows how to run `rainshadow-server`, the relay that everyone on a network connects
+to, and how to let people create networks on it. It's for whoever hosts rainshadow for a group.
+
+## How the server works
+
+The server is a dead drop. Clients post sealed, padded blobs to random-looking 32-byte addresses
+and poll them for new ones. The server has no accounts, no member lists, and no names. It can't
+read anything it stores.
+
+As the owner, you decide which networks the server hosts by handing out single-use **creation
+links**. After a network exists, it needs nothing from you: its members invite and remove people
+themselves.
+
+The server still sees which IP addresses poll which addresses, and when. Run it where only the
+people you invite can reach it. For details, see [Security deep dive](Security-deep-dive#the-server).
+
+## Before you begin
+
+- A Linux or macOS host with Docker and Docker Compose, for the recommended setup.
+- A way to serve HTTPS. Clients refuse plain HTTP to anything but the same machine. Choose one:
+  - **Tailscale** (recommended): the server is reachable only by people you share it with, with a
+    real certificate and no open ports.
+  - **Your own reverse proxy or tunnel**, such as Caddy, nginx, or Traefik.
+  - **A certificate for the server itself**, with `--tls-cert` and `--tls-key`.
+- The URL clients will use. Creation and invite links contain it, so choose it before you hand
+  out links.
+
+## Run the server with Docker and Tailscale
+
+The image is `ghcr.io/vfilby/rainshadow-server`, for amd64 and arm64. It's a static binary on a
+distroless base, runs as an unprivileged user, and keeps all its state in `/data`.
+
+1. In the Tailscale admin console, enable HTTPS certificates for your tailnet, and create a
+   tagged auth key, for example with the tag `tag:rainshadow`.
+1. Clone the repository and copy the environment template:
+
+   ```sh
+   git clone https://github.com/vfilby/rainshadow.git
+   cd rainshadow
+   cp docker/env.example docker/.env
+   ```
+
+1. Edit `docker/.env` and set these values:
+
+   ```sh
+   RAINSHADOW_PUBLIC_URL=https://rainshadow.<your-tailnet>.ts.net
+   COMPOSE_PROFILES=tailscale
+   TS_AUTHKEY=tskey-auth-...
+   TS_EXTRA_ARGS=--advertise-tags=tag:rainshadow
+   ```
+
+   Your tailnet name is in the admin console under **DNS**.
+1. Start the stack:
+
+   ```sh
+   docker compose -f docker/compose.yaml up -d
+   ```
+
+   A Tailscale sidecar joins your tailnet as `rainshadow` and serves the relay at
+   `https://rainshadow.<your-tailnet>.ts.net`. Nothing is opened on your router or firewall.
+1. Optional: after the first start, remove `TS_AUTHKEY` from `docker/.env`. The node's state is
+   kept in the `tailscale` volume.
+
+### Give people access
+
+1. In the Tailscale admin console, open the machine and click **Share**.
+1. Send each person the share link. They accept it with their own free Tailscale account, and
+   can reach only this machine.
+1. Optional: restrict shared users to the relay in your ACL policy:
+
+   ```json
+   {"action": "accept", "src": ["autogroup:shared"], "dst": ["tag:rainshadow:443"]}
+   ```
+
+### Make the server public with Tailscale Funnel
+
+If some people won't install Tailscale, set `TS_SERVE_FILE=funnel.json` in `docker/.env` and
+restart the stack. The relay is then reachable from the internet. TLS still ends in your
+sidecar, not at Tailscale. Anyone can reach the server, but only people with a creation link can
+create networks, and only members can write to them.
+
+## Run the server with Docker behind your own proxy
+
+1. Copy `docker/env.example` to `docker/.env` and set `RAINSHADOW_PUBLIC_URL` to the HTTPS URL
+   your proxy serves. Leave `COMPOSE_PROFILES` unset.
+1. Start the stack:
+
+   ```sh
+   docker compose -f docker/compose.yaml up -d
+   ```
+
+   The server listens on `127.0.0.1:7878` on the host.
+1. Point your reverse proxy or tunnel at `127.0.0.1:7878`.
+1. Turn off the proxy's access log for this site, or at least don't log request paths. Paths
+   contain mailbox IDs, and an access log would pair them with client IP addresses.
+
+**Note:** a service that terminates TLS for you, such as a Cloudflare tunnel, sees every
+client's IP address and when it polls which mailbox. It can't see message content. Cloudflare
+Access can't front the relay, because rainshadow clients aren't browsers.
+
+## Run the server without Docker
+
+The Homebrew formula installs `rainshadow-server` with the terminal client:
+
+```sh
+brew tap vfilby/rainshadow https://github.com/vfilby/rainshadow.git
+brew install rainshadow
+brew services start rainshadow
+```
+
+The service listens on `127.0.0.1:7878` with its database in Homebrew's `var/rainshadow`
+directory. Put TLS in front of it, for example with `tailscale serve --bg 7878`.
+
+To run the binary directly:
+
+```sh
+rainshadow-server --listen 127.0.0.1:7878 --db /var/lib/rainshadow/rainshadow.db
+```
+
+For anything long-running, the container image is the supported setup.
+
+## Let someone create a network
+
+Each network needs its own single-use creation link. To mint one, run the `ticket` subcommand
+against the server's database. It's safe while the server is running.
+
+- With Docker:
+
+  ```sh
+  docker compose -f docker/compose.yaml exec rainshadow rainshadow-server ticket
+  ```
+
+- Without Docker:
+
+  ```sh
+  rainshadow-server --db /var/lib/rainshadow/rainshadow.db ticket --url https://chat.example.org
+  ```
+
+The command prints a link like this:
+
+```
+rainshadow://rainshadow.example.ts.net/create?v=3&tls=1&t=…
+```
+
+Give it to whoever should create the network, often yourself. It works once and expires after
+30 days. The server stores only a hash of the ticket, not who you gave it to. The person who
+redeems it becomes the network's first op and invites everyone else. See
+[Networks](Networks#create-a-network).
+
+## Configuration reference
+
+Every option can be a command-line flag or an environment variable.
+
+| Flag | Environment variable | Default | Description |
+|---|---|---|---|
+| `--listen` | `RAINSHADOW_LISTEN` | `127.0.0.1:7878` (`0.0.0.0:7878` in the image) | Address and port to listen on. |
+| `--db` | `RAINSHADOW_DB` | `rainshadow.db` (`/data/rainshadow.db` in the image) | SQLite database path. |
+| `--tls-cert`, `--tls-key` | `RAINSHADOW_TLS_CERT`, `RAINSHADOW_TLS_KEY` | None | PEM certificate and key, to serve TLS 1.3 directly. Reloaded when the files change. |
+| `--ttl-secs` | `RAINSHADOW_TTL_SECS` | `1209600` (14 days) | How long messages and files stay on the server. |
+| `--network-idle-days` | `RAINSHADOW_NETWORK_IDLE_DAYS` | `365` | Delete a network and its keys after this many days without a write. |
+| `--request-timeout-secs` | `RAINSHADOW_REQUEST_TIMEOUT_SECS` | `60` | Request deadline. |
+| `--max-in-flight` | `RAINSHADOW_MAX_IN_FLIGHT` | `256` | Requests handled at once; more wait. |
+| `--debug-log-ids` | None | Off | Allow mailbox IDs in debug logs. Never use in production. |
+| `ticket --url` | `RAINSHADOW_PUBLIC_URL` | None | The public URL that creation links carry. |
+
+Subcommands:
+
+| Subcommand | Description |
+|---|---|
+| `ticket` | Mint a single-use creation link and exit. |
+| `backup <dest>` | Write a consistent copy of the database. |
+| `health` | Exit with status 0 if the server at `--listen` answers. Used by container health checks. |
+
+Docker Compose also reads these from `docker/.env`:
+
+| Variable | Description |
+|---|---|
+| `RAINSHADOW_IMAGE`, `RAINSHADOW_TAG` | Image and tag. Tags are an exact release (`0.2.17`), a minor line (`0.2`), or `latest`. |
+| `RAINSHADOW_HOST_PORT` | Host port on `127.0.0.1` for a proxy on the same machine. |
+| `COMPOSE_PROFILES` | `tailscale` to run the Tailscale sidecar. |
+| `TS_AUTHKEY`, `TS_HOSTNAME`, `TS_SERVE_FILE`, `TS_EXTRA_ARGS` | Tailscale sidecar settings. |
+
+## Update the server
+
+```sh
+docker compose -f docker/compose.yaml pull
+docker compose -f docker/compose.yaml up -d
+```
+
+If `RAINSHADOW_TAG` is a minor line such as `0.2`, this picks up patch releases. Read the
+[changelog](https://github.com/vfilby/rainshadow/blob/main/CHANGELOG.md) before you move to a new
+minor release.
+
+When a release changes the database schema, the server first copies the database to
+`/data/rainshadow.db.schema<N>-<time>.bak` and logs the path. A server refuses to open a
+database written by a newer version.
+
+If a release changes the client API, clients that can't talk to the server say so and keep
+their messages queued until one side is updated.
+
+### Roll back an update
+
+1. Stop the stack.
+1. Restore the backup file as `/data/rainshadow.db`, and delete `rainshadow.db-wal` and
+   `rainshadow.db-shm`.
+1. Set `RAINSHADOW_TAG` to the previous release.
+1. Start the stack.
+
+## Back up the server
+
+To write a consistent copy while the server runs:
+
+```sh
+docker compose -f docker/compose.yaml exec rainshadow \
+  rainshadow-server backup /data/backup-$(date +%F).db
+```
+
+Copy it off the host with `docker compose cp`. Most of what the server holds expires after the
+retention period anyway. What matters for continuity is the networks table: without it,
+everyone has to recreate their networks.
+
+## Move the server to a new address
+
+If the server's URL changes, for example because you moved it behind HTTPS, its networks keep
+working. Each member runs this once in any client:
+
+```
+/server move <old URL> <new URL>
+```
+
+The client checks that the new address is the same server and accepts each network's write key
+before it moves anything.
+
+## Try it on a local network
+
+To try rainshadow without TLS, run the demo script from a clone of the repository:
+
+```sh
+scripts/demo.sh
+```
+
+It builds and starts a server reachable on your local network, mints a creation link, and prints
+the client commands to use. Because it uses plain HTTP, the client commands set
+`RAINSHADOW_ALLOW_INSECURE_HTTP=1`.
+
+**Caution:** never set `RAINSHADOW_ALLOW_INSECURE_HTTP` outside a demo. Without TLS, anyone on the
+network path sees which mailboxes each client polls.
+
+## What's next
+
+- [Run a push relay](Run-a-push-relay) if you build the iOS app and want notifications.
+- [Security deep dive](Security-deep-dive#running-a-server-safely) for what the server can see.

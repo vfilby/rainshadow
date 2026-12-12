@@ -33,7 +33,7 @@ class RainshadowPush < Formula
     config = etc/"rainshadow-push/config.toml"
     unless config.exist?
       config.write <<~EOS
-        # rainshadow-push settings (README "Push relay"). Flags and RAINSHADOW_PUSH_* environment
+        # rainshadow-push settings (wiki: Run a push relay). Flags and RAINSHADOW_PUSH_* environment
         # variables override these.
         listen = "127.0.0.1:7979"
         keys = "#{var}/rainshadow-push/relay-keys.json"

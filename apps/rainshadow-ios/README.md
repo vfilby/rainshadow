@@ -98,7 +98,7 @@ Set the push relay in `project.yml` (or on the `xcodebuild` command line) before
 Debug builds use the APNs sandbox, Release builds production (`RS_APNS_ENV`). Signing needs a
 team with the Push Notifications capability and a keychain group
 `<team>.com.eff3.rainshadow.shared` for the app and the `RainshadowNotify` extension; the relay
-runs with that team's APNs key and `--apns-topic com.eff3.rainshadow.ios` (README "Push relay").
+runs with that team's APNs key and `--apns-topic com.eff3.rainshadow.ios` ([Run a push relay](https://github.com/vfilby/rainshadow/wiki/Run-a-push-relay)).
 
 ## TestFlight
 

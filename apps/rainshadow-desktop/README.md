@@ -70,7 +70,7 @@ each rebuild, so macOS may ask again.
 
 Every push to main that touches the app or the crates runs `.github/workflows/desktop.yml`:
 it builds a universal (Apple silicon + Intel) `rainshadow.app` on a macOS runner, stamped
-with the build's version (`scripts/version.sh`, README "Versions"), and publishes GitHub
+with the build's version (`scripts/version.sh`; see [Build from source](https://github.com/vfilby/rainshadow/wiki/Build-from-source#versions-and-releases)), and publishes GitHub
 release `vX.Y.Z` at that commit with `rainshadow-X.Y.Z-macos-universal.dmg`, a `.zip` of the
 app and `SHA256SUMS`; the notes list the commits since the previous release. Run it by hand
 (Actions → desktop → Run workflow) on main to re-release the head, or on a branch to build

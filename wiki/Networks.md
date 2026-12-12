@@ -1,0 +1,155 @@
+# Networks
+
+This page explains how to create and run a rainshadow network: inviting people, managing
+ops, removing members, and leaving. It's for everyone on a network, and especially for ops.
+
+A network is a private community, like an IRC network or a Slack workspace. It has its own
+members, nicks, ops, and channels. Nothing links your identity on one network to your
+identity on another, even when both use the same server.
+
+## Create a network
+
+To create a network, you need a creation link from the owner of a rainshadow server. See
+[Create a network](Getting-started#create-a-network) in Getting started.
+
+In the terminal client, the command is:
+
+```
+/network create [<creation link>] <name> [nick]
+```
+
+If you leave out the link, the client reads it from the clipboard. You become the
+network's first op.
+
+## Invite someone
+
+Only ops can invite people to a network. An invite link works once and expires after 7
+days. Your app must be running when the invited person uses the link, because it admits
+them automatically.
+
+### Desktop app
+
+1. In the sidebar, open the network's menu and click **Invite someone to jpod…**, or
+   choose **File** > **Invite** (<kbd>Command</kbd>+<kbd>I</kbd>).
+2. Under **Who is it for?**, enter a note, for example `granny`. The note stays on your Mac.
+3. Click **Create invite link**.
+4. Click **Copy** and send the link to the person.
+5. Under **Read them your fingerprint**, read your fingerprint to them over a channel you
+   trust, such as a phone call or in person.
+
+The copied link is hidden from clipboard managers and cleared from the clipboard after two
+minutes.
+
+### iOS and Android apps
+
+1. In the network's actions menu, tap **Invite someone**.
+2. Show the QR code to the person, or copy or share the link.
+3. Read your fingerprint to them.
+
+### Terminal client
+
+Enter `/network invite`, optionally followed by a note:
+
+```
+/network invite for granny
+```
+
+The client copies the link to the clipboard and prints your fingerprint in groups of four.
+
+### Why the fingerprint matters
+
+Anyone who sees an invite link can try to answer it. The joining app accepts the network
+only if it comes from the op whose fingerprint is in the link, so a stolen link can't lead
+someone into a fake network. Reading your fingerprint aloud lets the person check that the
+link came from you. For more on fingerprints, see [Verify identities](Verify-identities).
+
+## List and revoke invites
+
+To see the invite links you made, do one of the following:
+
+- Desktop: in the invite sheet, click **See all invites**.
+- Terminal: enter `/network invites`.
+
+To stop an unused link from working, click **Revoke** next to it, or enter
+`/network revoke <id>`.
+
+## Join a network
+
+To join a network, you need an invite link. See
+[Join a network](Getting-started#join-a-network) in Getting started.
+
+While you wait for the inviter's app to admit you, your request is pending. To see
+pending joins, enter `/network pending`. To stop waiting, enter `/network cancel <id>`, or
+click **Cancel request** on the desktop.
+
+## Change your nick
+
+Your nick is your name on one network. To change it, enter `/nick <nick>`, for example
+`/nick tahlequah`.
+
+If two members choose the same nick, the one who chose it first keeps it. Others see the
+later member as `nick~abcd`, where `abcd` comes from that member's ID.
+
+## Manage ops
+
+Ops can invite people, remove members from the network, and grant or remove op status. The
+creator of a network is its first op. Ops show with `@` before their nick.
+
+- To make someone an op, enter `/op <nick>`.
+- To remove someone's op status, enter `/deop <nick>`.
+
+Only current ops can run these commands.
+
+## Remove someone from the network
+
+To remove a member from the whole network, enter the following command. Only ops can do
+this.
+
+```
+/network kick <nick> [reason]
+```
+
+The member is removed from every channel and direct message on the network. The network's
+keys change, so the removed member can't read anything new or write to the server for the
+network. They keep what they already saw. To remove someone from only one channel, use
+`/kick`. See [Channels and direct messages](Channels-and-direct-messages).
+
+You can't kick yourself. To leave, use `/network leave`.
+
+## Leave a network
+
+When you leave a network, you leave it on all your devices. You're removed from every
+channel and direct message in it, and its history is deleted from your devices.
+
+- Desktop: in the network's menu, click **Leave network…** and confirm.
+- iOS and Android: in the network's details, tap **Leave jpod** (your network's name), then confirm.
+- Terminal: enter `/network leave`, then enter it again within 30 seconds to confirm.
+
+To take only one device off the network, use `/device remove` instead. See
+[Multiple devices](Multiple-devices).
+
+## List your networks and servers
+
+- To list the networks you're on, enter `/network list`.
+- To list the servers your networks use, enter `/server list`.
+
+You don't add servers by hand. A server is added when you use a creation link or invite
+link that names it.
+
+## Move a network to a new server address
+
+If a server gets a new address, for example because its owner moved it behind HTTPS, your
+networks can follow it:
+
+```
+/server move <old url> <new url>
+```
+
+Before it moves anything, the client checks that the new address is the same rainshadow
+server and that it accepts each network's key.
+
+## Related pages
+
+- [Channels and direct messages](Channels-and-direct-messages)
+- [Verify identities](Verify-identities)
+- [Command reference](Command-reference)

@@ -1,0 +1,128 @@
+# Multiple devices
+
+This page explains how to use the same rainshadow identity on several devices, such as a
+desktop, a laptop, and a phone, and how to remove a device you lost. It's for anyone who
+uses rainshadow on more than one device.
+
+On each network, you're one person: one nick, one op status, and one entry in each member
+list. Each of your devices has its own keys behind that identity, so devices never share
+secrets.
+
+## How devices work together
+
+After you link a device to a network, your devices stay in step:
+
+- When you join or create a channel or open a direct message on one device, your other
+  devices are brought in too.
+- When someone invites you to a channel, all your devices get it.
+- What you send from one device shows as yours on all of them.
+- Reading on one device marks messages read on the others, including threads you follow.
+- When you leave a channel or the network on one device, your other devices leave too.
+
+A device doesn't need to be online for this. It catches up the next time it runs.
+
+Linking is per network. To use a device on several networks, link it on each one.
+
+## Before you begin
+
+- One of your devices must already be on the network.
+- Everyone on the network must run a rainshadow release that supports several devices.
+  If someone hasn't updated yet, linking is refused and the error names them. This
+  prevents older clients from dropping off the network.
+
+## Link a new device
+
+A device link works once and expires after 30 minutes. Keep the existing device's app open
+until the new device is in, because it admits the new device automatically.
+
+**Caution:** Whoever uses a device link becomes you on that network. Keep the link between
+your own devices.
+
+To link a device, do the following:
+
+1. On a device that's already on the network, start the link:
+   - Desktop or iOS: in any conversation on that network, enter `/device link`.
+   - Android: in the network's details, tap **Add another device**, or enter
+     `/device link`.
+   - Terminal: enter `/device link`. The link is copied to the clipboard.
+
+   The desktop, iOS, and Android apps show the link as a QR code, with a button to copy it.
+2. On the new device, use the link:
+   - iOS or Android: tap **Join a network**, then tap **Scan QR** and scan the code, or
+     paste the link.
+   - Desktop: paste the link on the first-run screen, or into **File** > **Join**.
+   - Terminal: enter `/device add <link>`, or `/device add` to read the link from the
+     clipboard.
+3. On the new device, check that **Your other device's fingerprint** matches the
+   fingerprint shown on your existing device.
+
+The new device joins with your nick, your channels and direct messages, and the last 7 days
+of history from the linking device.
+
+## Get more history on a new device
+
+To fetch older history from one of your other devices, enter:
+
+```
+/device history [days]
+```
+
+The default is 30 days, and you can ask for up to 3650. The other device must be online to
+answer. Lines you already have are skipped.
+
+## Name your devices
+
+Until you name it, each device goes by a made-up name worked out from its key, such as
+`amber-heron`. Everyone on the network sees the same made-up name, next to the device's
+fingerprint.
+
+To give the current device your own name, enter `/device name <name>`, for example
+`/device name laptop`. Names are 1 to 40 characters long. Only your own devices see the
+names you give; other members keep seeing the made-up name.
+
+**Note:** A made-up name is a label, not a check. Anyone can make a key with a given
+made-up name. Only the fingerprint identifies a device.
+
+## List your devices
+
+To list your devices on the current network, enter `/device list`. The desktop device link
+sheet also lists them.
+
+## Remove a device
+
+To remove a device you lost, sold, or no longer use, enter the following on one of your
+other devices:
+
+```
+/device remove <name or fingerprint>
+```
+
+You can use the device's name, in any case, or 8 or more hexadecimal characters of its
+fingerprint.
+
+The network's keys change when a device is removed. The removed device can't read anything
+new or write to the network, and it's taken out of every channel and direct message.
+
+If you run `/device remove` for the device you're using, only that device leaves the
+network.
+
+**Caution:** Until you remove it, a lost device that's unlocked can act as you in full:
+send messages, invite people, link more devices, or remove your other devices. Remove a
+lost device as soon as you can. Encryption at rest protects a locked device; see
+[Protect your data](Protect-your-data).
+
+## What other members see
+
+- Everyone on the network sees how many devices you have, their fingerprints and made-up
+  names, and when you add or remove one. The network shows a notice such as
+  `tahlequah added a device: amber-heron (fingerprint …)`.
+- Your identity fingerprint changes when you add or remove a device. People who compared
+  fingerprints with you see that it changed. See [Verify identities](Verify-identities).
+- The server can see that the same mailboxes are checked from several places, so it can
+  tell that your devices belong together. It can't see who you are.
+
+## Related pages
+
+- [Verify identities](Verify-identities)
+- [Protect your data](Protect-your-data)
+- [Command reference](Command-reference)

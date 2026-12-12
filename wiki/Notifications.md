@@ -1,0 +1,97 @@
+# Notifications
+
+This page explains how notifications work in each rainshadow client, how to set them up,
+and what turning them on reveals. It's for everyone using rainshadow.
+
+| Client | Notifications |
+|---|---|
+| Desktop app | macOS notifications while the app is running |
+| iOS app | Push notifications through a push relay, even when the app is closed |
+| Android app | Not available yet. Messages arrive while the app is open and unlocked. |
+| Terminal client | A terminal bell on mentions, while the client is running |
+
+## Desktop app
+
+The desktop app notifies you about what's for you: direct messages, mentions, replies, and
+new replies in threads you follow. It doesn't notify you about the conversation you're
+looking at. The Dock icon shows a count of unread mentions and direct message lines.
+
+To set up notifications, do the following:
+
+1. Choose **rainshadow** > **Settings** (<kbd>Command</kbd>+<kbd>,</kbd>).
+2. Under **notifications**, select **Notify me about what's for you**.
+3. Under **What notifications show**, choose one of the following:
+
+   | Option | Shows |
+   |---|---|
+   | **Name only** (default) | Who and where, for example "tahlequah in #general". Never the text. |
+   | **Name and text** | Also the message text. |
+   | **Nothing** | Only that there's a new message. |
+
+macOS asks for permission the first time the app shows a notification. To change that
+permission later, open **System Settings** > **Notifications** > **rainshadow**.
+
+**Caution:** Notifications live outside rainshadow's encryption. macOS keeps them in
+Notification Center and can show them on the lock screen and on mirrored devices. Choose
+**Name and text** only if that's acceptable to you.
+
+To change how loud one conversation is, see
+[Set how loud a conversation is](Messages-threads-and-files#set-how-loud-a-conversation-is).
+
+## iOS app
+
+Notifications on iOS are off until you turn them on. When they're on, other members' apps
+ask a push relay to wake your iPhone when they write to you. The rainshadow server isn't
+involved.
+
+To turn on notifications, do the following:
+
+1. Open **Settings** in the app.
+2. Under **Notifications**, turn on **Notifications**.
+3. Allow notifications when iOS asks.
+4. In **Notify me about**, choose **Mentions and direct messages** (the default) or
+   **Every message**.
+5. In **Lock screen shows**, choose one of the following:
+
+   | Option | Shows |
+   |---|---|
+   | **Only that something happened** (default) | "New activity". Nothing about the network, channel, or sender. |
+   | **Network, channel and who** | Where the message is and who sent it. |
+   | **The message itself** | Also the message text, up to 300 bytes. |
+
+You're always notified when someone invites you to a channel or direct message.
+
+Opening the app after a notification fetches the messages. The app doesn't fetch in the
+background, because it locks when it leaves the foreground.
+
+If the app says notifications aren't in this build, the build wasn't set up with a push
+relay.
+
+**Caution:** With **Network, channel and who** or **The message itself**, the preview
+isn't verified. Any member of a conversation could make your lock screen show any sender
+and any text. Open the app to see what really arrived. The default, **Only that something
+happened**, isn't affected.
+
+## Terminal client
+
+The terminal client rings the terminal bell on mentions. To change it, enter
+`/set bell <value>`, where the value is `both`, `audible`, `visual`, or `off`.
+
+## What notifications reveal
+
+The server learns nothing new when you turn on notifications. Others learn a little:
+
+- Members of each conversation can see that you have notifications on there, and your
+  settings.
+- The push relay and Apple see when your iPhone is woken. They never see the message,
+  the conversation, or the server.
+- Someone who could combine the push relay's view with the server's view could work out
+  which devices are in conversations together.
+
+If that matters to you, leave notifications off. For details, see the
+[Security deep dive](Security-deep-dive).
+
+## Related pages
+
+- [Messages, threads, and files](Messages-threads-and-files)
+- [iOS app](iOS-app)

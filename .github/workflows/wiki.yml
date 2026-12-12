@@ -1,0 +1,55 @@
+# Publishes wiki/ to the GitHub wiki (https://github.com/vfilby/rainshadow/wiki).
+#
+# The wiki's source of truth is wiki/ in this repository: edits made in the wiki's web editor
+# are overwritten by the next run. Pushing uses the workflow's GITHUB_TOKEN; no secrets needed.
+# GitHub creates the wiki's git repository only after its first page is saved in the web UI,
+# so that has to happen once before this workflow can push.
+name: wiki
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "wiki/**"
+      - ".github/workflows/wiki.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wiki
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Clone the wiki
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! git clone --depth 1 \
+              "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.wiki.git" \
+              wiki-repo; then
+            echo "::error::Can't clone the wiki. Save a first page at https://github.com/${{ github.repository }}/wiki once, then rerun."
+            exit 1
+          fi
+
+      - name: Copy the pages
+        run: rsync -a --delete --exclude .git wiki/ wiki-repo/
+
+      - name: Commit and push
+        working-directory: wiki-repo
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The wiki is up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Publish wiki from ${GITHUB_SHA::9}"
+          git push

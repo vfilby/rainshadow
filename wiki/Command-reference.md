@@ -1,0 +1,129 @@
+# Command reference
+
+This page lists every slash command in rainshadow. It's a reference for users of all
+clients. The terminal client and the desktop app parse commands the same way; the iOS and
+Android apps accept them in the composer too.
+
+In the syntax, `<value>` is required, `[value]` is optional, and `a|b` means one of the
+listed words. `<msgid>` is 4 or more characters of a message ID. `#channel` can be a secret
+channel's `#name~tag`, with 6 or more characters of the tag. Unless a row says otherwise,
+any member can run the command.
+
+To see help for one command in the client, enter `/help <command>`.
+
+## Getting started
+
+| Command | Description |
+|---|---|
+| `/network create [<creation link>] <name> [nick]` | Create a network with a creation link from a server owner. Without a link, the client reads it from the clipboard. You become the first op. |
+| `/network invite [note]` | Ops only. Make a single-use invite link, valid for 7 days, and copy it to the clipboard. The note stays on your device. |
+| `/network join [<invite link>] <nick>` | Join a network. Without a link, the client reads it from the clipboard. |
+
+## Channels and direct messages
+
+| Command | Description |
+|---|---|
+| `/join #channel` | Join an open channel, or create it if it isn't in the directory. For a secret channel you're in, `/join #name~tag` switches to it. Alias: `/j`. |
+| `/join #channel secret` | Create a new secret channel. `+s` works in place of `secret`. |
+| `/list` | Show the channel directory and the secret channels you're in. |
+| `/invite <nick> [#channel]` | Add a network member to a channel you're in. |
+| `/query <nick>` | Open a direct message. Alias: `/q`. |
+| `/msg <nick\|#channel> <text>` | Send one message without switching to the conversation. |
+| `/part [reason]` | Leave the current channel, on all your devices. Alias: `/leave`. |
+| `/close` | Close the current direct message on this device. Alias: `/wc`. |
+| `/topic [text]` | Show or set the channel topic. |
+| `/rename #new-name` | Creator or op. Rename a listed channel. |
+| `/mode [invite\|open]` | Show or set who can join a listed channel. Setting it needs the creator or an op. |
+| `/group [name]` | Creator or op. File a listed channel under a sidebar group that everyone sees. |
+| `/ungroup` | Creator or op. Take a listed channel out of its group. |
+| `/names` | Show the member list. |
+| `/whois <nick>` | Show a member's member ID, fingerprint, devices, and op status. |
+
+## Messages and threads
+
+| Command | Description |
+|---|---|
+| `/me <text>` | Send an action line. |
+| `/reply <msgid> <text>` | Reply in a message's thread. Alias: `/r`. |
+| `/thread <msgid>` | Open a thread in the thread panel. |
+| `/edit <msgid> <text>` | Edit your own message. |
+| `/react <msgid> <emoji>` | Add or remove a reaction. |
+| `/attach <path> [caption]` | Share a file of up to 64 MB. Alias: `/upload`. |
+| `/save [msgid] [path]` | Save a shared file. The default folder is `~/Downloads`; existing files are never overwritten. Without a message ID, the selected file or the newest one here. |
+| `/open [msgid]` | Save a shared file and open it with your default app. Only documents, pictures, audio, and video. |
+| `/search <text>` | Search your local history in all conversations. Alias: `/find`. |
+| `/search -here <text>` | Search only the current conversation. |
+| `/unread <msgid>` | Mark the conversation unread from this message. |
+| `/retry [msgid]` | Send failed messages again, and check offline servers now. |
+| `/discard [all\|<msgid>]` | Drop failed messages for good. With `all`, also drop queued messages. |
+| `/why <msgid>` | Show who a message was sealed for and where and how long the server holds it. |
+
+## What needs you
+
+| Command | Description |
+|---|---|
+| `/catchup` | Show everything new, and what's for you, by network. |
+| `/done [network]` | Mark everything read on that network, including followed threads. |
+| `/next` | Go to the next thing that needs you. |
+| `/back` | Go back to the buffer you came from. |
+| `/follow [msgid]` | Follow a thread, so its new replies are for you. |
+| `/unfollow [msgid]` | Stop following a thread. |
+| `/notify [all\|you\|quiet]` | Show or set how loud the current conversation is. |
+| `/highlight [list]` | List your highlight words on this network. Alias: `/hl`. |
+| `/highlight add <word>` | Add a word that counts as a mention of you. |
+| `/highlight del <word>` | Remove a highlight word. |
+
+## Who can read
+
+| Command | Description |
+|---|---|
+| `/privacy [server\|network\|here]` | Show who sees what in this conversation, what the server sees, what others on the network learn, or what this device keeps. |
+| `/verify <nick>` | Mark that you compared a member's fingerprint with them. The mark is kept only on your device. |
+| `/unverify <nick>` | Remove that mark. |
+
+## Moderation and membership
+
+| Command | Description |
+|---|---|
+| `/op <nick>` | Ops only. Make a member an op. |
+| `/deop <nick>` | Ops only. Remove a member's op status. |
+| `/kick <nick> [#channel] [reason]` | Ops, or the creator of a listed channel. Remove someone from a channel. Alias: `/k`. |
+| `/network kick <nick> [reason]` | Ops only. Remove someone from the whole network, including every channel and direct message. |
+| `/nick <nick>` | Change your nick on the current network. |
+| `/network pending` | List joins that are waiting for an inviter. |
+| `/network cancel <id>` | Stop waiting for a join. |
+| `/network invites` | List invite links you made. |
+| `/network revoke <id>` | Stop an unused invite link from working. |
+| `/network leave` | Leave the current network on all your devices and delete its local history. In the terminal client, enter it twice within 30 seconds to confirm. |
+| `/network list` | List the networks you're on. Alias: `/net` for `/network`. |
+| `/server list` | List the servers your networks use. |
+| `/server move <old url> <new url>` | Point your networks at a server's new address, after checking that it's the same server. |
+
+## Devices
+
+| Command | Description |
+|---|---|
+| `/device link` | Make a single-use link, valid for 30 minutes, to add another of your devices to this network. The desktop and phone apps show it as a QR code. |
+| `/device add [<device link>]` | On the new device, use a device link. Without a link, the client reads it from the clipboard. |
+| `/device list` | List your devices on this network. Alias: `/devices`. |
+| `/device name <name>` | Name this device, 1 to 40 characters. Only your devices see the name. |
+| `/device remove <name or fingerprint>` | Remove one of your devices from the network. A fingerprint needs 8 or more hexadecimal characters. |
+| `/device history [days]` | Fetch older history from your other device, 30 days by default, up to 3650. |
+
+## Client
+
+| Command | Description |
+|---|---|
+| `/set [<key> <value>]` | Terminal only. Show or change settings. See [Terminal client](Terminal-client#settings). |
+| `/dev [on\|off]` | Turn developer mode on or off. With no argument while it's on, print the network's IDs, mailboxes, and members. Never shows secrets. |
+| `/buffer <n>` | Switch to buffer number `n`. Alias: `/b`. |
+| `/ids` | Show or hide the message ID column. |
+| `/poll` | Check the server for new messages now. |
+| `/help [command]` | Show help. `/help start` shows the first steps. |
+| `/quit` | Exit. Alias: `/exit`. |
+
+## Related pages
+
+- [Terminal client](Terminal-client)
+- [Desktop app](Desktop-app)
+- [Glossary](Glossary)
