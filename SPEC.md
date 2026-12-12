@@ -267,7 +267,12 @@ removes its leaf from every channel, query and devices group: a leaf is cascaded
 key is no longer bound, not only when its member left. The same device is then removed from
 every other network where its device ID is known (below), one commit per network. Removing
 this device leaves the network on this device only. A removed device is told "this device
-was removed by your other device".
+was removed by your other device" and forgets the network's groups, its devices group
+included: that group's ID never changes, and OpenMLS refuses a Welcome to a group it still
+holds, so without this the same device could not be linked again (it came back into the
+channels but never into the devices group, hence got no history and no other networks). A
+Welcome to a group that is in the store but in none of my records (a leftover) deletes the
+leftover first.
 
 **Account-wide devices** (`engine/account.rs`). Linked devices are one person, so the set of
 networks belongs to the person: whatever network one of my devices is on, the others end up
@@ -311,7 +316,9 @@ group's mailbox. The server learns nothing new: devices group contents are seale
 Add on N looks like any device link's (§13). Two of my devices may offer the same network to
 a third; the second Add finds the key present and does nothing. A device that is not in any
 devices group with its siblings (all its networks removed) can't be reached; that is what
-`/device remove` means.
+`/device remove` means. The offerer's network buffer says when it first offers the network
+to a device, and, at most every 15 minutes, when it can't yet because a member runs a
+client from before devices.
 
 **Notices.** A network commit that adds or removes a leaf of an existing member puts "*nick*
 added a device: amber-heron (fingerprint …)" / "removed a device" in the network buffer for everyone, and

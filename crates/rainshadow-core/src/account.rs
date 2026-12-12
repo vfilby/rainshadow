@@ -109,6 +109,15 @@ impl Engine {
         out
     }
 
+    /// What I call the device with ID `id`, as known on `via` (where it said its ID).
+    fn sibling_name(&self, id: [u8; 16], via: NetworkId) -> String {
+        self.net(via)
+            .ok()
+            .and_then(|n| n.device_ids.iter().find(|(_, x)| *x == id).map(|(k, _)| k.0.clone()))
+            .map(|k| self.device_name_of(via, &k))
+            .unwrap_or_else(|| "a device of yours".into())
+    }
+
     /// Siblings I know from any devices group: (device ID, a network whose devices group
     /// reaches it), without duplicates.
     fn known_siblings(&self) -> Vec<([u8; 16], NetworkId)> {
@@ -218,8 +227,14 @@ impl Engine {
                 continue;
             }
             // Someone on the network still runs a client from before devices: adding a
-            // second leaf for me would fork them off. Try again later.
-            if self.require_multi_device(net).is_err() {
+            // second leaf for me would fork them off. Say so, and try again later.
+            if let Err(e) = self.require_multi_device(net) {
+                let who: Vec<String> = missing.iter().map(|(id, via)| self.sibling_name(*id, *via)).collect();
+                for (id, _) in &missing {
+                    self.offered.insert((net.0, *id), now);
+                }
+                let text = format!("{} can't join this network yet: {e}", who.join(", "));
+                self.notice(&BufferId::Network(net), "--", text);
                 continue;
             }
             let Ok(n) = self.net(net) else { continue };
@@ -232,9 +247,18 @@ impl Engine {
                     member,
                     to: id,
                 };
+                let first = !self.offered.contains_key(&(net.0, id));
                 match self.send_devices(via, offer).await {
                     Ok(()) => {
                         self.offered.insert((net.0, id), now);
+                        if first {
+                            let who = self.sibling_name(id, via);
+                            let text = format!(
+                                "offered this network to your device {who}; it joins when it \
+                                 next checks in"
+                            );
+                            self.notice(&BufferId::Network(net), "--", text);
+                        }
                     }
                     Err(e) => self.report(Some(BufferId::Network(via)), &e),
                 }
@@ -482,10 +506,9 @@ impl Engine {
             drop_welcome(self);
             return Ok(());
         };
-        let staged = match StagedWelcome::new_from_welcome(&self.provider, &join_config(), w, None)
-        {
-            Ok(s) => s,
-            Err(_) => {
+        let staged = match self.stage_welcome(w) {
+            Ok(Some(s)) => s,
+            _ => {
                 // Not for the key I'm waiting with (an answer I replaced): wait for the next.
                 drop_welcome(self);
                 return Ok(());

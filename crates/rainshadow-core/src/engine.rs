@@ -10,9 +10,9 @@ use openmls::prelude::{
     BasicCredential, Capabilities, Ciphersuite, Credential, CredentialWithKey, Extension,
     ExtensionType, Extensions, GroupContext, GroupId, KeyPackage, KeyPackageIn,
     LeafNodeIndex, LeafNodeParameters, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig,
-    MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessageContent, Proposal,
-    ProtocolVersion, PURE_CIPHERTEXT_WIRE_FORMAT_POLICY, Sender, StagedCommit,
-    StagedWelcome, UnknownExtension,
+    MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessageContent, ProcessedWelcome,
+    Proposal, ProtocolVersion, PURE_CIPHERTEXT_WIRE_FORMAT_POLICY, Sender, StagedCommit,
+    StagedWelcome, UnknownExtension, Welcome,
 };
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_traits::OpenMlsProvider as _;
@@ -917,6 +917,31 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Stage a Welcome. `None`: it isn't for a KeyPackage of mine (the inbox is per member,
+    /// so my other devices' Welcomes land here too, SPEC §3.2).
+    ///
+    /// Group state in the store that none of my records points at is a leftover, not a
+    /// group I'm in: this device's devices group from before it was removed and linked
+    /// again, say. OpenMLS refuses a Welcome to a group it already holds, so a leftover is
+    /// deleted before staging; the record-level duplicate check stays with the callers.
+    fn stage_welcome(&self, w: Welcome) -> Result<Option<StagedWelcome>> {
+        use openmls::prelude::WelcomeError;
+        let pw = match ProcessedWelcome::new_from_welcome(&self.provider, &join_config(), w) {
+            Ok(pw) => pw,
+            Err(WelcomeError::NoMatchingKeyPackage) => return Ok(None),
+            Err(e) => return Err(mls(e)),
+        };
+        let gid = pw.unverified_group_info().group_id().clone();
+        let mine = self
+            .all_grefs()
+            .iter()
+            .any(|g| self.grec(g).is_ok_and(|r| r.group_id.0 == gid.as_slice()));
+        if !mine && let Ok(Some(mut old)) = MlsGroup::load(self.provider.storage(), &gid) {
+            let _ = old.delete(self.provider.storage());
+        }
+        pw.into_staged_welcome(&self.provider, None).map(Some).map_err(mls)
     }
 
     fn all_grefs(&self) -> Vec<GroupRef> {
@@ -3039,10 +3064,9 @@ impl Engine {
         for id in stale {
             self.drop_network_local(id, "replaced an unfinished join with this invite");
         }
-        let staged = match StagedWelcome::new_from_welcome(&self.provider, &join_config(), w, None)
-        {
-            Ok(s) => s,
-            Err(_) => return Ok(false), // not for us (someone else used the link)
+        let staged = match self.stage_welcome(w) {
+            Ok(Some(s)) => s,
+            _ => return Ok(false), // not for us (someone else used the link)
         };
         let sender = staged.welcome_sender().map_err(mls)?;
         let fp = kdf::fingerprint(sender.signature_key().as_slice());
@@ -3205,11 +3229,8 @@ impl Engine {
         let MlsMessageBodyIn::Welcome(w) = parse_msg(bytes)?.extract() else {
             return Ok(());
         };
-        let staged = match StagedWelcome::new_from_welcome(&self.provider, &join_config(), w, None) {
-            Ok(s) => s,
-            // The inbox is per member: Welcomes for my other devices land here too (§3.2).
-            Err(openmls::prelude::WelcomeError::NoMatchingKeyPackage) => return Ok(()),
-            Err(e) => return Err(mls(e)),
+        let Some(staged) = self.stage_welcome(w)? else {
+            return Ok(());
         };
         if staged.group_context().ciphersuite() != CS {
             return Err(ClientError::NotPermitted(

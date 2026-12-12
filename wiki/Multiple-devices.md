@@ -117,6 +117,10 @@ The device is removed from every network you're on. Each network's keys change, 
 removed device can't read anything new or write to any of them, and it's taken out of every
 channel and direct message.
 
+A removed device can be linked again later with a new `/device link`. It comes back as a new
+device, with a new fingerprint and a made-up name, and your networks follow it as for any
+new device.
+
 If you run `/device remove` for the device you're using, only that device leaves the
 network.
 

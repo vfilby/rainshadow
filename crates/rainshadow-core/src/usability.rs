@@ -383,10 +383,19 @@ impl Engine {
             self.forget_history(&b);
             self.emit(Event::BufferClosed(b));
         }
-        if let Ok(gid) = self.grec(&GroupRef::Network(net)).map(|g| g.group_id.0.clone())
-            && let Ok(mut grp) = self.load_group(&gid)
-        {
-            let _ = grp.delete(self.provider.storage());
+        // The devices group too: its ID never changes, so if this device is linked again
+        // the Welcome back into it is to a group the store would otherwise still hold
+        // (SPEC §3.2). The sweep's memory of this network goes with it, so a relinked
+        // device waits the grace period again before making a devices group of its own.
+        if self.net(net).is_ok_and(|n| n.devices.is_some()) {
+            let _ = self.drop_group_quiet(&GroupRef::Devices(net));
+        }
+        if let Ok(gid) = self.grec(&GroupRef::Network(net)).map(|g| g.group_id.0.clone()) {
+            if let Ok(mut grp) = self.load_group(&gid) {
+                let _ = grp.delete(self.provider.storage());
+            }
+            self.sweep_seen.remove(&gid);
+            self.sweep_seen.remove(&[b"devices:".as_slice(), &gid].concat());
         }
         let nb = BufferId::Network(net);
         self.forget_history(&nb);

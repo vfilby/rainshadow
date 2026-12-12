@@ -444,6 +444,82 @@ async fn a_device_link_replicates_the_whole_account() {
     assert!(tablet.networks().await.is_empty());
 }
 
+/// The same phone, linked, removed and linked again (a new key, the same device ID, the
+/// same data dir): it comes back whole, with the devices group, the history it missed and
+/// my other networks, not held back by what its first life left on disk.
+#[tokio::test]
+async fn a_removed_device_can_be_linked_again() {
+    let n = setup().await;
+    let tfos = n
+        .alice
+        .create_network(&n.t.creation_link("http://mem.test:7878"), "tfos", "alicenick")
+        .await
+        .unwrap();
+    let chatter = n.alice.create_channel(n.net, "#chatter", false).await.unwrap();
+    let trips = n.alice.create_channel(n.net, "#trip-planning", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.bob.join_channel(n.net, "#chatter").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.bob.send(&chatter, "before any phone", None).await.unwrap();
+    poll_all(&[&n.alice, &n.bob]).await;
+
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    let all = [&n.alice, &phone, &n.bob, &n.carol];
+    settle_account(&all).await;
+    assert!(network_named(&phone, "tfos").await.is_some(), "{:?}", phone.networks().await);
+    assert!(texts(&phone, &chatter).await.contains(&"before any phone".to_string()));
+
+    // Removed from the desktop...
+    let phone_fp = n
+        .alice
+        .devices(n.net)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|d| !d.this_device)
+        .unwrap()
+        .fingerprint
+        .to_hex();
+    n.alice.remove_device(n.net, &phone_fp).await.unwrap();
+    settle_account(&all).await;
+    assert!(phone.networks().await.is_empty(), "{:?}", phone.networks().await);
+    n.bob.send(&chatter, "while the phone was out", None).await.unwrap();
+    poll_all(&[&n.alice, &n.bob]).await;
+
+    // ...and linked again: the same device, the same data dir. The desktop's sweep brings
+    // it into the desktop's groups before the phone's own fallback could make any.
+    link_device(&n, &n.alice, &phone).await;
+    for _ in 0..4 {
+        for v in n.alice.inner.engine.lock().await.sweep_seen.values_mut() {
+            *v = 0;
+        }
+        n.alice.poll_once().await.unwrap();
+        phone.poll_once().await.unwrap();
+    }
+    settle_account(&all).await;
+    let bufs: Vec<BufferId> = phone.buffers().await.into_iter().map(|b| b.id).collect();
+    for b in [&chatter, &trips] {
+        assert!(bufs.contains(b), "phone lacks {b:?}: {bufs:?}");
+    }
+    assert!(
+        phone.inner.engine.lock().await.net(n.net).unwrap().devices.is_some(),
+        "the phone is back in the devices group"
+    );
+    assert!(
+        texts(&phone, &chatter).await.contains(&"while the phone was out".to_string()),
+        "history it missed: {:?}",
+        texts(&phone, &chatter).await
+    );
+    assert!(network_named(&phone, "tfos").await.is_some(), "{:?}", phone.networks().await);
+    assert_eq!(n.alice.devices(n.net).await.unwrap().len(), 2);
+    assert_eq!(n.alice.devices(tfos).await.unwrap().len(), 2);
+    // Bob still sees one alice, with two devices.
+    let names = n.bob.names(&chatter).await.unwrap();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert_eq!(names.iter().find(|m| m.nick == "alicenick").unwrap().devices.len(), 2);
+}
+
 /// `/device remove` on one network removes the device from my other networks too. When one
 /// of those servers is unreachable at the time, that removal is kept and retried, not
 /// dropped: a stolen device must not keep a network because its server blinked.

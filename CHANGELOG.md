@@ -8,6 +8,18 @@ release lists its commits.
 
 ## Unreleased
 
+### A removed device can be linked again
+
+- Fixed: a device that was removed with `/device remove` and then linked again with a new
+  `/device link` came back into the network and its channels, but never back into its owner's
+  devices group, so it got no history, and the owner's other networks never followed. Removal
+  deleted the device's copy of every group except that one, whose ID never changes, and the
+  encryption library refuses to join a group it still holds. A removed device now forgets its
+  devices group with the rest, and a Welcome to a group that only lingers in the store (from
+  a crash, say) clears it first.
+- The network buffer now says when this device offers the network to one of your other
+  devices, and when it can't yet because someone on the network hasn't updated.
+
 ### Five fixes from the audit's open list
 
 No protocol change; details in SPEC.md §14 and the wiki's Security updates page.
