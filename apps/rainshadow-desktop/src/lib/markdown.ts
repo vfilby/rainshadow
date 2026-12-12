@@ -175,13 +175,21 @@ function isUrlStart(c: string[], i: number): boolean {
 function urlEnd(c: string[], i: number): number {
   let j = i;
   while (j < c.length && !isSpace(c[j]) && !'<>"`'.includes(c[j]!)) j++;
+  // Parentheses are counted once: stripping only ever removes a trailing `)`, so the
+  // counts stay exact without rescanning (linear in the URL's length, no allocations).
+  let opens = 0;
+  let closes = 0;
+  for (let k = i; k < j; k++) {
+    if (c[k] === "(") opens++;
+    else if (c[k] === ")") closes++;
+  }
   while (j > i) {
     const last = c[j - 1]!;
-    const seg = c.slice(i, j);
-    const opens = seg.filter((x) => x === "(").length;
-    const closes = seg.filter((x) => x === ")").length;
-    if (".,;:!?'*~".includes(last) || (last === ")" && closes > opens)) j--;
-    else break;
+    if (".,;:!?'*~".includes(last)) j--;
+    else if (last === ")" && closes > opens) {
+      j--;
+      closes--;
+    } else break;
   }
   return j;
 }

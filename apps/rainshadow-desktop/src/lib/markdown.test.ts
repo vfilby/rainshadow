@@ -15,6 +15,23 @@ describe("parseMarkdown matches rainshadow-commands", () => {
   }
 });
 
+describe("bare URLs", () => {
+  it("url_end_trailing_parens_is_linear", () => {
+    // Mirrors the Rust test: a 4096-byte URL ending in a run of unbalanced `)`. Counting
+    // parentheses once keeps this linear (the old port rescanned and allocated per strip).
+    const u = "https://x.y/(" + "a".repeat(2047);
+    const text = u + ")".repeat(4096 - u.length);
+    expect(text.length).toBe(4096);
+    const started = performance.now();
+    const blocks = parseMarkdown(text);
+    const took = performance.now() - started;
+    expect(blocks).toEqual([
+      { kind: "para", spans: [{ text: `${u})`, link: `${u})` }, { text: ")".repeat(4096 - u.length - 1) }] },
+    ]);
+    expect(took).toBeLessThan(20);
+  });
+});
+
 describe("fuzzyScore matches rainshadow-commands", () => {
   for (const c of fuzzyCases) {
     it(`${c.query} ~ ${c.target}`, () => {
