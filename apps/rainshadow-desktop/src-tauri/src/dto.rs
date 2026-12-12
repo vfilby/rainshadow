@@ -91,10 +91,13 @@ pub enum MenuAction {
     SearchAll,
     /// rainshadow menu: look for a newer release now (update.rs).
     CheckForUpdates,
+    /// ⌘Q. Ours, not the predefined item, so the webview can warn first when history for a
+    /// newly linked device is still going out; it then calls `quit`.
+    Quit,
 }
 
 impl MenuAction {
-    pub const ALL: [MenuAction; 22] = [
+    pub const ALL: [MenuAction; 23] = [
         MenuAction::Settings,
         MenuAction::NewNetwork,
         MenuAction::JoinNetwork,
@@ -117,6 +120,7 @@ impl MenuAction {
         MenuAction::KeysSheet,
         MenuAction::SearchAll,
         MenuAction::CheckForUpdates,
+        MenuAction::Quit,
     ];
 
     /// The menu item id (= the serde name).
@@ -215,6 +219,8 @@ pub fn bindings() -> String {
         DevInviteDto::decl(&cfg),
         DevNetworkDto::decl(&cfg),
         DeviceDto::decl(&cfg),
+        HistoryTransferDto::decl(&cfg),
+        HistoryTransferStateDto::decl(&cfg),
         KeyStatusDto::decl(&cfg),
         PendingDto::decl(&cfg),
         ConnectivityDto::decl(&cfg),

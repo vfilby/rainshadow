@@ -503,15 +503,10 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       app.info(cmd.kind === "follow" ? "following that thread: new replies show in For you and Catch-up" : "stopped following that thread");
       return;
     }
-    case "quit": {
-      if (be.kind === "tauri") {
-        const { getCurrentWindow } = await import("@tauri-apps/api/window");
-        await getCurrentWindow().close();
-      } else {
-        app.info("use ⌘Q to quit");
-      }
+    case "quit":
+      // Warns first while history for a newly linked device is still going out (issue #1).
+      app.requestQuit();
       return;
-    }
   }
 }
 

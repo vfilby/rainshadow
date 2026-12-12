@@ -226,6 +226,9 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
             st.client().await?.request_history(net(&a.network)?, a.days).await?;
             ok(())
         }
+        "history_transfers" => {
+            ok(st.client().await?.history_transfers().await.iter().map(HistoryTransferDto::from).collect::<Vec<_>>())
+        }
         "join_network" => {
             let a = args!(args, { link: String, nick: String });
             let link = rainshadow_commands::clean_link(&a.link);

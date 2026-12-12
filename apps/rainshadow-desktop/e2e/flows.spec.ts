@@ -175,15 +175,55 @@ test.describe("device link (SPEC §3.2)", () => {
     await page.getByTestId("device-name").press("Enter");
     await expect(rows.first()).toContainText("desk mac");
     // the new device arrives: the code leaves the screen, the device is listed by name
-    await page.evaluate(() => (globalThis as unknown as { __rainshadowMock: { useDeviceLink(name: string): unknown } }).__rainshadowMock.useDeviceLink("amber-heron"));
+    type Mock = { __rainshadowMock: { useDeviceLink(name: string): unknown; finishHistory(error?: string | null): void } };
+    await page.evaluate(() => (globalThis as unknown as Mock).__rainshadowMock.useDeviceLink("amber-heron"));
     await expect(page.getByTestId("device-arrived")).toContainText("amber-heron is in");
     await expect(page.getByTestId("device-qr")).toHaveCount(0);
     await expect(page.getByTestId("device-link")).toHaveCount(0);
     await expect(rows).toHaveCount(2);
     await expect(rows.nth(1)).toContainText("amber-heron");
+    // Its history is still going out from this Mac (issue #1): the sheet says so, Done isn't
+    // Done yet, and every way out asks first.
+    await expect(page.getByTestId("device-history-sending")).toContainText("Keep rainshadow open");
+    await expect(page.getByTestId("device-link-done")).toHaveText("Sending history…");
+    await page.keyboard.press("Escape");
+    await expect(dlg).toBeVisible();
+    await expect(page.getByTestId("device-link-confirm")).toContainText("History is still being sent");
+    await page.getByTestId("device-link-keep").click();
+    await expect(page.getByTestId("device-link-confirm")).toHaveCount(0);
+    // Sent: Done is Done, and Esc closes without asking.
+    await page.evaluate(() => (globalThis as unknown as Mock).__rainshadowMock.finishHistory());
+    await expect(page.getByTestId("device-history-done")).toContainText("You can close this");
+    await expect(page.getByTestId("device-link-done")).toHaveText("Done");
     await page.keyboard.press("Escape");
     await expect(dlg).toBeHidden();
     expect(await page.getByTestId("line").count()).toBe(lines);
+  });
+
+  test("quitting while the new device's history is still going out asks first @webkit", async ({ page }) => {
+    await shell(page);
+    await page.locator('[data-testid^="buf-#general"]').first().click();
+    await page.getByTestId("composer").fill("/device link");
+    await page.getByTestId("composer").press("Enter");
+    await expect(page.getByTestId("device-link-dialog")).toBeVisible();
+    type Mock = { __rainshadowMock: { useDeviceLink(name: string): unknown; finishHistory(error?: string | null): void } };
+    await page.evaluate(() => (globalThis as unknown as Mock).__rainshadowMock.useDeviceLink("amber-heron"));
+    await expect(page.getByTestId("device-arrived")).toContainText("amber-heron is in");
+    // Close anyway, then /quit: the quit sheet names the device and keeps the app open.
+    await page.keyboard.press("Escape");
+    await page.getByTestId("device-link-close-anyway").click();
+    await expect(page.getByTestId("device-link-dialog")).toBeHidden();
+    await page.getByTestId("composer").fill("/quit");
+    await page.getByTestId("composer").press("Enter");
+    const quit = page.getByTestId("quit-dialog");
+    await expect(quit).toContainText("amber-heron");
+    await page.getByTestId("quit-keep").click();
+    await expect(quit).toBeHidden();
+    // Once sent, /quit in the browser only says how to quit.
+    await page.evaluate(() => (globalThis as unknown as Mock).__rainshadowMock.finishHistory());
+    await page.getByTestId("composer").fill("/quit");
+    await page.getByTestId("composer").press("Enter");
+    await expect(quit).toHaveCount(0);
   });
 });
 

@@ -15,6 +15,7 @@ import type {
   SettingsDto,
   ThreadSummaryDto,
   UpdateDto,
+  HistoryTransferDto,
 } from "../api";
 import { bufferKey, DEFAULT_SETTINGS, sameBuffer } from "../api";
 import { applySettings } from "./settings";
@@ -77,7 +78,9 @@ export type DialogKind =
   /** The keys sheet (⌘/; keys P8). */
   | "keys"
   /** Add another of my devices (`/device link`): `network`, `link` is the link just made. */
-  | "device_link";
+  | "device_link"
+  /** ⌘Q / close while history for a newly linked device is still going out: confirm first. */
+  | "quit";
 
 export interface DialogState {
   kind: DialogKind;
@@ -215,6 +218,8 @@ export class AppState {
 
   servers = $state<ServerDto[]>([]);
   networks = $state<NetworkDto[]>([]);
+  /** History owed to / sent to my other devices from this Mac, this run (SPEC §8.10). */
+  historyTransfers = $state<HistoryTransferDto[]>([]);
   bufs = $state<BufView[]>([]);
   currentKey = $state<string>("status");
   thread = $state<ThreadView | null>(null);
@@ -454,13 +459,15 @@ export class AppState {
 
   /** Re-query everything (startup, `resync`). Keeps loaded lines for buffers that remain. */
   async reload(): Promise<void> {
-    const [servers, networks, bufs] = await Promise.all([
+    const [servers, networks, bufs, transfers] = await Promise.all([
       this.backend.servers(),
       this.backend.networks(),
       this.backend.buffers(),
+      this.backend.historyTransfers().catch(() => [] as HistoryTransferDto[]),
     ]);
     this.servers = servers;
     this.networks = networks;
+    this.historyTransfers = transfers;
     const old = new Map(this.bufs.map((b) => [bufferKey(b.dto.id), b]));
     this.bufs = bufs.map((dto) => {
       const prev = old.get(bufferKey(dto.id));
@@ -662,7 +669,29 @@ export class AppState {
       case "history_changed":
         void this.reload().then(() => this.reloadCurrent());
         break;
+      case "history_transfer": {
+        const t = e.transfer;
+        const i = this.historyTransfers.findIndex((x) => x.network === t.network && x.fingerprint === t.fingerprint);
+        if (i >= 0) this.historyTransfers[i] = t;
+        else this.historyTransfers.push(t);
+        break;
+      }
     }
+  }
+
+  // ----- history for my other devices (SPEC §8.10, issue #1) -----
+
+  /** Transfers still going out: the other device is waiting on this Mac. */
+  get historyOwed(): HistoryTransferDto[] {
+    return this.historyTransfers.filter((t) => t.state === "expected" || t.state === "pending" || t.state === "uploading");
+  }
+
+  /** ⌘Q, the window's close button and `/quit` come here: while history for a newly linked
+   *  device is still going out, confirm first (the `quit` dialog); otherwise quit. */
+  requestQuit(): void {
+    if (this.historyOwed.length > 0) return this.open({ kind: "quit" });
+    if (this.backend.kind === "tauri") void this.backend.quit();
+    else this.info("use ⌘Q to quit");
   }
 
   /** A channel was renamed (core's BufferRenamed). A channel is its group, so the core keeps
@@ -1302,7 +1331,18 @@ export class AppState {
     this.syncView();
   }
 
+  /** Set by a dialog that may need to ask before closing (the device link sheet while history
+   *  is still going out). Return false to keep the dialog open; it shows its own question. */
+  closeGuard: (() => boolean) | null = null;
+
+  /** Esc from anywhere: the open dialog's guard first, then close. */
+  requestClose(): void {
+    if (this.closeGuard && !this.closeGuard()) return;
+    this.close();
+  }
+
   close(): void {
+    this.closeGuard = null;
     this.dialog = null;
     this.syncView();
     const v = this.current;

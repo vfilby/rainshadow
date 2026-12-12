@@ -230,13 +230,13 @@
   {
     "name": "device link",
     "usage": "/device link",
-    "what": "make a link that adds another device to you here",
+    "what": "make a link that adds another device to you, on every network",
     "args": "none"
   },
   {
     "name": "device add",
     "usage": "/device add [<link>]",
-    "what": "on a new device: become you on a network, from a device link",
+    "what": "on a new device: become you, from a device link",
     "args": "optional"
   },
   {

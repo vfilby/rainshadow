@@ -1,6 +1,7 @@
 package com.eff3.rainshadow.ui
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -78,6 +79,8 @@ import com.eff3.rainshadow.core.AppModel
 import com.eff3.rainshadow.core.BufferRef
 import com.eff3.rainshadow.core.CatchUpDTO
 import com.eff3.rainshadow.core.ChannelDTO
+import com.eff3.rainshadow.core.DeviceDTO
+import com.eff3.rainshadow.core.HistoryTransferDTO
 import com.eff3.rainshadow.core.Core
 import com.eff3.rainshadow.core.CoreError
 import com.eff3.rainshadow.core.DevNetworkDTO
@@ -88,23 +91,25 @@ import com.eff3.rainshadow.core.MemberDTO
 import com.eff3.rainshadow.core.Platform
 import com.eff3.rainshadow.core.Sheet
 import com.eff3.rainshadow.core.args
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 // ----- sheet scaffolding -----
 
-/** Title bar with Close, then scrolling content. */
+/** Title bar with Close, then scrolling content. [onClose] replaces the plain dismiss for a sheet that may need to ask first. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SheetScaffold(
     title: String,
     actions: @Composable () -> Unit = {},
     scroll: Boolean = true,
+    onClose: () -> Unit = { AppModel.dismiss() },
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize().background(T.bg).imePadding()) {
         TopAppBar(
             title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
-            navigationIcon = { IconButton(onClick = { AppModel.dismiss() }) { Icon(Icons.Filled.Close, "Close") } },
+            navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close") } },
             actions = { actions() },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = T.bg),
             windowInsets = if (LocalInPanel.current) WindowInsets(0) else TopAppBarDefaults.windowInsets,
@@ -347,19 +352,100 @@ fun InviteSheet(network: String) {
  * `/device link`: add another of my devices (SPEC §3.2). The link is made when the sheet opens
  * and shown as a QR code for another phone or tablet to scan in Join a network; a computer
  * takes the copied link in `/device add`.
+ *
+ * Once the new device is in, the sheet follows the history going out to it (one upload per
+ * network the link replicates to, SPEC §8.10) and asks before closing while any is still on
+ * its way: this app locks and stops the core soon after it leaves the foreground, so leaving
+ * early strands the new device (issue #1).
  */
 @Composable
 fun DeviceLinkSheet(network: String) {
     var link by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var copied by remember { mutableStateOf(false) }
+    /** Fingerprints I had when the link was made; null until the first list arrives. */
+    var before by remember { mutableStateOf<Set<String>?>(null) }
+    var arrived by remember { mutableStateOf<DeviceDTO?>(null) }
+    var confirmClose by remember { mutableStateOf(false) }
+    /** Transfers already there when this sheet opened: not this link's. */
+    val transfersBefore = remember { AppModel.historyTransfers.map { it.id }.toSet() }
+    val transfers = AppModel.historyTransfers.filter { it.id !in transfersBefore }
+    val sending = transfers.filter { it.open }
+    val failed = transfers.filter { it.state == "failed" }
+    val netsDone = transfers.filter { it.state == "done" }.map { it.network }.toSet().size
+    val netsTotal = AppModel.networks.size
+    // In, but still waiting on this device. Right after it arrives the first transfer may not
+    // have been reported yet: that counts as owed too, so "done" never flashes.
+    val owed = arrived != null && (sending.isNotEmpty() || transfers.isEmpty())
+    fun netName(id: String) = AppModel.network(id)?.name ?: "a network"
+    fun stateText(t: HistoryTransferDTO) = when (t.state) {
+        "expected" -> "waiting for it to ask"
+        "pending" -> t.error?.let { "retrying ($it)" } ?: "about to send"
+        "uploading" -> "sending…"
+        "done" -> "sent"
+        else -> "couldn't send: ${t.error ?: "unknown error"}"
+    }
+    val close = { if (owed) confirmClose = true else AppModel.dismiss() }
+
     LaunchedEffect(Unit) {
         try { link = Core.call<String>("create_device_link", args("network" to network)) } catch (e: Exception) { error = e.message }
     }
-    SheetScaffold("Add another device") {
+    // Watch my device list for the new one (every 2 s, like the desktop sheet). The core
+    // admits it on its own; this only notices.
+    LaunchedEffect(Unit) {
+        while (true) {
+            runCatching { Core.call<List<DeviceDTO>>("devices", args("network" to network)) }.getOrNull()?.let { ds ->
+                val b = before
+                if (b == null) before = ds.map { it.fingerprint }.toSet()
+                else if (arrived == null) arrived = ds.firstOrNull { !it.thisDevice && it.fingerprint !in b }
+                arrived?.let { a ->
+                    // its name can follow a moment after the device itself
+                    arrived = ds.firstOrNull { it.fingerprint == a.fingerprint } ?: a
+                    link = null
+                }
+            }
+            delay(2_000)
+        }
+    }
+    BackHandler(enabled = owed) { confirmClose = true }
+
+    SheetScaffold("Add another device", onClose = close) {
+        val a = arrived
         val l = link
-        if (l != null) {
-            FormSection(footer = "Single use, 30 minutes. On another phone: Join a network, then Scan QR. On a computer: /device add <link>. Whoever scans or pastes it becomes you, on every network you're on, so keep it between your own devices. Keep rainshadow open (in front) until the new device is in.") {
+        if (a != null) {
+            FormSection {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("device-arrived")) {
+                    if (owed) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Icon(Icons.Filled.Check, null, tint = T.sage)
+                    Text("${a.name} is in", color = T.fg, fontWeight = FontWeight.SemiBold)
+                }
+                when {
+                    owed -> {
+                        Text(
+                            "Sending it your channels, direct messages and the last 7 days of history" +
+                                (if (netsTotal > 1) ", network by network ($netsDone of $netsTotal done)" else "") + "…",
+                            color = T.dim, fontSize = 14.sp, modifier = Modifier.testTag("device-history-sending"),
+                        )
+                        Text("Keep rainshadow in front until this says it's done: leaving locks the app and stops the upload.", color = T.muted, fontSize = 13.sp)
+                    }
+                    failed.isNotEmpty() -> Text(
+                        "History for ${failed.map { netName(it.network) }.joinToString(", ")} couldn't be sent: ${failed.first().error ?: "unknown error"}. It can ask again there with /device history.",
+                        color = T.danger, fontSize = 14.sp, modifier = Modifier.testTag("device-history-failed"),
+                    )
+                    else -> Text(
+                        "It has your channels, direct messages and the last 7 days of history" +
+                            (if (netsTotal > 1) " on ${if (netsDone == netsTotal) "every network" else "$netsDone of $netsTotal networks"}" else "") + ". You can close this.",
+                        color = T.dim, fontSize = 14.sp, modifier = Modifier.testTag("device-history-done"),
+                    )
+                }
+                if (netsTotal > 1) transfers.forEach { t ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(netName(t.network), color = T.dim, fontSize = 14.sp)
+                        Text(stateText(t), color = if (t.state == "failed") T.danger else T.muted, fontSize = 14.sp)
+                    }
+                }
+            }
+        } else if (l != null) {
+            FormSection(footer = "Single use, 30 minutes. On another phone: Join a network, then Scan QR. On a computer: /device add <link>. Whoever scans or pastes it becomes you, on every network you're on, so keep it between your own devices. Keep rainshadow open (in front) until the new device is in and this sheet says its history has been sent.") {
                 QrBlock(l, "Device link QR code")
                 ActionRow(if (copied) "Copied (clears in 2 minutes)" else "Copy device link", if (copied) Icons.Filled.Check else Icons.Outlined.ContentCopy, tag = "copy-device-link") {
                     Platform.copySecret(l); copied = true
@@ -373,6 +459,13 @@ fun DeviceLinkSheet(network: String) {
         }
         ErrorText(error)
     }
+    if (confirmClose) AlertDialog(
+        onDismissRequest = { confirmClose = false },
+        title = { Text("History is still being sent") },
+        text = { Text("If you leave now, ${arrived?.name ?: "the new device"} gets the rest the next time both devices are online. Staying here a little longer finishes it.") },
+        confirmButton = { TextButton(onClick = { confirmClose = false }) { Text("Keep open") } },
+        dismissButton = { TextButton(onClick = { confirmClose = false; AppModel.dismiss() }) { Text("Close anyway", color = T.danger) } },
+    )
 }
 
 // ----- channels and people -----

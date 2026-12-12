@@ -349,6 +349,8 @@ impl Engine {
             n.device_names.push((B64(leaf.sig.clone()), name));
         }
         self.dirty = true;
+        // It asks for its first week once it's in my devices group (SPEC §8.10).
+        self.expect_history(net, &leaf.sig);
         self.ensure_devices_group(net).await?;
         Ok(())
     }
@@ -729,8 +731,15 @@ impl Engine {
             AppBody::ThreadMark(m) => self.apply_thread_mark(net, m),
             AppBody::HistoryRequest { id, since_ms, from } => {
                 let mine = self.net(net).map(|n| kdf::fingerprint(&n.sig_pub.0)).ok();
-                if from.is_none() || from == mine {
-                    self.history_asks.push((net, id, since_ms, sender_key.to_vec()));
+                if (from.is_none() || from == mine) && !self.history_asks.iter().any(|a| a.id == id) {
+                    self.history_asks.push(super::devsync::HistoryAsk {
+                        net,
+                        id,
+                        since: since_ms,
+                        asker: sender_key.to_vec(),
+                        attempts: 0,
+                    });
+                    self.set_history_transfer(net, sender_key, HistoryTransferState::Pending, None);
                 }
             }
             AppBody::HistoryBundle { request, secret, size, sha256 } => {

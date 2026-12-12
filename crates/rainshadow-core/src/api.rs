@@ -234,6 +234,44 @@ pub struct DeviceInfo {
     pub this_device: bool,
 }
 
+/// History one of my other devices gets from this one (SPEC §8.10), per network and device:
+/// from admitting it there (it will ask) to the end of the upload. Kept for this run only.
+/// A UI that just linked a device shows these, so nobody quits before the history is out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryTransfer {
+    pub network: NetworkId,
+    /// What I call the asking device (its made-up name until it is named).
+    pub device: String,
+    /// The asking device's fingerprint on this network (as in [`DeviceInfo`]).
+    pub fingerprint: Fingerprint,
+    pub state: HistoryTransferState,
+    /// The last failure: kept while the upload is retried, and for good once `Failed`.
+    pub error: Option<String>,
+    /// When `state` last changed (ms since the epoch).
+    pub at_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryTransferState {
+    /// I just admitted this device here; its request hasn't arrived yet.
+    Expected,
+    /// It asked; I answer at the end of my next poll pass.
+    Pending,
+    /// Building and uploading the bundle.
+    Uploading,
+    /// The bundle is on the server and the device has been told where.
+    Done,
+    /// Given up (`error` says why). The device can ask again with `/device history`.
+    Failed,
+}
+
+impl HistoryTransferState {
+    /// Still owed: quitting now leaves the other device waiting.
+    pub fn is_open(self) -> bool {
+        matches!(self, Self::Expected | Self::Pending | Self::Uploading)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BufferInfo {
     pub id: BufferId,
@@ -743,6 +781,10 @@ pub enum Event {
     /// Earlier lines were merged into this buffer's history (from my other device, SPEC
     /// §8.10): reload it with [`Client::history`].
     HistoryChanged(BufferId),
+    /// History owed to one of my other devices changed state (SPEC §8.10): it was admitted,
+    /// asked, is being sent, got it, or the upload failed. Replace the entry with the same
+    /// `network` and `fingerprint`; [`Client::history_transfers`] has the whole list.
+    HistoryTransfer(HistoryTransfer),
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1073,6 +1115,12 @@ impl Client {
     /// `/device list`: my devices on this network, this one first.
     pub async fn devices(&self, network: NetworkId) -> Result<Vec<DeviceInfo>> {
         self.inner.engine.lock().await.devices(network)
+    }
+
+    /// History my other devices are owed by, or got from, this one (SPEC §8.10), this run.
+    /// Changes arrive as [`Event::HistoryTransfer`].
+    pub async fn history_transfers(&self) -> Vec<HistoryTransfer> {
+        self.inner.engine.lock().await.history_transfers()
     }
 
     /// `/device remove <name or fingerprint>`: take one of my devices off the network (a lost or

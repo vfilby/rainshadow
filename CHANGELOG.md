@@ -85,6 +85,13 @@ No protocol change; details in SPEC.md §14 and the wiki's Security deep dive.
   device a name of your own; that one stays between your devices.
 - `/device remove` takes a device's name as well as its fingerprint.
 - Fixed: a newly linked device never learned the names of the devices already there.
+- Fixed: the device link sheet said the new device was in and let you quit while its history
+  was still being sent, which left it with no messages until the linking device came back.
+  The linking device now reports each upload (owed, sending, sent, failed; one per network the
+  link replicates to) and the desktop, iOS and Android sheets show **Sending history…** until
+  all are done, asking before they close while one is still going out; so does quitting the
+  desktop app (⌘Q or the window's close button). A failed upload is retried, and the network
+  buffer says when history was sent or couldn't be.
 - Your devices are one account on every network. A device you link gets every network you're
   on, not only the one you linked it on, and a network you create or join on one device shows
   up on the others, with your channels and history following as usual. Neither device has to

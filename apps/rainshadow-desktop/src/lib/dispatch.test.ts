@@ -133,6 +133,29 @@ describe("dispatch", () => {
     expect(app.dialog).toBeNull();
   });
 
+  it("quitting while a new device's history is still going out asks first (issue #1)", async () => {
+    const { app, be, here } = await boot();
+    expect(app.historyOwed).toEqual([]);
+    // Nothing owed: /quit in the browser just says how to quit.
+    expect(await submit(app, "/quit", here())).toBeNull();
+    expect(app.dialog).toBeNull();
+    // A device uses the link: one upload per network is owed by this Mac.
+    be.useDeviceLink("amber-heron");
+    await tick();
+    expect(app.historyOwed.length).toBe(app.networks.length);
+    expect(app.historyOwed.every((t) => t.device === "amber-heron" && t.state === "pending")).toBe(true);
+    await submit(app, "/quit", here());
+    expect(app.dialog).toMatchObject({ kind: "quit" });
+    app.close();
+    // Sent: quitting is plain again; the finished transfers stay listed.
+    be.finishHistory();
+    await tick();
+    expect(app.historyOwed).toEqual([]);
+    expect(app.historyTransfers.every((t) => t.state === "done")).toBe(true);
+    await submit(app, "/quit", here());
+    expect(app.dialog).toBeNull();
+  });
+
   it("/kick shows a removal notice, then the reason; /unread marks unread", async () => {
     const { app, here } = await boot();
     expect(await submit(app, "/kick granny spamming", here())).toBeNull();

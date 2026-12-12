@@ -44,6 +44,11 @@ object AppModel {
     val offline = mutableStateMapOf<String, Int>()
     var pendingJoins by mutableStateOf<List<PendingJoinDTO>>(emptyList())
         private set
+    /** History owed to / sent to my other devices from this one, this run (SPEC §8.10). */
+    var historyTransfers by mutableStateOf<List<HistoryTransferDTO>>(emptyList())
+        private set
+    /** Still going out: the other device is waiting on this one. */
+    val historyOwed: List<HistoryTransferDTO> get() = historyTransfers.filter { it.open }
     /** Bumped on `members_changed` / `directory_changed` so open screens re-query. */
     val membersVersion = mutableStateMapOf<String, Int>()
     val directoryVersion = mutableStateMapOf<String, Int>()
@@ -178,6 +183,7 @@ object AppModel {
 
     private fun wipeMemory() {
         networks = emptyList()
+        historyTransfers = emptyList()
         buffers.clear()
         lines.clear()
         older.clear()
@@ -275,10 +281,13 @@ object AppModel {
         val b = scope.async { runCatching { Core.call<List<BufferDTO>>("buffers") }.getOrNull() }
         val c = scope.async { runCatching { Core.call<List<ConnectivityDTO>>("connectivity") }.getOrNull() }
         val p = scope.async { runCatching { Core.call<List<PendingJoinDTO>>("pending_joins") }.getOrNull() }
+        val h = scope.async { runCatching { Core.call<List<HistoryTransferDTO>>("history_transfers") }.getOrNull() }
         val (nets, bufs, conn, joins) = listOf(n.await(), b.await(), c.await(), p.await())
+        val hist = h.await()
         if (!live || gen != lockGen) return
         @Suppress("UNCHECKED_CAST")
         networks = (nets as List<NetworkDTO>?).orEmpty()
+        historyTransfers = hist.orEmpty()
         buffers.clear()
         @Suppress("UNCHECKED_CAST")
         (bufs as List<BufferDTO>?).orEmpty().forEach { buffers[it.id.key] = it }
@@ -392,6 +401,10 @@ object AppModel {
             CoreEvent.ThreadUpdated -> threadVersion++
             is CoreEvent.ComparedKeyChanged ->
                 toast = "${ev.nick}'s key changed since you compared fingerprints. Compare again before trusting it."
+            is CoreEvent.HistoryTransfer -> {
+                val t = ev.transfer
+                historyTransfers = if (historyTransfers.any { it.id == t.id }) historyTransfers.map { if (it.id == t.id) t else it } else historyTransfers + t
+            }
             CoreEvent.Resync -> scope.launch { reloadAll() }
             CoreEvent.Other -> {}
         }

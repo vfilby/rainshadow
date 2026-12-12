@@ -16,6 +16,25 @@ use crate::store::buffer_key;
 pub(crate) const HISTORY_DEFAULT_MS: u64 = 7 * 24 * 3600 * 1000;
 /// Most history one request may ask for (`/device history`).
 pub(crate) const HISTORY_MAX_DAYS: u64 = 3650;
+/// Give up answering a request after this many failed uploads. An unreachable server
+/// doesn't count: that waits for it to come back.
+const HISTORY_ANSWER_TRIES: u32 = 3;
+/// A device I admitted that hasn't asked for history after this long is no longer waited
+/// for (its request, if it ever comes, is still answered).
+const HISTORY_EXPECTED_MS: u64 = 10 * 60 * 1000;
+/// Finished transfers kept for [`Engine::history_transfers`].
+const HISTORY_KEEP: usize = 64;
+
+/// A history request from one of my other devices, to answer at the end of the pass.
+pub(crate) struct HistoryAsk {
+    pub net: NetworkId,
+    pub id: [u8; 16],
+    pub since: u64,
+    /// The asker's signature key on `net`.
+    pub asker: Vec<u8>,
+    /// Failed uploads so far (server unreachable not counted).
+    pub attempts: u32,
+}
 
 /// A history bundle my other device posted for one of my requests, to fetch.
 pub(crate) struct HistoryGet {
@@ -186,9 +205,36 @@ impl Engine {
             self.send_device_name(net).await;
             self.send_device_id(net).await;
         }
-        for (net, id, since, _) in std::mem::take(&mut self.history_asks) {
-            if let Err(e) = self.answer_history(net, id, since).await {
-                self.report(Some(BufferId::Network(net)), &e);
+        self.prune_history_transfers();
+        for mut ask in std::mem::take(&mut self.history_asks) {
+            let net = ask.net;
+            self.set_history_transfer(net, &ask.asker, HistoryTransferState::Uploading, None);
+            match self.answer_history(net, ask.id, ask.since).await {
+                Ok(()) => {
+                    self.set_history_transfer(net, &ask.asker, HistoryTransferState::Done, None);
+                    let name = self.device_name_of(net, &ask.asker);
+                    self.notice(&BufferId::Network(net), "--", format!("sent {name} the history it asked for"));
+                }
+                Err(e) => {
+                    // A server that's down isn't a failed attempt: the ask waits for it.
+                    if !outbox::is_unavailable_err(&e) && !matches!(e, ClientError::Offline(_)) {
+                        ask.attempts += 1;
+                    }
+                    let text = e.to_string();
+                    if ask.attempts < HISTORY_ANSWER_TRIES {
+                        self.set_history_transfer(net, &ask.asker, HistoryTransferState::Pending, Some(text));
+                        self.history_asks.push(ask);
+                    } else {
+                        self.set_history_transfer(net, &ask.asker, HistoryTransferState::Failed, Some(text));
+                        let name = self.device_name_of(net, &ask.asker);
+                        self.notice(
+                            &BufferId::Network(net),
+                            "--",
+                            format!("couldn't send {name} the history it asked for ({e}); it can ask again with /device history"),
+                        );
+                    }
+                    self.report(Some(BufferId::Network(net)), &e);
+                }
             }
         }
         for g in std::mem::take(&mut self.history_gets) {
@@ -201,6 +247,79 @@ impl Engine {
             self.maybe_request_history(net).await;
         }
         self.account_upkeep().await;
+    }
+
+    // ===================================================================================
+    // history owed to my other devices: what the UI shows (SPEC §8.10)
+    // ===================================================================================
+
+    /// I admitted one of my devices onto `net` (a device link, or an offer it answered):
+    /// once it's in my devices group it asks for its first week. Owed until then.
+    pub(super) fn expect_history(&mut self, net: NetworkId, key: &[u8]) {
+        let fp = kdf::fingerprint(key);
+        if self.history_out.iter().any(|t| t.network == net && t.fingerprint == fp && t.state.is_open()) {
+            return;
+        }
+        self.set_history_transfer(net, key, HistoryTransferState::Expected, None);
+    }
+
+    /// Record where `key`'s history from this device stands on `net`, and tell the UI.
+    pub(super) fn set_history_transfer(
+        &mut self,
+        net: NetworkId,
+        key: &[u8],
+        state: HistoryTransferState,
+        error: Option<String>,
+    ) {
+        let t = HistoryTransfer {
+            network: net,
+            device: self.device_name_of(net, key),
+            fingerprint: kdf::fingerprint(key),
+            state,
+            error,
+            at_ms: now_ms(),
+        };
+        match self.history_out.iter_mut().find(|x| x.network == net && x.fingerprint == t.fingerprint) {
+            Some(x) => *x = t.clone(),
+            None => self.history_out.push(t.clone()),
+        }
+        if self.history_out.len() > HISTORY_KEEP
+            && let Some(i) = self.history_out.iter().position(|x| !x.state.is_open())
+        {
+            self.history_out.remove(i);
+        }
+        self.emit(Event::HistoryTransfer(t));
+    }
+
+    /// Where each of my devices stands with history from this one (this run).
+    pub fn history_transfers(&self) -> Vec<HistoryTransfer> {
+        self.history_out.clone()
+    }
+
+    /// Stop waiting on devices that are no longer mine on that network, and on ones that
+    /// never asked. Each becomes `Failed` with the reason, so a UI waiting on it moves on.
+    fn prune_history_transfers(&mut self) {
+        let now = now_ms();
+        let mut gone: Vec<(usize, &'static str)> = Vec::new();
+        for (i, t) in self.history_out.iter().enumerate() {
+            if !t.state.is_open() {
+                continue;
+            }
+            let mine = self.my_device_keys(t.network).iter().any(|k| kdf::fingerprint(k) == t.fingerprint);
+            if !mine {
+                gone.push((i, "it is no longer one of your devices there"));
+            } else if t.state == HistoryTransferState::Expected && now.saturating_sub(t.at_ms) > HISTORY_EXPECTED_MS {
+                gone.push((i, "it didn't ask for history; it can with /device history"));
+            }
+        }
+        for (i, why) in gone {
+            let t = &mut self.history_out[i];
+            t.state = HistoryTransferState::Failed;
+            t.error = Some(why.to_string());
+            t.at_ms = now;
+            let t = t.clone();
+            self.emit(Event::HistoryTransfer(t));
+        }
     }
 
     // ===================================================================================

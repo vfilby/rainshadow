@@ -939,6 +939,57 @@ impl From<&rainshadow_core::DeviceInfo> for DeviceDto {
     }
 }
 
+/// History one of my other devices gets from this one (SPEC §8.10), per network and device:
+/// `history_transfers`, updated by the `history_transfer` event. While any entry is
+/// `expected`, `pending` or `uploading`, the device link sheet isn't done and quitting
+/// leaves the other device waiting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct HistoryTransferDto {
+    pub network: String,
+    /// What this device calls the other one.
+    pub device: String,
+    /// The other device's fingerprint on that network (grouped hex, as in `DeviceDto`).
+    pub fingerprint: String,
+    pub state: HistoryTransferStateDto,
+    /// The last failure, kept while retrying and for good once `failed`.
+    pub error: Option<String>,
+    /// When `state` last changed.
+    pub at_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryTransferStateDto {
+    /// Just admitted there; it hasn't asked yet.
+    Expected,
+    /// Asked; answered at the end of the next poll pass.
+    Pending,
+    Uploading,
+    Done,
+    /// Given up: `error` says why. `/device history` on the other device asks again.
+    Failed,
+}
+
+impl From<&rainshadow_core::HistoryTransfer> for HistoryTransferDto {
+    fn from(t: &rainshadow_core::HistoryTransfer) -> Self {
+        use rainshadow_core::HistoryTransferState as S;
+        HistoryTransferDto {
+            network: network_to_str(&t.network),
+            device: clean(&t.device),
+            fingerprint: t.fingerprint.grouped(),
+            state: match t.state {
+                S::Expected => HistoryTransferStateDto::Expected,
+                S::Pending => HistoryTransferStateDto::Pending,
+                S::Uploading => HistoryTransferStateDto::Uploading,
+                S::Done => HistoryTransferStateDto::Done,
+                S::Failed => HistoryTransferStateDto::Failed,
+            },
+            error: t.error.as_deref().map(clean_text),
+            at_ms: t.at_ms,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Dev mode (SPEC §10.1): display only, never secrets
 // ---------------------------------------------------------------------------------------
@@ -1154,6 +1205,9 @@ pub enum EventDto {
     Resync,
     /// Earlier lines arrived in this buffer's history (from another of my devices): reload it.
     HistoryChanged { buffer: BufferRef },
+    /// History owed to another of my devices changed state (SPEC §8.10). Replace the entry
+    /// with the same `network` and `fingerprint`; `history_transfers` lists them all.
+    HistoryTransfer { transfer: HistoryTransferDto },
 }
 
 impl From<&Event> for EventDto {
@@ -1204,6 +1258,7 @@ impl From<&Event> for EventDto {
             },
             Event::PushKeysChanged => EventDto::PushKeysChanged,
             Event::HistoryChanged(b) => EventDto::HistoryChanged { buffer: b.into() },
+            Event::HistoryTransfer(t) => EventDto::HistoryTransfer { transfer: t.into() },
         }
     }
 }

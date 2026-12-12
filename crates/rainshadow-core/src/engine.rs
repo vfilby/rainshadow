@@ -31,8 +31,8 @@ use rainshadow_proto::seal;
 use rainshadow_proto::wire::Payload;
 
 use crate::api::{
-    BufferId, BufferInfo, ChannelId, ChannelInfo, ChatLine, ClientConfig, ClientError, Event,
-    LineKind, Member, NetworkId, NetworkInfo, Reaction, Result, ServerEntry,
+    BufferId, BufferInfo, ChannelId, ChannelInfo, ChatLine, ClientConfig, ClientError, Event, HistoryTransfer,
+    HistoryTransferState, LineKind, Member, NetworkId, NetworkInfo, Reaction, Result, ServerEntry,
 };
 use crate::policy::{self, Binding, Bound, CommitSummary, Committer, LeafId, Prop};
 use crate::provider::RProvider;
@@ -464,8 +464,11 @@ pub(crate) struct Engine {
     pub(crate) sweep_seen: HashMap<Vec<u8>, u64>,
     /// `Parted` from my other devices, acted on after the pass.
     pub(crate) pending_parts: Vec<(NetworkId, rainshadow_proto::app::SyncBuffer)>,
-    /// History requests from my other devices: (network, request, since, asker's key).
-    pub(crate) history_asks: Vec<(NetworkId, [u8; 16], u64, Vec<u8>)>,
+    /// History requests from my other devices, to answer after the pass (SPEC §8.10).
+    pub(crate) history_asks: Vec<devsync::HistoryAsk>,
+    /// Where each of my devices stands with history from this one, this run
+    /// (`Event::HistoryTransfer`); one entry per network and device.
+    pub(crate) history_out: Vec<HistoryTransfer>,
     /// Networks where one of my devices just said its name and hasn't heard mine: I say
     /// it after the pass. `named_to` holds the devices already answered (this run), so two
     /// devices don't answer each other forever.
@@ -567,6 +570,7 @@ impl Engine {
             sweep_seen: HashMap::new(),
             pending_parts: Vec::new(),
             history_asks: Vec::new(),
+            history_out: Vec::new(),
             names_owed: Vec::new(),
             named_to: HashSet::new(),
             history_gets: Vec::new(),

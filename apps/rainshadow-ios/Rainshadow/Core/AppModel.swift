@@ -25,6 +25,10 @@ final class AppModel {
     private(set) var older: [String: Int?] = [:]
     private(set) var offline: [String: (queued: Int, since: Date)] = [:]
     private(set) var pendingJoins: [PendingJoinDTO] = []
+    /// History owed to / sent to my other devices from this one, this run (SPEC §8.10).
+    private(set) var historyTransfers: [HistoryTransferDTO] = []
+    /// Still going out: the other device is waiting on this one.
+    var historyOwed: [HistoryTransferDTO] { historyTransfers.filter(\.open) }
     /// Bumped on `members_changed` / `directory_changed` so open views re-query.
     private(set) var membersVersion: [String: Int] = [:]
     private(set) var directoryVersion: [String: Int] = [:]
@@ -156,6 +160,7 @@ final class AppModel {
         older = [:]
         offline = [:]
         pendingJoins = []
+        historyTransfers = []
         toast = nil
         visibleBuffer = nil
         ImageCache.clear()
@@ -284,9 +289,11 @@ final class AppModel {
         async let b: [BufferDTO] = core.call("buffers")
         async let c: [ConnectivityDTO] = core.call("connectivity")
         async let p: [PendingJoinDTO] = core.call("pending_joins")
+        async let h: [HistoryTransferDTO] = core.call("history_transfers")
         let gen = lockGen
-        let (nets, bufs, conn, joins) = (try? await n, try? await b, try? await c, try? await p)
+        let (nets, bufs, conn, joins, hist) = (try? await n, try? await b, try? await c, try? await p, try? await h)
         guard live, gen == lockGen else { return }
+        historyTransfers = hist ?? []
         networks = nets ?? []
         buffers = Dictionary((bufs ?? []).map { ($0.id.id, $0) }, uniquingKeysWith: { _, x in x })
         offline = [:]
@@ -403,6 +410,8 @@ final class AppModel {
             toast = "\(nick)'s key changed since you compared fingerprints. Compare again before trusting it."
         case .pushKeysChanged:
             Task { await syncNotifyKeys() }
+        case .historyTransfer(let t):
+            if let i = historyTransfers.firstIndex(where: { $0.id == t.id }) { historyTransfers[i] = t } else { historyTransfers.append(t) }
         case .resync:
             Task { await reloadAll() }
         case .other:

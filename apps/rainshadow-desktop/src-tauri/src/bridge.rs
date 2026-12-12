@@ -674,6 +674,21 @@ pub async fn request_history(state: State<'_, AppState>, network: String, days: 
     Ok(())
 }
 
+/// History owed to or sent to my other devices from this one, this run (SPEC §8.10); kept
+/// current by `history_transfer` events. The device link sheet and quitting gate on it.
+#[tauri::command]
+pub async fn history_transfers(state: State<'_, AppState>) -> R<Vec<HistoryTransferDto>> {
+    Ok(state.client().await?.history_transfers().await.iter().map(Into::into).collect())
+}
+
+/// Quit for real. The menu's Quit and the window's close button ask the webview first, which
+/// warns while history for a new device is still going out, then calls this.
+#[tauri::command]
+pub async fn quit(app: AppHandle) -> R<()> {
+    app.exit(0);
+    Ok(())
+}
+
 /// `/network leave`: leave a network and every channel/query in it. Expect
 /// `buffer_closed` events, then `network_left`.
 #[tauri::command]
@@ -1440,6 +1455,8 @@ macro_rules! bridge_handlers {
             $crate::bridge::remove_device,
             $crate::bridge::set_device_name,
             $crate::bridge::request_history,
+            $crate::bridge::history_transfers,
+            $crate::bridge::quit,
             $crate::bridge::set_invite_note,
             $crate::bridge::message_path,
             $crate::bridge::dev_info,

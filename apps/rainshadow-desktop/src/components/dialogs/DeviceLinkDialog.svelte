@@ -5,12 +5,17 @@
   It watches my device list and says when the new one is in; nothing here talks to the
   server, the core admits the device on its own.
 
+  Then it watches the history going out to the new device (`history_transfer` events, one per
+  network the link replicates to; SPEC §8.10): the sheet says "sending" until every upload is
+  done, and closing it before then (Done, Esc, the X, the backdrop) asks first, because the
+  new device waits for history that never comes if this Mac quits (issue #1).
+
   The code is a secret: whoever scans it becomes me on this network. It leaves the screen as
   soon as it has been used or has run out.
 -->
 <script lang="ts">
   import { onMount } from "svelte";
-  import { copySecret, SECRET_CLEAR_SECS, type DeviceDto } from "../../lib/api";
+  import { copySecret, SECRET_CLEAR_SECS, type DeviceDto, type HistoryTransferDto } from "../../lib/api";
   import { fpGroups } from "../../lib/flows";
   import { hhmm } from "../../lib/format";
   import { qr } from "../../lib/qr";
@@ -40,6 +45,14 @@
   let renaming = $state(false);
   let newName = $state("");
   let field: HTMLTextAreaElement | undefined = $state();
+  /** Closing was asked for while history is still going out: confirm first. */
+  let confirmClose = $state(false);
+  /** History transfers that were already there when this link was made: not this link's. */
+  let transfersBefore = $state(new Set(app.historyTransfers.map(transferKey)));
+
+  function transferKey(t: HistoryTransferDto): string {
+    return `${t.network}|${t.fingerprint}`;
+  }
 
   const code = $derived.by(() => {
     if (!link) return null;
@@ -51,6 +64,41 @@
   });
   const me = $derived(devices.find((d) => d.this_device) ?? null);
   const showing = $derived(!!link && !arrived && !expired);
+
+  // History going out to the new device (SPEC §8.10), one transfer per network.
+  const transfers = $derived(app.historyTransfers.filter((t) => !transfersBefore.has(transferKey(t))));
+  const sending = $derived(transfers.filter((t) => t.state === "expected" || t.state === "pending" || t.state === "uploading"));
+  const failed = $derived(transfers.filter((t) => t.state === "failed"));
+  const netsDone = $derived(new Set(transfers.filter((t) => t.state === "done").map((t) => t.network)).size);
+  const netsTotal = $derived(app.networks.length);
+  /** The new device is in but still waiting on this Mac. Right after it arrives the first
+   *  transfer may not have been reported yet: that counts as owed too, so Done never flashes. */
+  const owed = $derived(!!arrived && (sending.length > 0 || transfers.length === 0));
+
+  function netName(id: string): string {
+    return app.net(id)?.name ?? "a network";
+  }
+
+  function stateText(t: HistoryTransferDto): string {
+    switch (t.state) {
+      case "expected":
+        return "waiting for it to ask";
+      case "pending":
+        return t.error ? `retrying (${t.error})` : "about to send";
+      case "uploading":
+        return "sending…";
+      case "done":
+        return "sent";
+      case "failed":
+        return `couldn't send: ${t.error ?? "unknown error"}`;
+    }
+  }
+
+  /** Done, Esc, the X and the backdrop all come here (Esc from outside the sheet through
+   *  `app.requestClose`, which asks the guard registered below). */
+  function tryClose() {
+    app.requestClose();
+  }
 
   async function refresh() {
     try {
@@ -68,6 +116,11 @@
   }
 
   onMount(() => {
+    app.closeGuard = () => {
+      if (!owed) return true;
+      confirmClose = true;
+      return false;
+    };
     void refresh();
     const t = setInterval(() => {
       void refresh();
@@ -76,7 +129,10 @@
         link = null;
       }
     }, 2000);
-    return () => clearInterval(t);
+    return () => {
+      clearInterval(t);
+      app.closeGuard = null;
+    };
   });
 
   async function again() {
@@ -84,11 +140,13 @@
     error = null;
     try {
       before = new Set((await app.backend.devices(network)).map((d) => d.fingerprint));
+      transfersBefore = new Set(app.historyTransfers.map(transferKey));
       link = await app.backend.createDeviceLink(network);
       madeMs = Date.now();
       expired = false;
       copied = false;
       arrived = null;
+      confirmClose = false;
     } catch (e) {
       error = errText(e);
     } finally {
@@ -121,16 +179,50 @@
   }
 </script>
 
-<Dialog title="Add another device" onclose={() => app.close()} testid="device-link-dialog" width={680} command="/device link">
+<Dialog title="Add another device" onclose={tryClose} testid="device-link-dialog" width={680} command="/device link">
+  {#if confirmClose}
+    <div class="confirm" role="alertdialog" aria-labelledby="dl-confirm-title" data-testid="device-link-confirm">
+      <h3 id="dl-confirm-title">History is still being sent</h3>
+      <p class="small">
+        If you close this now and quit, {arrived?.name ?? "the new device"} gets the rest the next time both devices are online. Keeping it open
+        a little longer finishes it.
+      </p>
+      <div class="row">
+        <button class="btn primary" onclick={() => (confirmClose = false)} data-testid="device-link-keep">Keep open</button>
+        <button class="btn" onclick={() => app.close()} data-testid="device-link-close-anyway">Close anyway</button>
+      </div>
+    </div>
+  {/if}
   {#if arrived}
-    <div class="in" data-testid="device-arrived" role="status">
-      <span class="tick" aria-hidden="true"><Icon name="check" /></span>
-      <div>
+    <div class="in" data-testid="device-arrived" role="status" aria-busy={owed}>
+      <span class="tick" class:busy={owed} aria-hidden="true"><Icon name="check" /></span>
+      <div class="intext">
         <h3>{arrived.name} is in</h3>
-        <p class="small">
-          It joined as you. Your channels, direct messages and the last 7 days of history are on their way to it, and then your other
-          networks; keep rainshadow open here for a few minutes.
-        </p>
+        {#if owed}
+          <p class="small" data-testid="device-history-sending">
+            It joined as you. Sending it your channels, direct messages and the last 7 days of history{netsTotal > 1
+              ? `, network by network (${netsDone} of ${netsTotal} done)`
+              : ""}… <b>Keep rainshadow open here until this says it's done.</b>
+          </p>
+        {:else if failed.length > 0}
+          <p class="small" data-testid="device-history-failed">
+            It joined as you, but history for {failed.map((t) => netName(t.network)).join(", ")} couldn't be sent: {failed[0]!.error ?? "unknown error"}.
+            It can ask again there with <code>/device history</code>.
+          </p>
+        {:else}
+          <p class="small" data-testid="device-history-done">
+            It joined as you and has your channels, direct messages and the last 7 days of history{netsTotal > 1
+              ? ` on ${netsDone === netsTotal ? "every network" : `${netsDone} of ${netsTotal} networks`}`
+              : ""}. You can close this.
+          </p>
+        {/if}
+        {#if transfers.length > 0 && netsTotal > 1}
+          <ul class="transfers" data-testid="device-history-list">
+            {#each transfers as t (transferKey(t))}
+              <li class={t.state}><span>{netName(t.network)}</span><span class="st">{stateText(t)}</span></li>
+            {/each}
+          </ul>
+        {/if}
       </div>
     </div>
   {:else if showing && link}
@@ -183,7 +275,10 @@
     </p>
     <p class="keep">
       <Icon name="moon" size={14} />
-      <span>Works once, until {hhmm(madeMs + GOOD_FOR_MS)}. Keep rainshadow open here until the new device is in.</span>
+      <span>
+        Works once, until {hhmm(madeMs + GOOD_FOR_MS)}. Keep rainshadow open here until the new device is in and its history has been sent;
+        this sheet says when.
+      </span>
     </p>
   {:else}
     <div class="gone" data-testid="device-link-expired">
@@ -232,7 +327,7 @@
     {#if arrived}
       <button class="btn" onclick={again} disabled={busy} data-testid="device-link-another">Add another…</button>
     {/if}
-    <button class="btn primary" onclick={() => app.close()}>Done</button>
+    <button class="btn primary" onclick={tryClose} data-testid="device-link-done">{owed ? "Sending history…" : "Done"}</button>
   {/snippet}
 </Dialog>
 
@@ -359,6 +454,59 @@
     border-radius: 50%;
     background: var(--sage);
     color: var(--bg);
+  }
+  /* History still going out: the tick breathes until it's done. */
+  .tick.busy {
+    background: var(--accent);
+    animation: breathe 1.6s ease-in-out infinite;
+  }
+  @keyframes breathe {
+    50% {
+      opacity: 0.45;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tick.busy {
+      animation: none;
+    }
+  }
+  .intext {
+    min-width: 0;
+  }
+  .transfers {
+    list-style: none;
+    margin: 8px 0 0;
+    padding: 0;
+    font-size: var(--text-sm);
+  }
+  .transfers li {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 2px 0;
+    color: var(--fg-dim);
+  }
+  .transfers .st {
+    color: var(--fg-muted);
+    text-align: right;
+  }
+  .transfers li.done .st {
+    color: var(--sage);
+  }
+  .transfers li.failed .st {
+    color: var(--danger);
+  }
+  .confirm {
+    margin: 0 0 14px;
+    padding: 14px 16px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--accent);
+    background: var(--rain-soft);
+  }
+  .confirm .row {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
   }
   .gone {
     padding: 14px 16px;

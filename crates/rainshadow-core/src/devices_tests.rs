@@ -494,3 +494,120 @@ async fn offers_only_add_my_own_identity() {
     };
     assert_eq!(leaves, 1, "no leaf for a foreign member ID");
 }
+
+/// The linking device knows what history it owes a new device (SPEC §8.10): owed from the
+/// moment it admits the device, asked, uploading, done; on every network the link replicated
+/// to. UIs gate their "Done" button and quitting on it (issue #1).
+#[tokio::test]
+async fn the_linking_device_knows_what_history_it_owes() {
+    use crate::api::HistoryTransferState as S;
+    let n = setup().await;
+    let pod = n
+        .alice
+        .create_network(&n.t.creation_link("http://mem.test:7878"), "pod", "alicenick")
+        .await
+        .unwrap();
+    let general = n.alice.create_channel(n.net, "#general", false).await.unwrap();
+    n.alice.send(&general, "before the phone", None).await.unwrap();
+    poll_all(&[&n.alice]).await;
+    assert!(n.alice.history_transfers().await.is_empty());
+
+    let mut rx = n.alice.subscribe();
+    let phone = n.dave().await;
+    let link = n.alice.create_device_link(n.net).await.unwrap();
+    phone.add_device(&link).await.unwrap();
+    n.alice.poll_once().await.unwrap();
+    // Admitted: owed, before the phone has asked.
+    let owed = n.alice.history_transfers().await;
+    assert_eq!(owed.len(), 1, "{owed:?}");
+    assert_eq!((owed[0].network, owed[0].state), (n.net, S::Expected));
+    assert!(owed[0].state.is_open());
+
+    phone.poll_once().await.unwrap();
+    let all = [&n.alice, &phone, &n.bob, &n.carol];
+    settle_account(&all).await;
+    // Sent on both networks; nothing open, so the dialog's Done needs no warning.
+    let ts = n.alice.history_transfers().await;
+    assert_eq!(ts.len(), 2, "{ts:?}");
+    assert!(ts.iter().all(|t| t.state == S::Done && t.error.is_none()), "{ts:?}");
+    let mut nets: Vec<NetworkId> = ts.iter().map(|t| t.network).collect();
+    nets.sort_by_key(|x| x.0);
+    let mut want = vec![n.net, pod];
+    want.sort_by_key(|x| x.0);
+    assert_eq!(nets, want);
+    let phone_fp = phone.devices(n.net).await.unwrap()[0].fingerprint;
+    assert!(ts.iter().any(|t| t.network == n.net && t.fingerprint == phone_fp));
+    assert!(texts(&phone, &general).await.contains(&"before the phone".to_string()));
+
+    // The events walked fnet's transfer through every state, in order.
+    let mut states = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(Event::HistoryTransfer(t)) if t.network == n.net => states.push(t.state),
+            Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => break,
+        }
+    }
+    assert_eq!(states, vec![S::Expected, S::Pending, S::Uploading, S::Done], "{states:?}");
+    // The network buffer says so too (the TUI has no other display for it).
+    assert!(
+        texts(&n.alice, &BufferId::Network(n.net))
+            .await
+            .iter()
+            .any(|t| t.starts_with("sent ") && t.ends_with("the history it asked for")),
+    );
+}
+
+/// An upload that fails because the server is unreachable waits for the server; any other
+/// failure is retried a few times, then given up with the reason (the device can ask again).
+#[tokio::test]
+async fn history_uploads_wait_for_the_server_and_give_up_on_other_errors() {
+    use crate::api::HistoryTransferState as S;
+    use crate::engine::devsync::HistoryAsk;
+    let n = setup().await;
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    let all = [&n.alice, &phone, &n.bob, &n.carol];
+    settle(&all).await;
+    let phone_key = phone.inner.engine.lock().await.net(n.net).unwrap().sig_pub.0.clone();
+
+    // Asked again while the server is down: still pending, with the error, not given up.
+    n.alice.inner.engine.lock().await.history_asks.push(HistoryAsk {
+        net: n.net,
+        id: [7; 16],
+        since: 0,
+        asker: phone_key.clone(),
+        attempts: 0,
+    });
+    n.t.set_offline(true);
+    for _ in 0..5 {
+        let _ = n.alice.poll_once().await;
+    }
+    let t = n.alice.history_transfers().await.into_iter().find(|t| t.network == n.net).unwrap();
+    assert_eq!(t.state, S::Pending, "{t:?}");
+    assert!(t.error.is_some());
+    assert_eq!(n.alice.inner.engine.lock().await.history_asks.len(), 1);
+    // Back: answered.
+    n.t.set_offline(false);
+    n.alice.poll_once().await.unwrap();
+    let t = n.alice.history_transfers().await.into_iter().find(|t| t.network == n.net).unwrap();
+    assert_eq!((t.state, t.error), (S::Done, None));
+
+    // A request this device can't answer (a network it isn't on) is tried three times.
+    let bogus = NetworkId([9; 16]);
+    n.alice.inner.engine.lock().await.history_asks.push(HistoryAsk {
+        net: bogus,
+        id: [8; 16],
+        since: 0,
+        asker: phone_key,
+        attempts: 0,
+    });
+    n.alice.poll_once().await.unwrap();
+    n.alice.poll_once().await.unwrap();
+    assert_eq!(n.alice.inner.engine.lock().await.history_asks.len(), 1, "still retrying");
+    n.alice.poll_once().await.unwrap();
+    assert!(n.alice.inner.engine.lock().await.history_asks.is_empty(), "given up");
+    let t = n.alice.history_transfers().await.into_iter().find(|t| t.network == bogus).unwrap();
+    assert_eq!(t.state, S::Failed);
+    assert!(t.error.as_deref().is_some_and(|e| e.contains("no such network")), "{t:?}");
+}

@@ -116,6 +116,8 @@
         return app.open({ kind: "search", scope: "all" });
       case "check_for_updates":
         return void app.checkForUpdates();
+      case "quit":
+        return app.requestQuit();
     }
   }
 
@@ -129,10 +131,27 @@
 
   onMount(() => {
     let off: (() => void) | undefined;
+    let offClose: (() => void) | undefined;
     void app.init();
     void backend.onAppEvent(onAppEvent).then((u) => (off = u));
+    if (native) {
+      // The window's close button (and ⌘W) quits: while history for a newly linked device is
+      // still going out, hold the window and ask first (issue #1). `/quit` and ⌘Q come
+      // through `requestQuit` too.
+      void import("@tauri-apps/api/window")
+        .then(({ getCurrentWindow }) =>
+          getCurrentWindow().onCloseRequested((ev) => {
+            if (app.historyOwed.length === 0) return;
+            ev.preventDefault();
+            app.open({ kind: "quit" });
+          }),
+        )
+        .then((u) => (offClose = u))
+        .catch(() => {});
+    }
     return () => {
       off?.();
+      offClose?.();
       app.destroy();
     };
   });
@@ -221,7 +240,7 @@
 
   function onkeydown(e: KeyboardEvent) {
     if (e.key === "Escape" && !e.defaultPrevented) {
-      if (app.dialog) app.close();
+      if (app.dialog) app.requestClose();
       else if (shell.nickCard) shell.nickCard = null;
       else if (app.thread) app.closeThread();
       else if (shell.sidebarOverlay) shell.sidebarOverlay = false;

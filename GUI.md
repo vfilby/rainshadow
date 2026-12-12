@@ -169,7 +169,14 @@ its footer ("or type `/network join <link> <nick>`").
    Join a network, a **Copy device link** button for a computer, this device's fingerprint,
    and my devices by name (made-up ones like `amber-heron` until named) with Rename for this one. Nothing is copied or printed unasked.
    The sheet watches `devices`: when a new one appears it says "<name> is in" and the code
-   leaves the screen; after 30 minutes it offers a new link instead.
+   leaves the screen; after 30 minutes it offers a new link instead. Then it follows the
+   `history_transfer` events (`history_transfers` to start; one upload per network the link
+   replicates to, SPEC §8.10): the Done button reads "Sending history…" until all are done,
+   and closing the sheet (Done, Esc, X, backdrop; Esc from outside the sheet goes through
+   `AppState.requestClose`, which asks the dialog's `closeGuard`) asks first while one is
+   still going out. Quitting does too: ⌘Q is our own menu item (`MenuAction::Quit`) and the
+   window's close button is intercepted with `onCloseRequested`; both go through
+   `AppState.requestQuit`, which opens the `quit` dialog or calls `quit`.
 5. **Join network**: one paste field (tolerant: whitespace and box-drawing characters are stripped by
    `clean_link` in the bridge), nick field. On submit, the dialog shows a waiting state with the inviter
    fingerprint from the link and keeps waiting in the background until `network_joined`.

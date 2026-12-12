@@ -263,6 +263,22 @@ struct DeviceDTO: Codable, Hashable {
     let thisDevice: Bool
 }
 
+/// History one of my other devices gets from this one (SPEC §8.10), per network and device:
+/// `history_transfers`, kept current by the `history_transfer` event. While one is `open`,
+/// the other device is waiting on this one.
+struct HistoryTransferDTO: Codable, Hashable, Identifiable {
+    let network: String
+    let device: String
+    let fingerprint: String
+    /// expected | pending | uploading | done | failed
+    let state: String
+    let error: String?
+    let atMs: Int
+
+    var id: String { "\(network)|\(fingerprint)" }
+    var open: Bool { state == "expected" || state == "pending" || state == "uploading" }
+}
+
 struct InviteDTO: Codable, Hashable, Identifiable {
     let id: String
     let createdMs: Int
@@ -339,11 +355,12 @@ enum CoreEvent: Decodable {
     case threadUpdated(ThreadSummary)
     case comparedKeyChanged(network: String, nick: String)
     case pushKeysChanged
+    case historyTransfer(HistoryTransferDTO)
     case resync
     case other
 
     private enum K: String, CodingKey {
-        case type, line, buffer, from, to, topic, by, network, text, serverUrl, online, queued, id, thread, nick
+        case type, line, buffer, from, to, topic, by, network, text, serverUrl, online, queued, id, thread, nick, transfer
     }
 
     init(from decoder: Decoder) throws {
@@ -377,6 +394,7 @@ enum CoreEvent: Decodable {
         case "compared_key_changed":
             self = .comparedKeyChanged(network: try c.decode(String.self, forKey: .network), nick: try c.decode(String.self, forKey: .nick))
         case "push_keys_changed": self = .pushKeysChanged
+        case "history_transfer": self = .historyTransfer(try c.decode(HistoryTransferDTO.self, forKey: .transfer))
         case "resync", "history_changed": self = .resync
         default: self = .other
         }

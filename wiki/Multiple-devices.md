@@ -38,7 +38,9 @@ devices wait until they have.
 ## Link a new device
 
 A device link works once and expires after 30 minutes. Keep the existing device's app open
-until the new device is in, because it admits the new device automatically.
+until the new device is in and its history has been sent: the existing device admits the new
+one automatically, then uploads your recent history for it one network at a time, and its
+screen says when that is done.
 
 **Caution:** Whoever uses a device link becomes you on that network. Keep the link between
 your own devices.
@@ -64,6 +66,11 @@ To link a device, do the following:
 The new device joins with your nick, your channels and direct messages, and the last 7 days
 of history from the linking device. Your other networks follow, each with its own channels
 and history.
+
+While that history is going out, the existing device shows **Sending history…** and asks
+before you close the sheet or quit. If you close anyway, the new device gets the history the
+next time both devices are online. On a phone, keep rainshadow in front until it says the
+history has been sent: leaving the app locks it and pauses the upload.
 
 ## Get more history on a new device
 

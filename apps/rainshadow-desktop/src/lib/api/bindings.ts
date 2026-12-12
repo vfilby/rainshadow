@@ -439,6 +439,26 @@ export type DeviceDto = { name: string,
  */
 fingerprint: string, this_device: boolean, };
 
+export type HistoryTransferDto = { network: string, 
+/**
+ * What this device calls the other one.
+ */
+device: string, 
+/**
+ * The other device's fingerprint on that network (grouped hex, as in `DeviceDto`).
+ */
+fingerprint: string, state: HistoryTransferStateDto, 
+/**
+ * The last failure, kept while retrying and for good once `failed`.
+ */
+error: string | null, 
+/**
+ * When `state` last changed.
+ */
+at_ms: number, };
+
+export type HistoryTransferStateDto = "expected" | "pending" | "uploading" | "done" | "failed";
+
 export type KeyStatusDto = { 
 /**
  * May write now.
@@ -477,7 +497,7 @@ queued: number,
  */
 next_retry_ms: number | null, };
 
-export type EventDto = { "type": "line", line: ChatLineDto, } | { "type": "line_updated", line: ChatLineDto, } | { "type": "buffer_opened", buffer: BufferDto, } | { "type": "buffer_closed", buffer: BufferRef, } | { "type": "buffer_renamed", from: BufferRef, to: BufferDto, } | { "type": "topic", buffer: BufferRef, topic: string, by: string | null, } | { "type": "members_changed", buffer: BufferRef, } | { "type": "network_joined", network: NetworkDto, } | { "type": "directory_changed", network: string, } | { "type": "status", buffer: BufferRef, text: string, } | { "type": "error", buffer: BufferRef | null, text: string, } | { "type": "buffer_updated", buffer: BufferDto, } | { "type": "network_updated", network: NetworkDto, } | { "type": "network_left", network: string, } | { "type": "server_status", url: string, reachable: boolean, last_ok_ms: number | null, } | { "type": "connectivity", server_url: string, online: boolean, since_ms: number, queued: number, } | { "type": "line_removed", buffer: BufferRef, id: string, } | { "type": "seam_updated", line: ChatLineDto, } | { "type": "thread_updated", thread: ThreadSummaryDto, } | { "type": "compared_key_changed", network: string, member: string, nick: string, compared_ms: number, } | { "type": "push_keys_changed" } | { "type": "resync" } | { "type": "history_changed", buffer: BufferRef, };
+export type EventDto = { "type": "line", line: ChatLineDto, } | { "type": "line_updated", line: ChatLineDto, } | { "type": "buffer_opened", buffer: BufferDto, } | { "type": "buffer_closed", buffer: BufferRef, } | { "type": "buffer_renamed", from: BufferRef, to: BufferDto, } | { "type": "topic", buffer: BufferRef, topic: string, by: string | null, } | { "type": "members_changed", buffer: BufferRef, } | { "type": "network_joined", network: NetworkDto, } | { "type": "directory_changed", network: string, } | { "type": "status", buffer: BufferRef, text: string, } | { "type": "error", buffer: BufferRef | null, text: string, } | { "type": "buffer_updated", buffer: BufferDto, } | { "type": "network_updated", network: NetworkDto, } | { "type": "network_left", network: string, } | { "type": "server_status", url: string, reachable: boolean, last_ok_ms: number | null, } | { "type": "connectivity", server_url: string, online: boolean, since_ms: number, queued: number, } | { "type": "line_removed", buffer: BufferRef, id: string, } | { "type": "seam_updated", line: ChatLineDto, } | { "type": "thread_updated", thread: ThreadSummaryDto, } | { "type": "compared_key_changed", network: string, member: string, nick: string, compared_ms: number, } | { "type": "push_keys_changed" } | { "type": "resync" } | { "type": "history_changed", buffer: BufferRef, } | { "type": "history_transfer", transfer: HistoryTransferDto, };
 
 export type ErrorDto = { 
 /**
@@ -538,7 +558,7 @@ touch_id_available: boolean,
  */
 touch_id_unavailable_reason: string | null, min_passcode_len: number, };
 
-export type MenuAction = "settings" | "new_network" | "join_network" | "invite" | "new_channel" | "toggle_nicklist" | "toggle_msgids" | "theme_system" | "theme_dark" | "theme_light" | "status_buffer" | "quick_switcher" | "prev_buffer" | "next_buffer" | "next_unread" | "prev_unread" | "find" | "catch_up" | "toggle_density" | "keys_sheet" | "search_all" | "check_for_updates";
+export type MenuAction = "settings" | "new_network" | "join_network" | "invite" | "new_channel" | "toggle_nicklist" | "toggle_msgids" | "theme_system" | "theme_dark" | "theme_light" | "status_buffer" | "quick_switcher" | "prev_buffer" | "next_buffer" | "next_unread" | "prev_unread" | "find" | "catch_up" | "toggle_density" | "keys_sheet" | "search_all" | "check_for_updates" | "quit";
 
 export type AppEventDto = { "type": "menu", action: MenuAction, } | { "type": "open_buffer", buffer: BufferRef, } | { "type": "update_available", update: UpdateDto, };
 

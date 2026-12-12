@@ -317,6 +317,8 @@ impl Engine {
         };
         self.send_devices(via, body).await?;
         self.dirty = true;
+        // It asks for its first week there once it's in my devices group (SPEC §8.10).
+        self.expect_history(net, &leaf.sig);
         self.ensure_devices_group(net).await?;
         Ok(())
     }

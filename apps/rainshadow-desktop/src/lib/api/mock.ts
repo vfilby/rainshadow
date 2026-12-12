@@ -52,6 +52,7 @@ import type {
   DevMailboxDto,
   DevNetworkDto,
   DeviceDto,
+  HistoryTransferDto,
   EncryptionDto,
   ErrorDto,
   EventDto,
@@ -1192,12 +1193,37 @@ export class MockBackend implements Backend {
     return [{ name: this.deviceName, fingerprint: this.net(network).dto.my_fingerprint, this_device: true }, ...this.otherDevices];
   }
 
-  /** Test/dev hook: another device of mine uses the device link and is in. */
+  /** Test/dev hook: another device of mine uses the device link and is in. Its history on
+   *  every network is then owed by this device (`finishHistory` sends it). */
   useDeviceLink(name = "amber-heron"): DeviceDto {
     const d = { name, fingerprint: fp(), this_device: false };
     this.otherDevices.push(d);
+    for (const n of this.nets.values()) this.setTransfer({ network: n.dto.id, device: name, fingerprint: d.fingerprint, state: "pending", error: null, at_ms: Date.now() });
     return d;
   }
+
+  /** Test/dev hook: the history uploads for the linked device finish (or fail with `error`). */
+  finishHistory(error: string | null = null): void {
+    for (const t of this.transfers) {
+      if (t.state === "done" || t.state === "failed") continue;
+      this.setTransfer({ ...t, state: error ? "failed" : "done", error, at_ms: Date.now() });
+    }
+  }
+
+  private transfers: HistoryTransferDto[] = [];
+
+  private setTransfer(t: HistoryTransferDto): void {
+    const i = this.transfers.findIndex((x) => x.network === t.network && x.fingerprint === t.fingerprint);
+    if (i >= 0) this.transfers[i] = t;
+    else this.transfers.push(t);
+    this.emit({ type: "history_transfer", transfer: { ...t } });
+  }
+
+  async historyTransfers(): Promise<HistoryTransferDto[]> {
+    return this.transfers.map((t) => ({ ...t }));
+  }
+
+  async quit(): Promise<void> {}
 
   async removeDevice(_network: string, _fingerprint: string): Promise<void> {
     throw err("invalid", "invalid input: none of your other devices has that fingerprint");

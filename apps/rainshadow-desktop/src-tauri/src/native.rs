@@ -44,6 +44,7 @@ pub fn menu_spec(a: MenuAction) -> (&'static str, Option<&'static str>) {
         ToggleDensity => ("Letter / Log", Some("CmdOrCtrl+Shift+D")),
         KeysSheet => ("Keyboard Shortcuts", Some("CmdOrCtrl+/")),
         CheckForUpdates => ("Check for Updates…", None),
+        Quit => ("Quit rainshadow", Some("CmdOrCtrl+Q")),
     }
 }
 
@@ -75,7 +76,9 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .hide_others()
         .show_all()
         .separator()
-        .quit()
+        // Ours, not `.quit()`: the webview warns first while a new device's history is
+        // still going out (issue #1), then calls `bridge::quit`.
+        .item(&item(MenuAction::Quit)?)
         .build()?;
     let file = SubmenuBuilder::new(app, "File")
         .item(&item(MenuAction::NewNetwork)?)

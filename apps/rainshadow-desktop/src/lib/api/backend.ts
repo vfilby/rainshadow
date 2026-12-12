@@ -26,6 +26,7 @@ import type {
   EncryptionDto,
   EventDto,
   HistoryPageDto,
+  HistoryTransferDto,
   InviteDto,
   KeyStatusDto,
   MemberDto,
@@ -135,6 +136,12 @@ export interface Backend {
   setDeviceName(name: string): Promise<void>;
   /** Ask another of my devices for `days` of history; it arrives as `history_changed`. */
   requestHistory(network: string, days: number): Promise<void>;
+  /** History owed to, or sent to, my other devices from this one (this run); `history_transfer`
+   *  events keep it current. The device link sheet and quitting warn while any is still going out. */
+  historyTransfers(): Promise<HistoryTransferDto[]>;
+  /** Quit the app (tauri only; a no-op in the browser). Callers warn first while history for a
+   *  newly linked device is still going out (`AppState.requestQuit`). */
+  quit(): Promise<void>;
   revokeInvite(network: string, id: string): Promise<void>;
   setNick(network: string, nick: string): Promise<void>;
   setOp(network: string, nick: string, grant: boolean): Promise<void>;

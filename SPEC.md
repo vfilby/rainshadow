@@ -1131,6 +1131,15 @@ App messages in my devices group (§3.2), appended to `AppBody` (`rainshadow_pro
   size and SHA-256, and merges the lines into each buffer by time, skipping ones it has. Its
   read position and thread marks keep pointing at the same lines; a buffer that was empty
   counts what arrived as read. UIs reload on `Event::HistoryChanged`.
+  The answering device keeps, for this run, where each of its siblings stands with history
+  from it, per network: **expected** (it admitted the device there, by link or by offer, and
+  the device asks once it is in the devices group), **pending** (asked), **uploading**,
+  **done**, or **failed** (three failed uploads; an unreachable server waits instead of
+  counting). Every change is `Event::HistoryTransfer`, and `Client::history_transfers`
+  lists them, so a UI that just linked a device can say "sending history…" until every
+  network's upload is done and ask before it is closed or the app quits while one is still
+  owed; otherwise the new device waits for a bundle that never comes. A sent or failed answer
+  is also a notice in the network buffer.
 
 ## 9. Client local storage
 

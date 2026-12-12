@@ -574,19 +574,19 @@
     {
       "empty": {
         "name": "device link",
-        "preview": "Makes a single-use link, valid 30 minutes, that adds another device to your identity on this network. While you're online this device lets in the first device that uses it, by itself, then brings it into your channels and direct messages and sends it the last 7 days of history.",
+        "preview": "Makes a single-use link, valid 30 minutes, that adds another device to you. While you're online this device lets in the first device that uses it, by itself, brings it into your channels and direct messages on this network and sends it the last 7 days of history; then your devices bring it onto every other network you're on, one by one.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Makes a single-use link, valid 30 minutes, that adds another device to your identity on this network. While you're online this device lets in the first device that uses it, by itself, then brings it into your channels and direct messages and sends it the last 7 days of history."
+            "text": "Makes a single-use link, valid 30 minutes, that adds another device to you. While you're online this device lets in the first device that uses it, by itself, brings it into your channels and direct messages on this network and sends it the last 7 days of history; then your devices bring it onto every other network you're on, one by one."
           },
           {
             "label": "who sees what",
-            "text": "Everyone on the network sees that you added a device, with its fingerprint. Your nick and your messages stay the same."
+            "text": "Everyone on each network sees that you added a device, with its fingerprint. Your nick and your messages stay the same."
           },
           {
             "label": "the person affected",
-            "text": "Whoever holds the link can become you on this network: paste it only between your own devices, and compare the fingerprint the new device shows."
+            "text": "Whoever holds the link can become you on every network you're on: paste it only between your own devices, and compare the fingerprint the new device shows."
           },
           {
             "label": "what the server sees",
@@ -601,19 +601,19 @@
       },
       "sample": {
         "name": "device link",
-        "preview": "Makes a single-use link, valid 30 minutes, that adds another device to your identity on jpod. While you're online this device lets in the first device that uses it, by itself, then brings it into your channels and direct messages and sends it the last 7 days of history.",
+        "preview": "Makes a single-use link, valid 30 minutes, that adds another device to you. While you're online this device lets in the first device that uses it, by itself, brings it into your channels and direct messages on jpod and sends it the last 7 days of history; then your devices bring it onto every other network you're on, one by one.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Makes a single-use link, valid 30 minutes, that adds another device to your identity on jpod. While you're online this device lets in the first device that uses it, by itself, then brings it into your channels and direct messages and sends it the last 7 days of history."
+            "text": "Makes a single-use link, valid 30 minutes, that adds another device to you. While you're online this device lets in the first device that uses it, by itself, brings it into your channels and direct messages on jpod and sends it the last 7 days of history; then your devices bring it onto every other network you're on, one by one."
           },
           {
             "label": "who sees what",
-            "text": "Everyone on the network sees that you added a device, with its fingerprint. Your nick and your messages stay the same."
+            "text": "Everyone on each network sees that you added a device, with its fingerprint. Your nick and your messages stay the same."
           },
           {
             "label": "the person affected",
-            "text": "Whoever holds the link can become you on this network: paste it only between your own devices, and compare the fingerprint the new device shows."
+            "text": "Whoever holds the link can become you on every network you're on: paste it only between your own devices, and compare the fingerprint the new device shows."
           },
           {
             "label": "what the server sees",
@@ -627,10 +627,10 @@
         "undo": "reversible"
       },
       "template": {
-        "effect": "Makes a single-use link, valid 30 minutes, that adds another device to your identity on {network}. While you're online this device lets in the first device that uses it, by itself, then brings it into your channels and direct messages and sends it the last 7 days of history.",
+        "effect": "Makes a single-use link, valid 30 minutes, that adds another device to you. While you're online this device lets in the first device that uses it, by itself, brings it into your channels and direct messages on {network} and sends it the last 7 days of history; then your devices bring it onto every other network you're on, one by one.",
         "name": "device link",
-        "person": "Whoever holds the link can become you on this network: paste it only between your own devices, and compare the fingerprint the new device shows.",
-        "seen_by": "Everyone on the network sees that you added a device, with its fingerprint. Your nick and your messages stay the same.",
+        "person": "Whoever holds the link can become you on every network you're on: paste it only between your own devices, and compare the fingerprint the new device shows.",
+        "seen_by": "Everyone on each network sees that you added a device, with its fingerprint. Your nick and your messages stay the same.",
         "server_sees": "That an invite key was registered for your network, with a 30-minute lifetime (an invite's is 7 days, so it can tell the two apart), then a request and the reply in its mailbox, then sealed membership changes in each of your groups. Not whose device it is.",
         "undo": {
           "how": "/device remove <name or fingerprint>, from any of your devices.",
@@ -641,15 +641,15 @@
     {
       "empty": {
         "name": "device add",
-        "preview": "On a new device: asks your other device (the one that made the link) to add this one as you. It joins as you, with your nick, then gets your channels, direct messages and recent history.",
+        "preview": "On a new device: asks your other device (the one that made the link) to add this one as you. It joins as you, with your nick, then gets your channels, direct messages and recent history, then every other network you're on.",
         "rows": [
           {
             "label": "what happens",
-            "text": "On a new device: asks your other device (the one that made the link) to add this one as you. It joins as you, with your nick, then gets your channels, direct messages and recent history."
+            "text": "On a new device: asks your other device (the one that made the link) to add this one as you. It joins as you, with your nick, then gets your channels, direct messages and recent history, then every other network you're on."
           },
           {
             "label": "who sees what",
-            "text": "Everyone on the network sees that you added a device, with its fingerprint."
+            "text": "Everyone on each network sees that you added a device, with its fingerprint."
           },
           {
             "label": "what the server sees",
@@ -664,15 +664,15 @@
       },
       "sample": {
         "name": "device add",
-        "preview": "On a new device: asks your other device (the one that made the link) to add this one as you. It joins as you, with your nick, then gets your channels, direct messages and recent history.",
+        "preview": "On a new device: asks your other device (the one that made the link) to add this one as you. It joins as you, with your nick, then gets your channels, direct messages and recent history, then every other network you're on.",
         "rows": [
           {
             "label": "what happens",
-            "text": "On a new device: asks your other device (the one that made the link) to add this one as you. It joins as you, with your nick, then gets your channels, direct messages and recent history."
+            "text": "On a new device: asks your other device (the one that made the link) to add this one as you. It joins as you, with your nick, then gets your channels, direct messages and recent history, then every other network you're on."
           },
           {
             "label": "who sees what",
-            "text": "Everyone on the network sees that you added a device, with its fingerprint."
+            "text": "Everyone on each network sees that you added a device, with its fingerprint."
           },
           {
             "label": "what the server sees",
@@ -686,10 +686,10 @@
         "undo": "reversible"
       },
       "template": {
-        "effect": "On a new device: asks your other device (the one that made the link) to add this one as you. It joins as you, with your nick, then gets your channels, direct messages and recent history.",
+        "effect": "On a new device: asks your other device (the one that made the link) to add this one as you. It joins as you, with your nick, then gets your channels, direct messages and recent history, then every other network you're on.",
         "name": "device add",
         "person": null,
-        "seen_by": "Everyone on the network sees that you added a device, with its fingerprint.",
+        "seen_by": "Everyone on each network sees that you added a device, with its fingerprint.",
         "server_sees": "A request in the link's mailbox, then this device polling the network's mailboxes like any member's.",
         "undo": {
           "how": "/device remove <name or fingerprint>, from any of your devices.",
@@ -700,19 +700,19 @@
     {
       "empty": {
         "name": "device remove",
-        "preview": "Takes one of your devices off this network. The network's keys change, and members' apps take that device out of every channel and direct message within seconds. This device: leaves this network here only.",
+        "preview": "Takes one of your devices off this network and every other network you're on. Each network's keys change, and members' apps take that device out of every channel and direct message within seconds. This device: leaves this network here only.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Takes one of your devices off this network. The network's keys change, and members' apps take that device out of every channel and direct message within seconds. This device: leaves this network here only."
+            "text": "Takes one of your devices off this network and every other network you're on. Each network's keys change, and members' apps take that device out of every channel and direct message within seconds. This device: leaves this network here only."
           },
           {
             "label": "who sees what",
-            "text": "Everyone on the network sees that you removed a device, with its fingerprint."
+            "text": "Everyone on each network sees that you removed a device, with its fingerprint."
           },
           {
             "label": "the person affected",
-            "text": "The removed device drops the network. It keeps what it saw before, and can't read or write anything after."
+            "text": "The removed device drops your networks. It keeps what it saw before, and can't read or write anything after."
           },
           {
             "label": "what the server sees",
@@ -727,19 +727,19 @@
       },
       "sample": {
         "name": "device remove",
-        "preview": "Takes one of your devices off jpod. The network's keys change, and members' apps take that device out of every channel and direct message within seconds. This device: leaves jpod here only.",
+        "preview": "Takes one of your devices off jpod and every other network you're on. Each network's keys change, and members' apps take that device out of every channel and direct message within seconds. This device: leaves jpod here only.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Takes one of your devices off jpod. The network's keys change, and members' apps take that device out of every channel and direct message within seconds. This device: leaves jpod here only."
+            "text": "Takes one of your devices off jpod and every other network you're on. Each network's keys change, and members' apps take that device out of every channel and direct message within seconds. This device: leaves jpod here only."
           },
           {
             "label": "who sees what",
-            "text": "Everyone on the network sees that you removed a device, with its fingerprint."
+            "text": "Everyone on each network sees that you removed a device, with its fingerprint."
           },
           {
             "label": "the person affected",
-            "text": "The removed device drops the network. It keeps what it saw before, and can't read or write anything after."
+            "text": "The removed device drops your networks. It keeps what it saw before, and can't read or write anything after."
           },
           {
             "label": "what the server sees",
@@ -753,10 +753,10 @@
         "undo": "irreversible"
       },
       "template": {
-        "effect": "Takes one of your devices off {network}. The network's keys change, and members' apps take that device out of every channel and direct message within seconds. This device: leaves {network} here only.",
+        "effect": "Takes one of your devices off {network} and every other network you're on. Each network's keys change, and members' apps take that device out of every channel and direct message within seconds. This device: leaves {network} here only.",
         "name": "device remove",
-        "person": "The removed device drops the network. It keeps what it saw before, and can't read or write anything after.",
-        "seen_by": "Everyone on the network sees that you removed a device, with its fingerprint.",
+        "person": "The removed device drops your networks. It keeps what it saw before, and can't read or write anything after.",
+        "seen_by": "Everyone on each network sees that you removed a device, with its fingerprint.",
         "server_sees": "A sealed membership change in the network's mailbox and a new key for writing to it; the old key stops working after 300 seconds.",
         "undo": {
           "how": "A new /device link adds it back, as a new device with a new key.",

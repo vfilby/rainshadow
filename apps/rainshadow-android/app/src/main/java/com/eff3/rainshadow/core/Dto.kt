@@ -182,6 +182,25 @@ data class PendingJoinDTO(val id: String, val serverUrl: String, val inviterFing
 @Serializable
 data class DeviceDTO(val name: String, val fingerprint: String, val thisDevice: Boolean = false)
 
+/**
+ * History one of my other devices gets from this one (SPEC §8.10), per network and device:
+ * `history_transfers`, kept current by the `history_transfer` event. While one is [open], the
+ * other device is waiting on this one.
+ */
+@Serializable
+data class HistoryTransferDTO(
+    val network: String,
+    val device: String,
+    val fingerprint: String,
+    /** expected | pending | uploading | done | failed */
+    val state: String,
+    val error: String? = null,
+    val atMs: Long = 0,
+) {
+    val id: String get() = "$network|$fingerprint"
+    val open: Boolean get() = state == "expected" || state == "pending" || state == "uploading"
+}
+
 @Serializable
 data class InviteDTO(val id: String, val createdMs: Long = 0, val used: Boolean = false, val note: String? = null)
 
@@ -246,6 +265,7 @@ sealed interface CoreEvent {
     data class Connectivity(val serverUrl: String, val online: Boolean, val queued: Int) : CoreEvent
     data object ThreadUpdated : CoreEvent
     data class ComparedKeyChanged(val nick: String) : CoreEvent
+    data class HistoryTransfer(val transfer: HistoryTransferDTO) : CoreEvent
     data object Resync : CoreEvent
     data object Other : CoreEvent
 
@@ -273,6 +293,7 @@ sealed interface CoreEvent {
                     o["queued"]?.jsonPrimitive?.intOrNull ?: 0)
                 "thread_updated" -> ThreadUpdated
                 "compared_key_changed" -> ComparedKeyChanged(str("nick"))
+                "history_transfer" -> HistoryTransfer(get("transfer", HistoryTransferDTO.serializer()))
                 "resync", "history_changed" -> Resync
                 else -> Other
             }

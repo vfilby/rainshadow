@@ -142,6 +142,26 @@
       <button class="btn danger" onclick={leave} disabled={leaving} data-testid="confirm-leave">{leaving ? "Leaving…" : "Leave network"}</button>
     {/snippet}
   </Dialog>
+{:else if d.kind === "quit"}
+  {@const owed = app.historyOwed}
+  {@const names = [...new Set(owed.map((t) => t.device))].join(", ")}
+  <Dialog title="Quit rainshadow?" onclose={() => app.close()} testid="quit-dialog">
+    <p>
+      History for <b>{names || "your new device"}</b> is still on its way from this Mac{owed.length > 1 ? ` (${owed.length} networks)` : ""}.
+    </p>
+    <p class="dim">If you quit now, it gets the rest the next time both devices are online. Keeping rainshadow open a little longer finishes it.</p>
+    {#snippet actions()}
+      <button class="btn primary" onclick={() => app.close()} data-testid="quit-keep">Keep open</button>
+      <button
+        class="btn"
+        onclick={() => {
+          app.close();
+          void app.backend.quit();
+        }}
+        data-testid="quit-anyway">Quit anyway</button
+      >
+    {/snippet}
+  </Dialog>
 {:else if d.kind === "create_network" || d.kind === "join_network"}
   <Dialog
     title={d.kind === "create_network" ? "New network" : "Join a network"}
