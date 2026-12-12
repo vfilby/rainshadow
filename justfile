@@ -48,7 +48,7 @@ app: deps
 release: deps
     cd "{{ desktop }}" && pnpm tauri build --bundles app,dmg
 
-# regenerate the app icons from assets/raven.svg (needs rsvg-convert)
+# regenerate the app icons from assets/rainshadow.svg (needs rsvg-convert)
 [group('build')]
 icons: deps
     cd "{{ desktop }}" && pnpm icons

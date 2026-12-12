@@ -2,8 +2,8 @@
 #
 # The wiki's source of truth is wiki/ in this repository: edits made in the wiki's web editor
 # are overwritten by the next run. Pushing uses the workflow's GITHUB_TOKEN; no secrets needed.
-# GitHub creates the wiki's git repository only after its first page is saved in the web UI,
-# so that has to happen once before this workflow can push.
+# GitHub creates a wiki's git repository only when its first page is saved in the web UI (done
+# for this repository on 2026-12-11); if the wiki is ever deleted, save a page there first.
 name: wiki
 
 on:
