@@ -1822,7 +1822,7 @@ gains `POST /v2/fetch`, older clients and servers interoperate):
   pings HTTP/2 connections (30 s interval, 20 s timeout, 32 streams each). Test:
   `connections_past_the_cap_are_closed_at_accept`.
 
-Fixed from the open list, worked by a team of agents (2026-12-12, release 0.2.53; no protocol
+Fixed from the open list, worked by a team of agents (2026-12-12, release 0.2.56; no protocol
 change; `FormerMembersSnapshot` is appended as a new `AppBody` variant that old clients skip):
 * **Resurrected member ID (High).** An op could Add a KeyPackage carrying a kicked member's ID
   under a key of their own; the new leaf inherited the nick and could `Edit` the old member's

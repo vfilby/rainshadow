@@ -15,7 +15,7 @@ Report security problems privately through the repository's
 [security advisories](https://github.com/vfilby/rainshadow/security/advisories/new), not in a
 public issue.
 
-## 0.2.53 (2026-12-12): the open list, worked by a team
+## 0.2.56 (2026-12-12): the open list, worked by a team
 
 Fixes for 19 items from the known-limitations list, each with a regression test where
 behaviour changed. No protocol change. Tests live in the core's `hardening_tests.rs`,
@@ -294,7 +294,7 @@ and the push relay's `src/tests.rs` and `src/apns.rs`.
 Still open from this pass, each with an issue: the envelope version byte isn't authenticated
 (a protocol bump). Load shedding, the poisoned tree, the FFI lock race and the openable file
 types were fixed in 0.2.32; the preview replay, unwiped secrets, resurrected member IDs, iOS
-image dimensions, Android biometric errors and the markdown URL parser in 0.2.53, above. See
+image dimensions, Android biometric errors and the markdown URL parser in 0.2.56, above. See
 [Known limitations](Security-deep-dive#known-limitations).
 
 ## 0.2.27 (2026-12-11): audit follow-up
