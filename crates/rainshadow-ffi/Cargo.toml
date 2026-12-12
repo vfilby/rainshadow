@@ -28,7 +28,7 @@ security-framework = { version = "3" }
 
 # The Android app's JNI entry points (jni.rs).
 [target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
+jni = "0.22"
 
 [dev-dependencies]
 tempfile = "3"
