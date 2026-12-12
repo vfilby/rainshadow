@@ -41,6 +41,14 @@ impl TempDb {
         let c = rusqlite::Connection::open(&self.path).unwrap();
         c.pragma_update(None, "user_version", v).unwrap();
     }
+
+    /// Turn a current database into what a server from before schema versioning wrote:
+    /// `user_version` 0 and none of the columns later migrations add.
+    fn make_unversioned(&self) {
+        let c = rusqlite::Connection::open(&self.path).unwrap();
+        c.execute_batch("ALTER TABLE mailboxes DROP COLUMN kind").unwrap();
+        c.pragma_update(None, "user_version", 0u32).unwrap();
+    }
 }
 
 impl Drop for TempDb {
@@ -71,7 +79,7 @@ fn unversioned_database_is_backed_up_then_adopted() {
         db.meta_set("note", "kept").unwrap();
     }
     // What a server from before schema versioning left behind.
-    t.set_user_version(0);
+    t.make_unversioned();
 
     let db = Db::open(&t.path).unwrap();
     assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);

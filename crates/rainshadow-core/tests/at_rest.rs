@@ -402,3 +402,57 @@ async fn plaintext_dir_refuses_a_key_and_inspect_respects_the_lock() {
         AtRest::Plaintext
     );
 }
+
+const PLANTED_FILE: &str = "files/00112233445566778899aabbccddeeff.bin";
+
+/// A cached shared file holds whatever a peer sent. One whose first bytes spell the
+/// encrypted-file magic must neither pass for an encrypted file (which would make the dir
+/// refuse to encrypt and the cached copy unreadable) nor stop encryption from being turned on.
+#[tokio::test]
+async fn a_cached_file_starting_with_the_magic_is_just_a_file() {
+    let t = Arc::new(MemTransport::new());
+    let d = tempfile::tempdir().unwrap();
+    let c = Client::open(cfg(&t, d.path(), None)).await.unwrap();
+    c.shutdown().await.unwrap();
+    drop(c);
+    std::fs::create_dir_all(d.path().join("files")).unwrap();
+    let mut hostile = b"RSAR\x01".to_vec();
+    hostile.extend_from_slice(&[7u8; 100]);
+    std::fs::write(d.path().join(PLANTED_FILE), &hostile).unwrap();
+    let c = Client::open(cfg(&t, d.path(), None)).await.unwrap();
+    c.enable_encryption(PASS).await.unwrap();
+    c.shutdown().await.unwrap();
+    drop(c);
+    assert!(matches!(atrest::inspect(d.path()).unwrap(), AtRest::Encrypted { .. }));
+    // The file came along, encrypted like everything else, and opens to the same bytes.
+    let k = atrest::unlock(d.path(), PASS).unwrap();
+    let on_disk = std::fs::read(d.path().join(PLANTED_FILE)).unwrap();
+    assert_ne!(on_disk, hostile);
+    let plain = atrest::read_file(d.path(), PLANTED_FILE, Some(&k)).unwrap().unwrap();
+    assert_eq!(&plain[..], &hostile[..]);
+}
+
+/// A plaintext `local.json` inside an encrypted dir (planted, or left by a bug) is not read
+/// and does not stay: the client starts from an empty local state and writes it back
+/// encrypted (SPEC §9.1: a plaintext file is an error, not a fallback).
+#[tokio::test]
+async fn plaintext_local_json_in_an_encrypted_dir_is_replaced() {
+    let t = Arc::new(MemTransport::new());
+    let d = tempfile::tempdir().unwrap();
+    let c = Client::open(cfg(&t, d.path(), None)).await.unwrap();
+    c.enable_encryption(PASS).await.unwrap();
+    c.shutdown().await.unwrap();
+    drop(c);
+    let k = atrest::unlock(d.path(), PASS).unwrap();
+    std::fs::write(d.path().join("local.json"), br#"{"planted":true}"#).unwrap();
+    let c = Client::open(cfg(&t, d.path(), Some(k.clone()))).await.unwrap();
+    c.shutdown().await.unwrap();
+    drop(c);
+    let on_disk = std::fs::read(d.path().join("local.json")).unwrap();
+    assert!(
+        on_disk.starts_with(b"RSAR"),
+        "still plaintext: {}",
+        String::from_utf8_lossy(&on_disk)
+    );
+    assert!(atrest::read_file(d.path(), "local.json", Some(&k)).unwrap().is_some());
+}

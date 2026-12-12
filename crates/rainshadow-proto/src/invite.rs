@@ -73,8 +73,9 @@ fn authority_ok(a: &str) -> bool {
 pub fn is_loopback_authority(authority: &str) -> bool {
     let host = if let Some(rest) = authority.strip_prefix('[') {
         match rest.split_once(']') {
-            Some((h, _)) => h,
-            None => return false,
+            // Only a port may follow the bracket: `[::1]evil.com` is not loopback.
+            Some((h, after)) if after.is_empty() || after.starts_with(':') => h,
+            _ => return false,
         }
     } else {
         authority.rsplit_once(':').map_or(authority, |(h, _)| h)

@@ -8,6 +8,36 @@ release lists its commits.
 
 ## Unreleased
 
+### Security audit (December 2026)
+
+A review of the cryptography, the authorization rules, the server and the dependency tree.
+No protocol change; details in SPEC.md §14 and the wiki's Security deep dive.
+
+- Clients reject any KeyPackage, commit, Welcome or GroupInfo carrying an encryption key that
+  isn't an X-Wing key of 1216 bytes. The libcrux KEM that openmls 0.9 pins panics on shorter
+  keys (RUSTSEC-2026-0331), so a hostile member could have crashed the people inviting them,
+  anyone joining a channel, or, once merged, every member on their next membership change.
+- A message from a past epoch is dropped unless its signer is still the member at that leaf.
+  After a kick and an invite that reused the leaf, a removed member's late message showed as
+  the newcomer's and could edit the newcomer's lines.
+- Being kicked from the network now also ends a member's op and channel-creator rights at
+  once, not only when the cascade reaches each channel; before, a kicked op running a
+  modified client could remove everyone from a channel during that window.
+- Server (schema 2, migrated at start with a backup): an invite mailbox's key can't be
+  replaced or revoked by someone else while it is live (409 `invite_taken`), and an invite key
+  can't append into a mailbox a network created, or the reverse.
+- A join whose inviter went away before sending the network snapshot no longer blocks a fresh
+  invite, and channels announced while the joiner waited for the snapshot aren't lost.
+- Encryption at rest: a shared file whose bytes happened to start with the encrypted-file
+  magic no longer blocks turning encryption on, and a plaintext `local.json` found inside an
+  encrypted data dir is replaced by an encrypted one instead of being left there.
+- Push relay: a cap can't claim an expiry past the protocol's 30 days, and the caps one
+  device's pending push remembers are capped at 64. A relay URL with a path is refused in
+  settings rather than silently never used.
+- `cargo audit` runs in CI (`.github/workflows/ci.yml`, which also runs the Rust tests);
+  `.cargo/audit.toml` lists the advisories the openmls 0.9 pins make unavoidable, with why
+  each doesn't apply.
+
 ### Versions, builds and updates
 
 - Every build has a version and the commit it was built from: `rainshadow --version`,

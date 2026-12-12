@@ -274,3 +274,36 @@ async fn info_lists_public_keys() {
     assert_eq!(info.keys[0].key_id, 4);
     assert_eq!(info.keys[0].public_key.0, f.key.public_key());
 }
+
+/// Anyone with the relay's public key can mint a cap, so the relay bounds what one can claim:
+/// an expiry past the protocol's lifetime (plus a day of skew) is refused outright.
+#[test]
+fn caps_claiming_a_far_future_expiry_are_refused() {
+    let f = fixture(no_jitter());
+    let mk = |expires_ms: u64| {
+        let inner = CapInner::new(vec![1; 32], ApnsEnv::Sandbox, expires_ms);
+        seal_cap(4, &f.key.public_key(), &inner).unwrap()
+    };
+    let now = now_ms();
+    let life = rainshadow_proto::wake::CAP_LIFETIME_MS;
+    assert!(f.relay.open(&mk(now + 60_000)).is_some());
+    assert!(f.relay.open(&mk(now + life + 3600_000)).is_some(), "skew allowed");
+    assert!(f.relay.open(&mk(now + life + 2 * 24 * 3600_000)).is_none());
+    assert!(f.relay.open(&mk(u64::MAX)).is_none());
+    assert!(f.relay.open(&mk(now - 1)).is_none(), "expired");
+}
+
+/// Self-minted caps with fresh IDs for one device must not grow that device's state without
+/// bound while its push is scheduled.
+#[tokio::test(start_paused = true)]
+async fn caps_folded_into_one_push_are_bounded() {
+    let f = fixture(no_jitter());
+    for i in 0..200u32 {
+        let mut inner = CapInner::new(vec![9; 32], ApnsEnv::Sandbox, now_ms() + 60_000);
+        inner.cap_id = i.to_be_bytes().repeat(4).try_into().unwrap();
+        f.relay.wake(inner, None);
+    }
+    let tokens = f.relay.0.tokens.lock().unwrap();
+    let st = tokens.get(&vec![9u8; 32]).unwrap();
+    assert!(st.caps.len() <= MAX_CAPS_PER_PUSH, "{}", st.caps.len());
+}

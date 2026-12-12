@@ -241,7 +241,10 @@ pub fn read_file(
     };
     match key {
         Some(k) => open_file(k, rel, &bytes).map(Some),
-        None if is_encrypted(&bytes) => Err(ClientError::Storage(format!(
+        // Our own JSON and text files never start with the magic; a cached shared file
+        // (`files/`) holds whatever a peer sent, so it is never sniffed: otherwise an
+        // attachment starting with "RSAR" would make this dir refuse to encrypt.
+        None if !rel.starts_with("files/") && is_encrypted(&bytes) => Err(ClientError::Storage(format!(
             "{rel} is encrypted but the data dir has no {VAULT_FILE}"
         ))),
         None => Ok(Some(Zeroizing::new(bytes))),

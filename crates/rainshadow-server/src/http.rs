@@ -31,7 +31,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
 
 use crate::AppState;
-use crate::db::{AppendOutcome, Db, KeyState};
+use crate::db::{AppendOutcome, Db, KeyState, MailboxKind};
 
 /// Largest accepted request body: one max-size payload as base64 (4/3) plus JSON framing.
 /// Also caps a whole KP deposit, which is far below this in practice (~8 KiB sealed each).
@@ -88,6 +88,8 @@ enum ApiError {
     TooLarge,
     Conflict(u64),
     Full,
+    /// Another key is registered for this invite mailbox and hasn't expired.
+    InviteTaken,
     Internal,
 }
 
@@ -101,6 +103,7 @@ impl IntoResponse for ApiError {
             ApiError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
             ApiError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
             ApiError::Full => (StatusCode::INSUFFICIENT_STORAGE, "mailbox_full"),
+            ApiError::InviteTaken => (StatusCode::CONFLICT, "invite_taken"),
             ApiError::Conflict(commit_seq) => {
                 return (
                     StatusCode::CONFLICT,
@@ -297,11 +300,16 @@ async fn key_rotate(
 // writes in a network's scope
 // ---------------------------------------------------------------------------------------
 
-async fn do_append(state: &AppState, id: MailboxId, req: AppendRequest) -> ApiResult<axum::Json<AppendResponse>> {
+async fn do_append(
+    state: &AppState,
+    id: MailboxId,
+    req: AppendRequest,
+    kind: MailboxKind,
+) -> ApiResult<axum::Json<AppendResponse>> {
     check_payload(&req.payload)?;
     log_id(state, "append", &id);
     let outcome = with_db(state, move |db, now, ttl| {
-        db.append(id.as_bytes(), &req.payload.0, req.commit, now, ttl)
+        db.append(id.as_bytes(), &req.payload.0, req.commit, kind, now, ttl)
     })
     .await?;
     match outcome {
@@ -314,6 +322,8 @@ async fn do_append(state: &AppState, id: MailboxId, req: AppendRequest) -> ApiRe
         })),
         AppendOutcome::Conflict { commit_seq } => Err(ApiError::Conflict(commit_seq)),
         AppendOutcome::Full => Err(ApiError::Full),
+        // The key is good for the other write path, not for this mailbox.
+        AppendOutcome::WrongKind => Err(ApiError::Unauthorized),
     }
 }
 
@@ -327,7 +337,7 @@ async fn net_append(
     let id = parse_id(&id)?;
     require_net_key(&state, &headers, net).await?;
     let req: AppendRequest = read_json(body).await?;
-    do_append(&state, kdf::scoped_id(&net, &id), req).await
+    do_append(&state, kdf::scoped_id(&net, &id), req, MailboxKind::Scoped).await
 }
 
 async fn net_slot_put(
@@ -409,11 +419,15 @@ async fn net_invite_register(
     let h = hash32(&req.key_hash)?;
     let ttl = req.ttl_secs.clamp(1, MAX_INVITE_TTL_SECS);
     log_id(&state, "invite_register", &id);
-    with_db(&state, move |db, now, _| {
-        db.invite_register(id.as_bytes(), &h, now.saturating_add(ttl))
+    let ok = with_db(&state, move |db, now, _| {
+        db.invite_register(id.as_bytes(), &h, now.saturating_add(ttl), now)
     })
     .await?;
-    Ok(StatusCode::NO_CONTENT)
+    if ok {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::InviteTaken)
+    }
 }
 
 async fn require_invite_key(state: &AppState, headers: &HeaderMap, id: MailboxId) -> ApiResult<()> {
@@ -434,7 +448,7 @@ async fn invite_append(
     if req.commit {
         return Err(ApiError::BadRequest("no_commits_here"));
     }
-    do_append(&state, id, req).await
+    do_append(&state, id, req, MailboxKind::Invite).await
 }
 
 async fn invite_revoke(

@@ -12,6 +12,7 @@ mod provider;
 pub mod push;
 mod store;
 pub mod transport;
+mod treecheck;
 pub mod update;
 
 pub use api::*;

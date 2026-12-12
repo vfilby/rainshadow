@@ -59,6 +59,11 @@ impl Default for Limits {
 
 /// Rate state is forgotten this long after a device's last push.
 const FORGET_AFTER: Duration = Duration::from_secs(5 * 60);
+/// Distinct caps remembered per device while one push is scheduled (honest devices hold one
+/// cap per group; this bounds what self-minted caps can pile up).
+const MAX_CAPS_PER_PUSH: usize = 64;
+/// How far past `CAP_LIFETIME_MS` a cap's expiry may lie (the publisher's clock skew).
+const CAP_EXPIRY_SLACK_MS: u64 = 24 * 3600 * 1000;
 
 struct TokenState {
     env: ApnsEnv,
@@ -102,7 +107,12 @@ impl Relay {
     pub fn open(&self, cap: &[u8]) -> Option<CapInner> {
         let key = self.0.keys.get(wake::cap_key_id(cap)?)?;
         let inner = wake::open_cap(key, cap).ok()?;
-        (inner.expires_ms > now_ms()
+        let now = now_ms();
+        // A cap lives at most CAP_LIFETIME_MS (SPEC §8.9); anyone with the relay's public
+        // key can mint one, so a claimed expiry far in the future is refused rather than
+        // honoured until the relay key is retired.
+        (inner.expires_ms > now
+            && inner.expires_ms <= now + wake::CAP_LIFETIME_MS + CAP_EXPIRY_SLACK_MS
             && !inner.apns_token.is_empty()
             && inner.apns_token.len() <= 256)
             .then_some(inner)
@@ -131,7 +141,9 @@ impl Relay {
         if preview.is_some() {
             st.preview = preview;
         }
-        if !st.caps.contains(&inner.cap_id) {
+        // Caps folded into the scheduled push, bounded: self-minted caps with fresh IDs
+        // must not grow a token's state without limit while the push waits.
+        if !st.caps.contains(&inner.cap_id) && st.caps.len() < MAX_CAPS_PER_PUSH {
             st.caps.push(inner.cap_id);
         }
         if st.scheduled {

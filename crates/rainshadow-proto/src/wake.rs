@@ -14,6 +14,7 @@ use hpke_rs::{Hpke, HpkeKeyPair, HpkePublicKey, Mode};
 use hpke_rs_libcrux::HpkeLibcrux;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 use crate::b64::B64;
 use crate::{ProtoError, Result, names};
@@ -204,10 +205,17 @@ fn cut(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-/// An X-Wing key pair derived from a 32-byte seed.
+/// An X-Wing key pair derived from a 32-byte seed. The seed is wiped on drop (the HPKE
+/// private key zeroizes itself): the notification extension derives one per preview.
 pub struct KeyPair {
     seed: [u8; 32],
     pair: HpkeKeyPair,
+}
+
+impl Drop for KeyPair {
+    fn drop(&mut self) {
+        self.seed.zeroize();
+    }
 }
 
 impl KeyPair {

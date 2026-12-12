@@ -1,0 +1,46 @@
+name: ci
+
+# Rust tests and the dependency audit on every push and pull request. The desktop app is
+# left out (it needs the Tauri system libraries and has its own workflow); the iOS workflow
+# runs the FFI tests on macOS.
+
+on:
+  push:
+    branches: ["main"]
+    paths-ignore:
+      - "wiki/**"
+      - "docs/**"
+      - "**.md"
+  pull_request:
+    paths-ignore:
+      - "wiki/**"
+      - "docs/**"
+      - "**.md"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test
+        run: cargo test --workspace --exclude rainshadow-desktop --no-fail-fast
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      # Fails on vulnerabilities. Ignored advisories, each with its reason, live in
+      # .cargo/audit.toml; unmaintained/unsound warnings (mostly Tauri's tree) only print.
+      - name: cargo audit
+        run: cargo audit

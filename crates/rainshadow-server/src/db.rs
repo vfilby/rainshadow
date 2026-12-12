@@ -21,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 ///
 /// The first is the schema as it stood before versioning, written idempotently so it also
 /// adopts databases from those servers (their `user_version` is 0).
-const MIGRATIONS: &[&str] = &[SCHEMA_1];
+const MIGRATIONS: &[&str] = &[SCHEMA_1, SCHEMA_2];
 
 /// The schema version this server writes.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -89,6 +89,24 @@ CREATE TABLE IF NOT EXISTS invites (
     expires INTEGER NOT NULL
 ) WITHOUT ROWID;
 ";
+
+/// Which write path created a mailbox (SPEC §6.1): a network's scope or an invite key. The
+/// two live in one ID namespace, so without this an invite key registered for the outer ID
+/// of another network's epoch mailbox could append to it. NULL for mailboxes from before
+/// this column: either path may append to those until they are forgotten.
+const SCHEMA_2: &str = "
+ALTER TABLE mailboxes ADD COLUMN kind INTEGER;
+";
+
+/// Which write path an append comes through. A mailbox keeps the kind of its first append
+/// and refuses the other path from then on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailboxKind {
+    /// `POST /v2/n/{net}/mailbox/{id}` with the network key (stored under the outer ID).
+    Scoped = 0,
+    /// `POST /v2/invite/{id}` with the invite key registered for that raw ID.
+    Invite = 1,
+}
 
 /// Runs the migrations `conn` hasn't had, each in its own transaction. `path` is the file
 /// to back up first (None for in-memory databases).
@@ -178,6 +196,8 @@ pub enum AppendOutcome {
     Conflict { commit_seq: u64 },
     /// The mailbox holds [`MAX_ENTRIES_PER_MAILBOX`] live entries.
     Full,
+    /// The mailbox was created through the other write path ([`MailboxKind`]).
+    WrongKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -295,11 +315,24 @@ impl Db {
         id: &[u8; 32],
         payload: &[u8],
         commit: bool,
+        kind: MailboxKind,
         now: u64,
         ttl: u64,
     ) -> rusqlite::Result<AppendOutcome> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let existing: Option<(i64, Option<i64>)> = tx
+            .query_row(
+                "SELECT last_seq, kind FROM mailboxes WHERE id = ?1",
+                [&id[..]],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((_, Some(k))) = existing
+            && k != kind as i64
+        {
+            return Ok(AppendOutcome::WrongKind);
+        }
         let live: i64 = tx.query_row(
             "SELECT COUNT(*) FROM entries WHERE mailbox = ?1 AND created > ?2",
             params![&id[..], cutoff(now, ttl)],
@@ -323,20 +356,15 @@ impl Db {
             }
             first_commit_seq = first.map(|s| s as u64);
         }
-        let last: Option<i64> = tx
-            .query_row(
-                "SELECT last_seq FROM mailboxes WHERE id = ?1",
-                [&id[..]],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let seq = last.unwrap_or(0) + 1;
+        let seq = existing.map(|(last, _)| last).unwrap_or(0) + 1;
         let now = clamp_i64(now);
+        // A mailbox from before `kind` existed takes the kind of its next append.
         tx.execute(
-            "INSERT INTO mailboxes (id, last_seq, last_append) VALUES (?1, ?2, ?3)
+            "INSERT INTO mailboxes (id, last_seq, last_append, kind) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (id) DO UPDATE SET last_seq = excluded.last_seq,
-                                            last_append = excluded.last_append",
-            params![&id[..], seq, now],
+                                            last_append = excluded.last_append,
+                                            kind = COALESCE(mailboxes.kind, excluded.kind)",
+            params![&id[..], seq, now, kind as i64],
         )?;
         tx.execute(
             "INSERT INTO entries (mailbox, seq, payload, is_commit, created)
@@ -632,14 +660,32 @@ impl Db {
         Ok(true)
     }
 
-    /// Lets the invite key with hash `hash` append to `mailbox` until `expires`.
-    pub fn invite_register(&self, mailbox: &[u8; 32], hash: &[u8; 32], expires: u64) -> rusqlite::Result<()> {
-        self.conn().execute(
+    /// Lets the invite key with hash `hash` append to `mailbox` until `expires`. Returns
+    /// false if another key is registered for that mailbox and hasn't expired: the first
+    /// registration (the op who made the link) keeps it, so a holder of some other
+    /// network's key can't take over or revoke an invite whose mailbox ID leaked (a proxy
+    /// log, say). Re-registering the same key refreshes its expiry.
+    pub fn invite_register(
+        &self,
+        mailbox: &[u8; 32],
+        hash: &[u8; 32],
+        expires: u64,
+        now: u64,
+    ) -> rusqlite::Result<bool> {
+        let n = self.conn().execute(
             "INSERT INTO invites (mailbox, hash, expires) VALUES (?1, ?2, ?3)
-             ON CONFLICT (mailbox) DO UPDATE SET hash = excluded.hash, expires = excluded.expires",
-            params![&mailbox[..], &hash[..], clamp_i64(expires)],
+             ON CONFLICT (mailbox) DO UPDATE SET hash = excluded.hash, expires = excluded.expires
+             WHERE invites.hash = excluded.hash OR invites.expires <= ?4",
+            params![&mailbox[..], &hash[..], clamp_i64(expires), clamp_i64(now)],
         )?;
-        Ok(())
+        Ok(n > 0)
+    }
+
+    /// Runs one statement as is. For tests that set up states the API can't produce (a
+    /// database from an older server, say); nothing in the server calls it.
+    #[doc(hidden)]
+    pub fn raw_execute(&self, sql: &str, params: &[&dyn rusqlite::ToSql]) -> rusqlite::Result<usize> {
+        self.conn().execute(sql, params)
     }
 
     pub fn invite_ok(&self, mailbox: &[u8; 32], hash: &[u8; 32], now: u64) -> rusqlite::Result<bool> {

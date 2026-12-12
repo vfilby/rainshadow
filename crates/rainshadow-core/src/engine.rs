@@ -36,6 +36,7 @@ use crate::api::{
 };
 use crate::policy::{self, Binding, Bound, CommitSummary, Committer, LeafId, Prop};
 use crate::provider::RProvider;
+use crate::treecheck;
 use crate::store::{ChangeKind, 
     ChannelRec, GroupRec, Hist, InviteRec, Kind, MailboxCursor, NetworkRec, Paths,
     PendingJoin, QueryRec, ServerRec, State, StoredLine, StoredState, now_ms,
@@ -500,6 +501,10 @@ impl Engine {
         check_protocol(&mut state)?;
         check_layout(&paths, &mut state)?;
         let (local, local_err) = local::load(&paths);
+        // An unreadable local.json (corrupt, or plaintext inside an encrypted dir) is
+        // replaced by the empty state it was read as at the next save, so it doesn't stay
+        // on disk as it is.
+        let local_bad = local_err.is_some();
         let events = local_err
             .map(|text| vec![Event::Error { buffer: None, text }])
             .unwrap_or_default();
@@ -529,7 +534,7 @@ impl Engine {
             queue_mark: HashSet::new(),
             _lock: lock,
             local,
-            local_dirty: false,
+            local_dirty: local_bad,
             sent_pending: HashMap::new(),
             kick_reasons: HashMap::new(),
             sweep_seen: HashMap::new(),
@@ -1311,6 +1316,9 @@ impl Engine {
                     if new_gen {
                         self.rotate_local(net, &group)?;
                     }
+                    if matches!(g, GroupRef::Network(_)) {
+                        self.prune_ops(net, &group);
+                    }
                     let after = member_ids(&group);
                     let keys = epoch_keys(&group, &self.provider)?;
                     {
@@ -1569,7 +1577,9 @@ impl Engine {
     /// return (network name, inviter's nick). Lets us refuse a duplicate join locally; the
     /// link deliberately carries no network ID.
     fn network_with_inviter(&self, fp: &Fingerprint) -> Option<(String, String)> {
-        self.state.networks.iter().find_map(|n| {
+        // A join whose snapshot never came (the inviter went away between the commit and
+        // the snapshot) isn't "on" the network: it must not block a fresh invite.
+        self.state.networks.iter().filter(|n| n.network_secret.is_some()).find_map(|n| {
             let net: NetworkId = n.id.into();
             let b = self.binding(net).ok()?;
             let (m, _) = b.iter().find(|(_, ks)| ks.iter().any(|k| kdf::fingerprint(k) == *fp))?;
@@ -1596,6 +1606,33 @@ impl Engine {
         }
     }
 
+    /// A group just joined from a Welcome is kept only if every key in its ratchet tree is
+    /// one we can encrypt to (treecheck; the leaves were checked on the staged Welcome, this
+    /// covers the parent nodes). Otherwise its state is deleted again.
+    fn keep_if_tree_ok(&self, mut group: MlsGroup) -> Result<MlsGroup> {
+        if treecheck::tree_ok(&group.export_ratchet_tree()) {
+            return Ok(group);
+        }
+        let _ = group.delete(self.provider.storage());
+        Err(ClientError::NotPermitted(
+            "ignored a Welcome to a group with an encryption key of the wrong length".into(),
+        ))
+    }
+
+    /// Op status goes with network membership (SPEC §7.4, §8.4a): after a network commit,
+    /// drop ops that are no longer in the group, so a kicked op (or one acting from a
+    /// removed device) has no rights left in any channel before the cascade reaches it.
+    fn prune_ops(&mut self, net: NetworkId, group: &MlsGroup) {
+        let members = member_ids(group);
+        if let Ok(n) = self.net_mut(net) {
+            let before = n.ops.len();
+            n.ops.retain(|m| members.contains(m));
+            if n.ops.len() != before {
+                self.dirty = true;
+            }
+        }
+    }
+
     /// Check a staged commit (received, or our own before sending) against SPEC §8.4a.
     fn check_staged(
         &self,
@@ -1605,6 +1642,16 @@ impl Engine {
         sender: &Sender,
     ) -> Result<()> {
         let s = summarize(before, sc, sender)?;
+        // Every key the tree would hold after this commit must be one we can encrypt to
+        // (treecheck): a truncated one would make every later path commit panic.
+        let tree = sc
+            .export_ratchet_tree(self.provider.crypto(), before.export_ratchet_tree())
+            .map_err(|e| ClientError::Mls(format!("{e:?}")))?;
+        if tree.is_some_and(|t| !treecheck::tree_ok(&t)) {
+            return Err(ClientError::NotPermitted(
+                "commit carries an encryption key of the wrong length".into(),
+            ));
+        }
         let n = self.net(g.net())?;
         let (kind, binding) = match g {
             GroupRef::Network(_) => (policy::Kind::Network, None),
@@ -1620,7 +1667,10 @@ impl Engine {
                 .channel(*net, c)
                 .filter(|c| !c.closed)
                 .and_then(|_| self.dir_entry(*net, before.group_id().as_slice()))
-                .map(|d| d.created_by),
+                .map(|d| d.created_by)
+                // Kick rights go with network membership (SPEC §7.4): a kicked creator
+                // keeps none, even before the cascade has reached this channel.
+                .filter(|c| binding.as_ref().is_some_and(|b| b.contains_key(c))),
             _ => None,
         };
         let ctx = policy::Ctx {
@@ -1658,8 +1708,14 @@ impl Engine {
             Err(err) => return Ok(Outcome::Invalid(format!("{err:?}"))),
         };
         let sender = processed.sender().clone();
+        // The leaf at the sender's index *now*, which is only the signer if the index still
+        // holds the same member: an application message from a past epoch
+        // (`max_past_epochs`) was verified by OpenMLS against the leaf of that epoch, and the
+        // index may since have been blanked and given to someone else. A message whose
+        // signer isn't the leaf's current member is dropped, never attributed to them.
+        let signer = member_id_of(processed.credential());
         let sender_leaf = match &sender {
-            Sender::Member(i) => leaf_at(&group, *i),
+            Sender::Member(i) => leaf_at(&group, *i).filter(|l| signer == Some(l.member)),
             _ => None,
         };
         match processed.into_content() {
@@ -1726,6 +1782,9 @@ impl Engine {
                 }
                 if new_gen {
                     self.rotate_local(net, &group)?;
+                }
+                if matches!(g, GroupRef::Network(_)) {
+                    self.prune_ops(net, &group);
                 }
                 // Removals by someone else are stated by the verified commit (the commit's
                 // signer is the remover), never by forgeable chat text: membership_notices.
@@ -1972,6 +2031,10 @@ impl Engine {
             .map_err(mls)?;
         if kp.ciphersuite() != CS {
             return Err(ClientError::Mls("key package has wrong ciphersuite".into()));
+        }
+        // A Welcome is encrypted to the init key; a truncated one panics libcrux (treecheck).
+        if !treecheck::key_package_ok(&kp) {
+            return Err(ClientError::Mls("key package carries a key of the wrong length".into()));
         }
         Ok(kp)
     }
@@ -2291,6 +2354,11 @@ impl Engine {
                     name = "(unnamed network)".into();
                 }
                 let before = self.nick_map(net);
+                // Ops must be members: the snapshot is the inviter's word, the group is fact.
+                let members = self
+                    .load_gref(&GroupRef::Network(net))
+                    .map(|g| member_ids(&g))
+                    .unwrap_or_default();
                 let n = self.net_mut(net).unwrap();
                 n.name = name;
                 n.network_secret = Some(s.network_secret);
@@ -2306,7 +2374,12 @@ impl Engine {
                         n.nicks.push((m, k));
                     }
                 }
-                n.ops = s.ops;
+                n.ops = Vec::new();
+                for m in s.ops {
+                    if members.contains(&m) && !n.ops.contains(&m) {
+                        n.ops.push(m);
+                    }
+                }
                 // Same checks as a ChannelAnnounce; the first entry of a name or group wins.
                 let mut dir: Vec<ChannelAnnouncement> = Vec::new();
                 for a in s.channels {
@@ -2315,6 +2388,13 @@ impl Engine {
                         && a.topic.len() <= names::MAX_TOPIC_LEN
                         && !dir.iter().any(|d| d.name == a.name || d.group_id == a.group_id);
                     if ok {
+                        dir.push(a);
+                    }
+                }
+                // Channels announced in this epoch before the snapshot arrived (prescan,
+                // §7.2) are newer than the snapshot: keep them, like the nicks above.
+                for a in std::mem::take(&mut n.directory) {
+                    if !dir.iter().any(|d| d.name == a.name || d.group_id == a.group_id) {
                         dir.push(a);
                     }
                 }
@@ -2857,6 +2937,28 @@ impl Engine {
         let MlsMessageBodyIn::Welcome(w) = parse_msg(bytes)?.extract() else {
             return Ok(false);
         };
+        // An earlier join from this inviter that never got its snapshot (the inviter went
+        // away between the Add commit and the snapshot) still holds that network's group,
+        // and OpenMLS refuses to stage a Welcome for a group it already has. It never
+        // counted as "on the network" (§7.2): this fresh invite replaces it, MLS state
+        // included.
+        let stale: Vec<NetworkId> = self
+            .state
+            .networks
+            .iter()
+            .filter(|n| n.network_secret.is_none())
+            .map(|n| NetworkId::from(n.id))
+            .filter(|id| {
+                self.binding(*id).ok().is_some_and(|b| {
+                    b.values()
+                        .flatten()
+                        .any(|k| kdf::fingerprint(k) == pj.inviter_fp)
+                })
+            })
+            .collect();
+        for id in stale {
+            self.drop_network_local(id, "replaced an unfinished join with this invite");
+        }
         let staged = match StagedWelcome::new_from_welcome(&self.provider, &join_config(), w, None)
         {
             Ok(s) => s,
@@ -2886,7 +2988,7 @@ impl Engine {
             .pending_joins
             .retain(|p| p.invite_secret != pj.invite_secret);
         self.dirty = true;
-        let group = staged.into_group(&self.provider).map_err(mls)?;
+        let group = self.keep_if_tree_ok(staged.into_group(&self.provider).map_err(mls)?)?;
         let gid = group.group_id().as_slice().to_vec();
         let id = NetworkId(
             gid.as_slice()
@@ -3042,6 +3144,11 @@ impl Engine {
         if !seen.contains(&me) {
             return Err(ClientError::Mls("welcome does not contain me".into()));
         }
+        if !treecheck::members_ok(staged.members()) {
+            return Err(ClientError::NotPermitted(
+                "ignored a Welcome to a group with an encryption key of the wrong length".into(),
+            ));
+        }
         let gid = staged.group_context().group_id().as_slice().to_vec();
         if self
             .all_grefs()
@@ -3098,7 +3205,7 @@ impl Engine {
                         )));
                     }
                 };
-                let group = staged.into_group(&self.provider).map_err(mls)?;
+                let group = self.keep_if_tree_ok(staged.into_group(&self.provider).map_err(mls)?)?;
                 let keys = epoch_keys(&group, &self.provider)?;
                 self.net_mut(net)?.channels.push(ChannelRec {
                     name: name.clone(),
@@ -3164,7 +3271,7 @@ impl Engine {
                     }
                     self.net_mut(net)?.queries.retain(|q| q.peer != peer);
                 }
-                let group = staged.into_group(&self.provider).map_err(mls)?;
+                let group = self.keep_if_tree_ok(staged.into_group(&self.provider).map_err(mls)?)?;
                 let keys = epoch_keys(&group, &self.provider)?;
                 self.net_mut(net)?.queries.push(QueryRec {
                     peer,
@@ -3781,6 +3888,16 @@ impl Engine {
             if vgi.ciphersuite() != CS {
                 return Err(ClientError::NotPermitted(format!(
                     "{name}'s join info uses a ciphersuite other than X-Wing; refusing"
+                )));
+            }
+            // Building the external commit encrypts to the tree's keys: check them first.
+            let tree_ok = vgi
+                .extensions()
+                .ratchet_tree()
+                .is_some_and(|e| treecheck::tree_in_ok(e.ratchet_tree()));
+            if !tree_ok {
+                return Err(ClientError::NotPermitted(format!(
+                    "{name}'s join info carries an encryption key of the wrong length; refusing"
                 )));
             }
             let epoch = vgi.epoch().as_u64();

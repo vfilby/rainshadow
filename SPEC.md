@@ -336,7 +336,10 @@ arrives), `KeyPackage` (kp store),
 ### 6.1 Objects
 
 * **Append log** (mailbox): entries `{seq, payload, commit}`. `seq` starts at 1 and increases
-  strictly per mailbox for as long as the server remembers the mailbox.
+  strictly per mailbox for as long as the server remembers the mailbox. A mailbox also
+  remembers which write path created it, a network's scope or an invite key (`kind`, schema
+  2), and refuses appends through the other: the two share one ID namespace, and an invite
+  key registered for another network's outer ID must not write there.
 * **Slot**: one overwritable payload.
 * **KP store**: an unordered multiset of payloads. Claiming one removes it.
 
@@ -374,7 +377,7 @@ Types and paths: `rainshadow_proto::api`. `{net}` is the server network ID (16 b
 | PUT | `/v2/n/{net}/slot/{id}` | network key | `SlotBody{payload}` → 204 |
 | POST | `/v2/n/{net}/kp/{id}` | network key | `KpDepositRequest{payloads}` (≤32) → `KpCountResponse{count}` |
 | POST | `/v2/n/{net}/kp/{id}/claim` | network key | → 200 `SlotBody` (removed atomically) / 404 |
-| PUT | `/v2/n/{net}/invite/{id}` | network key | `RegisterInviteRequest{key_hash, ttl_secs}` → 204: the invite key may append to mailbox `{id}` (raw) |
+| PUT | `/v2/n/{net}/invite/{id}` | network key | `RegisterInviteRequest{key_hash, ttl_secs}` → 204: the invite key may append to mailbox `{id}` (raw) / **409** `invite_taken` if another key is registered there and hasn't expired (the same key may re-register) |
 | POST | `/v2/invite/{id}` | invite key | `AppendRequest` (`commit` must be false) → 200 `AppendResponse` |
 | DELETE | `/v2/invite/{id}` | invite key | → 204 (the key stops working; entries stay until TTL) |
 | GET | `/v2/mailbox/{id}?after=N&limit=M` | – | → `FetchResponse{entries:[Entry{seq,payload,commit}], more}` (seq > after, ascending, limit default 100, max 500, at most 4 MiB of payload but always ≥ 1 entry) |
@@ -876,7 +879,12 @@ come from the shared logs, so honest clients agree.
 
 In every group, no signature key may end up on two leaves; a query ends with at most two
 member IDs; a devices group (§3.2) holds one member's leaves only, added and removed by that
-member's devices (or cascaded when unbound).
+member's devices (or cascaded when unbound). Every encryption key the tree holds after the
+commit (leaf and parent nodes) must be an X-Wing public key of 1216 bytes
+(`rainshadow_core::treecheck`); the same holds for every KeyPackage claimed or received and
+for the trees in Welcomes and join-slot GroupInfos. Ops and the channel creator above are
+rights of *current* network members: a kicked op or creator has none, from the commit that
+removed them.
 
 Rejecting GroupContextExtensions is also what keeps a group's label (§8.2) fixed for its
 lifetime.
@@ -891,7 +899,11 @@ that are no longer network members (a fact every member can check).
 
 For each group, a client polls the **current** epoch mailbox and, for 60 s after an epoch
 change, the previous one (late app messages). Entries are processed in seq order:
-* `Mls` PrivateMessage app → decode the `AppMessage` and apply it;
+* `Mls` PrivateMessage app → decode the `AppMessage` and apply it. The sender is the leaf at
+  the message's leaf index, **only if** that leaf's member ID equals the credential OpenMLS
+  verified the signature against (for a past-epoch message, the leaf of *that* epoch): a late
+  message from a leaf that has since been blanked and reused is dropped, never shown as the
+  index's new holder's;
 * commit → merge and advance (mailbox(e+1) is read from `after=0`);
 * proposal → store it only if it is the sender's own removal (§8.4a); the first member to see
   it commits the pending proposals (§8.4);
@@ -1117,7 +1129,8 @@ turned on later per data dir (TUI `--encrypt`, app Settings → Encryption). Cod
 `rainshadow_core::atrest` (formats, vault, migration) and `engine/encryption.rs`.
 
 * **Data key (DEK):** 32 random bytes (OS RNG), made when encryption is turned on, never
-  written anywhere unwrapped, zeroized on drop. From it, HKDF-SHA256 (`expand` only) derives
+  written anywhere unwrapped, zeroized on drop. From it, HKDF-SHA256 (extract with an empty
+  salt, then expand; `Hkdf::new(None, dek)`) derives
   the file key (`rainshadow/v1/at-rest/file`), the history-name key
   (`…/history-name`) and a public key ID (`…/key-id`, 16 bytes, in the vault).
 * **Private files** (`state.json`, `openmls.json`, `local.json`, `history/*.jsonl`,
@@ -1434,6 +1447,50 @@ inboxes, KP stores, join slots) and the write key, and cascades the member out o
 and queries (§7.4). `/network kick` exists (§7.5). Tests: `rainshadow-core/src/rotation_tests.rs`, `adversarial_tests.rs` (`m1_*`),
 server `tests/api.rs`, and the HTTP end-to-end run.
 
+Fixed in the December 2026 audit (no protocol change; tests in
+`rainshadow-core/src/hardening_tests.rs`, `treecheck.rs` and server `tests/api.rs`):
+* **Truncated X-Wing keys.** `libcrux-kem 0.0.9`, pinned through `hpke-rs-libcrux 0.7` by
+  openmls 0.9's libcrux backend, panics instead of erroring when encapsulating to a public
+  key shorter than 1216 bytes (RUSTSEC-2026-0331), and OpenMLS never checks key lengths. A
+  KeyPackage, leaf node, Welcome or GroupInfo carrying such a key would have crashed the
+  inviter, the joiner or (once merged into a tree) every member on its next path commit, with
+  the poisoned tree saved on disk. `rainshadow_core::treecheck` now rejects any remote
+  encryption key or init key that isn't 1216 bytes: in `parse_kp`, on every staged commit
+  (the tree after it), on every staged Welcome (leaves) and joined group (parent nodes), and
+  on a join slot's GroupInfo before the external commit is built.
+* **Late messages from a reused leaf.** An application message from a past epoch
+  (`max_past_epochs`) was attributed to whoever holds the sender's leaf index *now*. After a
+  kick and an invite that reused the index, a message signed by the removed leaf showed as the
+  new member's and passed the `Edit` sender check. The signer's credential (verified by
+  OpenMLS against the leaf of that epoch) must now equal the current leaf's member ID, or the
+  message is dropped.
+* **Kicked ops and creators.** `ops` was never pruned when a member left the network, and a
+  listed channel's `created_by` kept kick rights, so a kicked op or creator (modified client)
+  could remove everyone from a channel before the cascade reached it. Ops are pruned on every
+  network commit and when a snapshot is applied; creator rights need current membership.
+* **Server: invite mailboxes.** Any network key could re-register (and so revoke) the invite
+  key of *any* invite mailbox ID, and could register an "invite key" for the outer ID of
+  another network's epoch mailbox and fill it to the entry cap (both need a leaked ID, L6).
+  Mailboxes now remember which write path created them (schema 2, `mailboxes.kind`) and
+  refuse the other; a registration is replaced only by the same key or after it expired
+  (409 `invite_taken`).
+* **Unfinished joins.** A joiner whose inviter went away between the Add commit and the
+  `StateSnapshot` kept a half-joined network record that refused every further invite from
+  that network's members. Such a record no longer counts as "on the network" and is replaced
+  by the next accepted Welcome for that group. Channels announced in the gap before the
+  snapshot are kept when the snapshot is applied, like nicks.
+* **At rest.** A cached shared file (`files/*.bin`, peer-supplied bytes) that happened to start
+  with the `RSAR` magic was taken for an encrypted file in a plaintext dir, which made the dir
+  refuse to encrypt and the file unreadable; `files/` is no longer sniffed. A plaintext
+  `local.json` inside an encrypted dir was tolerated and left on disk; it is now replaced by
+  the (empty) state it was read as, encrypted, at the next save.
+* **Relay.** A cap's claimed expiry is bounded to `CAP_LIFETIME_MS` plus a day of skew, and the
+  caps folded into one scheduled push are capped at 64 per device (anyone with the relay's
+  public key can mint caps). A relay URL with a path is refused in settings instead of being
+  accepted and then dropped at send time. `wake::KeyPair` wipes its seed on drop.
+* **Transport.** `[::1]evil.com` and the like no longer count as loopback (the URL parser
+  refused them anyway).
+
 Still open, by design or because the fix is a redesign:
 
 | ID | Limitation | Intended fix |
@@ -1453,7 +1510,11 @@ Still open, by design or because the fix is a redesign:
 | Push metadata | With notifications on, the relay (with Apple, or with the rainshadow server) can link devices woken together, and so learn likely co-membership tied to device tokens (§13.2). | OHTTP for wakes, wider batching and decoy wakes at the relay; users who need more turn notifications off. |
 | Preview spoofing | A preview isn't signed: any member of a group (they all hold my cap and notify key) can post a wake whose preview names any sender and says anything, and my lock screen shows it. The app shows only what really arrived. Not an issue at the default `Activity` tier. | Previews signed with the sender's MLS signature key, checked by the extension against a per-group roster the app keeps in the shared keychain. |
 | Wake spam | Any member of a group can make the relay wake the other members' devices, rate-limited per cap (30 s) and device (10 s), until removed. | Per-sender limits inside the cap (needs sender-bound tokens), mute per group. |
+| Relay cap minting | The relay's public key is public (`GET /v1/info`) and nothing proves a cap was made by the app, so anyone can mint caps for made-up tokens: filling the in-memory rate table (`max_tokens`, forgotten after 5 min) drops wakes for real devices meanwhile, and the relay spends APNs pushes on bad tokens. | A per-source token bucket; pause pushing when APNs answers `BadDeviceToken` in bulk; longer term, caps that carry a relay-issued proof of token registration. |
+| `/server move` shows keys | Moving a client's networks to a new URL probes it with each network's live write key (`GET /v2/n/{net}/key`) before anything proves it is the same server; a hostile or mistyped HTTPS host running rainshadow-server would receive the keys. | Probe with the key *hash* (a new read-only endpoint), or confirm with the user before the probe. |
 | Any device is you | Each of my devices can act as me in full: speak, invite, link a further device, or remove my other devices. A stolen, unlocked device (or a leaked device link, for its 30 minutes) is a stolen identity until one of my other devices removes it, which every member sees. | A confirmation code at link time; a per-member device key that cross-signs device keys, with removals needing it; encryption at rest on by default (it is). |
 | Old client joins later | Linking waits for every current member's `MultiDevice` (§3.2), but nothing stops an op from later inviting someone whose client predates devices into a network where people already use several: that client treats those members as unbound (drops their messages, rejects their commits) and forks off. Everyone on the same release avoids it. | Refuse the `JoinRequest` when the joiner's KeyPackage doesn't advertise device support (a leaf capability), once networks are old enough that every client sets it. |
 | Device sweep race | If two of my devices both open a query with the same peer at once, they may end up in different query groups with that peer; my other devices keep whichever reached them first. | A deterministic query group ID derived from both member IDs (§12). |
+| Pinned crypto deps | openmls 0.9 pins `libcrux-kem 0.0.9` and `libcrux-hmac-drbg 0.0.1` (panics on malformed or odd-length input, RUSTSEC-2026-0329/0330/0331) and, through its optional sqlite storage's `links = sqlite3`, `rusqlite 0.37` (bundled SQLite with CVE-2026-119375). The client never hands libcrux an unchecked key length (treecheck) and the server only binds client bytes as blobs. `.cargo/audit.toml` lists each ignored advisory with its reason; CI runs `cargo audit`. | Move to openmls 0.10 / `openmls_libcrux_crypto` 0.5 when released, then drop the ignores. |
+| Ghost leaf after an unfinished join | If the inviter's client dies between the Add commit and the snapshot, the joiner's leaf stays in the network group (it holds no secret and is unbound to any nick) until an op removes it; the joiner itself recovers with a fresh invite (above). | Joiner confirms with a `Nick` within a deadline, or any op's client removes leaves that never spoke. |
 | At rest | Encryption at rest (§9.1) is on by default for new data dirs (but can be declined, and older dirs stay as they were); when on, an attacker who can *write* the data dir can roll a file back to an older encrypted version, or remove the vault and plant a plaintext dir; plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. | Remember "this dir is encrypted" outside the dir (Keychain) and refuse plaintext; a monotonic counter in the vault, bound into each file's AAD. |

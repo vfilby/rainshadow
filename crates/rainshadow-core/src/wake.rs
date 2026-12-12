@@ -68,6 +68,10 @@ impl Engine {
         let mut s = s;
         if let Some(s) = &mut s {
             s.relay_url = pw::normalize_relay_url(&s.relay_url);
+            // The same rule every wake POST applies (`check_server_url`): http(s), a bare
+            // authority, no path. Refused here rather than dropped silently at send time.
+            rainshadow_proto::invite::server_url_security(&s.relay_url)
+                .map_err(|e| ClientError::Invalid(format!("bad relay URL: {e}")))?;
         }
         self.state.push = s;
         self.dirty = true;

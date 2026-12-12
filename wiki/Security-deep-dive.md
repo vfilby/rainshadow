@@ -169,7 +169,16 @@ Welcome is readable only with *X*'s KeyPackage private key.
 
 A malicious member can't read conversations they're not in, impersonate another member, change
 someone's nick, add people without being an op, or remove anyone from a channel unless they're
-an op or the channel's creator.
+a current op or the channel's creator. Being kicked from the network ends those rights at
+once, before the cascade reaches each channel.
+
+They also can't crash other clients with malformed key material: every encryption key that
+arrives from another member (in a KeyPackage, a commit, a Welcome, or a channel's GroupInfo)
+is checked to be an X-Wing key of the right length before anything is encrypted to it. The
+post-quantum KEM library that OpenMLS 0.9 pins panics on shorter keys (RUSTSEC-2026-0331), so
+without this check one hostile member could have taken down a whole channel. A late message
+from a member who has since been removed is dropped, never shown as coming from whoever took
+over their place in the tree.
 
 ## Ops
 
@@ -316,7 +325,10 @@ device. See [Notifications](Notifications).
 - Put the server where only the people you invite can reach it. Tailscale is the recommended
   setup; see [Run a server](Run-a-server).
 - If a reverse proxy terminates TLS, turn off its access log for this site. Request paths contain
-  mailbox IDs, and an access log would pair them with client IP addresses (L6).
+  mailbox IDs, and an access log would pair them with client IP addresses (L6). A leaked ID is
+  a read capability, not a write one: a mailbox only takes writes through the path that
+  created it, and an invite mailbox's key can't be replaced by another network's members
+  while it is live.
 - A TLS-terminating service such as a Cloudflare tunnel sees every client's IP address and
   polling pattern, but not message content.
 - The container image runs as an unprivileged user on a read-only file system with no
@@ -345,8 +357,12 @@ These are known, documented, and not yet fixed. IDs match the security review in
 | Preview spoofing | Notification previews aren't signed. | Sign previews with the sender's MLS key. |
 | Wake spam | Any group member can trigger rate-limited wake-ups for others. | Per-sender limits and per-group mute. |
 | Push metadata | The push relay, with Apple or the rainshadow server, can link devices woken together. | Oblivious HTTP for wake-ups, wider batching, decoy wake-ups. |
+| Relay cap minting | The relay's public key is public and nothing proves a cap came from the app, so anyone can mint caps for made-up device tokens, fill the relay's rate table for a few minutes at a time, and make it spend pushes on bad tokens. | Per-source rate limits, pausing on bad-token answers from Apple, and relay-issued proof of token registration. |
+| Server move | `/server move` proves the new URL is the same server by asking it about each network's write key, which shows the keys to whatever answers at that URL. | Probe with the key hash instead. |
 | At rest | No rollback protection; plaintext from before encryption can survive in snapshots and backups; file sizes and counts show. | Remember encryption outside the directory, and add a monotonic counter. |
 | Signatures | MLS signatures are classical Ed25519. | Hybrid ML-DSA signatures when OpenMLS supports them. |
+| Pinned dependencies | OpenMLS 0.9 pins a libcrux KEM and DRBG with known panics on malformed input, and a SQLite build with a known CVE. Clients length-check every key before libcrux sees it, and the server only ever binds client bytes as values. `cargo audit` runs in CI; `.cargo/audit.toml` lists each accepted advisory with its reason. | Move to OpenMLS 0.10 and its libcrux backend when released. |
+| Ghost leaf | If an inviter's client dies between adding a joiner and sending the snapshot, the joiner's leaf stays in the network group, unbound to any nick, until an op removes it. The joiner recovers with a fresh invite. | Joiners confirm within a deadline, or ops' clients remove leaves that never spoke. |
 
 The protocol also has deliberate prototype shortcuts, such as invites that need the op online
 and history for new devices coming from one other device. They're listed in
@@ -360,6 +376,17 @@ and history for new devices coming from one other device. They're listed in
   tests every authorization rule.
 - [`rotation_tests.rs`](https://github.com/vfilby/rainshadow/blob/main/crates/rainshadow-core/src/rotation_tests.rs)
   covers removals, generations, and write-key rotation.
+- [`hardening_tests.rs`](https://github.com/vfilby/rainshadow/blob/main/crates/rainshadow-core/src/hardening_tests.rs)
+  plays the attacks found in the December 2026 audit: truncated keys in KeyPackages and join
+  requests, late messages from a reused leaf, kicked ops and creators acting in channels, and
+  joins whose inviter vanished. [`treecheck.rs`](https://github.com/vfilby/rainshadow/blob/main/crates/rainshadow-core/src/treecheck.rs)
+  pins the key-length rule.
+- The server's [`tests/api.rs`](https://github.com/vfilby/rainshadow/blob/main/crates/rainshadow-server/tests/api.rs)
+  checks admission, key rotation, invite-key scoping, and that the two write paths can't reach
+  each other's mailboxes.
+- [`cargo audit`](https://github.com/vfilby/rainshadow/blob/main/.github/workflows/ci.yml)
+  runs on every push, with the accepted advisories explained in
+  [`.cargo/audit.toml`](https://github.com/vfilby/rainshadow/blob/main/.cargo/audit.toml).
 - The end-to-end tests in
   [`crates/rainshadow-e2e`](https://github.com/vfilby/rainshadow/tree/main/crates/rainshadow-e2e)
   run real clients against a real server over HTTP, then scan the server's database for any

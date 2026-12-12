@@ -641,7 +641,7 @@ impl Engine {
             let _ = self.self_remove(&g).await;
             self.drop_group_quiet(&g)?;
         }
-        let group = staged.into_group(&self.provider).map_err(mls)?;
+        let group = self.keep_if_tree_ok(staged.into_group(&self.provider).map_err(mls)?)?;
         let keys = epoch_keys(&group, &self.provider)?;
         self.net_mut(net)?.devices = Some(GroupRec {
             group_id: B64(gid),

@@ -1613,3 +1613,6 @@ mod channel_ids;
 
 #[path = "devices_tests.rs"]
 mod devices_tests;
+
+#[path = "hardening_tests.rs"]
+mod hardening_tests;

@@ -1,0 +1,29 @@
+# `cargo audit` configuration. Every ignored advisory is one the dependency tree can't fix
+# yet; each entry says why it doesn't apply or how rainshadow mitigates it. Re-check when
+# openmls moves past 0.9 (it pins the libcrux line) and drop entries as they resolve.
+[advisories]
+ignore = [
+    # libcrux-kem 0.0.9 panics on short hybrid public keys / seeds. Pinned (`=0.0.9`) by
+    # hpke-rs-libcrux 0.7, which openmls_libcrux_crypto 0.4 (openmls 0.9) requires. Every
+    # remote X-Wing public key is length-checked before OpenMLS or hpke-rs can encapsulate to
+    # it: rainshadow-core/src/treecheck.rs (trees, Welcomes, GroupInfo, KeyPackages) and
+    # rainshadow-proto/src/wake.rs (notify keys, relay keys).
+    "RUSTSEC-2026-0331",
+    "RUSTSEC-2026-0330",
+    # libcrux-hmac-drbg 0.0.1: the auto-reseeding DRBG can panic for some output lengths.
+    # Pinned by openmls_libcrux_crypto 0.4. OpenMLS only asks it for fixed, small lengths
+    # (nonces, key material); no remote input chooses a length.
+    "RUSTSEC-2026-0329",
+    # curve25519-dalek 4.1.3 (via ed25519-dalek, openmls_basic_credential): arithmetic bug
+    # in the AVX-512 backend only, which needs an explicit `curve25519_dalek_backend` cfg.
+    # Builds use the default serial backend on every platform.
+    "RUSTSEC-2026-0620",
+    # crypto-bigint 0.5.5 via p256 (openmls_basic_credential supports P-256 signatures).
+    # rainshadow pins ciphersuite 0x004D with Ed25519 and never signs or verifies with P-256.
+    "RUSTSEC-2026-0387",
+    # libsqlite3-sys 0.35 (bundled SQLite) via rusqlite 0.37, which openmls 0.9's optional
+    # sqlite storage pins (links = sqlite3 forbids two versions). The server is the only
+    # SQLite user; it runs prepared statements over trusted schema with client-supplied
+    # values only as bound blobs and integers. Bump rusqlite with the openmls upgrade.
+    "RUSTSEC-2026-0459",
+]

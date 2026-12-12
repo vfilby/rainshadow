@@ -18,6 +18,7 @@ use rainshadow_proto::api::{
 use rainshadow_proto::b64;
 use rainshadow_proto::ids::{MailboxId, ServerNetId};
 use rainshadow_proto::kdf;
+use rainshadow_server::db::MailboxKind;
 use rainshadow_server::{AppState, Db, ManualClock, ServerConfig, mint_ticket, router};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -284,7 +285,10 @@ async fn entries_per_mailbox_are_capped() {
     let s = server();
     let id = mid(42);
     for _ in 0..MAX_ENTRIES_PER_MAILBOX {
-        s.state.db().append(outer(&id).as_bytes(), b"x", false, T0, TTL).unwrap();
+        s.state
+            .db()
+            .append(outer(&id).as_bytes(), b"x", false, MailboxKind::Scoped, T0, TTL)
+            .unwrap();
     }
     let r = append(&s.app, &id, b"overflow", false).await;
     assert_eq!(r.status, StatusCode::INSUFFICIENT_STORAGE);
@@ -918,6 +922,95 @@ async fn invite_keys_append_to_their_mailbox_only() {
     assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::OK);
     s.clock.advance(3600);
     assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::UNAUTHORIZED);
+}
+
+/// An invite key never writes into a mailbox created in a network's scope, and a network
+/// write never lands in an invite mailbox, even though both live in one ID namespace.
+/// Otherwise anyone holding *some* network key could register an "invite key" for the outer
+/// ID of another network's epoch mailbox (leaked by a proxy log, say) and fill it with junk
+/// until the entry cap froze that group.
+#[tokio::test]
+async fn invite_keys_cannot_write_into_scoped_mailboxes() {
+    let s = server();
+    // A group's epoch mailbox, written by its members through the network scope.
+    let inner = mid(90);
+    assert_eq!(append(&s.app, &inner, b"chat", false).await.status, StatusCode::OK);
+    let victim = outer(&inner);
+    // The attacker knows the outer ID and holds a network key (here: the same network's,
+    // which is the strongest case; any other network's key works the same way).
+    let ik = [6u8; 32];
+    assert_eq!(reg(&s, &victim, &ik, TOKEN).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(post(&s, ik, false, victim).await.status, StatusCode::UNAUTHORIZED);
+    let r = call(&s.app, Method::GET, &api::mailbox_path(&victim), None, None).await;
+    assert_eq!(r.json::<FetchResponse>().entries.len(), 1, "nothing was appended");
+    // The members keep writing as before.
+    assert_eq!(append(&s.app, &inner, b"more", false).await.status, StatusCode::OK);
+
+    // The other way round: a mailbox created through an invite key stays an invite mailbox.
+    // (A network write can't name it anyway, since its stored ID is a hash of the inner
+    // one; this pins the rule at the storage layer.)
+    let inv = mid(91);
+    assert_eq!(reg(&s, &inv, &ik, TOKEN).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::OK);
+    assert_eq!(
+        s.state
+            .db()
+            .append(inv.as_bytes(), b"x", false, MailboxKind::Scoped, T0, TTL)
+            .unwrap(),
+        rainshadow_server::db::AppendOutcome::WrongKind
+    );
+    assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::OK);
+
+    // A mailbox from before the rule (kind unknown) takes the kind of its next append.
+    let legacy = mid(92);
+    s.state
+        .db()
+        .append(legacy.as_bytes(), b"old", false, MailboxKind::Invite, T0, TTL)
+        .unwrap();
+    s.state
+        .db()
+        .raw_execute("UPDATE mailboxes SET kind = NULL WHERE id = ?1", &[&&legacy.as_bytes()[..]])
+        .unwrap();
+    assert_eq!(reg(&s, &legacy, &ik, TOKEN).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(post(&s, ik, false, legacy).await.status, StatusCode::OK);
+    assert_eq!(
+        s.state
+            .db()
+            .append(legacy.as_bytes(), b"x", false, MailboxKind::Scoped, T0, TTL)
+            .unwrap(),
+        rainshadow_server::db::AppendOutcome::WrongKind
+    );
+}
+
+/// The first key registered for an invite mailbox keeps it until it expires: a holder of
+/// another network's key who learns the mailbox ID can neither take the invite over nor
+/// revoke it. The same key may re-register (refreshing its expiry).
+#[tokio::test]
+async fn invite_registration_is_first_come_until_expiry() {
+    let s = server();
+    let inv = mid(93);
+    let (ik, other) = ([7u8; 32], [8u8; 32]);
+    assert_eq!(reg(&s, &inv, &ik, TOKEN).await.status, StatusCode::NO_CONTENT);
+    // Someone else (with a network key of their own) tries to replace it.
+    let r = reg(&s, &inv, &other, TOKEN).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.error(), "invite_taken");
+    assert_eq!(post(&s, other, false, inv).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::OK);
+    // ...and can't revoke it: revocation needs the registered key.
+    let r = call(&s.app, Method::DELETE, &api::invite_path(&inv), Some(&key_b64(&other)), None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::OK);
+    // The owner re-registers freely (same hash): the expiry moves.
+    s.clock.advance(3000);
+    assert_eq!(reg(&s, &inv, &ik, TOKEN).await.status, StatusCode::NO_CONTENT);
+    s.clock.advance(1000);
+    assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::OK, "refreshed");
+    // Once it has expired, the mailbox ID is free again.
+    s.clock.advance(3600);
+    assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reg(&s, &inv, &other, TOKEN).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(post(&s, other, false, inv).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
