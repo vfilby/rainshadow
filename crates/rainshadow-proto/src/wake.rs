@@ -30,9 +30,14 @@ pub const MAX_CAP_LEN: usize = ENC_LEN + 1 + 512;
 pub const MAX_PREVIEW_LEN: usize = 2048;
 /// Preview text is cut (at a char boundary) to this many bytes before sealing.
 pub const PREVIEW_TEXT_LEN: usize = 300;
+/// A preview older than this (by its own `ts_ms`, against the opener's clock, either way)
+/// is not shown: the relay keeps the latest sealed preview per device and could re-attach
+/// an old one to a later push.
+pub const PREVIEW_MAX_AGE_MS: u64 = 3600 * 1000;
 /// A cap lives at most this long; receivers and the relay drop caps that claim longer.
-/// Short, because the relay can't revoke a cap: an ex-member who kept one can wake the
-/// device, at the relay's rate limit, until it expires (SPEC §13.2).
+/// Short, because only the publisher can retract a cap at the relay (`POST /v1/retract`):
+/// an ex-member who kept one can wake the device, at the relay's rate limit, until the
+/// publisher republishes (which retracts it) or it expires (SPEC §13.2).
 pub const CAP_LIFETIME_MS: u64 = 7 * 24 * 3600 * 1000;
 /// Clients republish a cap this long before it expires.
 pub const CAP_REFRESH_MS: u64 = 2 * 24 * 3600 * 1000;
@@ -163,7 +168,11 @@ impl CapInner {
     }
 }
 
-/// What the lock screen shows, sealed to the recipient's notify key.
+/// What the lock screen shows, sealed to the recipient's notify key with the recipient's
+/// cap as associated data ([`seal_preview`]).
+///
+/// Postcard-encoded, so fields are positional: new ones go at the end. Openers read the
+/// body through its length prefix, so an opener that knows fewer fields still parses.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preview {
     pub network: String,
@@ -174,9 +183,18 @@ pub struct Preview {
     pub text: Option<String>,
     /// An invitation rather than a message.
     pub invite: bool,
+    /// When the sender sealed it (ms since the Unix epoch, the sender's clock). Openers
+    /// drop previews older than [`PREVIEW_MAX_AGE_MS`] ([`Preview::is_fresh`]).
+    pub ts_ms: u64,
 }
 
 impl Preview {
+    /// Whether the opener should show it: sealed within [`PREVIEW_MAX_AGE_MS`] of `now_ms`
+    /// (either way, so a sender's clock a little ahead doesn't lose previews).
+    pub fn is_fresh(&self, now_ms: u64) -> bool {
+        self.ts_ms.abs_diff(now_ms) <= PREVIEW_MAX_AGE_MS
+    }
+
     /// Cut fields to their caps (names at their protocol maximums, text at
     /// [`PREVIEW_TEXT_LEN`] with an ellipsis).
     pub fn clamp(mut self) -> Self {
@@ -318,25 +336,29 @@ pub fn open_cap(key: &KeyPair, cap: &[u8]) -> Result<CapInner> {
     postcard::from_bytes(&pt).map_err(|e| ProtoError::Encoding(e.to_string()))
 }
 
-/// Seal a preview to a recipient's notify key. The plaintext is padded to a multiple of
-/// 64 bytes so sizes say little about the text.
-pub fn seal_preview(notify_pk: &[u8], preview: &Preview) -> Result<Vec<u8>> {
+/// Seal a preview to a recipient's notify key, bound to the recipient's wake `cap` (the
+/// sealed bytes from their `WakeCap`, as associated data): a preview sealed for one cap
+/// never opens under another, even with the same notify key. The plaintext is padded to
+/// a multiple of 64 bytes so sizes say little about the text.
+pub fn seal_preview(notify_pk: &[u8], cap: &[u8], preview: &Preview) -> Result<Vec<u8>> {
     let body = postcard::to_stdvec(preview).map_err(|e| ProtoError::Encoding(e.to_string()))?;
     let mut pt = (body.len() as u16).to_be_bytes().to_vec();
     pt.extend_from_slice(&body);
     pt.resize(pt.len().div_ceil(64) * 64, 0);
-    let out = seal(notify_pk, PREVIEW_INFO, &[], &pt)?;
+    let out = seal(notify_pk, PREVIEW_INFO, cap, &pt)?;
     if out.len() > MAX_PREVIEW_LEN {
         return Err(ProtoError::TooLarge);
     }
     Ok(out)
 }
 
-pub fn open_preview(key: &KeyPair, sealed: &[u8]) -> Result<Preview> {
+/// Open a preview sealed to `key` for `cap` (the recipient's own published cap bytes).
+/// Freshness is the caller's call ([`Preview::is_fresh`]).
+pub fn open_preview(key: &KeyPair, cap: &[u8], sealed: &[u8]) -> Result<Preview> {
     if sealed.len() > MAX_PREVIEW_LEN {
         return Err(ProtoError::TooLarge);
     }
-    let pt = open(key, PREVIEW_INFO, &[], sealed)?;
+    let pt = open(key, PREVIEW_INFO, cap, sealed)?;
     let n = u16::from_be_bytes(
         pt.get(..2)
             .ok_or(ProtoError::Seal)?
@@ -360,12 +382,26 @@ pub fn relay_info_path() -> String {
     format!("{RELAY_PREFIX}/info")
 }
 
+pub fn relay_retract_path() -> String {
+    format!("{RELAY_PREFIX}/retract")
+}
+
 /// `POST /v1/wake`. The relay answers 202 whatever happens to it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WakeRequest {
     pub cap: B64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<B64>,
+}
+
+/// `POST /v1/retract`: the cap's publisher asks the relay to stop honouring the cap until
+/// it would have expired. Proof of being the publisher is the APNs token the cap seals:
+/// every member holds the cap, but only the device (and the relay) knows the token, so a
+/// member can't silence another's notifications. The relay answers 202 whatever happens.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetractRequest {
+    pub cap: B64,
+    pub token: B64,
 }
 
 /// `GET /v1/info`.
@@ -440,24 +476,27 @@ mod tests {
     #[test]
     fn preview_round_trip_padding_and_clamp() {
         let k = KeyPair::generate();
+        let cap = vec![7u8; 100];
         let p = Preview {
             network: "jpod".into(),
             channel: Some("#general".into()),
             sender: "orca".into(),
             text: Some("x".repeat(1000)),
             invite: false,
+            ts_ms: now_ms(),
         }
         .clamp();
         assert!(p.text.as_ref().unwrap().len() <= PREVIEW_TEXT_LEN);
         assert!(p.text.as_ref().unwrap().ends_with('…'));
-        let s = seal_preview(&k.public_key(), &p).unwrap();
+        let s = seal_preview(&k.public_key(), &cap, &p).unwrap();
         assert!(s.len() <= MAX_PREVIEW_LEN);
-        assert_eq!(open_preview(&k, &s).unwrap(), p);
-        assert!(open_preview(&KeyPair::generate(), &s).is_err());
+        assert_eq!(open_preview(&k, &cap, &s).unwrap(), p);
+        assert!(open_preview(&KeyPair::generate(), &cap, &s).is_err());
         // Short texts of different lengths seal to the same size.
         let short = |t: &str| {
             seal_preview(
                 &k.public_key(),
+                &cap,
                 &Preview {
                     text: Some(t.into()),
                     ..p.clone()
@@ -469,6 +508,31 @@ mod tests {
         assert_eq!(short("hi"), short("hello there"));
     }
 
+    /// The relay can re-attach a preview to a later push for the same device. Bound to the
+    /// cap it was sealed for, it doesn't open under any other cap, with the same notify key
+    /// or another; and its own timestamp says whether it is recent.
+    #[test]
+    fn preview_is_bound_to_its_cap_and_dated() {
+        let k = KeyPair::generate();
+        let cap_a = vec![1u8; 1200];
+        let cap_b = vec![2u8; 1200];
+        let p = Preview {
+            network: "jpod".into(),
+            channel: None,
+            sender: "orca".into(),
+            text: None,
+            invite: false,
+            ts_ms: 1_000_000,
+        };
+        let s = seal_preview(&k.public_key(), &cap_a, &p).unwrap();
+        assert_eq!(open_preview(&k, &cap_a, &s).unwrap(), p);
+        assert!(open_preview(&k, &cap_b, &s).is_err(), "sealed for cap A, offered as B");
+        assert!(open_preview(&k, &[], &s).is_err(), "the pre-binding form (empty AAD)");
+        assert!(p.is_fresh(1_000_000 + PREVIEW_MAX_AGE_MS));
+        assert!(p.is_fresh(1_000_000 - 60_000), "a sender's clock a little ahead");
+        assert!(!p.is_fresh(1_000_000 + PREVIEW_MAX_AGE_MS + 1));
+    }
+
     #[test]
     fn clamp_cuts_at_char_boundaries() {
         let p = Preview {
@@ -477,6 +541,7 @@ mod tests {
             sender: "a".into(),
             text: Some("é".repeat(400)),
             invite: false,
+            ts_ms: 0,
         }
         .clamp();
         assert!(p.network.len() <= names::MAX_NETWORK_NAME_LEN);
@@ -566,5 +631,13 @@ mod tests {
         let j = serde_json::to_string(&r).unwrap();
         assert_eq!(j, r#"{"cap":"AQID"}"#);
         assert_eq!(serde_json::from_str::<WakeRequest>(&j).unwrap(), r);
+        let r = RetractRequest {
+            cap: B64(vec![1, 2, 3]),
+            token: B64(vec![4]),
+        };
+        let j = serde_json::to_string(&r).unwrap();
+        assert_eq!(j, r#"{"cap":"AQID","token":"BA"}"#);
+        assert_eq!(serde_json::from_str::<RetractRequest>(&j).unwrap(), r);
+        assert_eq!(relay_retract_path(), "/v1/retract");
     }
 }

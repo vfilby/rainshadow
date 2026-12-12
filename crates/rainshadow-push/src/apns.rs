@@ -31,6 +31,10 @@ pub enum PushOutcome {
     /// The token is dead (app removed, token rotated). Nothing to do: the relay keeps no
     /// table, and the device republishes caps with its new token.
     Gone,
+    /// Apple says the token never was one of ours (`BadDeviceToken`, or a token for another
+    /// app): what a cap minted for a made-up token looks like. The relay pauses the token
+    /// and, in bulk, slows all pushing.
+    BadToken,
     Failed(String),
 }
 
@@ -228,8 +232,9 @@ impl Pusher for ApnsPusher {
                 .unwrap_or_default();
             match (status.as_u16(), reason.as_str()) {
                 (403, "ExpiredProviderToken") if !force_new => force_new = true,
-                (410, _) | (400, "BadDeviceToken") | (400, "DeviceTokenNotForTopic") => {
-                    return PushOutcome::Gone;
+                (410, _) => return PushOutcome::Gone,
+                (400, "BadDeviceToken") | (400, "DeviceTokenNotForTopic") => {
+                    return PushOutcome::BadToken;
                 }
                 _ => {
                     return PushOutcome::Failed(format!(
@@ -303,8 +308,8 @@ mod tests {
         }
     }
 
-    /// A fake APNs: checks the request, answers by token: `aa…` ok, `bb…` 410, `cc…`
-    /// ExpiredProviderToken once per JWT it hasn't seen refreshed.
+    /// A fake APNs: checks the request, answers by token: `aa…` ok, `bb…` 410, `dd…`
+    /// BadDeviceToken, `cc…` ExpiredProviderToken once per JWT it hasn't seen refreshed.
     #[tokio::test]
     async fn apns_statuses_and_token_refresh() {
         use axum::extract::Path as AxPath;
@@ -337,6 +342,10 @@ mod tests {
                         match &tok[..2] {
                             "aa" => (StatusCode::OK, String::new()),
                             "bb" => (StatusCode::GONE, r#"{"reason":"Unregistered"}"#.into()),
+                            "dd" => (
+                                StatusCode::BAD_REQUEST,
+                                r#"{"reason":"BadDeviceToken"}"#.into(),
+                            ),
                             _ if first => (
                                 StatusCode::FORBIDDEN,
                                 r#"{"reason":"ExpiredProviderToken"}"#.into(),
@@ -374,6 +383,7 @@ mod tests {
         assert!(seen_jwts.lock().unwrap()[0].starts_with("bearer "));
         assert_eq!(p.push(push(0xaa)).await, PushOutcome::Sent);
         assert_eq!(p.push(push(0xbb)).await, PushOutcome::Gone);
+        assert_eq!(p.push(push(0xdd)).await, PushOutcome::BadToken);
         // The refreshed token is reused.
         let j = seen_jwts.lock().unwrap();
         assert_eq!(j[1], j[2]);

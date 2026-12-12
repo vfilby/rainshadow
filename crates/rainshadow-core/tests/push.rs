@@ -4,12 +4,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rainshadow_core::push::{MemWakeSink, NetworkPush, PushSettings};
+use rainshadow_core::push::{MemWakeSink, NetworkPush, NotifyKey, PushSettings};
 use rainshadow_core::transport::{MemTransport, Transport};
-use rainshadow_core::{BufferId, Client, ClientConfig, Event, NetworkId};
+use rainshadow_core::{BufferId, Client, ClientConfig, Event, NetworkId, NotifyLevel};
 use rainshadow_proto::wake::{
-    self as pw, ApnsEnv, KeyPair, PreviewTier, WakeLevel, open_cap, open_preview,
+    self as pw, ApnsEnv, KeyPair, Preview, PreviewTier, WakeLevel, open_cap, open_preview,
 };
+
+/// Open a sealed preview with whichever of `keys` it was sealed for.
+fn open_with(keys: &[NotifyKey], sealed: &[u8]) -> Option<Preview> {
+    keys.iter()
+        .find_map(|k| open_preview(&KeyPair::from_seed(k.seed), &k.cap, sealed).ok())
+}
 
 const RELAY: &str = "https://push.test";
 
@@ -76,6 +82,22 @@ impl World {
             .collect();
         v.sort();
         v
+    }
+
+    /// Retractions posted since the last call, as (token byte, cap bytes), each checked to
+    /// open with the relay key and to carry the token it seals.
+    async fn retractions(&self) -> Vec<(u8, Vec<u8>)> {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        self.sink
+            .take_retracted()
+            .into_iter()
+            .map(|(url, req)| {
+                assert_eq!(url, RELAY);
+                let inner = open_cap(&self.relay, &req.cap.0).expect("retracted cap opens");
+                assert_eq!(inner.apns_token, req.token.0, "proof is the cap's own token");
+                (inner.apns_token[0], req.cap.0)
+            })
+            .collect()
     }
 }
 
@@ -184,9 +206,9 @@ async fn all_level_and_previews_open_with_the_notify_seeds() {
     }
     assert!(saw, "publishing notify keys announces them");
     poll(&[&alice, &bob]).await;
-    let seeds = bob.push_notify_seeds().await;
+    let keys = bob.push_notify_keys().await;
     assert_eq!(
-        seeds.len(),
+        keys.len(),
         2,
         "one notify key per group (network, #general)"
     );
@@ -198,15 +220,19 @@ async fn all_level_and_previews_open_with_the_notify_seeds() {
     let wakes = w.wakes().await;
     assert_eq!(wakes.len(), 1);
     let sealed = wakes[0].1.clone().expect("Full tier gets a preview");
-    let p = seeds
-        .iter()
-        .find_map(|s| open_preview(&KeyPair::from_seed(*s), &sealed).ok())
-        .expect("one of bob's seeds opens it");
+    let p = open_with(&keys, &sealed).expect("one of bob's keys opens it");
     assert_eq!(p.network, "jpod");
     assert_eq!(p.channel.as_deref(), Some("#general"));
     assert_eq!(p.sender, "orca");
     assert_eq!(p.text.as_deref(), Some("pod passing the lighthouse"));
     assert!(!p.invite);
+    assert!(p.is_fresh(pw_now_ms()), "sealed just now");
+    // Bound to the cap it was sealed for: under bob's other cap, the same key fails.
+    let (for_cap, other) = keys
+        .iter()
+        .partition::<Vec<_>, _>(|k| open_preview(&KeyPair::from_seed(k.seed), &k.cap, &sealed).is_ok());
+    assert_eq!((for_cap.len(), other.len()), (1, 1));
+    assert!(open_preview(&KeyPair::from_seed(for_cap[0].seed), &other[0].cap, &sealed).is_err());
 
     // Where: names, no text. The per-network override replaces the default.
     bob.set_network_push(
@@ -220,20 +246,105 @@ async fn all_level_and_previews_open_with_the_notify_seeds() {
     .await
     .unwrap();
     poll(&[&alice, &bob]).await;
-    let seeds2 = bob.push_notify_seeds().await;
+    let keys2 = bob.push_notify_keys().await;
     assert!(
-        seeds2.iter().all(|s| !seeds.contains(s)),
+        keys2.iter().all(|k| !keys.contains(k)),
         "new tier, new notify keys"
     );
     alice.send(&general, "secret text", None).await.unwrap();
     let wakes = w.wakes().await;
     let sealed = wakes[0].1.clone().unwrap();
-    let p = seeds2
-        .iter()
-        .find_map(|s| open_preview(&KeyPair::from_seed(*s), &sealed).ok())
-        .unwrap();
+    let p = open_with(&keys2, &sealed).unwrap();
     assert_eq!(p.text, None);
     assert_eq!(p.sender, "orca");
+}
+
+fn pw_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+/// Whenever a published cap is replaced or withdrawn, the relay is asked to retract it, with
+/// the token as proof (SPEC §8.9): an ex-member's copy stops working at once instead of
+/// at expiry.
+#[tokio::test]
+async fn republishing_retracts_the_old_cap_at_the_relay() {
+    let mut w = World::new();
+    let alice = w.client().await;
+    let bob = w.client().await;
+    let net = network(&w, &[(&alice, "orca"), (&bob, "tahlequah")]).await;
+    let nb = BufferId::Network(net);
+
+    bob.set_push(Some(w.settings(2, PreviewTier::Activity, WakeLevel::All)))
+        .await
+        .unwrap();
+    poll(&[&alice, &bob]).await;
+    assert!(w.retractions().await.is_empty(), "nothing to retract yet");
+    alice.send(&nb, "hello pod", None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let first_cap = {
+        let sent = w.sink.take();
+        assert_eq!(sent.len(), 1);
+        sent[0].1.cap.0.clone()
+    };
+
+    // New settings: a fresh cap goes out, and the old one is retracted at the relay.
+    bob.set_push(Some(w.settings(2, PreviewTier::Where, WakeLevel::All)))
+        .await
+        .unwrap();
+    poll(&[&alice, &bob]).await;
+    let r = w.retractions().await;
+    assert_eq!(r.len(), 1, "one group (the network), one retraction");
+    assert_eq!(r[0].0, 2);
+    assert_eq!(r[0].1, first_cap, "exactly the cap that was published before");
+    alice.send(&nb, "again", None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let second_cap = w.sink.take()[0].1.cap.0.clone();
+    assert_ne!(second_cap, first_cap);
+
+    // Off: the current cap is retracted too.
+    bob.set_push(None).await.unwrap();
+    poll(&[&alice, &bob]).await;
+    let r = w.retractions().await;
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].1, second_cap);
+}
+
+/// `/notify quiet` on a buffer is a per-group mute for wakes too: the cap there is withdrawn
+/// (and retracted at the relay); setting the level back republishes.
+#[tokio::test]
+async fn a_quiet_buffer_publishes_no_cap() {
+    let mut w = World::new();
+    let alice = w.client().await;
+    let bob = w.client().await;
+    let net = network(&w, &[(&alice, "orca"), (&bob, "tahlequah")]).await;
+    let general = alice.create_channel(net, "#general", false).await.unwrap();
+    bob.join_channel(net, "#general").await.unwrap();
+    poll(&[&alice, &bob]).await;
+    let bg = bob.resolve_channel(net, "#general").await.unwrap();
+    let nb = BufferId::Network(net);
+
+    bob.set_push(Some(w.settings(2, PreviewTier::Activity, WakeLevel::All)))
+        .await
+        .unwrap();
+    poll(&[&alice, &bob]).await;
+    alice.send(&general, "kelp", None).await.unwrap();
+    assert_eq!(w.wakes().await, vec![(2, None)]);
+
+    bob.set_notify(&bg, NotifyLevel::Quiet).await.unwrap();
+    poll(&[&alice, &bob]).await;
+    assert_eq!(w.retractions().await.len(), 1, "the channel cap is retracted");
+    alice.send(&general, "more kelp", None).await.unwrap();
+    assert!(w.wakes().await.is_empty(), "quiet: no cap, no wake");
+    alice.send(&nb, "network line", None).await.unwrap();
+    assert_eq!(w.wakes().await, vec![(2, None)], "other buffers are unaffected");
+
+    bob.set_notify(&bg, NotifyLevel::All).await.unwrap();
+    poll(&[&alice, &bob]).await;
+    alice.send(&general, "back", None).await.unwrap();
+    assert_eq!(w.wakes().await, vec![(2, None)]);
 }
 
 #[tokio::test]
@@ -280,7 +391,7 @@ async fn turning_off_retracts_and_unknown_relays_are_never_contacted() {
     poll(&[&alice, &bob, &carol]).await;
     alice.send(&nb, "gone?", None).await.unwrap();
     assert!(w.wakes().await.is_empty());
-    assert!(bob.push_notify_seeds().await.is_empty());
+    assert!(bob.push_notify_keys().await.is_empty());
 
     // Disabled for this network only.
     bob.set_push(Some(w.settings(2, PreviewTier::Activity, WakeLevel::All)))
@@ -353,16 +464,13 @@ async fn invitations_wake_through_the_network_cap() {
         .await
         .unwrap();
     poll(&[&alice, &bob]).await;
-    let seeds = bob.push_notify_seeds().await;
+    let keys = bob.push_notify_keys().await;
 
     let pod = alice.create_channel(net, "#pod", true).await.unwrap();
     alice.invite(&pod, "tahlequah").await.unwrap();
     let wakes = w.wakes().await;
     assert_eq!(wakes.len(), 1);
-    let p = seeds
-        .iter()
-        .find_map(|s| open_preview(&KeyPair::from_seed(*s), wakes[0].1.as_ref().unwrap()).ok())
-        .unwrap();
+    let p = open_with(&keys, wakes[0].1.as_ref().unwrap()).unwrap();
     assert!(p.invite);
     assert_eq!(p.channel.as_deref(), Some("#pod"));
     assert_eq!(p.sender, "orca");

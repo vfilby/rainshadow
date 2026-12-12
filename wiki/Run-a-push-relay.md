@@ -95,6 +95,15 @@ passed with `--config`.
 
 Without `--apns-key`, the relay logs wake-ups instead of sending them. Use this for development.
 
+### Behind a reverse proxy
+
+The relay rate-limits requests by client IP address. Behind a reverse proxy, every request
+arrives from the proxy's address, so the whole world shares one limit. If your proxy sets
+`X-Forwarded-For`, start the relay with `--trust-proxy` (or `RAINSHADOW_PUSH_TRUST_PROXY=true`,
+or `trust_proxy = true` in the config file). The relay then uses the last address in the
+header, which is the one your proxy appended. Don't set it without such a proxy: anyone can
+send the header and pick their own limit.
+
 ## Build the app with your relay
 
 Set these build settings in `apps/rainshadow-ios/project.yml`, or as repository variables for the
@@ -123,7 +132,8 @@ Separate several URLs with commas. If the variable is unset, these clients wake 
 ## Limits
 
 The relay's public key is public, and nothing proves a cap was made by the app, so anyone can
-mint caps for made-up device tokens. The relay bounds what a cap can cost it:
+mint caps for made-up device tokens. The relay bounds what a cap, and the source sending it,
+can cost:
 
 - A cap whose expiry lies more than 7 days plus one day of clock skew in the future is
   refused.
@@ -132,15 +142,37 @@ mint caps for made-up device tokens. The relay bounds what a cap can cost it:
 - The rate table holds at most 16384 devices (`--max-tokens`, or `max_tokens` in the config
   file), about 56 MiB when every entry holds the most it can, so minted caps can't grow it
   past the container's 128 MiB.
+- Each client IP address has a token bucket for `POST` requests: 100 at once, then 10 per
+  second (`--source-burst`, `--source-rate`; `source_burst`, `source_rate` in the config
+  file; 0 turns the rate limit off). Past the bucket, the relay answers 429. Because a
+  device's rate state is forgotten 5 minutes after its last push, one address can keep at
+  most about 3000 minted devices in the table at a time, not 16384. The bucket table holds
+  65536 addresses; the relay stores no address anywhere else and never logs them.
+- When Apple answers `BadDeviceToken` for a device token, which is what a token that never
+  existed gets, the relay drops wake-ups for that token for an hour instead of asking Apple
+  again. When 32 such answers arrive within a minute (`--bad-token-burst`, `bad_token_burst`;
+  0 turns this off), someone is spending the relay's pushes on minted caps, and the relay
+  holds every push back for 30 seconds. A real token that stopped existing (Apple's
+  `Unregistered`) isn't counted.
 - Requests time out after 10 seconds, at most 256 are served at once, and a client gets 10
   seconds to send its request head.
 
-Minted caps can still fill the rate table for a few minutes, dropping wake-ups for real
-devices meanwhile, and make the relay spend pushes on bad tokens. See
-[Known limitations](Security-deep-dive#known-limitations), under "Relay cap minting".
+What remains: a flood from many addresses still fills the rate table for a few minutes at
+a time. Caps that carry a relay-issued proof of token registration would end that; see
+[Known limitations](Security-deep-dive#known-limitations).
 
 The relay logs nothing about device tokens, caps, or senders; failed Apple requests are
 logged without their URL, which would name the token.
+
+## Retracted caps
+
+When a phone replaces one of its caps (new settings, a member joined or left, the cap is
+near expiry, the conversation was set to quiet) or turns notifications off, it asks the
+relay to stop honouring the old cap with `POST /v1/retract`, proving it owns the cap by
+sending the device token the cap seals. Other members hold the cap but not the token, so
+they can't retract each other's caps. The relay keeps retracted cap IDs in memory until the
+cap would have expired, at most 7 days, in a table of 65536 entries. A restart forgets
+them; the phone republishes within its normal cycle, and the old cap expires on its own.
 
 Clients accept a relay URL only in the form `https://host[:port]`, with no path.
 

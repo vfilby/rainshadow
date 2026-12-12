@@ -2,7 +2,8 @@
 //!
 //! Settings come from flags, then environment variables, then `--config <file.toml>`
 //! (same names, snake_case: `listen`, `keys`, `apns_key`, `apns_key_id`, `apns_team_id`,
-//! `apns_topic`), then defaults.
+//! `apns_topic`, `max_tokens`, `source_rate`, `source_burst`, `bad_token_burst`,
+//! `trust_proxy`), then defaults.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -57,6 +58,21 @@ struct ServeArgs {
     /// Devices tracked in the rate table at once; bounds the relay's memory [default: 16384].
     #[arg(long, env = "RAINSHADOW_PUSH_MAX_TOKENS")]
     max_tokens: Option<usize>,
+    /// POST requests per second one client IP may sustain; 0 turns the limit off
+    /// [default: 10].
+    #[arg(long, env = "RAINSHADOW_PUSH_SOURCE_RATE")]
+    source_rate: Option<f64>,
+    /// POST requests one client IP may send at once before the rate applies [default: 100].
+    #[arg(long, env = "RAINSHADOW_PUSH_SOURCE_BURST")]
+    source_burst: Option<u32>,
+    /// This many BadDeviceToken answers from Apple within a minute hold all pushes for 30 s;
+    /// 0 turns the hold off [default: 32].
+    #[arg(long, env = "RAINSHADOW_PUSH_BAD_TOKEN_BURST")]
+    bad_token_burst: Option<usize>,
+    /// Take the client IP from the last X-Forwarded-For entry. Only behind a reverse proxy
+    /// that sets it.
+    #[arg(long, env = "RAINSHADOW_PUSH_TRUST_PROXY", default_missing_value = "true", num_args = 0..=1)]
+    trust_proxy: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -201,6 +217,18 @@ async fn main() -> anyhow::Result<()> {
     if let Some(n) = s.max_tokens.or(f.max_tokens) {
         limits.max_tokens = n.max(1);
     }
+    if let Some(r) = s.source_rate.or(f.source_rate) {
+        limits.source_rate = r.max(0.0);
+    }
+    if let Some(b) = s.source_burst.or(f.source_burst) {
+        limits.source_burst = b;
+    }
+    if let Some(n) = s.bad_token_burst.or(f.bad_token_burst) {
+        limits.bad_token_burst = n;
+    }
+    if let Some(t) = s.trust_proxy.or(f.trust_proxy) {
+        limits.trust_proxy = t;
+    }
     let relay = Relay::new(keys, pusher, limits);
     let sweeper = spawn_sweeper(relay.clone(), Duration::from_secs(60));
     tracing::info!(%listen, keys = %keys_path.display(), "rainshadow-push listening");
@@ -219,7 +247,10 @@ async fn main() -> anyhow::Result<()> {
         .http1()
         .timer(hyper_util::rt::TokioTimer::new())
         .header_read_timeout(Duration::from_secs(10));
-    let served = server.serve(router(relay).into_make_service()).await;
+    // With connect info: the per-source limits key on the peer's address.
+    let served = server
+        .serve(router(relay).into_make_service_with_connect_info::<SocketAddr>())
+        .await;
     sweeper.abort();
     served.with_context(|| format!("serving on {listen}"))
 }

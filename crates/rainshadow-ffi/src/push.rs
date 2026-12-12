@@ -10,7 +10,7 @@ use rainshadow_dto::{ErrorDto, network_from_str, network_to_str};
 use rainshadow_proto::b64;
 use rainshadow_proto::wake::{ApnsEnv, KeyPair, PreviewTier, WakeLevel};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::state::R;
 
@@ -163,10 +163,32 @@ pub fn network(s: &str) -> R<rainshadow_core::NetworkId> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OpenIn {
-    /// Base64url notify seeds (from the keychain).
-    seeds: Vec<String>,
+    /// The notify keys from the keychain (what `push_notify_keys` handed out).
+    keys: Vec<KeyIn>,
     /// Base64url sealed preview (the push's `p`).
     preview: String,
+}
+
+/// One entry of `push_notify_keys`: the published cap and the notify seed, base64url.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyIn {
+    cap: String,
+    seed: String,
+}
+
+impl Zeroize for KeyIn {
+    fn zeroize(&mut self) {
+        self.cap.zeroize();
+        self.seed.zeroize();
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// What the extension shows.
@@ -179,30 +201,45 @@ pub struct PreviewOut {
     pub invite: bool,
 }
 
-/// Try every seed on the sealed preview; the first that opens it wins.
+/// Try every notify key on the sealed preview, each with its own cap as associated data;
+/// the first that opens it wins. A preview that opens but is older than
+/// [`rainshadow_proto::wake::PREVIEW_MAX_AGE_MS`] is refused (`stale`): the relay keeps
+/// the latest sealed preview per device and could re-attach it to a later push
+/// (SPEC §8.9). The extension then shows the content-free text.
 pub fn open_preview(args: &[u8]) -> R<PreviewOut> {
+    open_preview_at(args, now_ms())
+}
+
+fn open_preview_at(args: &[u8], now_ms: u64) -> R<PreviewOut> {
     let a: OpenIn = serde_json::from_slice(args)
         .map_err(|e| ErrorDto::invalid(format!("bad arguments: {e}")))?;
-    let encoded = Zeroizing::new(a.seeds);
-    let seeds: Zeroizing<Vec<[u8; 32]>> = Zeroizing::new(
-        encoded
-            .iter()
-            .map(|s| b64::decode_array::<32>(s))
-            .collect::<Result<_, _>>()
-            .map_err(|_| ErrorDto::invalid("bad seed"))?,
-    );
+    let encoded = Zeroizing::new(a.keys);
+    let mut keys: Zeroizing<Vec<([u8; 32], Vec<u8>)>> = Zeroizing::new(Vec::with_capacity(encoded.len()));
+    for k in encoded.iter() {
+        let seed = b64::decode_array::<32>(&k.seed).map_err(|_| ErrorDto::invalid("bad seed"))?;
+        let cap = b64::decode(&k.cap).map_err(|_| ErrorDto::invalid("bad cap"))?;
+        keys.push((seed, cap));
+    }
     let sealed = b64::decode(&a.preview).map_err(|_| ErrorDto::invalid("bad preview"))?;
-    for seed in seeds.iter() {
-        if let Ok(p) = rainshadow_proto::wake::open_preview(&KeyPair::from_seed(*seed), &sealed) {
-            let clean = |s: String| rainshadow_core::strip_unsafe(&s);
-            return Ok(PreviewOut {
-                network: clean(p.network),
-                channel: p.channel.map(clean),
-                sender: clean(p.sender),
-                text: p.text.map(clean),
-                invite: p.invite,
+    for (seed, cap) in keys.iter() {
+        let Ok(p) = rainshadow_proto::wake::open_preview(&KeyPair::from_seed(*seed), cap, &sealed)
+        else {
+            continue;
+        };
+        if !p.is_fresh(now_ms) {
+            return Err(ErrorDto {
+                kind: "stale".into(),
+                message: "preview is too old to show".into(),
             });
         }
+        let clean = |s: String| rainshadow_core::strip_unsafe(&s);
+        return Ok(PreviewOut {
+            network: clean(p.network),
+            channel: p.channel.map(clean),
+            sender: clean(p.sender),
+            text: p.text.map(clean),
+            invite: p.invite,
+        });
     }
     Err(ErrorDto {
         kind: "no_key".into(),
@@ -213,35 +250,73 @@ pub fn open_preview(args: &[u8]) -> R<PreviewOut> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rainshadow_proto::wake::{Preview, seal_preview};
+    use rainshadow_proto::wake::{PREVIEW_MAX_AGE_MS, Preview, seal_preview};
+
+    fn preview(ts_ms: u64) -> Preview {
+        Preview {
+            network: "jpod".into(),
+            channel: Some("#general".into()),
+            sender: "orca\u{202e}".into(),
+            text: Some("breach".into()),
+            invite: false,
+            ts_ms,
+        }
+    }
+
+    fn key_json(k: &KeyPair, cap: &[u8]) -> serde_json::Value {
+        serde_json::json!({ "cap": b64::encode(cap), "seed": b64::encode(k.seed()) })
+    }
 
     #[test]
-    fn open_preview_tries_every_seed() {
+    fn open_preview_tries_every_key() {
         let a = KeyPair::generate();
         let b = KeyPair::generate();
-        let sealed = seal_preview(
-            &b.public_key(),
-            &Preview {
-                network: "jpod".into(),
-                channel: Some("#general".into()),
-                sender: "orca\u{202e}".into(),
-                text: Some("breach".into()),
-                invite: false,
-            },
-        )
-        .unwrap();
+        let (cap_a, cap_b) = (vec![1u8; 1300], vec![2u8; 1300]);
+        let sealed = seal_preview(&b.public_key(), &cap_b, &preview(now_ms())).unwrap();
         let args = serde_json::json!({
-            "seeds": [b64::encode(a.seed()), b64::encode(b.seed())],
+            "keys": [key_json(&a, &cap_a), key_json(&b, &cap_b)],
             "preview": b64::encode(&sealed),
         });
         let out = open_preview(args.to_string().as_bytes()).unwrap();
         assert_eq!(out.sender, "orca", "bidi overrides are stripped");
         assert_eq!(out.text.as_deref(), Some("breach"));
-        let args = serde_json::json!({ "seeds": [b64::encode(a.seed())], "preview": b64::encode(&sealed) });
+        let args = serde_json::json!({ "keys": [key_json(&a, &cap_a)], "preview": b64::encode(&sealed) });
         assert_eq!(
             open_preview(args.to_string().as_bytes()).unwrap_err().kind,
             "no_key"
         );
+        // The right key under the wrong cap: the preview was sealed for cap B, not A.
+        let args = serde_json::json!({ "keys": [key_json(&b, &cap_a)], "preview": b64::encode(&sealed) });
+        assert_eq!(
+            open_preview(args.to_string().as_bytes()).unwrap_err().kind,
+            "no_key"
+        );
+    }
+
+    /// The relay could re-attach an old sealed preview to a later push. One sealed more
+    /// than an hour ago (by its own timestamp) opens but isn't shown.
+    #[test]
+    fn stale_preview_is_dropped() {
+        let k = KeyPair::generate();
+        let cap = vec![3u8; 1300];
+        let now = now_ms();
+        let args = |ts_ms: u64| {
+            let sealed = seal_preview(&k.public_key(), &cap, &preview(ts_ms)).unwrap();
+            serde_json::json!({ "keys": [key_json(&k, &cap)], "preview": b64::encode(&sealed) }).to_string()
+        };
+        assert!(open_preview_at(args(now).as_bytes(), now).is_ok());
+        assert!(open_preview_at(args(now - PREVIEW_MAX_AGE_MS).as_bytes(), now).is_ok(), "just inside");
+        assert_eq!(
+            open_preview_at(args(now - PREVIEW_MAX_AGE_MS - 1).as_bytes(), now).unwrap_err().kind,
+            "stale"
+        );
+        assert_eq!(
+            open_preview_at(args(now - 2 * PREVIEW_MAX_AGE_MS).as_bytes(), now).unwrap_err().kind,
+            "stale"
+        );
+        // Through the public entry point, against the real clock.
+        assert_eq!(open_preview(args(now - 2 * PREVIEW_MAX_AGE_MS).as_bytes()).unwrap_err().kind, "stale");
+        assert!(open_preview(args(now).as_bytes()).is_ok());
     }
 
     #[test]

@@ -447,25 +447,34 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
             st.client().await?.set_network_push(crate::push::network(&a.network)?, p).await?;
             ok(())
         }
-        // The one call that hands Swift secrets: the notify seeds, for the keychain group
-        // the Notification Service Extension reads (see push.rs).
-        "push_notify_seeds" => {
-            let seeds = st.client().await?.push_notify_seeds().await;
-            // base64url of raw bytes needs no JSON escaping. Exact capacity (43 chars of
-            // base64url, two quotes, a comma): a growing String frees earlier buffers unwiped.
-            let cap = 2 + seeds.len() * 46;
+        // The one call that hands Swift secrets: the notify keys (each the published cap
+        // and the notify seed), for the keychain group the Notification Service Extension
+        // reads (see push.rs).
+        "push_notify_keys" => {
+            let keys = st.client().await?.push_notify_keys().await;
+            // base64url of raw bytes needs no JSON escaping. Exact capacity, so a growing
+            // String never frees earlier buffers unwiped: per entry `{"cap":"` (8) + the
+            // cap's base64url + `","seed":"` (10) + 43 chars of seed + `"}` (2), commas
+            // between, brackets around.
+            let b64_len = |n: usize| n.div_ceil(3) * 4 - (3 - n % 3) % 3;
+            let cap = 2
+                + keys.iter().map(|k| 63 + b64_len(k.cap.len())).sum::<usize>()
+                + keys.len().saturating_sub(1);
             let mut json = Zeroizing::new(String::with_capacity(cap));
             json.push('[');
-            for (i, s) in seeds.iter().enumerate() {
+            for (i, k) in keys.iter().enumerate() {
                 if i > 0 {
                     json.push(',');
                 }
-                json.push('"');
-                json.push_str(&Zeroizing::new(rainshadow_proto::b64::encode(s)));
-                json.push('"');
+                json.push_str("{\"cap\":\"");
+                json.push_str(&Zeroizing::new(rainshadow_proto::b64::encode(&k.cap)));
+                json.push_str("\",\"seed\":\"");
+                json.push_str(&Zeroizing::new(rainshadow_proto::b64::encode(&k.seed)));
+                json.push_str("\"}");
             }
             json.push(']');
             debug_assert_eq!(json.capacity(), cap);
+            debug_assert_eq!(json.len(), cap);
             Ok(Out::Secret(Zeroizing::new(json.as_bytes().to_vec())))
         }
 

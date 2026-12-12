@@ -135,14 +135,16 @@ async fn a_mention_reaches_the_relay_and_only_bob_can_read_it() {
     assert_eq!(got[0].token, TOKEN.to_vec());
     assert_eq!(got[0].env, ApnsEnv::Sandbox);
     let sealed = got[0].preview.clone().expect("Full tier: a preview");
-    let seeds = bob.push_notify_seeds().await;
-    let p = seeds
+    let keys = bob.push_notify_keys().await;
+    let k = keys
         .iter()
-        .find_map(|s| open_preview(&KeyPair::from_seed(*s), &sealed).ok())
-        .expect("bob's notify key opens it");
+        .find(|k| open_preview(&KeyPair::from_seed(k.seed), &k.cap, &sealed).is_ok())
+        .expect("bob's notify key for #general opens it");
+    let p = open_preview(&KeyPair::from_seed(k.seed), &k.cap, &sealed).unwrap();
     assert_eq!(p.text.as_deref(), Some("blackberry: they're here"));
     assert_eq!(p.channel.as_deref(), Some("#general"));
-    assert!(open_preview(&KeyPair::generate(), &sealed).is_err());
+    assert!(open_preview(&KeyPair::generate(), &k.cap, &sealed).is_err());
+    assert!(open_preview(&KeyPair::from_seed(k.seed), &[], &sealed).is_err(), "bound to the cap");
 
     // A query line always wakes.
     let q = alice.open_query(net, "blackberry").await.unwrap();

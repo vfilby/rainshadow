@@ -1,8 +1,10 @@
 // Notification Service Extension (SPEC §8.9). Every rainshadow push arrives saying "New
 // activity". If it carries a sealed preview (`p`) and one of the notify keys the app left
-// in the shared keychain opens it, the text is replaced with what the sender's tier allowed
-// (network, channel and who; or the message). Nothing else: no core, no data dir, no
-// network. Anything that fails leaves the content-free text.
+// in the shared keychain opens it (each under the cap it was published with), and the
+// preview is less than an hour old by its own timestamp, the text is replaced with what
+// the sender's tier allowed (network, channel and who; or the message). Nothing else: no
+// core, no data dir, no network. Anything that fails, including a stale preview the relay
+// re-attached, leaves the content-free text.
 
 import Foundation
 import RainshadowFFI
@@ -41,9 +43,9 @@ final class NotificationService: UNNotificationServiceExtension {
     private final class Box { var result: Data? }
 
     static func open(_ sealed: String) -> Preview? {
-        let seeds = NotifyKeys.load()
-        guard !seeds.isEmpty,
-              let args = try? JSONSerialization.data(withJSONObject: ["seeds": seeds, "preview": sealed]) else { return nil }
+        let keys = NotifyKeys.load().map { ["cap": $0.cap, "seed": $0.seed] }
+        guard !keys.isEmpty,
+              let args = try? JSONSerialization.data(withJSONObject: ["keys": keys, "preview": sealed]) else { return nil }
         let box = Box()
         let ctx = Unmanaged.passUnretained(box).toOpaque()
         // Synchronous: the callback runs before rs_open_preview returns.
