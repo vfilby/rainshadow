@@ -9,6 +9,10 @@ Install these yourself:
 
 - [rustup](https://rustup.rs). It installs the Rust toolchain pinned in `rust-toolchain.toml` on
   first use.
+- A C toolchain, for the bundled SQLite and the TLS library. On macOS, the Xcode Command Line
+  Tools (`xcode-select --install`). On Linux, a C and C++ compiler, `cmake`, `perl`, and
+  `pkg-config`, for example `sudo apt install build-essential cmake perl pkg-config` on Debian
+  or Ubuntu.
 - [just](https://github.com/casey/just), for the build recipes: `brew install just`.
 - Node.js 20.19 or later (or 22.12 or later) and [pnpm](https://pnpm.io), for the desktop app.
 - For the iOS app: Xcode 16 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
@@ -151,6 +155,7 @@ Every push to `main` is a release. GitHub Actions does the following:
 | `images.yml` | Runs the server-side tests, then publishes the server and push relay images to GHCR, tagged `X.Y.Z`, `X.Y`, and `latest`. |
 | `desktop.yml` | Builds a universal macOS app and publishes GitHub release `vX.Y.Z` with the `.dmg`, a `.zip`, and `SHA256SUMS`. |
 | `android.yml` | Builds the APK and attaches it to the same release, once a release key exists. |
+| `linux.yml` | Builds static `rainshadow` and `rainshadow-server` binaries for x86_64 and aarch64 Linux and attaches the tarballs and `SHA256SUMS-linux` to the same release. |
 | `ios-testflight.yml` | Tests the iOS bridge, then uploads a build to TestFlight, once signing secrets exist. |
 | `wiki.yml` | Publishes the `wiki/` directory to this wiki. |
 

@@ -36,9 +36,10 @@ class Rainshadow < Formula
 
   def caveats
     <<~EOS
-      The client is `rainshadow`; its data lives in ~/Library/Application Support/rainshadow.
+      The client is `rainshadow`; its data lives in ~/Library/Application Support/rainshadow
+      on macOS and in ~/.local/share/rainshadow ($XDG_DATA_HOME/rainshadow) on Linux.
 
-      To run a relay server on this Mac (`brew services start rainshadow`), set its public
+      To run a relay server on this machine (`brew services start rainshadow`), set its public
       URL first; it listens on 127.0.0.1:7878 and needs TLS in front of it (for example
       `tailscale serve --bg 7878`). Creation links:
         RAINSHADOW_DB=#{var}/rainshadow/rainshadow.db rainshadow-server ticket --url https://…

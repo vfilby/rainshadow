@@ -39,7 +39,11 @@ You only do this once per download. The app tells you when a newer release is av
 
 ### Terminal client
 
-The terminal client, `rainshadow`, installs with Homebrew. Homebrew builds it from source.
+The terminal client, `rainshadow`, runs on macOS and Linux.
+
+#### macOS
+
+On macOS, install it with Homebrew. Homebrew builds it from source.
 
 ```sh
 brew tap vfilby/rainshadow https://github.com/vfilby/rainshadow.git
@@ -47,8 +51,39 @@ brew install rainshadow
 ```
 
 To update later, run `brew upgrade rainshadow`. The same formula also installs
-`rainshadow-server`. For details on using the terminal client, see
-[Terminal client](Terminal-client).
+`rainshadow-server`.
+
+#### Linux
+
+On Linux, every release includes a tarball with `rainshadow` and `rainshadow-server`. The
+binaries are statically linked and run on any distribution, on x86_64 and 64-bit Arm.
+
+1. From the [latest release](https://github.com/vfilby/rainshadow/releases/latest), download
+   `rainshadow-X.Y.Z-linux-x86_64.tar.gz` or `rainshadow-X.Y.Z-linux-aarch64.tar.gz` for your
+   architecture, and `SHA256SUMS-linux`. To find your architecture, run `uname -m`.
+2. Check the download:
+
+   ```sh
+   sha256sum --check --ignore-missing SHA256SUMS-linux
+   ```
+
+3. Extract it and put `rainshadow` on your `PATH`:
+
+   ```sh
+   tar xzf rainshadow-X.Y.Z-linux-x86_64.tar.gz
+   install -m 755 rainshadow ~/.local/bin
+   ```
+
+   Use `sudo install -m 755 rainshadow /usr/local/bin` to install it for every user.
+
+Homebrew on Linux also works, with the same commands as on macOS.
+
+Some commands can take a link from the clipboard, for example `/network join <nick>` with
+the invite link copied. On Linux, this needs a clipboard tool: `wl-clipboard` on Wayland, or
+`xclip` or `xsel` on X11. Without one, or in a terminal over SSH, paste the link into the
+command instead: `/network join <link> <nick>`.
+
+For details on using the terminal client, see [Terminal client](Terminal-client).
 
 ### iPhone and iPad app
 

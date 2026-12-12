@@ -7,7 +7,7 @@
 #
 # The home page's "Download the apps" table and the Android QR code are generated here
 # (scripts/wiki-downloads.py) from the newest release that has each app, so this also runs
-# after every desktop and android workflow run on main.
+# after every desktop, android and linux workflow run on main.
 name: wiki
 
 on:
@@ -17,7 +17,7 @@ on:
       - "wiki/**"
       - ".github/workflows/wiki.yml"
   workflow_run:
-    workflows: [desktop, android]
+    workflows: [desktop, android, linux]
     types: [completed]
     branches: [main]
   workflow_dispatch:

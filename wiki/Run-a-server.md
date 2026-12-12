@@ -102,7 +102,36 @@ Access can't front the relay, because rainshadow clients aren't browsers.
 
 ## Run the server without Docker
 
-The Homebrew formula installs `rainshadow-server` with the terminal client:
+Docker is the recommended setup. Without it, you can run the same binary directly.
+
+### Run the binary on Linux
+
+Every release includes `rainshadow-server` for Linux in the same tarball as the terminal
+client, `rainshadow-X.Y.Z-linux-x86_64.tar.gz` or `rainshadow-X.Y.Z-linux-aarch64.tar.gz`.
+The binary is statically linked and needs nothing else installed. To download and check it,
+see [Getting started](Getting-started#linux).
+
+```sh
+tar xzf rainshadow-X.Y.Z-linux-x86_64.tar.gz
+sudo install -m 755 rainshadow-server /usr/local/bin
+rainshadow-server --listen 127.0.0.1:7878 --db /var/lib/rainshadow/rainshadow.db
+```
+
+The binary takes the same settings as the container, as flags or as environment variables:
+`--listen` or `RAINSHADOW_LISTEN`, and `--db` or `RAINSHADOW_DB`. See the
+[Configuration reference](#configuration-reference). Unlike the image, it listens on
+`127.0.0.1:7878` and writes `rainshadow.db` in the current directory unless you tell it
+otherwise.
+
+Clients still need HTTPS. Choose one of the options in [Before you begin](#before-you-begin):
+Tailscale, for example with `tailscale serve --bg 7878`; your own reverse proxy; or
+`--tls-cert` and `--tls-key`. To keep the server running, write a systemd unit for it, or
+use the container instead.
+
+### Install with Homebrew
+
+The Homebrew formula installs `rainshadow-server` with the terminal client, on macOS and
+Linux:
 
 ```sh
 brew tap vfilby/rainshadow https://github.com/vfilby/rainshadow.git
@@ -112,12 +141,6 @@ brew services start rainshadow
 
 The service listens on `127.0.0.1:7878` with its database in Homebrew's `var/rainshadow`
 directory. Put TLS in front of it, for example with `tailscale serve --bg 7878`.
-
-To run the binary directly:
-
-```sh
-rainshadow-server --listen 127.0.0.1:7878 --db /var/lib/rainshadow/rainshadow.db
-```
 
 For anything long-running, the container image is the supported setup.
 
