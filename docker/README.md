@@ -148,4 +148,5 @@ scripts/publish-image.sh 0.1.0                                  # release: amd64
 `docker login ghcr.io` once. CI (`.github/workflows/images.yml`) runs the server-side
 tests (`docker/test.Dockerfile`) and builds both images on every push to main, which is a
 release: tags `X.Y.Z` (scripts/version.sh), `X.Y`, `latest`, `main` and `sha-…`, pushed to
-GHCR with the workflow's own token.
+GHCR with the workflow's own token. Each architecture builds natively on its own runner
+(amd64 and arm64, no emulation) and the two are joined into one multi-arch index per image.

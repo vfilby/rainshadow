@@ -1,11 +1,16 @@
-# Server-side tests, then the two container images, pushed to the GitHub container registry:
+# Server-side tests and the two container images, pushed to the GitHub container registry:
 #   ghcr.io/vfilby/rainshadow-server   (docker/Dockerfile)
 #   ghcr.io/vfilby/rainshadow-push     (docker/push.Dockerfile)
 #
 # Every build on main is a release (main is production): its version is scripts/version.sh
 # (MAJOR.MINOR from VERSION, PATCH = commits since VERSION changed) and the images get
-# X.Y.Z, X.Y, latest, main and sha-<short>. Pull requests build without pushing. Images are
-# amd64 + arm64 (arm64 under QEMU: slow, but the same as a release).
+# X.Y.Z, X.Y, latest, main and sha-<short>. Pull requests build without pushing.
+#
+# Images are amd64 + arm64. Each platform builds natively on its own runner (GitHub's arm64
+# runners are free for public repositories; emulating arm64 under QEMU took an hour per
+# image) and is pushed by digest, untagged. `publish` then joins the two digests into one
+# multi-arch index per image and tags it. The tests run alongside the builds and gate
+# `publish`: a failing test leaves untagged per-platform images in GHCR and nothing else.
 #
 # scripts/publish-image.sh X.Y.Z rebuilds a released version by hand. Pushing uses the
 # workflow's GITHUB_TOKEN; no secrets needed.
@@ -30,6 +35,7 @@ on:
       - "Cargo.lock"
       - "VERSION"
       - "docker/**"
+      - ".github/workflows/images.yml"
   workflow_dispatch:
 
 permissions:
@@ -38,7 +44,6 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  PLATFORMS: linux/amd64,linux/arm64
 
 jobs:
   # In docker/test.Dockerfile, so the runner needs Docker and nothing else.
@@ -54,16 +59,26 @@ jobs:
           file: docker/test.Dockerfile
           push: false
 
-  image:
-    needs: test
-    runs-on: ubuntu-latest
+  # One job per image and platform, each on a runner of that architecture: no emulation.
+  # On main the result is pushed by digest only; `publish` adds the tags.
+  build:
+    runs-on: ${{ matrix.runner }}
     strategy:
+      fail-fast: false
       matrix:
+        image: [rainshadow-server, rainshadow-push]
+        platform: [amd64, arm64]
         include:
-          - name: rainshadow-server
+          - image: rainshadow-server
             file: docker/Dockerfile
-          - name: rainshadow-push
+          - image: rainshadow-push
             file: docker/push.Dockerfile
+          - platform: amd64
+            runner: ubuntu-latest
+          - platform: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -74,7 +89,6 @@ jobs:
           read -r VERSION HASH < <(scripts/version.sh --hash)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "hash=$HASH" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         if: github.event_name != 'pull_request'
@@ -82,29 +96,91 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Labels only (the version label comes from the tag); the real tags go on the
+      # multi-arch index in `publish`.
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.name }}
+          images: ${{ env.IMAGE }}
+          tags: type=semver,pattern={{version}},value=${{ steps.v.outputs.version }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          platforms: linux/${{ matrix.platform }}
+          build-args: |
+            VERSION=${{ steps.v.outputs.version }}
+            RAINSHADOW_VERSION=${{ steps.v.outputs.version }}
+            RAINSHADOW_GIT_HASH=${{ steps.v.outputs.hash }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # Pull requests build and discard. On main, push the platform image under its
+          # digest (no tag) so `publish` can assemble the index.
+          outputs: ${{ github.event_name != 'pull_request' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || '' }}
+          provenance: true
+          sbom: true
+      - name: Export digest
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          digest='${{ steps.build.outputs.digest }}'
+          touch "$RUNNER_TEMP/digests/${digest#sha256:}"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: digest-${{ matrix.image }}-${{ matrix.platform }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Join each image's amd64 and arm64 digests into one index and tag it.
+  publish:
+    if: github.event_name != 'pull_request'
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        image: [rainshadow-server, rainshadow-push]
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the patch number counts commits
+      - name: Version
+        id: v
+        run: echo "version=$(scripts/version.sh)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digest-${{ matrix.image }}-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: index
+        with:
+          images: ${{ env.IMAGE }}
           flavor: latest=false
           tags: |
             type=semver,pattern={{version}},value=${{ steps.v.outputs.version }},enable=${{ github.ref == 'refs/heads/main' }}
             type=semver,pattern={{major}}.{{minor}},value=${{ steps.v.outputs.version }},enable=${{ github.ref == 'refs/heads/main' }}
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
             type=ref,event=branch
-            type=ref,event=pr
             type=sha,prefix=sha-
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ${{ matrix.file }}
-          platforms: ${{ env.PLATFORMS }}
-          build-args: |
-            VERSION=${{ steps.v.outputs.version }}
-            RAINSHADOW_VERSION=${{ steps.v.outputs.version }}
-            RAINSHADOW_GIT_HASH=${{ steps.v.outputs.hash }}
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          provenance: true
-          sbom: true
+      - name: Create and push the multi-arch index
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          args=()
+          while read -r tag; do args+=(-t "$tag"); done < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          while read -r a; do args+=(--annotation "$a"); done < <(jq -r '.annotations[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          for digest in *; do args+=("$IMAGE@sha256:$digest"); done
+          docker buildx imagetools create "${args[@]}"
+      - name: Inspect
+        run: docker buildx imagetools inspect "$IMAGE:${{ steps.meta.outputs.version }}"
