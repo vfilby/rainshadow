@@ -26,6 +26,10 @@ data class BufferRef(val kind: String, val network: String? = null, val id: Stri
         }
     val isChannel get() = kind == "channel"
     val isQuery get() = kind == "query"
+    /** The network's own buffer: notices (joins, invites, devices, errors) and commands. */
+    val isNetwork get() = kind == "network"
+    /** A channel or a conversation: somewhere messages are written. */
+    val isChat get() = isChannel || isQuery
 
     val json: JsonObject
         get() = args("kind" to kind, "network" to network, "id" to id, "peer" to peer)
@@ -261,7 +265,8 @@ sealed interface CoreEvent {
     data class NetworkChanged(val network: NetworkDTO, val joined: Boolean) : CoreEvent
     data class NetworkLeft(val network: String) : CoreEvent
     data class DirectoryChanged(val network: String) : CoreEvent
-    data class Error(val text: String) : CoreEvent
+    data class Status(val buffer: BufferRef, val text: String) : CoreEvent
+    data class Error(val buffer: BufferRef?, val text: String) : CoreEvent
     data class Connectivity(val serverUrl: String, val online: Boolean, val queued: Int) : CoreEvent
     data object ThreadUpdated : CoreEvent
     data class ComparedKeyChanged(val nick: String) : CoreEvent
@@ -288,7 +293,8 @@ sealed interface CoreEvent {
                 "network_updated" -> NetworkChanged(get("network", NetworkDTO.serializer()), joined = false)
                 "network_left" -> NetworkLeft(str("network"))
                 "directory_changed" -> DirectoryChanged(str("network"))
-                "error" -> Error(str("text"))
+                "status" -> Status(ref("buffer"), str("text"))
+                "error" -> Error(o["buffer"]?.takeUnless { it is kotlinx.serialization.json.JsonNull }?.let { Core.json.decodeFromJsonElement(BufferRef.serializer(), it) }, str("text"))
                 "connectivity" -> Connectivity(str("server_url"), o.getValue("online").jsonPrimitive.booleanOrNull == true,
                     o["queued"]?.jsonPrimitive?.intOrNull ?: 0)
                 "thread_updated" -> ThreadUpdated

@@ -43,10 +43,10 @@ struct ChatView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Button { chatSheet = .info } label: {
+                Button { showInfo() } label: {
                     VStack(spacing: 0) {
                         Text(info?.title ?? "").font(.headline).foregroundStyle(Theme.fg).lineLimit(1)
-                        if let t = info?.topic, !t.isEmpty {
+                        if let t = subtitle {
                             Text(t).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
                         }
                     }
@@ -54,7 +54,7 @@ struct ChatView: View {
                 .accessibilityIdentifier("chat-title")
             }
             ToolbarItem(placement: .primaryAction) {
-                Button { chatSheet = .info } label: { Image(systemName: "info.circle") }
+                Button { showInfo() } label: { Image(systemName: "info.circle") }
                     .accessibilityLabel("Details")
             }
         }
@@ -75,6 +75,18 @@ struct ChatView: View {
             .environment(model)
             .presentationDetents(detents(s))
         }
+    }
+
+    /// Under the title: the topic, or what the network buffer is for.
+    private var subtitle: String? {
+        if buffer.isNetwork { return "Network notices and commands" }
+        if let t = info?.topic, !t.isEmpty { return t }
+        return nil
+    }
+
+    /// A network buffer's details are the network's.
+    private func showInfo() {
+        if buffer.isNetwork, let n = buffer.network { sheet = .network(n) } else { chatSheet = .info }
     }
 
     private func detents(_ s: ChatSheet) -> Set<PresentationDetent> {
@@ -102,8 +114,11 @@ struct ChatView: View {
                         .frame(maxWidth: .infinity)
                         .padding(12)
                     } else if model.lines[buffer.id] != nil {
-                        Text("This is the beginning of what this device has.")
+                        Text(buffer.isNetwork
+                            ? "What the network and its server have to say shows up here: who joined, invites accepted, your devices, problems. Commands work here too."
+                            : "This is the beginning of what this device has.")
                             .font(.caption).foregroundStyle(Theme.faint)
+                            .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity).padding(16)
                     }
                     ForEach(Array(lines.enumerated()), id: \.element.key) { i, l in
@@ -418,7 +433,7 @@ struct Composer: View {
                 Text(n).font(.caption).foregroundStyle(Theme.muted).textSelection(.enabled)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                if threadRoot == nil && state.editing == nil {
+                if threadRoot == nil && state.editing == nil && buffer.isChat {
                     Menu {
                         Button { showPhotos = true } label: { Label("Photo", systemImage: "photo") }
                         Button { showFiles = true } label: { Label("File", systemImage: "doc") }
@@ -468,7 +483,13 @@ struct Composer: View {
 
     private var placeholder: String {
         if threadRoot != nil { return "Reply in thread" }
+        if buffer.isNetwork { return "Commands: /join #chan, /nick, /network invite" }
         return "Message \(model.buffers[buffer.id]?.title ?? "")"
+    }
+
+    /// Not a `/command`: the network buffer takes nothing else (as on the desktop).
+    private var chatOnly: CoreError {
+        CoreError(kind: "usage", message: "This is the network buffer: it takes /commands. Pick a channel or a conversation to write to people.")
     }
 
     private var canSend: Bool {
@@ -488,6 +509,7 @@ struct Composer: View {
             } else if text.hasPrefix("/") && !text.hasPrefix("//") {
                 try await runCommand(text)
             } else {
+                guard buffer.isChat else { throw chatOnly }
                 // `//text` sends a literal leading slash, like IRC clients.
                 let t = text.hasPrefix("//") ? String(text.dropFirst()) : text
                 try await model.send(buffer, text: t, replyTo: threadRoot?.id)
@@ -504,6 +526,11 @@ struct Composer: View {
         let c: ParsedCommand = try await Core.shared.call("parse_command", ["input": .s(text)])
         let net = buffer.network.map(J.s) ?? .null
         let a = c.args
+        // What acts on "this channel" or "this message" has nothing to act on in the
+        // network buffer (the desktop's needChat / hereChannel).
+        let needsChat: Set<String> = ["say", "me", "topic", "part", "close", "kick", "rename", "mode", "group", "ungroup",
+                                      "notify", "reply", "edit", "react", "thread", "why"]
+        if !buffer.isChat && needsChat.contains(c.kind) { throw chatOnly }
         switch c.kind {
         case "say": try await model.send(buffer, text: a?.string ?? "", replyTo: threadRoot?.id)
         case "me": try await model.send(buffer, text: a?.string ?? "", replyTo: threadRoot?.id, action: true)
@@ -546,7 +573,9 @@ struct Composer: View {
             if a?.string == nil { chatSheet = .info } else {
                 try await Core.shared.run("set_notify", ["buffer": buffer.json, "level": .s(level)])
             }
-        case "names", "whois", "verify", "unverify": chatSheet = .info
+        case "names", "whois", "verify", "unverify":
+            // The network buffer's members are the network's.
+            if buffer.isNetwork, let n = buffer.network { homeSheet = .network(n) } else { chatSheet = .info }
         case "list": if let n = buffer.network { homeSheet = .directory(n) }
         case "network_invite", "network_invite_note": if let n = buffer.network { homeSheet = .invite(n) }
         case "network_join": homeSheet = .join(link: a?["link"]?.string ?? "")

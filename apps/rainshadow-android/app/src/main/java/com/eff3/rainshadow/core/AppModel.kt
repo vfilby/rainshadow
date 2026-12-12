@@ -352,6 +352,12 @@ object AppModel {
         .filter { it.id.isQuery && it.id.network == net && !it.closed }
         .sortedByDescending { it.lastActivityMs }
 
+    /**
+     * The network's own buffer: what the network and its server have to say (joins, invites
+     * accepted, devices, history sent, errors), and where commands go.
+     */
+    fun networkBuffer(net: String): BufferDTO? = buffers[BufferRef.network(net).key]
+
     val forYouTotal: Int get() = buffers.values.sumOf { it.forYou }
 
     fun line(b: BufferRef, id: String): ChatLine? = lines[b.key]?.firstOrNull { it.id == id }
@@ -396,7 +402,13 @@ object AppModel {
                 buffers.entries.filter { it.value.id.network == ev.network }.map { it.key }.forEach { buffers.remove(it); lines.remove(it) }
             }
             is CoreEvent.DirectoryChanged -> directoryVersion[ev.network] = (directoryVersion[ev.network] ?: 0) + 1
-            is CoreEvent.Error -> toast = ev.text
+            // Into the buffer it's for when that one is loaded (the network buffer, as on the
+            // desktop); the client-wide status buffer has no screen here, so a toast.
+            is CoreEvent.Status -> if (!notice(ev.text, ev.buffer)) toast = ev.text
+            is CoreEvent.Error -> {
+                ev.buffer?.let { notice(ev.text, it) }
+                toast = ev.text
+            }
             is CoreEvent.Connectivity -> if (ev.online) offline.remove(ev.serverUrl) else offline[ev.serverUrl] = ev.queued
             CoreEvent.ThreadUpdated -> threadVersion++
             is CoreEvent.ComparedKeyChanged ->
@@ -409,6 +421,22 @@ object AppModel {
             CoreEvent.Other -> {}
         }
     }
+
+    /**
+     * A local notice line, as the desktop's `--` lines: the core doesn't store it, so it lasts
+     * until the buffer reloads. False when the buffer isn't loaded.
+     */
+    private fun notice(text: String, b: BufferRef): Boolean {
+        val arr = lines[b.key] ?: return false
+        localSeq -= 1
+        lines[b.key] = arr + ChatLine(
+            buffer = b, nick = "--", tsMs = System.currentTimeMillis(), kind = "notice", text = text, mine = true, seq = localSeq,
+        )
+        return true
+    }
+
+    /** Negative, so a local notice never shares a key with a stored line. */
+    private var localSeq = 0L
 
     private fun upsert(l: ChatLine, append: Boolean) {
         val arr = lines[l.buffer.key]?.toMutableList() ?: return

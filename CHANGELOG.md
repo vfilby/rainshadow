@@ -8,6 +8,15 @@ release lists its commits.
 
 ## Unreleased
 
+### Phone apps: the network buffer
+
+iOS and Android list each network's own buffer as a **Network** row above its channels, as
+the desktop does. It shows what the core had been writing there unseen: who joined, invites
+accepted, your other devices, history sent between them, and errors. Status events for a
+loaded buffer appear as lines in it; the client-wide ones (server added, join progress) show
+as a toast. Commands work from the row; plain text and channel-only commands are refused
+there, and its details are the network's.
+
 ### Security audit, second pass (December 2026)
 
 A re-review after the audit fixes landed. No protocol change; details in SPEC.md §14 and the

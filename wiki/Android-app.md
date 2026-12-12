@@ -42,6 +42,17 @@ By default, Android doesn't allow screenshots or screen recordings of rainshadow
 app switcher shows a blank card. To allow screenshots, open **Settings** and turn off
 **Block screenshots** under **Privacy**.
 
+## Network notices and commands
+
+Each network has a **Network** row above its channels. It shows what the network and its
+server have to say: who joined, invites accepted, your other devices, history sent between
+them, and problems the app ran into. Nothing there counts as unread.
+
+Commands work in that row as in any conversation, and it's the place for the ones that
+aren't about a channel, such as `/nick`, `/network invite`, `/device list` and `/join #name`.
+Plain text isn't sent from there. Tap the title or **Details** for the network's details.
+See [Command reference](Command-reference).
+
 ## Scan and share links
 
 - To invite someone, open the network's menu and tap **Invite someone**. Show them the QR

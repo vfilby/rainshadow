@@ -55,6 +55,10 @@ enum BufferRef: Codable, Hashable, Identifiable {
 
     var isChannel: Bool { if case .channel = self { return true } else { return false } }
     var isQuery: Bool { if case .query = self { return true } else { return false } }
+    /// The network's own buffer: notices (joins, invites, devices, errors) and commands.
+    var isNetwork: Bool { if case .network = self { return true } else { return false } }
+    /// A channel or a conversation: somewhere messages are written.
+    var isChat: Bool { isChannel || isQuery }
 }
 
 enum NotifyLevel: String, Codable, CaseIterable { case all, forYou = "for_you", quiet }

@@ -355,6 +355,10 @@ final class AppModel {
             .sorted { $0.lastActivityMs > $1.lastActivityMs }
     }
 
+    /// The network's own buffer: what the network and its server have to say (joins,
+    /// invites accepted, devices, history sent, errors), and where commands go.
+    func networkBuffer(of net: String) -> BufferDTO? { buffers[BufferRef.network(network: net).id] }
+
     var forYouTotal: Int { buffers.values.reduce(0) { $0 + $1.forYou } }
 
     func line(_ b: BufferRef, id: String) -> ChatLine? { lines[b.id]?.first { $0.id == id } }
@@ -396,11 +400,12 @@ final class AppModel {
             for (k, b) in buffers where b.id.network == id { buffers[k] = nil; lines[k] = nil }
         case .directoryChanged(let n):
             directoryVersion[n, default: 0] &+= 1
-        case .status(_, let text):
-            // Status lines that matter to the user arrive as buffer notices too; keep the
-            // banner for things with no buffer on screen.
-            _ = text
-        case .error(_, let text):
+        case .status(let b, let text):
+            // Into the buffer it's for when that one is loaded (the network buffer, as on the
+            // desktop); the client-wide status buffer has no screen here, so a toast.
+            if !notice(text, in: b) { toast = text }
+        case .error(let b, let text):
+            if let b { _ = notice(text, in: b) }
             toast = text
         case .connectivity(let url, let online, let queued):
             if online { offline[url] = nil } else { offline[url] = (queued, offline[url]?.since ?? Date()) }
@@ -418,6 +423,22 @@ final class AppModel {
             break
         }
     }
+
+    /// A local notice line, as the desktop's `--` lines: the core doesn't store it, so it
+    /// lasts until the buffer reloads. False when the buffer isn't loaded.
+    private func notice(_ text: String, in b: BufferRef) -> Bool {
+        guard var arr = lines[b.id] else { return false }
+        localSeq -= 1
+        arr.append(ChatLine(
+            id: nil, buffer: b, from: nil, nick: "--", tsMs: Int(Date().timeIntervalSince1970 * 1000), kind: .notice,
+            text: text, replyTo: nil, replyCount: 0, edited: false, reactions: [], mine: true, mentionsMe: false,
+            seq: localSeq, state: .sent, failure: nil, file: nil, change: nil, forYou: nil))
+        lines[b.id] = arr
+        return true
+    }
+
+    /// Negative, so a local notice never shares a key with a stored line.
+    private var localSeq = 0
 
     private func upsert(_ l: ChatLine, append: Bool) {
         guard var arr = lines[l.buffer.id] else { return }

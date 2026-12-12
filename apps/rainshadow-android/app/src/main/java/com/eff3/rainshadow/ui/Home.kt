@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CellTower
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Landscape
@@ -174,10 +175,12 @@ private fun Sidebar() {
             }
             if (AppModel.networks.isEmpty()) item { WelcomeCard() }
             for (n in AppModel.networks) {
-                item(key = "net:${n.id}") { NetworkHeader(n) }
+                item(key = "header:${n.id}") { NetworkHeader(n) }
+                // The network's own buffer first (as on the desktop): notices and commands.
+                val netBuf = AppModel.networkBuffer(n.id)
                 val chans = AppModel.channels(n.id)
                 val queries = AppModel.queries(n.id)
-                items(chans + queries, key = { it.id.key }) { b -> BufferRow(b, selected = AppModel.selection == b.id.key) }
+                items(listOfNotNull(netBuf) + chans + queries, key = { it.id.key }) { b -> BufferRow(b, selected = AppModel.selection == b.id.key) }
                 if (chans.isEmpty() && queries.isEmpty()) item {
                     Row(
                         Modifier.fillMaxWidth().clickable { AppModel.present(Sheet.NewChannel(n.id)) }
@@ -215,17 +218,27 @@ fun SectionLabel(text: String) {
 private fun BufferRow(b: BufferDTO, selected: Boolean) {
     // Secret channels show a lock in place of `#`; DMs a person.
     val secret = b.id.isChannel && b.title.contains("~")
-    val name = if (b.id.isChannel && b.title.startsWith("#")) b.title.drop(1) else b.title
+    // The network buffer's title is the network's name, which the header above shows.
+    val name = when {
+        b.id.isNetwork -> "Network"
+        b.id.isChannel && b.title.startsWith("#") -> b.title.drop(1)
+        else -> b.title
+    }
     Row(
         Modifier.fillMaxWidth()
             .background(if (selected) T.raised else Transparent)
             .clickable { AppModel.selection = b.id.key }
             .padding(horizontal = 16.dp, vertical = 10.dp)
-            .testTag("buffer:${b.title}"),
+            .testTag(if (b.id.isNetwork) "network-buffer" else "buffer:${b.title}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            when { b.id.isQuery -> Icons.Outlined.Person; secret -> Icons.Filled.Lock; else -> Icons.Outlined.Tag },
+            when {
+                b.id.isNetwork -> Icons.Outlined.CellTower
+                b.id.isQuery -> Icons.Outlined.Person
+                secret -> Icons.Filled.Lock
+                else -> Icons.Outlined.Tag
+            },
             null, tint = T.dim, modifier = Modifier.size(18.dp),
         )
         Spacer(Modifier.width(10.dp))

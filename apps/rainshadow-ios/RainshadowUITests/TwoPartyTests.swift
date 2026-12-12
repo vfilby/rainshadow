@@ -118,6 +118,20 @@ final class TwoPartyTests: XCTestCase {
         sleep(2)
         shot("07-conversation")
 
+        // The network buffer: blackberry's arrival is a notice there; plain text is refused.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let netRow = app.cells.containing(NSPredicate(format: "label CONTAINS 'Network'")).firstMatch
+        wait(netRow)
+        netRow.tap()
+        wait(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'invite accepted'")).firstMatch, 20)
+        let netComposer = app.descendants(matching: .any)["composer"]
+        wait(netComposer)
+        netComposer.tap()
+        netComposer.typeText("not a command")
+        app.buttons["send"].tap()
+        wait(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'This is the network buffer'")).firstMatch, 10)
+        shot("07a-network-buffer")
+
         // Back to the list and in again by tapping the channel's row.
         app.navigationBars.buttons.element(boundBy: 0).tap()
         let row = app.cells.containing(NSPredicate(format: "label CONTAINS 'general'")).firstMatch

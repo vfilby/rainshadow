@@ -83,6 +83,10 @@ struct HomeView: View {
             }
             ForEach(model.networks) { n in
                 Section {
+                    // The network's own buffer first (as on the desktop): notices and commands.
+                    if let b = model.networkBuffer(of: n.id) {
+                        BufferRow(buffer: b).tag(b.id.id).accessibilityIdentifier("network-buffer")
+                    }
                     ForEach(model.channels(of: n.id)) { b in BufferRow(buffer: b).tag(b.id.id) }
                     ForEach(model.queries(of: n.id)) { b in BufferRow(buffer: b).tag(b.id.id) }
                     if model.channels(of: n.id).isEmpty && model.queries(of: n.id).isEmpty {
@@ -163,13 +167,17 @@ struct BufferRow: View {
     private var secret: Bool { buffer.id.isChannel && buffer.title.contains("~") }
 
     private var name: String {
+        // The network buffer's title is the network's name, which the section header shows.
+        if buffer.id.isNetwork { return "Network" }
         if secret, buffer.title.hasPrefix("#") { return String(buffer.title.dropFirst()) }
         if buffer.id.isChannel, buffer.title.hasPrefix("#") { return String(buffer.title.dropFirst()) }
         return buffer.title
     }
 
     @ViewBuilder private var icon: some View {
-        if buffer.id.isQuery {
+        if buffer.id.isNetwork {
+            Image(systemName: "antenna.radiowaves.left.and.right")
+        } else if buffer.id.isQuery {
             Image(systemName: "person")
         } else if secret {
             Image(systemName: "lock.fill")

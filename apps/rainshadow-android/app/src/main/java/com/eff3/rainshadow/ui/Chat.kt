@@ -125,20 +125,23 @@ fun ChatScreen(buffer: BufferRef, showBack: Boolean) {
         AppModel.loadIfNeeded(buffer)
         AppModel.markRead(buffer)
     }
+    // A network buffer's details are the network's.
+    val details = if (buffer.isNetwork && buffer.network != null) Sheet.Network(buffer.network) else Sheet.BufferInfo(buffer)
+    // Under the title: the topic, or what the network buffer is for.
+    val subtitle = if (buffer.isNetwork) "Network notices and commands" else info?.topic?.takeIf { it.isNotEmpty() }
     Column(Modifier.fillMaxSize().background(T.chat).imePadding()) {
         TopAppBar(
             navigationIcon = {
                 if (showBack) IconButton(onClick = { AppModel.selection = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
             },
             title = {
-                Column(Modifier.clickable { AppModel.present(Sheet.BufferInfo(buffer)) }.testTag("chat-title")) {
+                Column(Modifier.clickable { AppModel.present(details) }.testTag("chat-title")) {
                     Text(info?.title ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    val t = info?.topic
-                    if (!t.isNullOrEmpty()) Text(t, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = T.muted)
+                    if (subtitle != null) Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = T.muted)
                 }
             },
             actions = {
-                IconButton(onClick = { AppModel.present(Sheet.BufferInfo(buffer)) }) { Icon(Icons.Outlined.Info, "Details") }
+                IconButton(onClick = { AppModel.present(details) }) { Icon(Icons.Outlined.Info, "Details") }
             },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = T.bg),
         )
@@ -178,8 +181,9 @@ private fun Messages(buffer: BufferRef, lines: List<ChatLine>, modifier: Modifie
                     }) { Text("Load earlier messages", fontSize = 13.sp) }
                 }
                 AppModel.lines[buffer.key] != null -> Text(
-                    "This is the beginning of what this device has.", color = T.faint, fontSize = 12.sp,
-                    textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    if (buffer.isNetwork) "What the network and its server have to say shows up here: who joined, invites accepted, your devices, problems. Commands work here too."
+                    else "This is the beginning of what this device has.",
+                    color = T.faint, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(16.dp),
                 )
             }
         }
@@ -392,7 +396,7 @@ fun Composer(buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
         state.error?.let { Text(it, color = T.danger, fontSize = 12.sp) }
         state.notice?.let { Text(it, color = T.muted, fontSize = 12.sp) }
         Row(verticalAlignment = Alignment.Bottom) {
-            if (threadRoot == null && state.editing == null) {
+            if (threadRoot == null && state.editing == null && buffer.isChat) {
                 Box {
                     IconButton(onClick = { attach = true }) { Icon(Icons.Filled.AttachFile, "Attach", tint = T.dim) }
                     DropdownMenu(attach, onDismissRequest = { attach = false }) {
@@ -412,7 +416,15 @@ fun Composer(buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
             OutlinedTextField(
                 value = state.text,
                 onValueChange = { state.text = it; state.error = null },
-                placeholder = { Text(if (threadRoot != null) "Reply in thread" else "Message ${AppModel.buffers[buffer.key]?.title ?: ""}") },
+                placeholder = {
+                    Text(
+                        when {
+                            threadRoot != null -> "Reply in thread"
+                            buffer.isNetwork -> "Commands: /join #chan, /nick, /network invite"
+                            else -> "Message ${AppModel.buffers[buffer.key]?.title ?: ""}"
+                        },
+                    )
+                },
                 maxLines = 6,
                 shape = RoundedCornerShape(20.dp),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -449,6 +461,7 @@ private suspend fun submit(buffer: BufferRef, state: ComposerState, threadRoot: 
         } else if (text.startsWith("/") && !text.startsWith("//")) {
             runCommand(text, buffer, state, threadRoot)
         } else {
+            if (!buffer.isChat) throw chatOnly()
             // `//text` sends a literal leading slash, like IRC clients.
             AppModel.send(buffer, if (text.startsWith("//")) text.drop(1) else text, threadRoot?.id)
         }
@@ -460,10 +473,20 @@ private suspend fun submit(buffer: BufferRef, state: ComposerState, threadRoot: 
     }
 }
 
+private val NEEDS_CHAT = setOf(
+    "say", "me", "topic", "part", "close", "kick", "rename", "mode", "group", "ungroup", "notify", "reply", "edit", "react", "thread", "why",
+)
+
+/** Not a `/command`: the network buffer takes nothing else (as on the desktop). */
+private fun chatOnly() = CoreError("usage", "This is the network buffer: it takes /commands. Pick a channel or a conversation to write to people.")
+
 /** Slash commands, parsed by the shared Rust parser (as in the iOS app). */
 private suspend fun runCommand(text: String, buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
     val c: ParsedCommand = Core.call("parse_command", args("input" to text))
     val net = buffer.network
+    // What acts on "this channel" or "this message" has nothing to act on in the network
+    // buffer (the desktop's needChat / hereChannel).
+    if (!buffer.isChat && c.kind in NEEDS_CHAT) throw chatOnly()
     when (c.kind) {
         "say" -> AppModel.send(buffer, c.string ?: "", threadRoot?.id)
         "me" -> AppModel.send(buffer, c.string ?: "", threadRoot?.id, action = true)
@@ -494,7 +517,8 @@ private suspend fun runCommand(text: String, buffer: BufferRef, state: ComposerS
             if (s == null) AppModel.present(Sheet.BufferInfo(buffer))
             else Core.run("set_notify", args("buffer" to buffer, "level" to (mapOf("all" to "all", "you" to "for_you", "quiet" to "quiet")[s] ?: "all")))
         }
-        "names", "whois", "verify", "unverify" -> AppModel.present(Sheet.BufferInfo(buffer))
+        // The network buffer's members are the network's.
+        "names", "whois", "verify", "unverify" -> AppModel.present(if (buffer.isNetwork && net != null) Sheet.Network(net) else Sheet.BufferInfo(buffer))
         "list" -> net?.let { AppModel.present(Sheet.Directory(it)) }
         "network_invite", "network_invite_note" -> net?.let { AppModel.present(Sheet.Invite(it)) }
         "network_join" -> AppModel.present(Sheet.Join(c.field("link") ?: ""))

@@ -29,6 +29,17 @@ While the app isn't active, the app switcher shows a cover instead of your messa
 
 For details, see [Protect your data](Protect-your-data#ios-and-android-apps).
 
+## Network notices and commands
+
+Each network has a **Network** row above its channels. It shows what the network and its
+server have to say: who joined, invites accepted, your other devices, history sent between
+them, and problems the app ran into. Nothing there counts as unread.
+
+Commands work in that row as in any conversation, and it's the place for the ones that
+aren't about a channel, such as `/nick`, `/network invite`, `/device list` and `/join #name`.
+Plain text isn't sent from there. Tap the title or **Details** for the network's details.
+See [Command reference](Command-reference).
+
 ## Scan and share links
 
 The app scans QR codes with the camera, on the device. It only accepts `rainshadow://`
