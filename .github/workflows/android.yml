@@ -52,16 +52,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0 # the patch number and version code count commits
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       # rust-toolchain.toml pins the version; build-rust.sh adds the Android targets.
       - name: Rust targets
@@ -144,9 +144,12 @@ jobs:
             unzip -l "$apk" "lib/$abi/librainshadow_ffi.so" >/dev/null || fail "no rainshadow core for $abi"
           done
           certs="$("$BUILD_TOOLS/apksigner" verify --print-certs "$apk")" || fail "the signature doesn't verify"
-          signers="$(grep -cE '^Signer #[0-9]+ certificate SHA-256 digest: ' <<<"$certs" || true)"
-          [ "$signers" = 1 ] || fail "$signers signers, expected one"
-          cert="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$certs")"
+          # Distinct certificates, whatever apksigner calls the signer lines ("Signer #1",
+          # "Signer (minSdkVersion=…)" in newer build-tools).
+          digests="$(sed -n 's/^Signer.*certificate SHA-256 digest: //p' <<<"$certs" | sort -u)"
+          signers="$(grep -c . <<<"$digests" || true)"
+          [ "$signers" = 1 ] || fail "$signers signing certificates, expected one: $certs"
+          cert="$digests"
           pin="$APP_DIR/release-cert.sha256"
           if [ "$MODE" = release ] && [ -f "$pin" ]; then
             grep -qix "$cert" "$pin" || fail "signed by $cert, not the pinned key in $pin: has the key changed?"
