@@ -17,9 +17,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use rainshadow_proto::api::{
     self, AppendRequest, AppendResponse, CommitConflict, CreateNetworkRequest,
-    CreateNetworkResponse, FetchBatchRequest, FetchBatchResponse, FetchItem, FetchResponse,
-    KeyStatus, KpCountResponse, KpDepositRequest, MAX_FETCH_BATCH, RegisterInviteRequest,
-    RotateKeyRequest, ServerInfo, SlotBody,
+    CreateNetworkResponse,
+    FetchBatchRequest,
+    FetchBatchResponse,
+    FetchItem,
+    FetchResponse,
+    KeyProbeRequest,
+    KeyProbeResponse,
+    KeyStatus,
+    KpCountResponse,
+    KpDepositRequest,
+    MAX_FETCH_BATCH,
+    RegisterInviteRequest,
+    RotateKeyRequest,
+    ServerInfo,
+    SlotBody,
 };
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::ids::{MailboxId, Secret32, ServerNetId};
@@ -44,6 +56,10 @@ pub enum TransportError {
     /// The server URL is plain HTTP to another machine (SPEC §6.6). Display-ready.
     #[error("{0}")]
     Insecure(String),
+    /// The server answered 404 to an endpoint this client knows: it runs an older release
+    /// that predates it (the API version matched, so this isn't an unknown object).
+    #[error("the server runs an older release without this endpoint")]
+    Unsupported,
 }
 
 /// Result of [`Transport::append`].
@@ -87,6 +103,11 @@ pub trait Transport: Send + Sync {
     /// Redeem a creation ticket; registers `key_hash` as the network's first key.
     async fn create_network(&self, ticket: &str, key_hash: [u8; 32]) -> Result<ServerNetId, TransportError>;
     async fn key_status(&self, net: &ServerNetId, key: &Secret32) -> Result<KeyStatus, TransportError>;
+    /// Does the server know the key with this probe (`kdf::key_probe(kdf::key_hash(key))`)?
+    /// Unauthenticated: the key itself never leaves the client (SPEC §6.7). `Ok(false)` for
+    /// an unknown key or network, [`TransportError::Unsupported`] from a server that predates
+    /// the endpoint.
+    async fn key_probe(&self, net: &ServerNetId, probe: [u8; 32]) -> Result<bool, TransportError>;
     /// Register `next_hash` as a successor of `key` (SPEC §7.4).
     async fn rotate_key(&self, net: &ServerNetId, key: &Secret32, next_hash: [u8; 32]) -> Result<(), TransportError>;
     /// Let the invite key with hash `invite_hash` append to the raw mailbox `mailbox`.
@@ -515,6 +536,28 @@ impl Transport for HttpTransport {
             return Err(Self::error_for(resp).await);
         }
         read_json(resp).await
+    }
+
+    async fn key_probe(&self, net: &ServerNetId, probe: [u8; 32]) -> Result<bool, TransportError> {
+        let resp = self
+            .http
+            .post(self.url(&api::key_probe_path(net)))
+            .json(&KeyProbeRequest {
+                probe: B64(probe.to_vec()),
+            })
+            .send()
+            .await
+            .map_err(net_err)?;
+        if resp.status().as_u16() == 404 {
+            // The server answers for an unknown network with `known: false`, so a 404 is the
+            // route itself missing: a release from before the probe existed.
+            return Err(TransportError::Unsupported);
+        }
+        if !resp.status().is_success() {
+            return Err(Self::error_for(resp).await);
+        }
+        let r: KeyProbeResponse = read_json(resp).await?;
+        Ok(r.known)
     }
 
     async fn rotate_key(&self, net: &ServerNetId, key: &Secret32, next_hash: [u8; 32]) -> Result<(), TransportError> {
@@ -980,6 +1023,19 @@ impl Transport for MemTransport {
             }),
             None => Err(TransportError::Unauthorized),
         }
+    }
+
+    async fn key_probe(&self, net: &ServerNetId, probe: [u8; 32]) -> Result<bool, TransportError> {
+        tokio::task::yield_now().await;
+        self.check_up()?;
+        let s = self.state.lock().unwrap();
+        let now = self.now();
+        // Like the server: every key still known (writing or in its rekey window).
+        Ok(s.keys.iter().any(|((n, h), exp)| {
+            n == net
+                && exp.is_none_or(|e| e + api::REKEY_WINDOW_SECS > now)
+                && kdf::key_probe(h) == probe
+        }))
     }
 
     async fn rotate_key(&self, net: &ServerNetId, key: &Secret32, next_hash: [u8; 32]) -> Result<(), TransportError> {

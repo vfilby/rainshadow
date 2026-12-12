@@ -147,7 +147,16 @@ networks can follow it:
 ```
 
 Before it moves anything, the client checks that the new address is the same rainshadow
-server and that it accepts each network's key.
+server and that it knows each network's key. The check sends a hash of the key, not the
+key, so a mistyped or wrong address learns nothing it can use.
+
+A server running a release from before this check can't answer it. The client then refuses
+to move and says so. If you are sure the new address is your server, add `--force` to send
+the keys the old way:
+
+```
+/server move <old url> <new url> --force
+```
 
 ## Related pages
 

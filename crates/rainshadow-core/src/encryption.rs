@@ -14,17 +14,46 @@ impl Engine {
     }
 
     /// Whatever a migration left on disk is the truth: use `candidate` if the dir is now
-    /// encrypted with it, no key if it is plaintext.
-    fn follow_disk(&mut self, candidate: Option<DataKey>) -> Result<()> {
-        atrest::recover(&self.paths.dir)?;
-        if atrest::check_key(&self.paths.dir, None).is_ok() {
-            self.paths.key = None;
-        } else if let Some(k) = candidate
-            && atrest::check_key(&self.paths.dir, Some(&k)).is_ok()
-        {
-            self.paths.key = Some(k);
+    /// encrypted with it, no key if it is plaintext. `outcome` is the migration's own result.
+    ///
+    /// If the disk can't be read that way (recovery failed, or neither key opens it), the
+    /// engine's key may no longer match the files, so the store is poisoned: every save is
+    /// refused until a restart, whose `Client::open` recovers again (SPEC §9.1). Saving on
+    /// would write files in the old format beside a committed `migration.json`, and the next
+    /// open would replace them with the older `.migrating` copies.
+    fn follow_disk(&mut self, outcome: Result<()>, candidate: Option<DataKey>) -> Result<()> {
+        match Self::key_on_disk(&self.paths.dir, candidate) {
+            Ok(key) => {
+                self.paths.key = key;
+                outcome
+            }
+            Err(e) => {
+                self.paths.poisoned = true;
+                let what = match outcome {
+                    Ok(()) => e.to_string(),
+                    Err(o) => format!("{o}; recovering from that failed too: {e}"),
+                };
+                Err(ClientError::Storage(format!(
+                    "{what}. Nothing more is saved to disk until you restart the client, \
+                     which finishes or undoes the change"
+                )))
+            }
         }
-        Ok(())
+    }
+
+    fn key_on_disk(dir: &std::path::Path, candidate: Option<DataKey>) -> Result<Option<DataKey>> {
+        atrest::recover(dir)?;
+        if atrest::check_key(dir, None).is_ok() {
+            return Ok(None);
+        }
+        if let Some(k) = candidate
+            && atrest::check_key(dir, Some(&k)).is_ok()
+        {
+            return Ok(Some(k));
+        }
+        Err(ClientError::Storage(
+            "the data dir opens with neither the old key nor the new one".into(),
+        ))
     }
 
     /// Encrypt the data dir: save everything, then rewrite it under a new data key.
@@ -39,8 +68,7 @@ impl Engine {
         self.save()?;
         let dek = atrest::new_key();
         let r = atrest::enable_with(&self.paths.dir, &dek, passcode, params);
-        let f = self.follow_disk(Some(dek));
-        r.and(f)
+        self.follow_disk(r, Some(dek))
     }
 
     /// Decrypt the data dir back to plaintext (needs the passcode). Returns the Keychain
@@ -52,9 +80,9 @@ impl Engine {
         self.dirty = true;
         self.save()?;
         let r = atrest::disable(&self.paths.dir, &key, passcode);
-        let f = self.follow_disk(Some(key));
-        let account = r?;
-        f.map(|_| account)
+        let account = r.as_ref().ok().cloned().flatten();
+        self.follow_disk(r.map(|_| ()), Some(key))?;
+        Ok(account)
     }
 
     pub fn change_passcode(&mut self, old: &str, new: &str, params: KdfParams) -> Result<()> {

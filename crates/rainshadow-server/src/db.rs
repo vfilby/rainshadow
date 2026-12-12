@@ -657,6 +657,32 @@ impl Db {
         })
     }
 
+    /// Hashes of the network's keys that are still known at `now` (writing or in their rekey
+    /// window), for `POST /v2/n/{net}/key/probe`. Empty for an unknown network.
+    pub fn live_key_hashes(&self, network: &[u8; 16], now: u64) -> rusqlite::Result<Vec<[u8; 32]>> {
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "SELECT k.hash, k.expires FROM net_keys k JOIN networks n ON n.id = k.network
+             WHERE k.network = ?1",
+        )?;
+        let now = clamp_i64(now);
+        let rows = st.query_map(params![&network[..]], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Option<i64>>(1)?))
+        })?;
+        let mut out = vec![];
+        for row in rows {
+            let (hash, expires) = row?;
+            let live = match expires {
+                None => true,
+                Some(e) => e + REKEY_WINDOW_SECS as i64 > now,
+            };
+            if live && let Ok(h) = <[u8; 32]>::try_from(hash.as_slice()) {
+                out.push(h);
+            }
+        }
+        Ok(out)
+    }
+
     /// Records a write to the network (day granularity).
     pub fn network_touch(&self, network: &[u8; 16], now: u64) -> rusqlite::Result<()> {
         self.conn().execute(

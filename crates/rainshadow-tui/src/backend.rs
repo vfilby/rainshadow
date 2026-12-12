@@ -18,8 +18,9 @@ pub trait Backend: Send + Sync {
 
     /// Servers in use; they come with creation and invite links.
     async fn servers(&self) -> Vec<ServerEntry>;
-    /// The same server at a new URL (SPEC §6.7); returns how many networks moved.
-    async fn move_server(&self, from: &str, to: &str) -> Result<usize>;
+    /// The same server at a new URL (SPEC §6.7); returns how many networks moved. `force`
+    /// lets the key check fall back to showing the keys to a server too old for the hash probe.
+    async fn move_server(&self, from: &str, to: &str, force: bool) -> Result<usize>;
 
     /// Redeem a creation link from a server's owner (SPEC §7.1).
     async fn create_network(&self, creation_link: &str, name: &str, nick: &str) -> Result<NetworkId>;
@@ -172,8 +173,8 @@ impl Backend for Client {
     async fn servers(&self) -> Vec<ServerEntry> {
         Client::servers(self).await
     }
-    async fn move_server(&self, from: &str, to: &str) -> Result<usize> {
-        Client::move_server(self, from, to).await
+    async fn move_server(&self, from: &str, to: &str, force: bool) -> Result<usize> {
+        Client::move_server(self, from, to, force).await
     }
     async fn create_network(&self, creation_link: &str, name: &str, nick: &str) -> Result<NetworkId> {
         Client::create_network(self, creation_link, name, nick).await

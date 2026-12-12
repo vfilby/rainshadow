@@ -113,8 +113,11 @@ export interface Backend {
 
   // servers: implicit, named by creation and invite links
   servers(): Promise<ServerDto[]>;
-  /** `/server move`: the same server at a new URL; returns how many networks moved. */
-  moveServer(from: string, to: string): Promise<number>;
+  /**
+   * `/server move`: the same server at a new URL; returns how many networks moved. `force`
+   * lets the key check show the keys to a server too old for the hash probe.
+   */
+  moveServer(from: string, to: string, force: boolean): Promise<number>;
 
   // networks
   networks(): Promise<NetworkDto[]>;

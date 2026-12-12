@@ -1018,7 +1018,7 @@ export class MockBackend implements Backend {
     return [...this.servers_];
   }
 
-  async moveServer(from: string, to: string) {
+  async moveServer(from: string, to: string, _force: boolean) {
     const s = this.servers_.find((x) => x.url === from.replace(/\/+$/, ""));
     if (!s) throw err("invalid", `nothing uses ${from}`);
     s.url = to.replace(/\/+$/, "");
@@ -2407,8 +2407,10 @@ export function parseMock(input: string): Command {
         throw err("usage", "servers aren't added by hand anymore: create a network with a creation link from the server's owner (/network create <link> <name>), or join one with an invite link (/network join <link> <nick>)");
       }
       if ((sub === "list" || sub === "") && r.length === 0) return { kind: "server_list" };
-      const [from, to] = r;
-      if (sub === "move" && r.length === 2 && from && to) return { kind: "server_move", args: { from, to } };
+      const [from, to, flag] = r;
+      if (sub === "move" && from && to && (r.length === 2 || (r.length === 3 && flag === "--force"))) {
+        return { kind: "server_move", args: { from, to, force: r.length === 3 } };
+      }
       throw usage();
     }
     default:

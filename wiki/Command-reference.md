@@ -97,7 +97,7 @@ To see help for one command in the client, enter `/help <command>`.
 | `/network leave` | Leave the current network on all your devices and delete its local history. In the terminal client, enter it twice within 30 seconds to confirm. |
 | `/network list` | List the networks you're on. Alias: `/net` for `/network`. |
 | `/server list` | List the servers your networks use, with each one's retention and the release it runs. |
-| `/server move <old url> <new url>` | Point your networks at a server's new address, after checking that it's the same server. |
+| `/server move <old url> <new url> [--force]` | Point your networks at a server's new address, after checking that it's the same server. The check sends a hash of each network's key, never the key. `--force` lets it send the keys to a server too old to answer the hash. |
 
 ## Devices
 

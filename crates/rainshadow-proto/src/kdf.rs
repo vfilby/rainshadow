@@ -46,6 +46,7 @@ pub const INFO_JOIN_SECRET: &[u8] = b"rainshadow/v3/join-secret";
 pub const INFO_INVITE_KEY: &[u8] = b"rainshadow/v3/invite-key";
 pub const SCOPE_DOMAIN: &[u8] = b"rainshadow/v3/scoped";
 pub const KEY_HASH_DOMAIN: &[u8] = b"rainshadow/v3/key-hash";
+pub const KEY_PROBE_DOMAIN: &[u8] = b"rainshadow/v3/key-probe";
 
 pub const MSGID_DOMAIN: &[u8] = b"rainshadow/v1/msgid";
 pub const FINGERPRINT_DOMAIN: &[u8] = b"rainshadow/v1/fp";
@@ -165,6 +166,17 @@ pub fn key_hash(key: &[u8]) -> [u8; 32] {
     h.finalize().into()
 }
 
+/// What a client sends to ask a server whether it knows a write key without showing it
+/// (`POST /v2/n/{net}/key/probe`, SPEC §6.2, §6.7): a hash of the stored [`key_hash`], so the
+/// server can compute it from what it keeps, and whoever answers at an unverified URL
+/// learns neither the key nor the value the real server stores.
+pub fn key_probe(key_hash: &[u8; 32]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(KEY_PROBE_DOMAIN);
+    h.update(key_hash);
+    h.finalize().into()
+}
+
 /// Message ID = SHA-256(MSGID_DOMAIN || 0x00 || u16be(len(group_id)) || group_id
 ///                      || sender MemberId (16) || encoded AppMessage bytes).
 /// `group_id` is the MLS group ID bytes; `app_bytes` exactly as carried in the MLS
@@ -235,6 +247,7 @@ mod tests {
             INFO_INVITE_KEY,
             SCOPE_DOMAIN,
             KEY_HASH_DOMAIN,
+            KEY_PROBE_DOMAIN,
             MSGID_DOMAIN,
             FINGERPRINT_DOMAIN,
         ];
@@ -287,6 +300,12 @@ mod tests {
         assert_ne!(channel_join_secret(&ns, b"g1"), channel_join_secret(&wk, b"g1"));
         assert_ne!(invite_key(&ns).0, invite_keys(&ns).mailbox.0);
         assert_ne!(key_hash(&ns.0), key_hash(&wk.0));
+        // The probe is a function of the stored hash only, and differs from it and the key.
+        let h = key_hash(&wk.0);
+        assert_eq!(key_probe(&h), key_probe(&h));
+        assert_ne!(key_probe(&h), h);
+        assert_ne!(key_probe(&h), wk.0);
+        assert_ne!(key_probe(&h), key_probe(&key_hash(&ns.0)));
     }
 
     #[test]

@@ -19,9 +19,23 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use rainshadow_proto::api::{
     AUTH_SCHEME, AppendRequest, AppendResponse, CommitConflict, CreateNetworkRequest,
-    CreateNetworkResponse, DEFAULT_FETCH_LIMIT, Entry, ErrorBody, FetchBatchRequest,
-    FetchBatchResponse, FetchQuery, FetchResponse, KeyStatus, KpCountResponse,
-    KpDepositRequest, MAX_FETCH_BATCH, MAX_FETCH_BYTES, MAX_FETCH_LIMIT, MAX_INVITE_TTL_SECS,
+    CreateNetworkResponse,
+    DEFAULT_FETCH_LIMIT,
+    Entry,
+    ErrorBody,
+    FetchBatchRequest,
+    FetchBatchResponse,
+    FetchQuery,
+    FetchResponse,
+    KeyProbeRequest,
+    KeyProbeResponse,
+    KeyStatus,
+    KpCountResponse,
+    KpDepositRequest,
+    MAX_FETCH_BATCH,
+    MAX_FETCH_BYTES,
+    MAX_FETCH_LIMIT,
+    MAX_INVITE_TTL_SECS,
     MAX_KP_PER_DEPOSIT, MAX_PAYLOAD, RegisterInviteRequest, RotateKeyRequest, ServerInfo,
     SlotBody,
 };
@@ -128,6 +142,7 @@ fn anon_routes(state: AppState) -> Router {
 fn keyed_routes(state: AppState) -> Router {
     Router::new()
         .route("/v2/n/{net}/key", get(key_status).post(key_rotate))
+        .route("/v2/n/{net}/key/probe", post(key_probe))
         .route("/v2/n/{net}/mailbox/{id}", post(net_append))
         .route("/v2/n/{net}/slot/{id}", put(net_slot_put))
         .route("/v2/n/{net}/kp/{id}", post(net_kp_deposit))
@@ -344,6 +359,24 @@ async fn key_status(
         })),
         KeyState::Invalid => Err(ApiError::Unauthorized),
     }
+}
+
+/// Does the network have a key whose `kdf::key_probe(stored hash)` is the body's `probe`?
+/// Unauthenticated and read-only: `/server move` asks this of a URL it hasn't verified yet,
+/// so the request must not carry the key itself (SPEC §6.7). The answer is the same for an
+/// unknown network and an unknown key, and a probe is a one-way function of a 32-byte hash,
+/// so there is nothing to enumerate.
+async fn key_probe(
+    State(state): State<AppState>,
+    Path(net): Path<String>,
+    body: Body,
+) -> ApiResult<axum::Json<KeyProbeResponse>> {
+    let net = parse_net(&net)?;
+    let req: KeyProbeRequest = read_json(body).await?;
+    let probe = hash32(&req.probe)?;
+    let hashes = with_db(&state, move |db, now, _| db.live_key_hashes(net.as_bytes(), now)).await?;
+    let known = hashes.iter().any(|h| kdf::key_probe(h) == probe);
+    Ok(axum::Json(KeyProbeResponse { known }))
 }
 
 async fn key_rotate(

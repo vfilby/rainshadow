@@ -45,6 +45,10 @@ impl Transport for Flaky {
         self.check()?;
         self.inner.key_status(net, key).await
     }
+    async fn key_probe(&self, net: &ServerNetId, probe: [u8; 32]) -> Result<bool, TransportError> {
+        self.check()?;
+        self.inner.key_probe(net, probe).await
+    }
     async fn rotate_key(&self, net: &ServerNetId, key: &Secret32, next: [u8; 32]) -> Result<(), TransportError> {
         self.check()?;
         self.inner.rotate_key(net, key, next).await

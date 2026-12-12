@@ -881,6 +881,51 @@ async fn rotation_grace_and_rekey_window() {
     assert_eq!(net_append(&s, &NET, &k2, &mid(1)).await, StatusCode::OK);
 }
 
+async fn probe(s: &Srv, net: &ServerNetId, key: &[u8; 32]) -> Resp {
+    let p = kdf::key_probe(&kdf::key_hash(key));
+    let body = json!({ "probe": b64::encode(&p) }).to_string();
+    call(&s.app, Method::POST, &api::key_probe_path(net), None, Some(body)).await
+}
+
+/// `/server move` checks an unverified URL with a hash of the key's stored hash, never the
+/// key (SPEC §6.7). The probe needs no auth, says `known` for every live key of the network
+/// (writing or in its rekey window) and `false` alike for another key, another network or
+/// an unknown network, and takes nothing but a 32-byte probe.
+#[tokio::test]
+async fn key_probe_answers_by_hash_without_the_key() {
+    let s = server();
+    let r = probe(&s, &NET, &KEY).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.json::<api::KeyProbeResponse>().known);
+    assert!(!probe(&s, &NET, &[8u8; 32]).await.json::<api::KeyProbeResponse>().known);
+    assert!(!probe(&s, &ServerNetId([1; 16]), &KEY).await.json::<api::KeyProbeResponse>().known);
+
+    // The raw key, or its stored hash, is not a probe: a client that sent either by mistake
+    // would get `false`, not a match.
+    for not_a_probe in [KEY, kdf::key_hash(&KEY)] {
+        let body = json!({ "probe": b64::encode(&not_a_probe) }).to_string();
+        let r = call(&s.app, Method::POST, &api::key_probe_path(&NET), None, Some(body)).await;
+        assert!(!r.json::<api::KeyProbeResponse>().known);
+    }
+    let body = json!({ "probe": b64::encode(&[1u8; 16]) }).to_string();
+    let r = call(&s.app, Method::POST, &api::key_probe_path(&NET), None, Some(body)).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = call(&s.app, Method::POST, &api::key_probe_path(&NET), None, Some("nope".into())).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    // Rotation: both keys are known through the grace and the rekey window, then the old one
+    // is forgotten.
+    let k2 = [2u8; 32];
+    assert_eq!(rotate(&s, &NET, &KEY, &k2).await, StatusCode::NO_CONTENT);
+    assert!(probe(&s, &NET, &KEY).await.json::<api::KeyProbeResponse>().known);
+    assert!(probe(&s, &NET, &k2).await.json::<api::KeyProbeResponse>().known);
+    s.clock.advance(api::KEY_GRACE_SECS);
+    assert!(probe(&s, &NET, &KEY).await.json::<api::KeyProbeResponse>().known, "rekey window");
+    s.clock.advance(api::REKEY_WINDOW_SECS);
+    assert!(!probe(&s, &NET, &KEY).await.json::<api::KeyProbeResponse>().known);
+    assert!(probe(&s, &NET, &k2).await.json::<api::KeyProbeResponse>().known);
+}
+
 async fn reg(s: &Srv, inv: &MailboxId, ik: &[u8; 32], key: &str) -> Resp {
     let body = json!({ "key_hash": b64::encode(&kdf::key_hash(ik)), "ttl_secs": 3600 }).to_string();
     call(&s.app, Method::PUT, &api::net_invite_path(&NET, inv), Some(key), Some(body)).await

@@ -1246,3 +1246,190 @@ async fn an_unmatched_welcome_is_reported() {
         "alice believes bob is in: his leaf is there, he just can't read it"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// /server move: the new URL is checked without showing it the keys
+// ---------------------------------------------------------------------------------------
+
+/// What answers at an unverified URL: a rainshadow server that either doesn't know the
+/// network (`Unknown`) or predates the key probe (`Old`). Counts what it was shown.
+struct Decoy {
+    inner: MemTransport,
+    old: bool,
+    probes: std::sync::atomic::AtomicUsize,
+    keys_seen: std::sync::atomic::AtomicUsize,
+}
+
+impl Decoy {
+    fn new(old: bool) -> Arc<Self> {
+        Arc::new(Self {
+            inner: MemTransport::new(),
+            old,
+            probes: Default::default(),
+            keys_seen: Default::default(),
+        })
+    }
+    fn probes(&self) -> usize {
+        self.probes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn keys_seen(&self) -> usize {
+        self.keys_seen.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl Transport for Decoy {
+    async fn info(&self) -> std::result::Result<ServerInfo, TransportError> {
+        self.inner.info().await
+    }
+    async fn create_network(&self, t: &str, h: [u8; 32]) -> std::result::Result<ServerNetId, TransportError> {
+        self.inner.create_network(t, h).await
+    }
+    async fn key_status(&self, n: &ServerNetId, k: &Secret32) -> std::result::Result<rainshadow_proto::api::KeyStatus, TransportError> {
+        self.keys_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.key_status(n, k).await
+    }
+    async fn key_probe(&self, n: &ServerNetId, p: [u8; 32]) -> std::result::Result<bool, TransportError> {
+        self.probes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.old {
+            return Err(TransportError::Unsupported);
+        }
+        self.inner.key_probe(n, p).await
+    }
+    async fn rotate_key(&self, n: &ServerNetId, k: &Secret32, h: [u8; 32]) -> std::result::Result<(), TransportError> {
+        self.inner.rotate_key(n, k, h).await
+    }
+    async fn register_invite(
+        &self,
+        n: &ServerNetId,
+        k: &Secret32,
+        m: &MailboxId,
+        h: [u8; 32],
+        ttl: u64,
+    ) -> std::result::Result<(), TransportError> {
+        self.inner.register_invite(n, k, m, h, ttl).await
+    }
+    async fn revoke_invite(&self, m: &MailboxId, k: &Secret32) -> std::result::Result<(), TransportError> {
+        self.inner.revoke_invite(m, k).await
+    }
+    async fn append(&self, a: &crate::transport::WriteAuth, id: &MailboxId, s: Vec<u8>, c: bool) -> std::result::Result<crate::transport::AppendOutcome, TransportError> {
+        self.inner.append(a, id, s, c).await
+    }
+    async fn fetch(&self, id: &MailboxId, after: u64, limit: u32) -> std::result::Result<FetchPage, TransportError> {
+        self.inner.fetch(id, after, limit).await
+    }
+    async fn put_slot(&self, n: &ServerNetId, k: &Secret32, id: &MailboxId, s: Vec<u8>) -> std::result::Result<(), TransportError> {
+        self.inner.put_slot(n, k, id, s).await
+    }
+    async fn get_slot(&self, id: &MailboxId) -> std::result::Result<Option<Vec<u8>>, TransportError> {
+        self.inner.get_slot(id).await
+    }
+    async fn kp_deposit(&self, n: &ServerNetId, k: &Secret32, id: &MailboxId, s: Vec<Vec<u8>>) -> std::result::Result<u64, TransportError> {
+        self.inner.kp_deposit(n, k, id, s).await
+    }
+    async fn kp_claim(&self, n: &ServerNetId, k: &Secret32, id: &MailboxId) -> std::result::Result<Option<Vec<u8>>, TransportError> {
+        self.inner.kp_claim(n, k, id).await
+    }
+    async fn kp_count(&self, id: &MailboxId) -> std::result::Result<u64, TransportError> {
+        self.inner.kp_count(id).await
+    }
+}
+
+/// `/server move` must prove the new URL is our server before anything else, and the proof
+/// must not hand the network's write key to whatever answers there (SPEC §6.7): a server
+/// that doesn't know the network sees only a key-probe hash; one too old for the probe is
+/// refused outright, and only `--force` falls back to showing it the key.
+#[tokio::test]
+async fn server_move_never_shows_keys_to_an_unverified_server() {
+    let home = Arc::new(MemTransport::new());
+    let stranger = Decoy::new(false);
+    let old = Decoy::new(true);
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = ClientConfig::new(dir.path().to_path_buf());
+    let (h, s, o) = (home.clone(), stranger.clone(), old.clone());
+    cfg.transport_factory = Some(Arc::new(move |url: &str| match url {
+        "https://stranger.test" => s.clone() as Arc<dyn Transport>,
+        "https://old.test" => o.clone(),
+        _ => h.clone(),
+    }));
+    let alice = crate::Client::open(cfg).await.unwrap();
+    let from = "http://mem.test:7878";
+    alice
+        .create_network(&home.creation_link(from), "jpod", "alicenick")
+        .await
+        .unwrap();
+
+    // A server that doesn't know the network: refused, and it saw a hash, not the key.
+    let err = alice.move_server(from, "https://stranger.test", false).await.unwrap_err().to_string();
+    assert!(err.contains("doesn't know network jpod"), "{err}");
+    assert_eq!((stranger.probes(), stranger.keys_seen()), (1, 0));
+    assert_eq!(alice.networks().await[0].server_url, from);
+
+    // A server from before the probe: refused, the key stays home, the error says how to
+    // go ahead anyway.
+    let err = alice.move_server(from, "https://old.test", false).await.unwrap_err().to_string();
+    assert!(err.contains("--force"), "{err}");
+    assert_eq!((old.probes(), old.keys_seen()), (1, 0));
+    assert_eq!(alice.networks().await[0].server_url, from);
+
+    // --force sends the key, as asked; this server still doesn't know the network.
+    let err = alice.move_server(from, "https://old.test", true).await.unwrap_err().to_string();
+    assert!(err.contains("doesn't know network jpod"), "{err}");
+    assert_eq!((old.probes(), old.keys_seen()), (2, 1));
+    assert_eq!(alice.networks().await[0].server_url, from);
+
+    // Our own server at a new URL answers the probe, so the move goes through without a key.
+    assert_eq!(alice.move_server(from, "https://home.test", false).await.unwrap(), 1);
+    assert_eq!(alice.networks().await[0].server_url, "https://home.test");
+}
+
+// ---------------------------------------------------------------------------------------
+// at-rest migration: a failed recovery stops further saves
+// ---------------------------------------------------------------------------------------
+
+/// SPEC §9.1: turning encryption on fails right after the commit point, and the recovery that
+/// follows fails too (disk full, permissions). The running client still holds its old key,
+/// so a save would write plaintext beside `migration.json`, and the next open would roll the
+/// `.migrating` copies over it. Instead every save is refused until restart, with the reason,
+/// and the restart finishes the migration with nothing lost.
+#[tokio::test]
+async fn a_failed_migration_recovery_blocks_further_saves() {
+    let t = Arc::new(MemTransport::new());
+    let dir = tempfile::tempdir().unwrap();
+    let alice = client(&t, dir.path()).await;
+    alice
+        .create_network(&t.creation_link("http://mem.test:7878"), "jpod", "alicenick")
+        .await
+        .unwrap();
+    alice.inner.engine.lock().await.cfg.kdf_params = crate::atrest::KdfParams::INSECURE_TEST;
+    let state_before = std::fs::read(dir.path().join("state.json")).unwrap();
+
+    crate::atrest::CRASH_AT.with(|c| c.set(Some("after-commit,recover")));
+    let err = alice.enable_encryption("correct horse battery").await.unwrap_err().to_string();
+    crate::atrest::CRASH_AT.with(|c| c.set(None));
+    assert!(err.contains("restart"), "{err}");
+    assert!(dir.path().join("migration.json").exists(), "the commit point was passed");
+
+    // Every save is refused, says so, and leaves the disk as the migration left it.
+    {
+        let mut e = alice.inner.engine.lock().await;
+        e.dirty = true;
+        let err = e.save().unwrap_err().to_string();
+        assert!(err.contains("restart"), "{err}");
+    }
+    let err = alice.shutdown().await.unwrap_err().to_string();
+    assert!(err.contains("restart"), "{err}");
+    assert_eq!(std::fs::read(dir.path().join("state.json")).unwrap(), state_before);
+    assert!(dir.path().join("migration.json").exists());
+    drop(alice);
+
+    // The next open rolls the migration forward: encrypted, with the network.
+    assert!(crate::atrest::inspect(dir.path()).unwrap().is_encrypted());
+    let key = crate::atrest::unlock(dir.path(), "correct horse battery").unwrap();
+    let mut cfg = cfg_with(t.clone(), dir.path());
+    cfg.data_key = Some(key);
+    let alice = crate::Client::open(cfg).await.unwrap();
+    assert!(!dir.path().join("migration.json").exists());
+    assert_eq!(alice.networks().await[0].name, "jpod");
+    assert!(crate::atrest::is_encrypted(&std::fs::read(dir.path().join("state.json")).unwrap()));
+}

@@ -21,8 +21,9 @@ pub enum Command {
     /// Plain text (or `//text`, which sends a literal leading slash).
     Say(String),
     ServerList,
-    /// `/server move <old url> <new url>`: the same server at a new URL (SPEC §6.7).
-    ServerMove { from: String, to: String },
+    /// `/server move <old url> <new url> [--force]`: the same server at a new URL (SPEC §6.7).
+    /// `force` lets the check show the keys to a server too old for the hash probe.
+    ServerMove { from: String, to: String, force: bool },
     /// `/network create [<creation link>] <name> [nick]`; `link: None` means "read it from
     /// the clipboard" (SPEC §7.1).
     NetworkCreate { link: Option<String>, name: String, nick: Option<String> },
@@ -169,7 +170,7 @@ pub enum PrivacyTopic {
 
 /// Command name and usage, for `/help` and error messages.
 pub const HELP: &[(&str, &str)] = &[
-    ("server", "/server list | move <old url> <new url>   (servers come with creation and invite links; move: the same server at a new address, e.g. now behind HTTPS)"),
+    ("server", "/server list | move <old url> <new url> [--force]   (servers come with creation and invite links; move: the same server at a new address, e.g. now behind HTTPS; --force: also accept a server too old to check keys by hash, which then sees them)"),
     ("device", "/device link | add [<link>] | list | remove <name or fingerprint> | name <name> | history [days]   (one identity on several devices: link a new device from one that's on the network)"),
     ("network", "/network create [<creation link>] <name> [nick] | invite [note] | join [<link>] <nick> | kick <nick> [reason] | list | leave | pending | cancel <id> | invites | revoke <id>"),
     ("nick", "/nick <nick>"),
@@ -284,7 +285,8 @@ pub fn parse(input: &str) -> Result<Command, String> {
             ("list", "") | ("", "") => Command::ServerList,
             ("move", a) => match word(a) {
                 (from, rest) if !from.is_empty() => match word(rest) {
-                    (to, "") if !to.is_empty() => Command::ServerMove { from: from.into(), to: to.into() },
+                    (to, "") if !to.is_empty() => Command::ServerMove { from: from.into(), to: to.into(), force: false },
+                    (to, "--force") if !to.is_empty() => Command::ServerMove { from: from.into(), to: to.into(), force: true },
                     _ => return bad(),
                 },
                 _ => return bad(),
@@ -615,10 +617,15 @@ mod tests {
         assert_eq!(parse("/server list"), Ok(Command::ServerList));
         assert_eq!(
             parse("/server move http://10.0.1.5:7878 https://rs.example.ts.net"),
-            Ok(Command::ServerMove { from: "http://10.0.1.5:7878".into(), to: "https://rs.example.ts.net".into() })
+            Ok(Command::ServerMove { from: "http://10.0.1.5:7878".into(), to: "https://rs.example.ts.net".into(), force: false })
+        );
+        assert_eq!(
+            parse("/server move http://10.0.1.5:7878 https://rs.example.ts.net --force"),
+            Ok(Command::ServerMove { from: "http://10.0.1.5:7878".into(), to: "https://rs.example.ts.net".into(), force: true })
         );
         assert!(parse("/server move http://10.0.1.5:7878").is_err());
         assert!(parse("/server move a b c").is_err());
+        assert!(parse("/server move a b --force c").is_err());
         assert_eq!(
             parse("/network create jpod"),
             Ok(Command::NetworkCreate { link: None, name: "jpod".into(), nick: None })

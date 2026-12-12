@@ -549,6 +549,7 @@ impl Engine {
         let paths = Paths {
             dir: cfg.data_dir.clone(),
             key: cfg.data_key.clone(),
+            poisoned: false,
         };
         let provider = RProvider::load(paths.read(crate::store::OPENMLS_FILE)?.as_deref().map(|v| &v[..]))?;
         let mut state = paths.load_state()?;
@@ -3683,9 +3684,12 @@ impl Engine {
 
     /// Point everything that uses server `from` at `to`: the same server reached at a new
     /// URL, e.g. once it is behind HTTPS (SPEC §6.7). Checked first: `to` must answer as a
-    /// rainshadow server and accept each moved network's write key, so a typo or a different
-    /// server changes nothing. Returns how many networks moved.
-    pub async fn move_server(&mut self, from: &str, to: &str) -> Result<usize> {
+    /// rainshadow server and know each moved network's write key, so a typo or a different
+    /// server changes nothing. The check sends a hash of each key's stored hash
+    /// (`kdf::key_probe`), never the key: nothing has proved `to` is our server yet. A server
+    /// from before the probe endpoint existed is refused unless `force`, which falls back to
+    /// the old check with the live key. Returns how many networks moved.
+    pub async fn move_server(&mut self, from: &str, to: &str, force: bool) -> Result<usize> {
         let norm = |u: &str| u.trim().trim_end_matches('/').to_string();
         let (from, to) = (norm(from), norm(to));
         if from == to {
@@ -3706,11 +3710,28 @@ impl Engine {
         let info = t.info().await?;
         for (name, net, key) in &nets {
             let Some(key) = key else { continue };
-            match t.key_status(net, key).await {
-                Ok(_) => {}
-                Err(TransportError::Unauthorized) => {
+            let not_ours = || {
+                ClientError::Invalid(format!(
+                    "{to} doesn't know network {name}: it isn't the server at {from}"
+                ))
+            };
+            let probe = kdf::key_probe(&kdf::key_hash(key.as_bytes()));
+            match t.key_probe(net, probe).await {
+                Ok(true) => {}
+                Ok(false) => return Err(not_ours()),
+                Err(TransportError::Unsupported) if force => {
+                    // An older server, and the user accepted showing it the keys.
+                    match t.key_status(net, key).await {
+                        Ok(_) => {}
+                        Err(TransportError::Unauthorized) => return Err(not_ours()),
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                Err(TransportError::Unsupported) => {
                     return Err(ClientError::Invalid(format!(
-                        "{to} doesn't know network {name}: it isn't the server at {from}"
+                        "{to} runs an older rainshadow-server that can only check a network's \
+                         key by seeing it. If you're sure it is the server at {from}, re-run \
+                         `/server move {from} {to} --force` to send the keys anyway"
                     )));
                 }
                 Err(e) => return Err(e.into()),
