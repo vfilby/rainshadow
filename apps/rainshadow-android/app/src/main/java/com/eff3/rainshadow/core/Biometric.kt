@@ -8,8 +8,13 @@
 //   * needs the device unlocked (Android 9+), and lives in StrongBox when the phone has one,
 //   * never leaves the secure hardware.
 // The sealed blob is in no_backup/biometric.json, outside the data dir. Rust hands the
-// wrapping key to Kotlin once, when this is turned on (`enable_biometric_key`), and gets it
-// back at unlock (`unlock_biometric` with `kek`); Kotlin wipes its copies right after.
+// wrapping key to Kotlin once, when this is turned on (`enable_biometric_key`, as raw bytes
+// in a ByteArray), and gets it back at unlock (`unlock_biometric` with `kek`); Kotlin wipes
+// its copies right after. The only String copy is the base64 argument of `unlock_biometric`.
+//
+// Any Keystore failure (a corrupt or unreadable entry, a key the hardware no longer accepts)
+// ends in `forget()` and a plain message that says to use the passcode: the passcode
+// wrapping always stays, so nothing is lost.
 package com.eff3.rainshadow.core
 
 import android.os.Build
@@ -22,7 +27,10 @@ import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.security.KeyStore
@@ -86,8 +94,11 @@ object Biometric {
         return if (strongBox) runCatching { newKey(true) }.getOrElse { newKey(false) } else newKey(false)
     }
 
+    /** The sealing key, or `null` if it's gone or the Keystore can't produce it (corrupt entry). */
     private fun existingKey(): SecretKey? =
-        KeyStore.getInstance(STORE).apply { load(null) }.getKey(ALIAS, null) as? SecretKey
+        runCatching { KeyStore.getInstance(STORE).apply { load(null) }.getKey(ALIAS, null) as? SecretKey }.getOrNull()
+
+    private const val NO_LONGER_WORKS = "Biometric unlock no longer works on this device; use the passcode, then turn it on again in Settings."
 
     private suspend fun authenticate(activity: FragmentActivity, cipher: Cipher, title: String, subtitle: String): Cipher {
         // BiometricPrompt silently ignores a request once the activity has saved its state
@@ -125,24 +136,37 @@ object Biometric {
      */
     suspend fun enable(activity: FragmentActivity): AppInfo {
         unavailableReason()?.let { throw CoreError("biometric", it) }
-        val key = freshKey()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
+        val cipher = try {
+            Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, freshKey()) }
+        } catch (e: Exception) {
+            forget()
+            throw CoreError("biometric", "The Android Keystore couldn't make a key for biometric unlock; the passcode still works.")
+        }
         val authed = authenticate(activity, cipher, "Turn on biometric unlock", "Confirm it's you")
-        val k: BiometricKey = Core.call("enable_biometric_key")
-        val raw = Base64.decode(k.kek, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+        // From here on the core may have written the wrapping into the vault: whatever fails
+        // (even this coroutine being cancelled) turns it off again, so the vault never names a
+        // key nobody can produce. The core runs the call to completion even if the app locks
+        // meanwhile, so the answer always says which of the two happened.
+        var out = ByteArray(0)
         try {
-            val sealed = authed.doFinal(raw)
-            val s = Sealed(k.account, b64(authed.iv), b64(sealed))
+            // 32 raw key bytes, then {"account":…}: the key never becomes a String.
+            out = Core.raw("enable_biometric_key")
+            if (out.size < 32) throw CoreError("biometric", "The core returned no wrapping key.")
+            val account = Core.json.decodeFromString(BiometricAccount.serializer(), out.decodeToString(32, out.size)).account
+            val sealed = authed.doFinal(out, 0, 32)
+            val s = Sealed(account, b64(authed.iv), b64(sealed))
             val f = file()
             val tmp = File(f.parentFile, f.name + ".tmp")
             tmp.writeText(Core.json.encodeToString(Sealed.serializer(), s))
             if (!tmp.renameTo(f)) throw CoreError("io", "couldn't save the biometric key")
         } catch (e: Exception) {
-            forget()
-            runCatching { Core.run("set_biometric", args("enabled" to false)) }
-            throw if (e is CoreError) e else CoreError("biometric", e.message ?: "couldn't turn on biometric unlock")
+            withContext(NonCancellable) {
+                forget()
+                runCatching { Core.run("set_biometric", args("enabled" to false)) }
+            }
+            throw if (e is CoreError || e is CancellationException) e else CoreError("biometric", e.message ?: "couldn't turn on biometric unlock")
         } finally {
-            raw.fill(0)
+            out.fill(0)
         }
         return Core.call("app_info")
     }
@@ -160,18 +184,26 @@ object Biometric {
             ?: throw CoreError("biometric", "Biometric unlock isn't set up here; use the passcode.")
         val key = existingKey() ?: run {
             forget()
-            throw CoreError("biometric", "Biometric unlock no longer works on this device; use the passcode.")
+            throw CoreError("biometric", NO_LONGER_WORKS)
         }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        try {
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, unb64(s.iv)))
+        val cipher = try {
+            Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, unb64(s.iv))) }
         } catch (e: KeyPermanentlyInvalidatedException) {
             // A fingerprint or face was added (or all removed) since this was set up.
             forget()
             throw CoreError("biometric", "Biometrics changed on this device, so biometric unlock was turned off. Use the passcode, then turn it on again in Settings.")
+        } catch (e: Exception) {
+            // A corrupt blob, or an entry the Keystore refuses (UnrecoverableKeyException,
+            // InvalidKeyException, …): not an error to show raw, and not worth keeping.
+            forget()
+            throw CoreError("biometric", NO_LONGER_WORKS)
         }
         val authed = authenticate(activity, cipher, "Unlock rainshadow", "")
-        val raw = authed.doFinal(unb64(s.data))
+        // A blob that doesn't authenticate (edited, or sealed by a key that's since changed).
+        val raw = try { authed.doFinal(unb64(s.data)) } catch (e: Exception) {
+            forget()
+            throw CoreError("biometric", NO_LONGER_WORKS)
+        }
         val kek = b64(raw)
         raw.fill(0)
         return Core.call("unlock_biometric", args("kek" to kek))

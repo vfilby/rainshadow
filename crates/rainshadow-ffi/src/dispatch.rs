@@ -17,8 +17,8 @@ use crate::state::{R, State};
 pub enum Out {
     Json(Value),
     Bytes(Vec<u8>),
-    /// JSON that holds a secret (notify seeds, the biometric wrapping key): built by hand,
-    /// never through a `serde_json::Value`, and wiped once handed to the app.
+    /// Bytes that hold a secret (the notify seeds as JSON, the raw biometric wrapping key):
+    /// built by hand, never through a `serde_json::Value`, and wiped once handed to the app.
     Secret(Zeroizing<Vec<u8>>),
 }
 
@@ -108,20 +108,21 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
             });
             ok(st.app_info().await)
         }
-        // Android only: turn biometric unlock on; the app seals the returned key.
+        // Android only: turn biometric unlock on; the app seals the returned key. The answer
+        // is bytes, not JSON: the 32 raw key bytes, then `{"account":…}`. Kotlin gets it as a
+        // `ByteArray` it can wipe; a JSON string would make an immutable `String` copy of the
+        // key that lives until the garbage collector gets to it.
         "enable_biometric_key" => {
             let (account, kek) = st.enable_biometric_key().await?;
-            let kek_b64 = Zeroizing::new(rainshadow_proto::b64::encode(kek.as_slice()));
             let account = serde_json::to_string(&account).map_err(|e| ErrorDto::invalid(e.to_string()))?;
-            // Exact capacity: a growing String frees its earlier buffers unwiped.
-            let mut json = Zeroizing::new(String::with_capacity(account.len() + kek_b64.len() + 24));
-            json.push_str(r#"{"account":"#);
-            json.push_str(&account);
-            json.push_str(r#","kek":""#);
-            json.push_str(&kek_b64);
-            json.push_str("\"}");
-            debug_assert_eq!(json.capacity(), account.len() + kek_b64.len() + 24);
-            Ok(Out::Secret(Zeroizing::new(json.as_bytes().to_vec())))
+            // Exact capacity: a growing Vec frees its earlier buffers unwiped.
+            let mut out = Zeroizing::new(Vec::with_capacity(32 + account.len() + 12));
+            out.extend_from_slice(kek.as_slice());
+            out.extend_from_slice(br#"{"account":"#);
+            out.extend_from_slice(account.as_bytes());
+            out.push(b'}');
+            debug_assert_eq!(out.capacity(), 32 + account.len() + 12);
+            Ok(Out::Secret(out))
         }
         "lock" => {
             if !st.lock().await {

@@ -146,9 +146,26 @@ pub fn valid_mime(m: &str) -> bool {
         && m.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
 }
 
+/// Largest side, in pixels, of an image shown inline.
+pub const MAX_IMAGE_SIDE: u32 = 8192;
+/// Most pixels in an image shown inline: 8192 × 8192 (a 256 MiB RGBA bitmap).
+pub const MAX_IMAGE_PIXELS: u64 = MAX_IMAGE_SIDE as u64 * MAX_IMAGE_SIDE as u64;
+
 /// If `bytes` start like a raster image a viewer may show inline, its media type. Decided by
-/// magic bytes, never by the sender's claimed type; SVG (scriptable) is never inline.
+/// magic bytes, never by the sender's claimed type; SVG (scriptable) is never inline. The
+/// header must also state the image's size ([`image_dimensions`]), at most
+/// [`MAX_IMAGE_SIDE`] on a side and [`MAX_IMAGE_PIXELS`] in all: a 20000 × 20000 PNG is a
+/// few KB on the wire and 1.6 GB decoded, which kills a phone app every time its line
+/// scrolls into view. Oversized or headerless images are shown as a file card instead.
 pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
+    let kind = image_kind(bytes)?;
+    let (w, h) = image_dimensions(bytes)?;
+    (w > 0 && h > 0 && w <= MAX_IMAGE_SIDE && h <= MAX_IMAGE_SIDE && w as u64 * h as u64 <= MAX_IMAGE_PIXELS)
+        .then_some(kind)
+}
+
+/// The media type `bytes` start as (PNG, JPEG, GIF or WebP), by magic bytes alone.
+fn image_kind(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
@@ -159,6 +176,74 @@ pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
         Some("image/webp")
     } else {
         None
+    }
+}
+
+/// The `(width, height)` a PNG, JPEG, GIF or WebP header declares, read without decoding
+/// anything. `None` if `bytes` aren't one of those or the header is cut short or malformed
+/// (no decoder would show such a file either).
+pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let u16be = |i: usize| Some(u16::from_be_bytes([*bytes.get(i)?, *bytes.get(i + 1)?]) as u32);
+    let u16le = |i: usize| Some(u16::from_le_bytes([*bytes.get(i)?, *bytes.get(i + 1)?]) as u32);
+    let u32be = |i: usize| Some(u32::from_be_bytes(bytes.get(i..i + 4)?.try_into().ok()?));
+    let u24le = |i: usize| Some(u32::from_le_bytes([*bytes.get(i)?, *bytes.get(i + 1)?, *bytes.get(i + 2)?, 0]));
+    match image_kind(bytes)? {
+        // Signature, then the IHDR chunk: length, "IHDR", width, height (big-endian).
+        "image/png" => {
+            (bytes.get(12..16)? == b"IHDR").then_some(())?;
+            Some((u32be(16)?, u32be(20)?))
+        }
+        // Logical screen descriptor right after the version: width, height (little-endian).
+        "image/gif" => Some((u16le(6)?, u16le(8)?)),
+        // Walk the marker segments to the first start-of-frame (SOF0–SOF15, except the
+        // DHT/JPG/DAC markers that share the range): precision, height, width (big-endian).
+        "image/jpeg" => {
+            let mut i = 2;
+            loop {
+                // Fill bytes before a marker are allowed.
+                while *bytes.get(i)? == 0xFF {
+                    i += 1;
+                }
+                let marker = *bytes.get(i)?;
+                i += 1;
+                match marker {
+                    0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => {
+                        return Some((u16be(i + 5)?, u16be(i + 3)?));
+                    }
+                    // Stand-alone markers without a length: RSTn, SOI, TEM.
+                    0xD0..=0xD8 | 0x01 => {}
+                    // End of image, or the entropy-coded data, before any frame header.
+                    0xD9 | 0xDA => return None,
+                    _ => {
+                        let len = u16be(i)? as usize;
+                        if len < 2 {
+                            return None;
+                        }
+                        i += len;
+                    }
+                }
+                // Another marker must follow right away.
+                (*bytes.get(i)? == 0xFF).then_some(())?;
+            }
+        }
+        // The first chunk after "WEBP" says which bitstream: lossy VP8 (frame tag, start
+        // code, then 14-bit width and height), lossless VP8L (signature byte, then 14-bit
+        // width-1 and height-1 packed), or extended VP8X (flags, then 24-bit canvas width-1
+        // and height-1).
+        "image/webp" => match bytes.get(12..16)? {
+            b"VP8 " => {
+                (bytes.get(23..26)? == [0x9D, 0x01, 0x2A]).then_some(())?;
+                Some((u16le(26)? & 0x3FFF, u16le(28)? & 0x3FFF))
+            }
+            b"VP8L" => {
+                (*bytes.get(20)? == 0x2F).then_some(())?;
+                let b = u32::from_le_bytes(bytes.get(21..25)?.try_into().ok()?);
+                Some(((b & 0x3FFF) + 1, ((b >> 14) & 0x3FFF) + 1))
+            }
+            b"VP8X" => Some((u24le(24)? + 1, u24le(27)? + 1)),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -271,12 +356,103 @@ mod tests {
         assert_eq!(sanitize_file_name(&s), s);
     }
 
+    // Headers only (nothing decodable): what `image_dimensions` reads and no more.
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        b.extend_from_slice(&w.to_be_bytes());
+        b.extend_from_slice(&h.to_be_bytes());
+        b.extend_from_slice(&[8, 6, 0, 0, 0]);
+        b
+    }
+    fn gif(w: u16, h: u16) -> Vec<u8> {
+        let mut b = b"GIF89a".to_vec();
+        b.extend_from_slice(&w.to_le_bytes());
+        b.extend_from_slice(&h.to_le_bytes());
+        b.extend_from_slice(&[0xF7, 0, 0]);
+        b
+    }
+    /// SOI, an APP0 (JFIF) segment, a DQT segment, then SOF0 (as cameras write them).
+    fn jpeg(w: u16, h: u16) -> Vec<u8> {
+        let mut b = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        b.extend_from_slice(b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0");
+        b.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, 0x00]);
+        b.extend_from_slice(&[1u8; 64]);
+        b.extend_from_slice(&[0xFF, 0xFF, 0xC0, 0x00, 0x11, 0x08]);
+        b.extend_from_slice(&h.to_be_bytes());
+        b.extend_from_slice(&w.to_be_bytes());
+        b.extend_from_slice(&[3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
+        b
+    }
+    fn webp(chunk: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut b = b"RIFF\0\0\0\0WEBP".to_vec();
+        b.extend_from_slice(chunk);
+        b.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        b.extend_from_slice(body);
+        b
+    }
+    fn webp_lossy(w: u16, h: u16) -> Vec<u8> {
+        let mut body = vec![0x30, 0x01, 0x00, 0x9D, 0x01, 0x2A];
+        body.extend_from_slice(&w.to_le_bytes());
+        body.extend_from_slice(&h.to_le_bytes());
+        webp(b"VP8 ", &body)
+    }
+    fn webp_lossless(w: u32, h: u32) -> Vec<u8> {
+        let packed = (w - 1) | ((h - 1) << 14);
+        let mut body = vec![0x2F];
+        body.extend_from_slice(&packed.to_le_bytes());
+        webp(b"VP8L", &body)
+    }
+    fn webp_extended(w: u32, h: u32) -> Vec<u8> {
+        let mut body = vec![0x10, 0, 0, 0];
+        body.extend_from_slice(&(w - 1).to_le_bytes()[..3]);
+        body.extend_from_slice(&(h - 1).to_le_bytes()[..3]);
+        webp(b"VP8X", &body)
+    }
+
+    /// Every supported format states its size in the header, and an image that would decode
+    /// to gigabytes is not an inline image, whatever its byte count.
+    #[test]
+    fn sniff_image_refuses_huge_dimensions() {
+        assert_eq!(image_dimensions(&png(640, 480)), Some((640, 480)));
+        assert_eq!(image_dimensions(&gif(320, 200)), Some((320, 200)));
+        assert_eq!(image_dimensions(&jpeg(4032, 3024)), Some((4032, 3024)));
+        assert_eq!(image_dimensions(&webp_lossy(1920, 1080)), Some((1920, 1080)));
+        assert_eq!(image_dimensions(&webp_lossless(1, 16384)), Some((1, 16384)));
+        assert_eq!(image_dimensions(&webp_extended(8192, 8192)), Some((8192, 8192)));
+        // Cut short or malformed: no size, so not previewable.
+        assert_eq!(image_dimensions(&png(640, 480)[..20]), None);
+        assert_eq!(image_dimensions(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIDAT\0\0\0\x01\0\0\0\x01"), None);
+        assert_eq!(image_dimensions(&jpeg(10, 10)[..30]), None, "cut inside a segment");
+        assert_eq!(image_dimensions(&[0xFF, 0xD8, 0xFF, 0xD9]), None, "EOI before any frame");
+        assert_eq!(image_dimensions(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01, 0xFF]), None, "segment length < 2");
+        assert_eq!(image_dimensions(&webp(b"ALPH", &[0; 8])), None);
+        assert_eq!(image_dimensions(b"GIF89a\x40\x01"), None);
+
+        // Within the caps (8192 on a side, 8192² pixels).
+        assert_eq!(sniff_image(&png(8192, 8192)), Some("image/png"));
+        assert_eq!(sniff_image(&jpeg(8192, 100)), Some("image/jpeg"));
+        assert_eq!(sniff_image(&gif(65535, 1)), None, "a side over the cap");
+        assert_eq!(sniff_image(&png(20000, 20000)), None, "1.6 GB decoded");
+        assert_eq!(sniff_image(&png(8193, 1)), None);
+        assert_eq!(sniff_image(&png(1, 8193)), None);
+        assert_eq!(sniff_image(&png(0, 100)), None, "nothing to show");
+        assert_eq!(sniff_image(&png(u32::MAX, u32::MAX)), None);
+        assert_eq!(sniff_image(&jpeg(0xFFFF, 0xFFFF)), None);
+        assert_eq!(sniff_image(&webp_lossy(16383, 16383)), None);
+        assert_eq!(sniff_image(&webp_lossless(16384, 16384)), None);
+        assert_eq!(sniff_image(&webp_extended(1 << 24, 1)), None);
+        assert_eq!(sniff_image(&webp_extended(8192, 8192)), Some("image/webp"));
+        assert_eq!(sniff_image(&webp_lossless(4000, 3000)), Some("image/webp"));
+        assert_eq!(sniff_image(&gif(8192, 8192)), Some("image/gif"));
+    }
+
     #[test]
     fn mime_and_sniffing() {
         assert_eq!(mime_for_name("IMG_1.JPG"), "image/jpeg");
         assert_eq!(mime_for_name("noext"), "application/octet-stream");
         assert!(valid_mime("image/png") && !valid_mime("image png") && !valid_mime("x"));
-        assert_eq!(sniff_image(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
+        assert_eq!(sniff_image(&png(640, 480)), Some("image/png"));
+        assert_eq!(sniff_image(b"\x89PNG\r\n\x1a\nrest"), None, "no IHDR: nothing could decode it");
         assert_eq!(sniff_image(b"<svg xmlns="), None);
         assert_eq!(sniff_audio(b"ID3\x04\0"), Some("audio/mpeg"));
         assert_eq!(sniff_audio(&[0xFF, 0xFB, 0x90, 0x00]), Some("audio/mpeg"));
