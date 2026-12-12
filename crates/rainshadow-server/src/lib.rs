@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use db::Db;
-pub use http::router;
+pub use http::{router, with_limits};
 
 /// Source of "now" in whole seconds. Injected so tests can move time forward for TTL.
 pub trait Clock: Send + Sync + 'static {

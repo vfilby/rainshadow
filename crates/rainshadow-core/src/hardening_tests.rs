@@ -73,6 +73,50 @@ fn short_init_key(kp: &[u8], signer: &SignatureKeyPair) -> Vec<u8> {
     with_init_key(kp, &[7u8; 10], signer)
 }
 
+/// Rebuild the serialized `MLSMessage(KeyPackage)` `kp` with the *leaf node's* encryption
+/// key replaced by `enc_key`, the leaf re-signed (LeafNodeTBS for a KeyPackage-sourced leaf
+/// is the leaf node itself) and the KeyPackage re-signed over it, both by `signer`. The init
+/// key stays full-length, so a Welcome to it still works: this is the leaf that poisons a
+/// tree once it is merged.
+///
+/// Layout: header (4) · version(2) ciphersuite(2) init_key<V> · leaf = encryption_key<V>
+/// signature_key<V> credential capabilities source lifetime extensions<V> signature<V> ·
+/// KeyPackage extensions<V> (empty here) · signature<V>.
+fn with_leaf_key(kp: &[u8], enc_key: &[u8], signer: &SignatureKeyPair) -> Vec<u8> {
+    assert_eq!(&kp[..4], &[0, 1, 0, 5], "MLSMessage(KeyPackage) header");
+    let leaf_at = 10 + treecheck::XWING_PK_LEN;
+    assert_eq!(&kp[leaf_at..leaf_at + 2], &[0x44, 0xc0], "leaf key is a 1216-byte X-Wing key");
+    let kp_sig_at = kp.len() - 66;
+    assert_eq!(&kp[kp_sig_at..kp_sig_at + 2], &[0x40, 0x40], "64-byte KeyPackage signature");
+    assert_eq!(kp[kp_sig_at - 1], 0, "empty KeyPackage extensions");
+    let leaf_sig_at = kp_sig_at - 1 - 66;
+    assert_eq!(&kp[leaf_sig_at..leaf_sig_at + 2], &[0x40, 0x40], "64-byte leaf signature");
+    let sign = |label: &[u8], content: &[u8]| -> Vec<u8> {
+        let mut tbs = vl(label.len());
+        tbs.extend_from_slice(label);
+        tbs.extend(vl(content.len()));
+        tbs.extend_from_slice(content);
+        let sig = signer.sign(&tbs).unwrap();
+        assert_eq!(sig.len(), 64);
+        let mut out = vl(sig.len());
+        out.extend(sig);
+        out
+    };
+    let mut leaf = vl(enc_key.len());
+    leaf.extend_from_slice(enc_key);
+    leaf.extend_from_slice(&kp[leaf_at + 2 + treecheck::XWING_PK_LEN..leaf_sig_at]);
+    let leaf_sig = sign(b"MLS 1.0 LeafNodeTBS", &leaf);
+    let mut tbs = kp[4..leaf_at].to_vec();
+    tbs.extend(leaf);
+    tbs.extend(leaf_sig);
+    tbs.push(0);
+    let kp_sig = sign(b"MLS 1.0 KeyPackageTBS", &tbs);
+    let mut out = kp[..4].to_vec();
+    out.extend(tbs);
+    out.extend(kp_sig);
+    out
+}
+
 // ---------------------------------------------------------------------------------------
 // treecheck: truncated HPKE keys (RUSTSEC-2026-0331, SPEC §3, §8.4a)
 // ---------------------------------------------------------------------------------------
@@ -115,6 +159,80 @@ async fn truncated_init_key_in_a_key_package_is_refused() {
     let names = n.alice.names(&general).await.unwrap();
     assert_eq!(names.len(), 1, "{names:?}");
     assert_eq!(names[0].nick, "alicenick");
+}
+
+/// A tree poisoned *before* the key-length guard existed is still on disk: `load_group`
+/// never re-ran `tree_ok`, so the first commit that encrypts a path to the short leaf panicked
+/// in libcrux-kem. Here alice's saved network group gets a leaf with a 10-byte encryption key
+/// (merged straight through OpenMLS, past `check_staged`, as a pre-0.2.24 client would have);
+/// her next rekey must fail with a clear error, not a panic, and the group still reads.
+#[tokio::test]
+async fn poisoned_tree_on_disk_refuses_path_commits() {
+    let n = setup().await;
+    let g = GroupRef::Network(n.net);
+    {
+        let mut e = n.alice.inner.engine.lock().await;
+        let (s, c) = e.t_forged_cred(MemberId::random());
+        let kp = e.t_kp(&s, c);
+        // Layout sanity: re-signing with the real leaf key gives an accepted KeyPackage.
+        assert!(e.parse_kp(&kp).is_ok());
+        let real_leaf_key = &kp[12 + treecheck::XWING_PK_LEN..][..treecheck::XWING_PK_LEN];
+        let same = with_leaf_key(&kp, real_leaf_key, &s);
+        assert!(e.parse_kp(&same).is_ok(), "re-signed KeyPackage with the real leaf key");
+        let short = with_leaf_key(&kp, &[7u8; 10], &s);
+        assert!(e.parse_kp(&short).is_err(), "the guard refuses it today");
+        // What a client before the guard did: validate (signatures only) and add.
+        let kpin: KeyPackageIn = match parse_msg(&short).unwrap().extract() {
+            MlsMessageBodyIn::KeyPackage(k) => k,
+            _ => panic!("not a key package"),
+        };
+        let kp = kpin.validate(e.provider.crypto(), ProtocolVersion::Mls10).unwrap();
+        let gid = e.grec(&g).unwrap().group_id.0.clone();
+        let mut grp = e.load_group(&gid).unwrap();
+        let signer = e.signer(n.net).unwrap();
+        grp.add_members(&e.provider, &signer, std::slice::from_ref(&kp)).unwrap();
+        grp.merge_pending_commit(&e.provider).unwrap();
+        assert!(!treecheck::tree_ok(&grp.export_ratchet_tree()), "the saved tree is poisoned");
+        drop(grp);
+        let r = e
+            .commit_with(&g, |grp, p, s| {
+                let b = grp.self_update(p, s, LeafNodeParameters::default()).map_err(mls)?;
+                Ok(Some((b.commit().clone(), None)))
+            })
+            .await;
+        assert!(
+            matches!(&r, Err(ClientError::NotPermitted(m)) if m.contains("leave and rejoin")),
+            "{r:?}"
+        );
+        // Reading the group is unaffected.
+        assert_eq!(e.network_members(n.net).unwrap().len(), 4);
+    }
+}
+
+/// An op can't park op status on an ID that isn't in the network group: receivers ignore
+/// the grant, so a hostile op can't bloat `ops` with made-up IDs or pre-grant someone who
+/// hasn't joined.
+#[tokio::test]
+async fn an_op_grant_to_a_non_member_is_ignored() {
+    let n = setup().await;
+    {
+        let mut e = n.alice.inner.engine.lock().await;
+        // Straight to the wire, past `set_op`'s nick resolution.
+        e.send_app(&GroupRef::Network(n.net), AppBody::Op { member: MemberId::random(), grant: true })
+            .await
+            .unwrap();
+    }
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    for c in [&n.alice, &n.bob, &n.carol] {
+        let e = c.inner.engine.lock().await;
+        let alice = e.t_member(n.net, "alicenick");
+        assert_eq!(e.net(n.net).unwrap().ops, vec![alice]);
+    }
+    // A grant to a member still works.
+    n.alice.set_op(n.net, "bobnick", true).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let e = n.carol.inner.engine.lock().await;
+    assert_eq!(e.net(n.net).unwrap().ops.len(), 2);
 }
 
 /// Someone holding an invite link posts a JoinRequest whose KeyPackage has a 10-byte init

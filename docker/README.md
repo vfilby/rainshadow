@@ -73,6 +73,9 @@ Traefik) or a tunnel. Then:
 * Set `RAINSHADOW_PUBLIC_URL` to the https URL it serves.
 * Turn off its access log for this site, or at least don't keep paths: mailbox IDs are in
   request paths (SPEC §14, L6).
+* Rate-limit per client IP at the proxy. The server refuses requests beyond its in-flight cap
+  with 503 instead of queueing them, but it has no per-IP limit of its own, so one public
+  client can still take every slot for the length of its own slow requests.
 * A Cloudflare tunnel works, but Cloudflare then terminates TLS: it sees every client's IP and
   when it polls which mailbox (not message content). Cloudflare Access can't front the relay,
   because rainshadow's clients aren't browsers.

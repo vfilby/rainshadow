@@ -1307,6 +1307,20 @@ impl Engine {
             self.sync_group(g).await?;
             let rec = self.grec(g)?.clone();
             let mut group = self.load_group(&rec.group_id.0)?;
+            // The guards on Welcomes, GroupInfos, KeyPackages and commits protect new
+            // input; a tree this client merged before they existed (0.2.24) may still hold
+            // a key of the wrong length, and `build` encrypts a path to every copath node
+            // before `check_staged` sees the result. So the *saved* tree is checked here,
+            // before every commit (treecheck; a length check per node, cheap next to the
+            // commit itself).
+            if !treecheck::tree_ok(&group.export_ratchet_tree()) {
+                return Err(ClientError::NotPermitted(
+                    "this group's saved state holds an encryption key of the wrong length \
+                     (from a member accepted before the key-length guard), so no membership \
+                     change or rekey can be made in it: leave and rejoin"
+                        .into(),
+                ));
+            }
             let before = member_ids(&group);
             let before_leaves = leaves(&group);
             let Some((commit, welcome)) = build(&mut group, &self.provider, &signer)? else {
@@ -2378,6 +2392,16 @@ impl Engine {
                 // would leave the network without an op is ignored. The sender-side guard in
                 // `set_op` can't catch two ops de-opping each other in the same window.
                 if !grant && n.ops.len() == 1 && n.ops[0] == member {
+                    return;
+                }
+                // Op status goes with membership (SPEC §7.4): a grant to someone who isn't
+                // in the network group is ignored, so `ops` can't be bloated with made-up
+                // IDs and a grant can't be parked for a member who hasn't joined yet.
+                if grant
+                    && !self
+                        .network_members(net)
+                        .is_ok_and(|members| members.contains(&member))
+                {
                     return;
                 }
                 {
@@ -3746,6 +3770,8 @@ impl Engine {
         if !n.ops.contains(&n.my_member) {
             return Err(ClientError::NotPermitted("you are not an op".into()));
         }
+        // `member_by_nick` resolves among current network members only, so a grant can
+        // never name someone who isn't in the group (receivers ignore one that does).
         let target = self.member_by_nick(net, nick)?;
         // A network with no op can't invite, kick or manage channels again, ever: the
         // last op stays one until someone else is made op.

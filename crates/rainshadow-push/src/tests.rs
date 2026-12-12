@@ -315,3 +315,40 @@ fn the_default_rate_table_fits_in_memory() {
     let worst = Limits::default().max_tokens * crate::MAX_TOKEN_STATE_BYTES;
     assert!(worst <= 64 * 1024 * 1024, "{worst} bytes");
 }
+
+/// A relay at its in-flight cap refuses the next request at once (503) instead of queueing
+/// it until the deadline (SPEC §14, "Server load shedding").
+#[tokio::test]
+async fn requests_past_the_in_flight_cap_are_shed_not_queued() {
+    use axum::Router;
+    use axum::routing::get;
+    use tokio::sync::Notify;
+
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (s, r) = (started.clone(), release.clone());
+    let slow = Router::new().route(
+        "/slow",
+        get(move || {
+            let (s, r) = (s.clone(), r.clone());
+            async move {
+                s.notify_one();
+                r.notified().await;
+                "done"
+            }
+        }),
+    );
+    let app = with_limits(slow, Duration::from_secs(60), 1);
+    let get = || Request::get("/slow").body(Body::empty()).unwrap();
+    let first = tokio::spawn(app.clone().oneshot(get()));
+    started.notified().await;
+    let shed = tokio::time::timeout(Duration::from_secs(5), app.clone().oneshot(get()))
+        .await
+        .expect("a shed request answers at once")
+        .unwrap();
+    assert_eq!(shed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    release.notify_one();
+    assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+    release.notify_one();
+    assert_eq!(app.oneshot(get()).await.unwrap().status(), StatusCode::OK);
+}

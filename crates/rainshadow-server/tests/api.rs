@@ -5,6 +5,7 @@
 //! client does. Admission, keys, rotation and invites have their own tests at the end.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -1091,4 +1092,53 @@ async fn invite_mailboxes_have_small_caps() {
         assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::OK);
     }
     assert_eq!(post(&s, ik, false, inv).await.status, StatusCode::INSUFFICIENT_STORAGE);
+}
+
+/// A server at its in-flight cap refuses the next request at once (503) instead of queueing
+/// it behind the slow ones until the deadline, so a handful of slow unauthenticated requests
+/// can't stall every client for a deadline per round (SPEC §14, "Server load shedding").
+#[tokio::test]
+async fn requests_past_the_in_flight_cap_are_shed_not_queued() {
+    use axum::routing::get;
+    use tokio::sync::Notify;
+
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (s, r) = (started.clone(), release.clone());
+    let slow = Router::new().route(
+        "/slow",
+        get(move || {
+            let (s, r) = (s.clone(), r.clone());
+            async move {
+                s.notify_one();
+                r.notified().await;
+                "done"
+            }
+        }),
+    );
+    let app = rainshadow_server::with_limits(slow, Duration::from_secs(60), 1);
+
+    let get = || Request::builder().uri("/slow").body(Body::empty()).unwrap();
+    let first = tokio::spawn(app.clone().oneshot(get()));
+    started.notified().await;
+
+    // The one slot is taken: the next request is refused now, not at the deadline.
+    let shed = tokio::time::timeout(Duration::from_secs(5), app.clone().oneshot(get()))
+        .await
+        .expect("a shed request answers at once")
+        .unwrap();
+    assert_eq!(shed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        shed.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+
+    release.notify_one();
+    let first = first.await.unwrap().unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+
+    // The slot is free again.
+    release.notify_one();
+    let third = app.oneshot(get()).await.unwrap();
+    assert_eq!(third.status(), StatusCode::OK);
 }

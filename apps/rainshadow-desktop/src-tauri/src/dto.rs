@@ -272,7 +272,7 @@ mod tests {
         assert_eq!(media_kind("tone.OPUS", "application/octet-stream"), Some(FileMediaDto::Audio));
         assert_eq!(media_kind("a.m4a", "audio/mp4"), Some(FileMediaDto::Audio));
         assert_eq!(media_kind("a.png", "image/png"), None);
-        assert!(openable_name("notes.PDF") && openable_name("song.mp3") && openable_name("a.docx"));
+        assert!(openable_name("notes.PDF") && openable_name("song.mp3") && openable_name("a.mp4"));
         for bad in ["Installer.app", "run.command", "x.SH", "setup.pkg", "a.dmg", "Makefile", "link.webloc", "a.zip"] {
             assert!(!openable_name(bad), "{bad}");
         }

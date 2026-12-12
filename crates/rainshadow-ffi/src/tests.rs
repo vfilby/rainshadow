@@ -344,3 +344,28 @@ fn push_settings_through_the_c_abi() {
     assert_eq!(app.call("push_settings", json!({}))["enabled"], false);
     assert_eq!(app.call("push_notify_seeds", json!({})), json!([]));
 }
+
+/// A call takes its cancellation token before it can touch the `Client`. If a `lock` runs to
+/// completion before the call gets going (it was spawned, but the runtime scheduled the lock
+/// first), the call must still be cancelled instead of running with the data key alive
+/// while the UI says locked. Before the fix, such a call registered its abort handle after
+/// `lock` had drained the in-flight list and ran to the end.
+#[tokio::test]
+async fn lock_aborts_call_registered_late() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = State::new(dir.path().join("data"), 1000, Arc::new(|_: &[u8]| {}));
+    let token = st.cancel_token();
+    assert!(st.lock().await, "nothing holds the data dir");
+    let started = Instant::now();
+    let r: Result<u8, _> = st
+        .guarded(token, async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok(7)
+        })
+        .await;
+    assert_eq!(r.unwrap_err().kind, "locked");
+    assert!(started.elapsed() < Duration::from_secs(5), "cancelled at once, not run");
+    // A call started after the lock runs under a fresh token.
+    let r: Result<u8, _> = st.guarded(st.cancel_token(), async { Ok(8) }).await;
+    assert_eq!(r.unwrap(), 8);
+}

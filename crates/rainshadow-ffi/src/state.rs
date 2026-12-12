@@ -5,7 +5,6 @@
 //! only runs between an unlock and the next [`State::lock`] (the app locks whenever it
 //! leaves the foreground). Locking shuts the client down, which drops the data key.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,6 +16,7 @@ use rainshadow_dto::{ErrorDto, EventDto};
 use serde::Serialize;
 use tokio::sync::RwLock;
 use tokio::sync::broadcast::error::RecvError;
+use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::keychain;
@@ -37,10 +37,11 @@ pub struct State {
     /// Bumped by every `lock`. An unlock that started before a lock can't start the core
     /// after it (the app went to the background while Argon2id was running).
     lock_gen: AtomicU64,
-    /// Calls in flight, so `lock` can stop them: each holds a `Client` and with it the
-    /// engine and the data key.
-    inflight: Mutex<HashMap<u64, tokio::task::AbortHandle>>,
-    next_call: AtomicU64,
+    /// Cancelled by `lock`, then replaced. Every call that may hold a `Client` (and with
+    /// it the engine and the data key) takes the current token *before* it starts
+    /// (`cancel_token`) and runs under it (`guarded`), so a call that got its `Client` just
+    /// as the app locked is dropped by the lock too, however late it got going.
+    cancel: Mutex<CancellationToken>,
     /// Wrong passcodes in a row, and when the last one was: after three, each try waits
     /// longer (on top of Argon2id's cost).
     failures: Mutex<(u32, Option<Instant>)>,
@@ -75,8 +76,7 @@ impl State {
             events,
             kdf: KdfParams::DEFAULT,
             lock_gen: AtomicU64::new(0),
-            inflight: Mutex::new(HashMap::new()),
-            next_call: AtomicU64::new(0),
+            cancel: Mutex::new(CancellationToken::new()),
             failures: Mutex::new((0, None)),
             push_relays: Mutex::new(Vec::new()),
         }
@@ -86,15 +86,25 @@ impl State {
         *self.push_relays.lock().expect("relays lock") = relays;
     }
 
-    /// Register a call in flight; `lock` aborts what's still running.
-    pub fn track(&self, h: tokio::task::AbortHandle) -> u64 {
-        let id = self.next_call.fetch_add(1, Ordering::SeqCst);
-        self.inflight.lock().expect("inflight lock").insert(id, h);
-        id
+    /// The token the next call runs under. Take it before anything that could clone the
+    /// `Client`: a `lock` that happens afterwards cancels this very token.
+    pub fn cancel_token(&self) -> CancellationToken {
+        self.cancel.lock().expect("cancel lock").clone()
     }
 
-    pub fn untrack(&self, id: u64) {
-        self.inflight.lock().expect("inflight lock").remove(&id);
+    /// Run `call` until it finishes or `token` is cancelled by a `lock`, whichever is first;
+    /// a cancelled call is dropped where it stands and answers `locked`. (A send that was
+    /// half done is in the persistent outbox and goes out after the next unlock.)
+    pub async fn guarded<T>(
+        &self,
+        token: CancellationToken,
+        call: impl std::future::Future<Output = R<T>>,
+    ) -> R<T> {
+        tokio::select! {
+            biased;
+            _ = token.cancelled() => Err(ErrorDto { kind: "locked".into(), message: "rainshadow was locked meanwhile".into() }),
+            r = call => r,
+        }
     }
 
     fn generation(&self) -> u64 {
@@ -315,19 +325,23 @@ impl State {
     pub async fn lock(&self) -> bool {
         self.lock_gen.fetch_add(1, Ordering::SeqCst);
         let c = self.client.write().await.take();
+        // Once the slot is empty, swap the token: a call that took the old one may hold a
+        // `Client` and is cancelled below; one that takes the new token finds no `Client`.
+        let running = std::mem::replace(
+            &mut *self.cancel.lock().expect("cancel lock"),
+            CancellationToken::new(),
+        );
         if let Some(c) = c {
             let _ = c.shutdown().await;
         }
         // The poller lets go within a pass. Calls in flight hold their own `Client`: give
         // them a moment (a send that's half done is in the persistent outbox and goes out
-        // after the next unlock), then abort them.
+        // after the next unlock), then cancel them.
         if self.engine_gone(20).await {
+            running.cancel();
             return true;
         }
-        let pending: Vec<_> = self.inflight.lock().expect("inflight lock").drain().collect();
-        for (_, h) in pending {
-            h.abort();
-        }
+        running.cancel();
         self.engine_gone(400).await
     }
 

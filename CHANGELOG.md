@@ -8,6 +8,22 @@ release lists its commits.
 
 ## Unreleased
 
+### Five fixes from the audit's open list
+
+No protocol change; details in SPEC.md §14 and the wiki's Security updates page.
+
+- A group whose saved state holds an encryption key of the wrong length (accepted before
+  the 0.2.24 guard) no longer crashes the app on its next membership change or rekey: the
+  commit is refused with an error that says to leave and rejoin.
+- Phone apps: a call that picked up the engine just as the app locked is cancelled by the
+  lock, however late it got going; a lock that still finds data in use says so.
+- Server and push relay: requests beyond the in-flight cap are refused at once with 503
+  instead of queueing until the deadline. Put per-IP rate limits at a public proxy.
+- An op grant naming someone who isn't in the network is ignored.
+- Open hands only PDF, plain text, plain images, and MP3/M4A/AAC/WAV/FLAC/MP4/MOV/M4V to
+  the OS. Office documents, RTF, EPUB, HEIC, TIFF, Ogg, WebM and Matroska can still be
+  saved, not opened.
+
 ### Phone apps: the network buffer
 
 iOS and Android list each network's own buffer as a **Network** row above its channels, as

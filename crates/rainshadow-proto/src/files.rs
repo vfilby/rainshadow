@@ -193,13 +193,15 @@ pub fn sniff_pdf(bytes: &[u8]) -> bool {
     bytes.starts_with(b"%PDF-")
 }
 
-/// Kinds of file a client may hand to the OS's default app (open / `o`): documents,
-/// pictures, audio and video. Not apps, scripts, installers, shortcuts or archives: a file
-/// from someone else must never run because a key was pressed. Lower case, no dot.
+/// Kinds of file a client may hand to the OS's default app (open / `o`): PDF, plain text,
+/// plain images, and the audio and video containers every supported OS plays with its own
+/// decoder. Not apps, scripts, installers, shortcuts or archives (a file from someone else
+/// must never run because a key was pressed), and not formats whose default handler is
+/// macro-capable or third-party code: office documents, RTF, EPUB, HEIC, TIFF, Ogg, WebM,
+/// Matroska. The in-app player still plays Ogg and Opus inline. Lower case, no dot.
 pub const OPENABLE_EXTS: &[&str] = &[
-    "pdf", "txt", "md", "csv", "json", "log", "rtf", "epub", "docx", "xlsx", "pptx", "odt", "ods", "odp", "png", "jpg",
-    "jpeg", "gif", "webp", "heic", "bmp", "tif", "tiff", "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "mp4",
-    "mov", "m4v", "webm", "mkv",
+    "pdf", "txt", "md", "csv", "json", "log", "png", "jpg", "jpeg", "gif", "webp", "bmp", "mp3", "m4a", "aac", "wav",
+    "flac", "mp4", "mov", "m4v",
 ];
 
 /// `name` (a sanitized file name or a path's last part) has an extension in [`OPENABLE_EXTS`].
@@ -289,6 +291,11 @@ mod tests {
         assert_eq!(sniff_audio(b"%PDF-1.7"), None);
         assert!(openable_name("Q3 report.PDF") && openable_name("pod-call.mp3"));
         for bad in ["Installer.app", "run.command", "x.sh", "setup.pkg", "a.dmg", "Makefile", "a.webloc", "a.zip", ".pdf"] {
+            assert!(!openable_name(bad), "{bad}");
+        }
+        // Macro-capable office formats and third-party-parsed containers aren't handed to
+        // the OS (SPEC §8.8); they can still be saved.
+        for bad in ["budget.xlsx", "memo.docx", "deck.pptx", "notes.odt", "a.rtf", "book.epub", "a.heic", "a.tiff", "a.mkv", "a.webm", "a.ogg", "a.opus"] {
             assert!(!openable_name(bad), "{bad}");
         }
         assert!(sniff_pdf(b"%PDF-1.7\n") && !sniff_pdf(b" %PDF-1.7") && !sniff_pdf(b"%PD"));

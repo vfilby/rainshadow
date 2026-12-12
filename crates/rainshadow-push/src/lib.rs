@@ -248,23 +248,37 @@ pub fn spawn_sweeper(relay: Relay, every: Duration) -> tokio::task::JoinHandle<(
     })
 }
 
-/// The API with its limits: a deadline per request (408) and a cap on requests in flight.
-/// The relay is a public endpoint; a client that trickles its body must not hold it.
+/// The API with its limits ([`with_limits`]). The relay is a public endpoint; a client that
+/// trickles its body must not hold it.
 pub fn router(relay: Relay) -> Router {
-    Router::new()
+    let app = Router::new()
         .route(&wake::relay_wake_path(), post(wake_handler))
         .route(&wake::relay_info_path(), get(info_handler))
         .route("/healthz", get(|| async { "ok" }))
         .fallback(|| async { StatusCode::NOT_FOUND })
-        .with_state(relay)
-        .layer(
-            tower::ServiceBuilder::new()
-                .layer(tower_http::timeout::TimeoutLayer::with_status_code(
-                    StatusCode::REQUEST_TIMEOUT,
-                    REQUEST_TIMEOUT,
-                ))
-                .layer(tower::limit::GlobalConcurrencyLimitLayer::new(MAX_IN_FLIGHT)),
-        )
+        .with_state(relay);
+    with_limits(app, REQUEST_TIMEOUT, MAX_IN_FLIGHT)
+}
+
+/// Wrap `app` in the relay's limits: a deadline per request (408), a cap on requests in
+/// flight, and, outside the cap, load shedding: a request that arrives while every slot is
+/// taken is refused at once with 503 instead of queueing for a slot until its deadline, so
+/// slow requests stall only themselves (SPEC §14, "Server load shedding").
+pub fn with_limits(app: Router, timeout: Duration, in_flight: usize) -> Router {
+    app.layer(
+        tower::ServiceBuilder::new()
+            .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+                StatusCode::REQUEST_TIMEOUT,
+                timeout,
+            ))
+            .layer(axum::error_handling::HandleErrorLayer::new(
+                |_: axum::BoxError| async { StatusCode::SERVICE_UNAVAILABLE },
+            ))
+            .layer(tower::load_shed::LoadShedLayer::new())
+            .layer(tower::limit::GlobalConcurrencyLimitLayer::new(
+                in_flight.max(1),
+            )),
+    )
 }
 
 async fn info_handler(State(relay): State<Relay>) -> Response {

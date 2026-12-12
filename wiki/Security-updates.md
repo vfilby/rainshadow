@@ -15,6 +15,43 @@ Report security problems privately through the repository's
 [security advisories](https://github.com/vfilby/rainshadow/security/advisories/new), not in a
 public issue.
 
+## 0.2.32 (2026-12-12): five fixes from the open list
+
+Five of the limitations the second pass left open, each closed with a regression test. No
+protocol change. Tests live in
+[`hardening_tests.rs`](https://github.com/vfilby/rainshadow/blob/main/crates/rainshadow-core/src/hardening_tests.rs),
+the FFI crate's `src/tests.rs`, the server's
+[`tests/api.rs`](https://github.com/vfilby/rainshadow/blob/main/crates/rainshadow-server/tests/api.rs),
+the relay's `src/tests.rs`, and the proto crate's `files.rs`.
+
+- **Poisoned tree on disk (Medium).** The key-length guards added in 0.2.24 check material
+  as it arrives, but a client that had accepted a member with a truncated encryption key
+  *before* then still had that key in its saved group, and its next membership change or
+  rekey crashed the app (libcrux-kem, RUSTSEC-2026-0331). Every commit now checks the saved
+  tree first and refuses with an error that says to leave and rejoin the group; reading and
+  sending in it still work. Test: `poisoned_tree_on_disk_refuses_path_commits`.
+- **FFI lock race (Medium).** On the phones, a call that had just picked up the engine as
+  the app locked could slip past the lock's cleanup and run to completion with the data key
+  in memory while the screen said locked. Every call now takes a cancellation token before
+  it starts, and locking cancels it, however late the call got going. A lock that still
+  finds the data in use reports it instead of returning silently. Test:
+  `lock_aborts_call_registered_late`.
+- **Server load shedding (Medium).** The server (and the push relay) queued requests beyond
+  the in-flight cap until the 60-second deadline, so a handful of slow unauthenticated
+  requests could stall every client for a minute per round. Requests past the cap are now
+  refused at once with 503. Public deployments should also rate-limit per IP at the proxy;
+  `docker/README.md` says so. Tests: `requests_past_the_in_flight_cap_are_shed_not_queued`
+  (server and relay).
+- **Unbounded op grants (Low).** An op could grant op status to any member ID, including one
+  not in the network, and the list only shrank on a de-op. Grants to non-members are now
+  ignored by every receiver. Test: `an_op_grant_to_a_non_member_is_ignored`.
+- **Openable file types (Low).** Open handed macro-capable office documents (`docx`, `xlsx`,
+  `pptx`, OpenDocument), RTF, EPUB and third-party-parsed media containers (`heic`, `tiff`,
+  `ogg`, `opus`, `webm`, `mkv`) to the OS's default app. The list is now PDF, plain text,
+  PNG, JPEG, GIF, WebP, BMP, MP3, M4A, AAC, WAV, FLAC, MP4, MOV and M4V. The other types can
+  still be saved, and the in-app player still plays Ogg and Opus. Tests: the `files` tests
+  in the proto crate and the desktop's `files.test.ts`.
+
 ## 0.2.30 (2026-12-12): audit, second pass
 
 A re-review after the audit fixes landed, covering the fixes themselves, the multi-device
@@ -117,10 +154,9 @@ and the push relay's `src/tests.rs` and `src/apns.rs`.
 
 Still open from this pass, each with an issue: the envelope version byte isn't authenticated,
 notification previews can be replayed by the relay, `Secret32` keys aren't wiped, an op can
-re-add a kicked member's ID, the server queues rather than sheds load, a tree poisoned before
-0.2.24 isn't re-checked on load, an in-flight phone-app call can outlive `lock`, iOS inline
-images have no pixel cap, Android biometric errors aren't all caught, and the openable file
-types and the markdown URL parser deserve a trim. See
+re-add a kicked member's ID, iOS inline images have no pixel cap, Android biometric errors
+aren't all caught, and the markdown URL parser deserves a trim. (Load shedding, the poisoned
+tree, the FFI lock race and the openable file types were fixed in 0.2.32, above.) See
 [Known limitations](Security-deep-dive#known-limitations).
 
 ## 0.2.27 (2026-12-11): audit follow-up

@@ -46,6 +46,8 @@ describe("files", () => {
     expect(openableName("Makefile")).toBe(false);
     expect(openableName("run.command")).toBe(false);
     expect(openableName("a.zip")).toBe(false);
+    expect(openableName("budget.xlsx")).toBe(false);
+    expect(openableName("clip.mkv")).toBe(false);
     expect(openableName("/Users/mock/Downloads/x.MP3")).toBe(true);
     expect(clock(0)).toBe("0:00");
     expect(clock(61.7)).toBe("1:01");

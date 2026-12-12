@@ -144,16 +144,19 @@ pub(crate) fn spawn_call(
         method.as_str(),
         "lock" | "erase_all" | "app_info" | "setup" | "unlock" | "unlock_biometric" | "set_biometric_availability"
     );
+    // Taken before the call can touch the `Client`, so a `lock` from here on cancels it.
+    let token = abortable.then(|| state.cancel_token());
     rt.spawn(async move {
-        // The inner task may panic or be aborted; the outer one still answers, so the
-        // caller's continuation always resumes.
-        let st = state.clone();
-        let inner = tokio::spawn(async move { dispatch::call(&state, &method, &args, body).await });
-        let id = abortable.then(|| st.track(inner.abort_handle()));
+        // The inner task may panic; the outer one still answers, so the caller's
+        // continuation always resumes.
+        let inner = tokio::spawn(async move {
+            let call = dispatch::call(&state, &method, &args, body);
+            match token {
+                Some(t) => state.guarded(t, call).await,
+                None => call.await,
+            }
+        });
         let result = inner.await;
-        if let Some(id) = id {
-            st.untrack(id);
-        }
         let fail = |e: ErrorDto| serde_json::to_vec(&e).unwrap_or_default();
         match result {
             Ok(Ok(dispatch::Out::Json(v))) => {

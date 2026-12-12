@@ -493,8 +493,8 @@ drops expired tickets, network keys past their grace, expired invite keys and id
   the environment instead (`RAINSHADOW_LISTEN`, `RAINSHADOW_DB`, `RAINSHADOW_PUBLIC_URL`,
   `RAINSHADOW_TLS_CERT`, …). `:memory:` is for tests.
 * Caps: 16 live commits and 16384 live entries per mailbox; 4 MiB of payload per fetch.
-* Request deadline 60 s (408), at most 256 requests in flight across all routes (more wait),
-  10 s to send request headers. Responses carry `Cache-Control: no-store`. SIGTERM finishes
+* Request deadline 60 s (408), at most 256 requests in flight across all routes (more are
+  refused at once with 503), 10 s to send request headers. Responses carry `Cache-Control: no-store`. SIGTERM finishes
   in-flight requests (up to 10 s) and exits.
 * **No request logging of mailbox IDs, network IDs or client IPs** at info level. Debug
   logging may print them only behind an explicit `--debug-log-ids` flag.
@@ -1044,8 +1044,11 @@ whose message they saw while still in the group.
   the result `com.apple.quarantine` so Gatekeeper checks it like a browser download; if the
   tag can't be set, the save is reported as failed and nothing opens. Files are created
   with `create_new`, so a planted symlink is never followed. Neither client runs a received
-  file; "Open" (TUI `/open`, the app's Open) hands a saved file of a document, image, audio
-  or video type to the OS's default app, and refuses other types.
+  file; "Open" (TUI `/open`, the app's Open) hands a saved file to the OS's default app only
+  if its type is one the OS renders itself (`OPENABLE_EXTS`: PDF, plain text, PNG, JPEG,
+  GIF, WebP, BMP, MP3, M4A, AAC, WAV, FLAC, MP4, MOV, M4V), and refuses other types. Formats
+  whose default handler is macro-capable or third-party code (office documents, RTF, EPUB,
+  HEIC, TIFF, Ogg, WebM, Matroska) can be saved but not opened from rainshadow.
 * **Inline images (app):** shown only if the bytes sniff as PNG, JPEG, GIF or WebP (magic
   bytes, whatever `mime` says; never SVG) and the file is at most 16 MB. Such images are
   fetched when their line scrolls into view.
@@ -1601,8 +1604,8 @@ Fixed in the second pass of the audit (2026-12-12, release 0.2.30; no protocol c
 * **Relay: memory.** The rate table's default of 200 000 devices could reach about 680 MiB of
   self-minted state against a 128 MiB container, an OOM kill rather than dropped wakes. The
   default is 16 384 (`--max-tokens`), bounded by `MAX_TOKEN_STATE_BYTES`; requests get a 10 s
-  deadline, a cap of 256 in flight and a 10 s header-read timeout, like the server's. Test:
-  `the_default_rate_table_fits_in_memory`.
+  deadline, a cap of 256 in flight (more are refused with 503) and a 10 s header-read
+  timeout, like the server's. Test: `the_default_rate_table_fits_in_memory`.
 * **Relay: cap lifetime.** `CAP_LIFETIME_MS` is 7 days (was 30) and `CAP_REFRESH_MS` 2 days
   (was 7), bounding how long an ex-member's copy of a cap keeps working (§13.2).
 * **Last op leaving.** `/network leave` by the only op of a network that still has members
@@ -1637,6 +1640,36 @@ Fixed in the second pass of the audit (2026-12-12, release 0.2.30; no protocol c
   commit SHA with Dependabot keeping them current; `*.p8` is ignored by git; `SECURITY.md`
   points at private vulnerability reporting, which is now enabled on the repository.
 
+Fixed from the second pass's open list (2026-12-12, release 0.2.32; no protocol change):
+* **Poisoned tree on disk.** The treecheck guards cover new input (Welcomes, GroupInfos,
+  KeyPackages, commits) but a client that merged a leaf with a truncated key before 0.2.24
+  kept it, and its next path commit still panicked in libcrux-kem: `commit_with` builds the
+  commit (which encapsulates to every copath node) before `check_staged` sees the result.
+  `commit_with` now runs `tree_ok` on the saved tree before building, and refuses with a
+  `NotPermitted` error that says to leave and rejoin. Reading and sending in the group still
+  work. Test: `poisoned_tree_on_disk_refuses_path_commits` (a short-key leaf is merged
+  through OpenMLS directly, past the guard, then a rekey must error, not panic).
+* **Unbounded op grants.** An `Op { grant: true }` for an ID that isn't in the network group
+  is ignored on receipt (`ops` was already capped to members on every network commit, so
+  only grants to non-members could bloat it or park op status for someone not yet joined).
+  Test: `an_op_grant_to_a_non_member_is_ignored`.
+* **FFI lock race.** A call could clone the `Client` before `lock` took the slot and register
+  its abort handle after `lock` had drained the in-flight list, then run to the end with the
+  data key alive. Calls now take a `CancellationToken` from `State` *before* they start and
+  run under it; `lock` swaps the token once the slot is empty and cancels the old one, so a
+  late starter is dropped too. A `lock` that still finds the data dir held answers `busy`
+  instead of a silent `false`. Test: `lock_aborts_call_registered_late`.
+* **Openable file types.** `OPENABLE_EXTS` (§8.8) is PDF, plain text, PNG/JPEG/GIF/WebP/BMP,
+  MP3/M4A/AAC/WAV/FLAC and MP4/MOV/M4V: formats every supported OS renders with its own
+  code. Office documents, RTF, EPUB, HEIC, TIFF, Ogg, WebM and Matroska can be saved but no
+  longer opened from rainshadow. Test: the `files` tests in `rainshadow-proto` and the
+  desktop's `files.test.ts`, which keeps the TypeScript copy equal to the Rust list.
+* **Server load shedding.** The server and the relay put `tower::load_shed` outside the
+  in-flight cap: a request arriving while every slot is taken gets 503 at once instead of
+  waiting for a slot until the 60 s deadline, so slow unauthenticated requests stall only
+  themselves. Public deployments should still rate-limit per IP at the proxy (docker/README).
+  Tests: `requests_past_the_in_flight_cap_are_shed_not_queued` (server and relay).
+
 Still open, by design or because the fix is a redesign. Each row is a GitHub issue labelled
 `known-limitation` (https://github.com/vfilby/rainshadow/issues?q=label%3Aknown-limitation):
 
@@ -1663,7 +1696,6 @@ Still open, by design or because the fix is a redesign. Each row is a GitHub iss
 | At-rest migration failure | If turning encryption on or off fails *after* the commit point and recovery fails too (disk full, permissions), the running client keeps its previous key and its next save writes a file in the old format beside a committed `migration.json`; the next open's roll-forward then replaces it with the older `.migrating` copy. Needs an I/O failure at exactly that moment. | After a failed recovery, refuse further saves until restart (or re-run recovery before each save). |
 | KeyPackage burned by a bad Welcome | OpenMLS deletes a KeyPackage's private key when a Welcome to it is staged, before the engine's checks run. A hostile member gains nothing beyond the claim it already made, but a malicious server that hands one KeyPackage to two claimers turns the honest Welcome into a silent `NoMatchingKeyPackage` while the inviter believes it was delivered. | Count unexpected `NoMatchingKeyPackage`s and warn; peer confirmation of Welcomes. |
 | IDs in error text | `reqwest` error strings carry the request URL, so a transport error shown in a buffer ("… /v2/mailbox/<id> …") names a stored mailbox ID or network scope. Not a secret the server lacks, but a client log written to disk would hold them. | Strip URLs from `TransportError::Network` messages. |
-| Unbounded op grants | Ops can grant op to any member ID, including ones not on the network, and `ops` only grows until a de-op; a hostile op can bloat it. The last op can no longer de-op themself by accident (above), but a modified client can. | Cap `ops` to current members on every network commit (done for removals) and ignore grants to non-members. |
 | Any device is you | Each of my devices can act as me in full: speak, invite, link a further device, or remove my other devices. A stolen, unlocked device (or a leaked device link, for its 30 minutes) is a stolen identity until one of my other devices removes it, which every member sees. | A confirmation code at link time; a per-member device key that cross-signs device keys, with removals needing it; encryption at rest on by default (it is). |
 | Old client joins later | Linking waits for every current member's `MultiDevice` (§3.2), but nothing stops an op from later inviting someone whose client predates devices into a network where people already use several: that client treats those members as unbound (drops their messages, rejects their commits) and forks off. Everyone on the same release avoids it. | Refuse the `JoinRequest` when the joiner's KeyPackage doesn't advertise device support (a leaf capability), once networks are old enough that every client sets it. |
 | Device sweep race | If two of my devices both open a query with the same peer at once, they may end up in different query groups with that peer; my other devices keep whichever reached them first. | A deterministic query group ID derived from both member IDs (§12). |
@@ -1674,10 +1706,6 @@ Still open, by design or because the fix is a redesign. Each row is a GitHub iss
 | Preview replay | A sealed preview (§8.9) carries no timestamp and empty associated data, so the relay can re-attach an old sealed preview to a later push and the lock screen shows an old message as new. The app shows only what really arrived. | A timestamp in the preview and the cap ID in its AAD; the extension drops stale or mismatched previews. |
 | Secrets not wiped | `Secret32` and `SealKey` are `Copy` and never zeroized: network secrets, write keys, invite secrets, seal keys and notify seeds stay in memory until overwritten, and the seed list behind `push_notify_seeds` is built in a plain `Vec` before the FFI wraps a copy. §9.1's "Rust-side copies are Zeroizing" doesn't hold for them. | Drop `Copy`, implement `ZeroizeOnDrop`, return seeds in zeroizing buffers. |
 | Resurrected member ID | After a kick, an op can add a leaf carrying the kicked member's ID with a key the op controls (§8.4a sees a new member). Nicks aren't pruned on removal, so the leaf inherits the nick and, since `Edit` matches by member ID, can edit that member's old messages. Refusing such Adds client-side would fork unless every client, joiners included, knows the removal. | Carry former member IDs in the state snapshot and refuse network Adds for them; prune nicks on removal. |
-| Poisoned tree on disk | A client that merged a leaf with a truncated key before 0.2.24 keeps it: `load_group` doesn't re-run `tree_ok`, so its first path commit still panics in libcrux-kem. Needs a hostile member from before the guard. | `tree_ok` on load (or once at startup); mark the group broken, refuse path commits and tell the user to leave and rejoin. |
-| FFI lock race | A call that cloned the `Client` before `lock` took the slot but registered its abort handle after `lock` drained the in-flight list runs to completion (a 64 MB `send_file`, say) with the data key alive while the UI says locked. | A cancellation token every call selects against, or re-check the generation after obtaining the client. |
 | iOS image dimensions | Inline images are decoded with `UIImage(data:)` from core-sniffed bytes of up to 16 MB with no pixel cap; a 20000×20000 PNG decodes to about 1.6 GB and the app is killed each time the line scrolls into view. Android downsamples to 2048 px. | Decode through `CGImageSourceCreateThumbnailAtIndex` with a 2048 px cap, or have the core's image sniff refuse oversized dimensions for every client. |
 | Android biometric robustness | `existingKey()` runs outside `runCatching`, so a KeyStore exception shows as a raw string and skips `forget()`; `enable_biometric_key` is abortable, so a lock between the vault update and the callback leaves an orphan wrapping (biometrics offered, always failing over to the passcode). No secret exposure. | Wrap in `runCatching`; make `enable_biometric_key` non-abortable or turn biometrics off on any failure. |
-| Openable file types | "Open" hands macro-capable office formats and third-party-parsed containers (`mkv`, `webm`, `heic`, `tiff`) to the OS's default app. | Trim `OPENABLE_EXTS` to formats the OS renders itself. |
 | Markdown URL parsing | `url_end` recounts parentheses over the URL for every trailing character it strips: quadratic, bounded by the 4 KiB text cap to tens of milliseconds, paid per redraw in the TUI. | Count once. |
-| Server load shedding | The server's in-flight cap queues requests instead of refusing them, so 256 slow unauthenticated requests stall every client for up to the 60 s deadline per round. Tailscale-only deployments aren't exposed; public proxies are. | `load_shed` (503) behind the limit; per-IP limits at the proxy. |

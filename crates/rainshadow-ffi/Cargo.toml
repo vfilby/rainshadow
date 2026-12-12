@@ -19,6 +19,7 @@ rainshadow-dto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tokio-util = "0.7"
 zeroize = "1"
 
 # Face ID unlock: the data key's wrapping key in the Keychain behind biometry (keychain.rs).

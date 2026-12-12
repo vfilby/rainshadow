@@ -67,9 +67,8 @@ export function mediaKind(name: string, mime: string): "audio" | "pdf" | null {
 /** What Open hands to the default app: documents, pictures, audio and video. The same list
  *  as rainshadow_proto::files::OPENABLE_EXTS (the bridge enforces it; a test keeps them equal). */
 export const OPENABLE_EXTS = [
-  "pdf", "txt", "md", "csv", "json", "log", "rtf", "epub", "docx", "xlsx", "pptx", "odt", "ods", "odp", "png", "jpg",
-  "jpeg", "gif", "webp", "heic", "bmp", "tif", "tiff", "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "mp4",
-  "mov", "m4v", "webm", "mkv",
+  "pdf", "txt", "md", "csv", "json", "log", "png", "jpg", "jpeg", "gif", "webp", "bmp", "mp3", "m4a", "aac", "wav",
+  "flac", "mp4", "mov", "m4v",
 ];
 
 export function openableName(name: string): boolean {

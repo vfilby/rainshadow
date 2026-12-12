@@ -124,7 +124,12 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
             Ok(Out::Secret(Zeroizing::new(json.as_bytes().to_vec())))
         }
         "lock" => {
-            st.lock().await;
+            if !st.lock().await {
+                return Err(ErrorDto {
+                    kind: "busy".into(),
+                    message: "rainshadow is locked, but a call still held its data; quit the app to be sure".into(),
+                });
+            }
             ok(st.app_info().await)
         }
         "retry_startup" => {

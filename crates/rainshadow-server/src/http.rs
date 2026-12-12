@@ -7,8 +7,10 @@
 //! ID; the handler checks the key, computes the stored ID `kdf::scoped_id(net, inner)` and
 //! keeps neither input (SPEC §6.3).
 
+use axum::BoxError;
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::error_handling::HandleErrorLayer;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -26,7 +28,9 @@ use rainshadow_proto::ids::{MailboxId, ServerNetId};
 use rainshadow_proto::invite::ticket_ok;
 use rainshadow_proto::kdf;
 use serde::de::DeserializeOwned;
+use std::time::Duration;
 use tower::limit::GlobalConcurrencyLimitLayer;
+use tower::load_shed::LoadShedLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
 
@@ -37,19 +41,25 @@ use crate::db::{AppendOutcome, Db, KeyState, MailboxKind};
 /// Also caps a whole KP deposit, which is far below this in practice (~8 KiB sealed each).
 pub const MAX_BODY: usize = MAX_PAYLOAD / 3 * 4 + 4 + 4096;
 
-/// The API with its limits: a deadline per request (408), a cap on requests in flight across
-/// all routes, and headers telling caches and proxies (a Cloudflare tunnel, say) not to keep
-/// responses.
+/// The API with its limits ([`with_limits`]) and headers telling caches and proxies (a
+/// Cloudflare tunnel, say) not to keep responses.
 pub fn router(state: AppState) -> Router {
     let timeout = state.inner.cfg.request_timeout;
     let in_flight = state.inner.cfg.max_in_flight.max(1);
-    routes(state).layer(
+    with_limits(routes(state), timeout, in_flight)
+}
+
+/// Wrap `app` in the server's limits: a deadline per request (408), a cap on requests in
+/// flight across all routes, and, outside the cap, load shedding: a request that arrives
+/// while every slot is taken is refused at once with 503 instead of queueing for a slot
+/// until its deadline (SPEC §14, "Server load shedding"). Authentication happens inside the
+/// handler, so a queue would let anyone hold the slots with slow requests and stall every
+/// client for a deadline per round; refusing keeps the stall to the slow requests themselves.
+/// Every response, including a 408 or 503, carries `Cache-Control: no-store` and
+/// `X-Content-Type-Options: nosniff`.
+pub fn with_limits(app: Router, timeout: Duration, in_flight: usize) -> Router {
+    app.layer(
         tower::ServiceBuilder::new()
-            .layer(TimeoutLayer::with_status_code(
-                StatusCode::REQUEST_TIMEOUT,
-                timeout,
-            ))
-            .layer(GlobalConcurrencyLimitLayer::new(in_flight))
             .layer(SetResponseHeaderLayer::overriding(
                 header::CACHE_CONTROL,
                 HeaderValue::from_static("no-store"),
@@ -57,7 +67,16 @@ pub fn router(state: AppState) -> Router {
             .layer(SetResponseHeaderLayer::overriding(
                 header::X_CONTENT_TYPE_OPTIONS,
                 HeaderValue::from_static("nosniff"),
-            )),
+            ))
+            .layer(TimeoutLayer::with_status_code(
+                StatusCode::REQUEST_TIMEOUT,
+                timeout,
+            ))
+            .layer(HandleErrorLayer::new(|_: BoxError| async {
+                StatusCode::SERVICE_UNAVAILABLE
+            }))
+            .layer(LoadShedLayer::new())
+            .layer(GlobalConcurrencyLimitLayer::new(in_flight.max(1))),
     )
 }
 

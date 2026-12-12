@@ -34,7 +34,7 @@ p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "pem"] }
 # Request deadline, in-flight cap and header-read timeout, like the server's.
 axum-server = "0.9"
 hyper-util = { version = "0.1", features = ["tokio"] }
-tower = { version = "0.5", features = ["limit"] }
+tower = { version = "0.5", features = ["limit", "load-shed"] }
 tower-http = { version = "0.6", features = ["timeout"] }
 
 [dev-dependencies]

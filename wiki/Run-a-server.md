@@ -161,7 +161,7 @@ Every option can be a command-line flag or an environment variable.
 | `--ttl-secs` | `RAINSHADOW_TTL_SECS` | `1209600` (14 days) | How long messages and files stay on the server. |
 | `--network-idle-days` | `RAINSHADOW_NETWORK_IDLE_DAYS` | `365` | Delete a network and its keys after this many days without a write. |
 | `--request-timeout-secs` | `RAINSHADOW_REQUEST_TIMEOUT_SECS` | `60` | Request deadline. |
-| `--max-in-flight` | `RAINSHADOW_MAX_IN_FLIGHT` | `256` | Requests handled at once; more wait. |
+| `--max-in-flight` | `RAINSHADOW_MAX_IN_FLIGHT` | `256` | Requests handled at once; more are refused with 503 right away, so a burst of slow requests stalls only itself. |
 | `--debug-log-ids` | None | Off | Allow mailbox IDs in debug logs. Never use in production. |
 | `ticket --url` | `RAINSHADOW_PUBLIC_URL` | None | The public URL that creation links carry. |
 
