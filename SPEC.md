@@ -668,14 +668,29 @@ and, for each open channel it's in that isn't invite-only, republishes `JoinInfo
 join slot if nobody has yet.
 
 **Cascade.** A member removed from the network must also leave every channel and query, or
-they would keep reading those. After every network sync, each member looks at its channels:
-a leaf whose member ID is no longer a network member is removed by a commit
-(§8.4a allows any member to commit that). To avoid a stampede, a member waits
-`10 s + 5 s × rank` after first noticing (rank = position of its member ID among the
-channel's remaining members, sorted), then commits if the leaf is still there. Queries whose
-peer is gone are dropped locally (a query is two members; nobody needs to commit). The
-10 s floor plus the ordering rule of §8.5 keeps validators from judging the cascade commit
-against a network state that hasn't seen the removal yet.
+they would keep reading those. **The committer of the removal cascades at once:** right
+after its network commit landed (`/network kick`), it commits the removal of the member's
+leaves from every channel it is in, in the same call, so the removed member reads nothing
+sent there after the kick. The ordering rule of §8.5 makes this safe: the cascade commit is
+appended after the network removal, so every validator has seen that removal before it
+judges the cascade. After every network sync, each member also looks at its channels: a leaf
+whose member ID is no longer a network member is removed by a commit (§8.4a allows any
+member to commit that); this covers channels the committer isn't in. To avoid a stampede, a
+member waits `10 s + 5 s × rank` after first noticing (rank = position of its member ID
+among the channel's remaining members, sorted), then commits if the leaf is still there.
+Queries whose peer is gone are dropped locally (a query is two members; nobody needs to
+commit).
+
+**Leaves that never finished joining.** A joiner whose inviter went away between the Add
+commit and the `StateSnapshot` (§7.2) never gets the network secret, never sends its `Nick`,
+and never speaks; its leaf would stay in the network group (the joiner itself recovers with
+a fresh invite). Every member remembers when it saw a new member ID added without a nick
+(`silent_since`; only Adds it witnessed count, since a leaf that was already there when it
+joined may have said its nick in an epoch it can't read). An op's client removes a leaf that
+is still nickless `GHOST_LEAF_MS` (10 minutes) later, which starts a generation like any
+removal. Two ops may both try; the first commit wins and the other finds nothing to remove
+(§8.4). A joiner that comes back after the deadline sees that it was removed and joins
+again with a fresh invite.
 
 What an ex-member keeps: what they saw before (names, members, history), the server network
 ID, and the old IDs, which go quiet and expire. Not: anything sent after the removal, the new
@@ -908,10 +923,18 @@ Claim one KP per device of the peer (bound, §3.1) and create a 2-member group l
 `Query` (§8.2) with a Commit adding them. Deliver `GroupWelcome{welcome}` to their inbox. After
 that, the only Adds are a member's own devices (the sweep, §3.2). A `Query`-labelled Welcome is
 accepted only if its leaves are exactly two members, me and the other one, all bound, and the
-sender is the other one or one of my own devices. **An existing query is never
-replaced because a Welcome arrived**, with one exception: both sides opened one at once (I
-created mine), in which case the group created by the **lower member ID** wins on both
-sides. The group ID plays no part, so a sender can't win by choosing one.
+sender is the other one or one of my own devices. **One query group per peer, the same on
+every device of both members:** when a Welcome offers a second group with a peer I already
+have a query with, the group with the **lower group ID** wins, whoever created it and
+whoever delivered the Welcome; the loser is deleted locally (the buffer, which is per peer,
+stays). This is the one rule every party can evaluate the same way from what it has: a
+Welcome from my own device may be the creating commit or a sweep (§3.2) into a group the
+peer made, so neither the sender nor "I created mine" tells who made which group. It makes
+two of my devices that open the same query at once converge (both deliver Welcomes to the
+peer's inbox and to mine; everyone keeps the lower ID, and the sweep brings stragglers into
+it), and it still settles both members opening at once. A peer can make my client switch to
+a new group of theirs by choosing a lower ID: a nuisance within a conversation they are
+already party to, not a gain. A Welcome for a group ID I already hold is ignored.
 
 ### 8.4 The commit procedure (all groups)
 
@@ -1390,7 +1413,7 @@ opened and unlocked. Nothing is fetched in the background.
 | History for a new device comes from one sibling that must be online; it is whatever that device has | Encrypted history bundles kept by the server for a while; resync from any device |
 | A query I close on one device stays open on my others (closing a query is local) | A query-level `Parted` |
 | Topics settable by any channel member, any member may announce channels; only a listed channel's creator or a network op manages it (§8.1a) | Channel ops / modes (`+t`, `+o`) |
-| Query creation race resolved by member-ID order (§8.3) | Deterministic query group ID derived from both member IDs |
+| Query creation races (two members, or two of my devices, opening at once) resolved by group-ID order (§8.3); the peer can make me switch groups once per lower ID it picks | Deterministic query group ID derived from both member IDs, once group state is no longer keyed by group ID alone (two distinct groups with one ID would collide in the MLS store) |
 | Authorization uses the *current* network state (ops, binding) | Evaluate each channel commit against the network state as of its epoch (needs cross-group ordering) |
 | No history for new joiners, no resync from peers | Optional encrypted history bundles; peer resync |
 | Sender-claimed timestamps | Same (display only), plus local receive time |

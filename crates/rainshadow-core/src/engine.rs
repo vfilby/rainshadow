@@ -1899,6 +1899,11 @@ impl Engine {
         // SPEC §8.9: ex-members hold my old cap and joiners never saw it.
         self.mark_wake_dirty(g);
         let net = g.net();
+        if let GroupRef::Network(_) = g {
+            // A new member that never sends its `Nick` is a leaf from an unfinished join
+            // (SPEC §7.4); ops remove it after a deadline.
+            self.note_silent_joiners(net, &joined);
+        }
         let me = self.my_member(net).ok();
         let b = g.buffer();
         let where_ = self.where_name(g);
@@ -2770,6 +2775,11 @@ impl Engine {
             self.report(nb.clone(), &e);
         }
         if self.net(net).is_ok()
+            && let Err(e) = self.remove_ghost_leaves(net).await
+        {
+            self.report(nb.clone(), &e);
+        }
+        if self.net(net).is_ok()
             && let Err(e) = self.sweep_siblings(net).await
         {
             self.report(nb, &e);
@@ -3179,6 +3189,7 @@ impl Engine {
             parted: vec![],
             device_ids: vec![],
             id_announced: false,
+            silent_since: vec![],
         });
         self.dirty = true;
         self.sync_group(&GroupRef::Network(id)).await?;
@@ -3388,13 +3399,20 @@ impl Engine {
                     .find(|q| q.peer == peer)
                     .cloned();
                 if let Some(ex) = &existing {
-                    // Never replace a query the peer created, and never because a Welcome
-                    // says so. Only a simultaneous open (both created one) is resolved:
-                    // the group created by the lower member ID wins, on both sides. My own
-                    // devices don't replace what I have here.
-                    if from_sibling || !ex.created_by_me || peer > me {
+                    // One query group per peer, the same one on every device of both
+                    // members (SPEC §8.3): of two groups with this peer, the one with the
+                    // lower group ID wins, whoever created it and whoever delivered the
+                    // Welcome. The ID is the one thing every party sees the same way (a
+                    // sibling's Welcome may be a sweep into a group the peer made, so
+                    // neither the sender nor "I created mine" says who made which).
+                    if gid >= ex.group.group_id.0 {
                         return Ok(());
                     }
+                    tracing::debug!(
+                        target: "rainshadow",
+                        "replacing the query group with {} by one with a lower ID",
+                        self.display_nick(net, &peer)
+                    );
                     if let Ok(mut old) = self.load_group(&ex.group.group_id.0) {
                         let _ = old.delete(self.provider.storage());
                     }
@@ -3639,6 +3657,7 @@ impl Engine {
             parted: vec![],
             device_ids: vec![],
             id_announced: false,
+            silent_since: vec![],
         });
         self.dirty = true;
         let g = GroupRef::Network(id);

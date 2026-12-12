@@ -9,6 +9,11 @@ use super::*;
 use crate::api::{DevGroup, DevInvite, DevMailbox, DevMember, DevNetworkInfo};
 use crate::store::{hex, secret_handle};
 
+/// A new network member must send its `Nick` within this long of the Add I saw, or an op's
+/// client removes the leaf as one that never finished joining (SPEC §7.4). Long enough for
+/// a joiner that was closed right after `/network join` and reopened a while later.
+pub(crate) const GHOST_LEAF_MS: u64 = 10 * 60_000;
+
 impl Engine {
     // ===================================================================================
     // generations (SPEC §7.4)
@@ -209,6 +214,14 @@ impl Engine {
     /// Take members who left the network out of my channels (by commit, after a ranked
     /// delay) and drop queries with them.
     pub(super) async fn cascade(&mut self, net: NetworkId) -> Result<()> {
+        self.cascade_with(net, false).await
+    }
+
+    /// The cascade. `at_once`: commit without the ranked delay. The committer of a network
+    /// removal does this right after its commit landed, so the removed member is out of
+    /// every channel the committer is in before anyone sends another message there; the
+    /// other members' delayed cascade then finds nothing left to do (SPEC §7.4).
+    async fn cascade_with(&mut self, net: NetworkId, at_once: bool) -> Result<()> {
         let n = self.net(net)?;
         if n.network_secret.is_none() {
             return Ok(());
@@ -258,7 +271,7 @@ impl Engine {
             stay.sort();
             stay.dedup();
             let rank = stay.iter().position(|m| *m == me).unwrap_or(stay.len()) as u64;
-            if now < first + CASCADE_FLOOR_MS + CASCADE_STEP_MS * rank {
+            if !at_once && now < first + CASCADE_FLOOR_MS + CASCADE_STEP_MS * rank {
                 continue;
             }
             let b = binding.clone();
@@ -288,6 +301,102 @@ impl Engine {
                 Ok(None) => {}
                 Err(e) => self.report(Some(g.buffer()), &e),
             }
+        }
+        Ok(())
+    }
+
+    // ===================================================================================
+    // leaves that never finished joining (SPEC §7.4)
+    // ===================================================================================
+
+    /// Remember when I saw a new member added without a nick: a joiner whose inviter went
+    /// away before the `StateSnapshot` never gets one and never speaks (SPEC §7.2). Only
+    /// Adds I witnessed count: a leaf that was already there when I joined may have said
+    /// its nick in an epoch I can't read.
+    pub(super) fn note_silent_joiners(&mut self, net: NetworkId, joined: &[MemberId]) {
+        let now = now_ms();
+        let Ok(n) = self.net_mut(net) else { return };
+        let me = n.my_member;
+        let mut added = false;
+        for m in joined {
+            if *m == me
+                || n.nicks.iter().any(|(x, _)| x == m)
+                || n.silent_since.iter().any(|(x, _)| x == m)
+            {
+                continue;
+            }
+            n.silent_since.push((*m, now));
+            added = true;
+        }
+        if added {
+            self.dirty = true;
+        }
+    }
+
+    /// Ops: remove network leaves that haven't sent their `Nick` within `GHOST_LEAF_MS` of
+    /// the Add I saw. Two ops may both try; the first commit wins and the other finds the
+    /// leaf gone (SPEC §8.4).
+    pub(super) async fn remove_ghost_leaves(&mut self, net: NetworkId) -> Result<()> {
+        let n = self.net(net)?;
+        if n.network_secret.is_none() || n.silent_since.is_empty() {
+            return Ok(());
+        }
+        let me = n.my_member;
+        // Forget the ones that spoke or left (everyone keeps the list; ops act on it).
+        let members = self.network_members(net)?;
+        let nicks: Vec<MemberId> = n.nicks.iter().map(|(m, _)| *m).collect();
+        {
+            let n = self.net_mut(net)?;
+            let before = n.silent_since.len();
+            n.silent_since.retain(|(m, _)| members.contains(m) && !nicks.contains(m));
+            if n.silent_since.len() != before {
+                self.dirty = true;
+            }
+        }
+        let n = self.net(net)?;
+        if !n.ops.contains(&me) {
+            return Ok(());
+        }
+        let now = now_ms();
+        let due: Vec<MemberId> = n
+            .silent_since
+            .iter()
+            .filter(|(_, since)| now >= since + GHOST_LEAF_MS)
+            .map(|(m, _)| *m)
+            .collect();
+        if due.is_empty() {
+            return Ok(());
+        }
+        let g = GroupRef::Network(net);
+        let targets = due.clone();
+        let removed = self
+            .commit_with(&g, move |grp, p, s| {
+                let idx: Vec<LeafNodeIndex> = grp
+                    .members()
+                    .filter(|m| member_id_of(&m.credential).is_some_and(|id| targets.contains(&id)))
+                    .map(|m| m.index)
+                    .collect();
+                if idx.is_empty() {
+                    return Ok(None);
+                }
+                let (c, w, _) = grp.remove_members(p, s, &idx).map_err(mls)?;
+                Ok(Some((c, w)))
+            })
+            .await?;
+        if removed.is_some() {
+            let what = if due.len() == 1 { "a member that" } else { "members that" };
+            self.notice(
+                &g.buffer(),
+                "--",
+                format!(
+                    "removed {what} never finished joining (no nick within {} minutes)",
+                    GHOST_LEAF_MS / 60_000
+                ),
+            );
+        }
+        if let Ok(n) = self.net_mut(net) {
+            n.silent_since.retain(|(m, _)| !due.contains(m));
+            self.dirty = true;
         }
         Ok(())
     }
@@ -334,6 +443,11 @@ impl Engine {
             .await?;
         if removed.is_none() {
             return Err(ClientError::Invalid(format!("{nick} is not on the network")));
+        }
+        // Same pass, no delay: the kicked member reads nothing more in the channels I'm in
+        // (SPEC §7.4). Every validator sees my network removal before this commit (§8.5).
+        if let Err(e) = self.cascade_with(net, true).await {
+            self.report(Some(g.buffer()), &e);
         }
         // The seam comes from the Remove commit itself (membership_notices), as for everyone.
         if let Some(r) = reason {

@@ -806,3 +806,62 @@ async fn history_uploads_wait_for_the_server_and_give_up_on_other_errors() {
     assert_eq!(t.state, S::Failed);
     assert!(t.error.as_deref().is_some_and(|e| e.contains("no such network")), "{t:?}");
 }
+
+/// `c`'s query group ID with `peer` on the network, if it has one.
+async fn query_gid(c: &crate::Client, net: NetworkId, peer: MemberId) -> Option<Vec<u8>> {
+    let e = c.inner.engine.lock().await;
+    e.net(net)
+        .unwrap()
+        .queries
+        .iter()
+        .find(|q| q.peer == peer)
+        .map(|q| q.group.group_id.0.clone())
+}
+
+/// SPEC §8.3: alice's laptop and phone open a query with bob at the same time, so two
+/// groups exist and Welcomes for both reach bob and alice's own inbox. Everyone settles on
+/// the one with the lower group ID, and what any of the three says reaches the other two.
+#[tokio::test]
+async fn two_devices_opening_the_same_query_converge() {
+    let n = setup().await;
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    let all = [&n.alice, &phone, &n.bob, &n.carol];
+    settle(&all).await;
+    let (alice_id, bob_id) = {
+        let e = n.alice.inner.engine.lock().await;
+        (e.net(n.net).unwrap().my_member, e.t_member(n.net, "bobnick"))
+    };
+
+    let q = n.alice.open_query(n.net, "bobnick").await.unwrap();
+    phone.open_query(n.net, "bobnick").await.unwrap();
+    let g1 = query_gid(&n.alice, n.net, bob_id).await.unwrap();
+    let g2 = query_gid(&phone, n.net, bob_id).await.unwrap();
+    assert_ne!(g1, g2, "two groups were made");
+    let winner = g1.clone().min(g2.clone());
+
+    settle(&all).await;
+    assert_eq!(query_gid(&n.alice, n.net, bob_id).await.as_ref(), Some(&winner));
+    assert_eq!(query_gid(&phone, n.net, bob_id).await.as_ref(), Some(&winner));
+    assert_eq!(query_gid(&n.bob, n.net, alice_id).await.as_ref(), Some(&winner));
+
+    let bob_q = BufferId::Query {
+        network: n.net,
+        peer: alice_id,
+    };
+    n.alice.send(&q, "from the laptop", None).await.unwrap();
+    phone.send(&q, "from the phone", None).await.unwrap();
+    n.bob.send(&bob_q, "from bob", None).await.unwrap();
+    settle(&all).await;
+    for (c, b) in [(&n.alice, &q), (&phone, &q), (&n.bob, &bob_q)] {
+        let t = texts(c, b).await;
+        for want in ["from the laptop", "from the phone", "from bob"] {
+            assert!(t.contains(&want.to_string()), "{want:?} missing in {t:?}");
+        }
+    }
+    // Still one group each, and the same one.
+    for c in [&n.alice, &phone] {
+        let e = c.inner.engine.lock().await;
+        assert_eq!(e.net(n.net).unwrap().queries.len(), 1);
+    }
+}
