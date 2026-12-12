@@ -253,9 +253,12 @@ data class AppInfo(
 @Serializable
 data class UpdateCheck(val current: String, val latest: String? = null, val url: String? = null, val newer: Boolean = false)
 
-/** `enable_biometric_key`: the wrapping key to seal in the Keystore, once. */
+/**
+ * The JSON part of `enable_biometric_key`'s answer. The wrapping key itself comes first in
+ * the same byte array, raw, never through JSON (a `String` copy would live until GC).
+ */
 @Serializable
-data class BiometricKey(val account: String, val kek: String)
+data class BiometricAccount(val account: String)
 
 /** Core events (`EventDto`, tagged by `type`). Unknown types are [Other]. */
 sealed interface CoreEvent {

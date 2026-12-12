@@ -1,7 +1,26 @@
+import ImageIO
 import SwiftUI
 import UIKit
 
 // MARK: - Files
+
+/// Decode an inline image at most 2048 px on the long side, as the Android app does. The
+/// thumbnail path never builds the full-size bitmap, so a 16 MB file that claims 8192 × 8192
+/// (the core's cap) costs at most a 2048² bitmap, not 256 MB; `UIImage(data:)` would decode
+/// it whole when first drawn. Always from the image itself, never an embedded thumbnail
+/// (which could show something else).
+nonisolated func decodePreview(_ data: Data) -> UIImage? {
+    let source: [CFString: Any] = [kCGImageSourceShouldCache: false]
+    guard let src = CGImageSourceCreateWithData(data as CFData, source as CFDictionary) else { return nil }
+    let thumbnail: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: 2048,
+        kCGImageSourceShouldCacheImmediately: true,
+    ]
+    guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbnail as CFDictionary) else { return nil }
+    return UIImage(cgImage: cg)
+}
 
 /// Decrypted image previews, in memory only (never written to disk), dropped on lock.
 @MainActor
@@ -82,7 +101,8 @@ struct FileView: View {
         let gen = ImageCache.generation
         do {
             let data = try await Core.shared.raw("file_preview", ["buffer": line.buffer.json, "id": .s(line.id ?? "")])
-            if let i = UIImage(data: data) {
+            // Off the main actor: downsampling a large image takes a moment.
+            if let i = await Task.detached(priority: .userInitiated, operation: { decodePreview(data) }).value {
                 if ImageCache.put(line.key, i, generation: gen) { image = i }
             } else {
                 failed = true

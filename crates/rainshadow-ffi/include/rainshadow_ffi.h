@@ -2,7 +2,8 @@
 // keep in sync. The Android app calls the same dispatch over JNI (src/jni.rs).
 //
 // One handle per process. Every rs_call answers exactly once, on a Rust worker thread:
-// ok = true with the JSON result (or raw bytes for file_preview / fetch_file), or
+// ok = true with the JSON result (or raw bytes for file_preview / fetch_file, and for
+// enable_biometric_key: the 32-byte key, then JSON; Android only), or
 // ok = false with an ErrorDto JSON ({"kind": ..., "message": ...}). Buffers passed to
 // callbacks are valid only during the callback.
 

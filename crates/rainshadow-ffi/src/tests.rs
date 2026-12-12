@@ -13,6 +13,10 @@ use super::*;
 
 const PASSCODE: &str = "salish sea after dark";
 
+/// `set_biometric_availability` is process-wide (Android's answer is kept in a static), so
+/// the tests that set it take turns.
+static BIOMETRIC_HOST: Mutex<()> = Mutex::new(());
+
 type Reply = (bool, Vec<u8>);
 
 extern "C" fn on_done(ctx: *mut c_void, ok: bool, data: *const u8, len: usize) {
@@ -114,6 +118,7 @@ fn start_server() -> String {
 
 #[test]
 fn lifecycle_setup_lock_unlock_erase() {
+    let _host = BIOMETRIC_HOST.lock().unwrap_or_else(|e| e.into_inner());
     let app = App::new();
     assert_eq!(app.call("app_info", json!({}))["phase"], "setup");
     // Nothing runs before setup.
@@ -142,10 +147,14 @@ fn lifecycle_setup_lock_unlock_erase() {
     // Keystore, and hands it back to unlock.
     let info = app.call("set_biometric_availability", json!({"available": true}));
     assert_eq!((info["biometric_available"].clone(), info["biometric_unlock"].clone()), (json!(true), json!(false)));
-    let k = app.call("enable_biometric_key", json!({}));
-    let kek = k["kek"].as_str().unwrap().to_owned();
-    assert!(!k["account"].as_str().unwrap().is_empty());
-    assert_eq!(rainshadow_proto::b64::decode(&kek).unwrap().len(), 32);
+    // The key comes back as raw bytes (not JSON, so Kotlin never holds it in a String):
+    // 32 key bytes, then `{"account":…}`.
+    let (ok, k) = app.raw("enable_biometric_key", json!({}), &[]);
+    assert!(ok, "{}", String::from_utf8_lossy(&k));
+    assert!(k.len() > 32);
+    let kek = rainshadow_proto::b64::encode(&k[..32]);
+    let account: Value = serde_json::from_slice(&k[32..]).unwrap();
+    assert!(!account["account"].as_str().unwrap().is_empty());
     assert_eq!(app.call("app_info", json!({}))["biometric_unlock"], true);
     assert_eq!(app.call("lock", json!({}))["biometric_unlock"], true);
     let wrong = rainshadow_proto::b64::encode(&[7u8; 32]);
@@ -235,6 +244,90 @@ fn two_apps_talk_through_a_real_server() {
     assert!(ok);
     let tid: String = serde_json::from_slice(&tid).unwrap();
     assert_eq!(tahlequah.err("file_preview", json!({"buffer": chan, "id": tid}))["kind"], "not_image");
+}
+
+/// A PNG header declaring `w` × `h` (nothing decodable follows).
+fn png_header(w: u32, h: u32) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    b.extend_from_slice(&w.to_be_bytes());
+    b.extend_from_slice(&h.to_be_bytes());
+    b.extend_from_slice(&[8, 6, 0, 0, 0]);
+    b
+}
+
+/// `file_preview` hands the app only images it can afford to decode: a 20000 × 20000 PNG is
+/// a few bytes on the wire and 1.6 GB as pixels, which killed the iOS app every time its
+/// line scrolled into view. The core reads the size from the header and refuses it for every
+/// client (`not_image`: the line shows a file card); a plausible size still previews.
+#[test]
+fn file_preview_refuses_huge_dimensions() {
+    let app = App::new();
+    app.call("setup", json!({"passcode": PASSCODE}));
+    let link = start_server();
+    let net = app.call("create_network", json!({"link": link, "name": "jpod", "nick": "tahlequah"}));
+    let chan = app.call("create_channel", json!({"network": net, "name": "#general", "closed": false}));
+    let send = |name: &str, bytes: &[u8]| -> String {
+        let (ok, id) = app.raw("send_file", json!({"buffer": chan, "name": name, "caption": ""}), bytes);
+        assert!(ok, "{}", String::from_utf8_lossy(&id));
+        serde_json::from_slice(&id).unwrap()
+    };
+    let huge = send("huge.png", &png_header(20_000, 20_000));
+    let tall = send("tall.png", &png_header(1, 8193));
+    let fine = send("fine.png", &png_header(8192, 8192));
+    let headless = send("cut.png", b"\x89PNG\r\n\x1a\n");
+    for id in [&huge, &tall, &headless] {
+        assert_eq!(app.err("file_preview", json!({"buffer": chan, "id": id}))["kind"], "not_image");
+    }
+    let (ok, bytes) = app.raw("file_preview", json!({"buffer": chan, "id": fine}), &[]);
+    assert!(ok, "{}", String::from_utf8_lossy(&bytes));
+    assert_eq!(bytes, png_header(8192, 8192));
+    // The file itself is still there to save.
+    let (ok, bytes) = app.raw("fetch_file", json!({"buffer": chan, "id": huge}), &[]);
+    assert!(ok);
+    assert_eq!(bytes, png_header(20_000, 20_000));
+}
+
+/// `enable_biometric_key` writes the vault's biometric wrapping and then hands the app the
+/// key to seal. Before the fix the call was abortable: a `lock` landing between the two left
+/// a wrapping nobody could open, and the lock screen offered biometrics that always failed
+/// over to the passcode. Now the call runs to completion, so the vault has the wrapping
+/// exactly when the app got the key.
+#[test]
+fn enable_biometric_key_not_aborted_by_lock() {
+    assert!(!abortable("enable_biometric_key"));
+    assert!(!abortable("set_biometric"));
+    assert!(abortable("networks"), "ordinary calls are still dropped by a lock");
+    let _host = BIOMETRIC_HOST.lock().unwrap_or_else(|e| e.into_inner());
+    let app = Arc::new(App::new());
+    app.call("setup", json!({"passcode": PASSCODE}));
+    app.call("set_biometric_availability", json!({"available": true}));
+    for round in 0..8 {
+        let a = app.clone();
+        let enabling = std::thread::spawn(move || a.raw("enable_biometric_key", json!({}), &[]));
+        if round % 2 == 1 {
+            std::thread::yield_now();
+        }
+        app.call("lock", json!({}));
+        let (ok, body) = enabling.join().unwrap();
+        // Whatever the timing, the vault and the answer agree: a key was handed out if and
+        // only if the vault has a wrapping for it, and that key opens it.
+        let info = app.call("unlock", json!({"passcode": PASSCODE}));
+        assert_eq!(info["biometric_unlock"].as_bool().unwrap(), ok, "round {round}: {}", String::from_utf8_lossy(&body));
+        if ok {
+            assert!(body.len() > 32);
+            let kek = rainshadow_proto::b64::encode(&body[..32]);
+            app.call("lock", json!({}));
+            assert_eq!(app.call("unlock_biometric", json!({"kek": kek}))["phase"], "running");
+            app.call("set_biometric", json!({"enabled": false}));
+        } else {
+            let e: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(e["kind"], "locked", "refused only because the lock came first");
+        }
+        assert_eq!(app.call("app_info", json!({}))["biometric_unlock"], false);
+    }
+    // Back to the process default (the lifecycle test expects biometrics to be unavailable
+    // until it says otherwise).
+    app.call("set_biometric_availability", json!({"available": false, "reason": "no sensor"}));
 }
 
 #[test]

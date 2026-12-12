@@ -1063,8 +1063,11 @@ whose message they saw while still in the group.
   whose default handler is macro-capable or third-party code (office documents, RTF, EPUB,
   HEIC, TIFF, Ogg, WebM, Matroska) can be saved but not opened from rainshadow.
 * **Inline images (app):** shown only if the bytes sniff as PNG, JPEG, GIF or WebP (magic
-  bytes, whatever `mime` says; never SVG) and the file is at most 16 MB. Such images are
-  fetched when their line scrolls into view.
+  bytes, whatever `mime` says; never SVG), the file is at most 16 MB, and the header states a
+  size of at most 8192 px on a side and 8192² px in all (`files::image_dimensions`; a
+  20000 × 20000 PNG is a few KB on the wire and 1.6 GB decoded). Anything else is shown as a
+  file card. Such images are fetched when their line scrolls into view; the phone apps also
+  downsample to 2048 px on the long side before drawing.
 
 What a network member outside the group learns: nothing (no slot ID or key without the
 secret). What the server learns: §13.

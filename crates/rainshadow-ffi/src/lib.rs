@@ -9,7 +9,8 @@
 //!   lives for the rest of the process.
 //! * [`rs_call`]: `method` + JSON args (+ a byte body for `send_file`). The completion is
 //!   called exactly once, on a Rust worker thread, with `ok` and either the JSON result
-//!   (or raw bytes for `file_preview` / `fetch_file`) or an `ErrorDto` JSON.
+//!   (or raw bytes for `file_preview` / `fetch_file`, and for `enable_biometric_key`: the
+//!   32-byte wrapping key followed by JSON, see dispatch.rs) or an `ErrorDto` JSON.
 //! * Events arrive on the event callback, also on a worker thread: `EventDto` JSON.
 //!
 //! Buffers handed to callbacks are only valid during the call; Swift copies them.
@@ -128,6 +129,27 @@ pub unsafe extern "C" fn rs_call(
     });
 }
 
+/// Whether a `lock` that finds `method` still running drops it where it stands. Lifecycle
+/// calls run to completion; so do the two that change the vault's biometric wrapping, since
+/// the app seals (or forgets) its copy of the wrapping key only on their answer: an
+/// `enable_biometric_key` cut off between writing the vault and answering would leave a
+/// wrapping nobody can open, and the lock screen offering biometrics that always fail.
+/// Everything else holds a `Client` and is aborted.
+pub(crate) fn abortable(method: &str) -> bool {
+    !matches!(
+        method,
+        "lock"
+            | "erase_all"
+            | "app_info"
+            | "setup"
+            | "unlock"
+            | "unlock_biometric"
+            | "set_biometric_availability"
+            | "enable_biometric_key"
+            | "set_biometric"
+    )
+}
+
 /// Run one call on the runtime; `done(ok, data)` is called exactly once, on a worker
 /// thread. Shared by the C ABI and the JNI entry points (jni.rs).
 pub(crate) fn spawn_call(
@@ -138,14 +160,8 @@ pub(crate) fn spawn_call(
     done: impl FnOnce(bool, &[u8]) + Send + 'static,
 ) {
     let rt = runtime();
-    // Lifecycle calls run to completion; everything else holds a `Client` and is aborted by
-    // a `lock` that finds it still running.
-    let abortable = !matches!(
-        method.as_str(),
-        "lock" | "erase_all" | "app_info" | "setup" | "unlock" | "unlock_biometric" | "set_biometric_availability"
-    );
     // Taken before the call can touch the `Client`, so a `lock` from here on cancels it.
-    let token = abortable.then(|| state.cancel_token());
+    let token = abortable(&method).then(|| state.cancel_token());
     rt.spawn(async move {
         // The inner task may panic; the outer one still answers, so the caller's
         // continuation always resumes.
