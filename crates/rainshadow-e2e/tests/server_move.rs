@@ -70,19 +70,19 @@ async fn networks_follow_their_server_to_a_new_url() {
 
     // A different server doesn't know the network: refused, nothing changes.
     let wrong = format!("http://localhost:{}", other.port);
-    let err = alice.move_server(&old, &wrong).await.unwrap_err().to_string();
+    let err = alice.move_server(&old, &wrong, false).await.unwrap_err().to_string();
     assert!(err.contains("doesn't know network jpod"), "{err}");
     assert_eq!(alice.networks().await[0].server_url, old);
     // Nothing on that URL: refused.
     let err = alice
-        .move_server("http://127.0.0.1:1", &new)
+        .move_server("http://127.0.0.1:1", &new, false)
         .await
         .unwrap_err()
         .to_string();
     assert!(err.contains("nothing uses"), "{err}");
 
     // The same server at its new URL: moved.
-    assert_eq!(alice.move_server(&old, &new).await.unwrap(), 1);
+    assert_eq!(alice.move_server(&old, &new, false).await.unwrap(), 1);
     assert_eq!(alice.networks().await[0].server_url, new);
     let servers: Vec<String> = alice.servers().await.into_iter().map(|s| s.url).collect();
     assert_eq!(servers, vec![new.clone()]);
@@ -128,7 +128,7 @@ async fn a_network_on_plain_http_can_be_moved_off_it() {
     let _ = alice.poll_once().await;
 
     let new = format!("http://localhost:{}", server.port);
-    assert_eq!(alice.move_server(lan, &new).await.unwrap(), 1);
+    assert_eq!(alice.move_server(lan, &new, false).await.unwrap(), 1);
     let chan = alice.resolve_channel(net, "#kelp").await.unwrap();
     alice.send(&chan, "back in business", None).await.unwrap();
     poll_clean(&alice).await;

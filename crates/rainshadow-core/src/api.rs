@@ -1079,11 +1079,13 @@ impl Client {
         self.inner.engine.lock().await.servers()
     }
 
-    /// `/server move <old url> <new url>`: the same server at a new URL (say, now behind
-    /// HTTPS). Checks that the new URL knows this client's networks before changing anything;
-    /// returns how many networks moved (SPEC §6.7).
-    pub async fn move_server(&self, from: &str, to: &str) -> Result<usize> {
-        with_engine!(self, |e| e.move_server(from, to).await)
+    /// `/server move <old url> <new url> [--force]`: the same server at a new URL (say, now
+    /// behind HTTPS). Checks that the new URL knows this client's networks before changing
+    /// anything, by a hash of each key rather than the key itself; `force` lets the check
+    /// fall back to sending the keys when the server predates the hash probe. Returns how
+    /// many networks moved (SPEC §6.7).
+    pub async fn move_server(&self, from: &str, to: &str, force: bool) -> Result<usize> {
+        with_engine!(self, |e| e.move_server(from, to, force).await)
     }
 
     // ----- networks (/network) -----

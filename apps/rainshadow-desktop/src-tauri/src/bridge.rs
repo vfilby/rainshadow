@@ -595,9 +595,10 @@ pub async fn servers(state: State<'_, AppState>) -> R<Vec<ServerDto>> {
 }
 
 /// `/server move`: the same server at a new URL (SPEC §6.7). Returns how many networks moved.
+/// `force` lets the key check show the keys to a server too old for the hash probe.
 #[tauri::command]
-pub async fn move_server(state: State<'_, AppState>, from: String, to: String) -> R<usize> {
-    Ok(state.client().await?.move_server(&from, &to).await?)
+pub async fn move_server(state: State<'_, AppState>, from: String, to: String, force: bool) -> R<usize> {
+    Ok(state.client().await?.move_server(&from, &to, force).await?)
 }
 
 // ----- networks -----

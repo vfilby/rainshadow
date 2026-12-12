@@ -1213,7 +1213,7 @@ impl Backend for FakeBackend {
         self.lock().servers.clone()
     }
 
-    async fn move_server(&self, from: &str, to: &str) -> Result<usize> {
+    async fn move_server(&self, from: &str, to: &str, _force: bool) -> Result<usize> {
         let mut s = self.lock();
         let from = from.trim_end_matches('/');
         let Some(e) = s.servers.iter_mut().find(|e| e.url == from) else {

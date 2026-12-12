@@ -61,6 +61,10 @@ impl Transport for Cut {
         self.check()?;
         self.inner.key_status(net, key).await
     }
+    async fn key_probe(&self, net: &ServerNetId, probe: [u8; 32]) -> Result<bool, TransportError> {
+        self.check()?;
+        self.inner.key_probe(net, probe).await
+    }
     async fn rotate_key(&self, net: &ServerNetId, key: &Secret32, next: [u8; 32]) -> Result<(), TransportError> {
         self.check()?;
         if self.unauth.load(Ordering::SeqCst) {
@@ -473,6 +477,9 @@ async fn refused_key_is_reported_once_not_per_buffer() {
         }
         async fn key_status(&self, _: &ServerNetId, _: &Secret32) -> Result<KeyStatus, TransportError> {
             Err(TransportError::Unauthorized)
+        }
+        async fn key_probe(&self, _: &ServerNetId, _: [u8; 32]) -> Result<bool, TransportError> {
+            Ok(false)
         }
         async fn rotate_key(&self, _: &ServerNetId, _: &Secret32, _: [u8; 32]) -> Result<(), TransportError> {
             Err(TransportError::Unauthorized)

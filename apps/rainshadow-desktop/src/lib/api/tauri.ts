@@ -81,7 +81,7 @@ export class TauriBackend implements Backend {
   setViewState = (focusedBuffer: BufferRef | null) => invoke<void>("set_view_state", { focusedBuffer });
 
   servers = () => invoke<ServerDto[]>("servers");
-  moveServer = (from: string, to: string) => invoke<number>("move_server", { from, to });
+  moveServer = (from: string, to: string, force: boolean) => invoke<number>("move_server", { from, to, force });
 
   networks = () => invoke<NetworkDto[]>("networks");
   createNetwork = (link: string, name: string, nick: string) =>

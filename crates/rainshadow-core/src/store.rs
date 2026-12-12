@@ -721,7 +721,15 @@ pub struct Paths {
     pub dir: PathBuf,
     /// The data key when the dir is encrypted (SPEC §9.1); `None` = plaintext.
     pub key: Option<crate::atrest::DataKey>,
+    /// Set when an encryption change failed past its commit point and recovering failed
+    /// too (SPEC §9.1): `key` may no longer match the disk, so every write is refused until
+    /// the client restarts and `Client::open` finishes the migration. Sticky on purpose.
+    pub poisoned: bool,
 }
+
+/// What every refused write says while [`Paths::poisoned`] is set.
+pub const POISONED_MSG: &str = "the data dir is part-way through an encryption change that \
+    couldn't be finished; nothing more is saved until you restart the client, which finishes it";
 
 pub const STATE_FILE: &str = "state.json";
 pub const OPENMLS_FILE: &str = "openmls.json";
@@ -741,8 +749,12 @@ impl Paths {
         crate::atrest::read_file(&self.dir, rel, self.key.as_ref())
     }
 
-    /// Write a private file atomically (encrypted if the dir is encrypted).
+    /// Write a private file atomically (encrypted if the dir is encrypted). Refused while
+    /// [`Paths::poisoned`]: the file would be in a format the next open replaces.
     pub fn write(&self, rel: &str, plain: &[u8]) -> Result<()> {
+        if self.poisoned {
+            return Err(ClientError::Storage(POISONED_MSG.into()));
+        }
         crate::atrest::write_file(&self.dir, rel, self.key.as_ref(), plain)
     }
 

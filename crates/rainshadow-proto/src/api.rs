@@ -11,6 +11,7 @@
 //! | POST   | `/v2/networks`                | ticket      | [`CreateNetworkRequest`] → [`CreateNetworkResponse`] / 403 bad_ticket |
 //! | GET    | `/v2/n/{net}/key`             | network key | → [`KeyStatus`]                                  |
 //! | POST   | `/v2/n/{net}/key`             | network key | [`RotateKeyRequest`] → 204                       |
+//! | POST   | `/v2/n/{net}/key/probe`       | –           | [`KeyProbeRequest`] → 200 [`KeyProbeResponse`]   |
 //! | POST   | `/v2/n/{net}/mailbox/{id}`    | network key | [`AppendRequest`] → 200 [`AppendResponse`] / 409 [`CommitConflict`] / 507 mailbox_full |
 //! | PUT    | `/v2/n/{net}/slot/{id}`       | network key | [`SlotBody`] → 204                               |
 //! | POST   | `/v2/n/{net}/kp/{id}`         | network key | [`KpDepositRequest`] → 200 [`KpCountResponse`]   |
@@ -100,6 +101,22 @@ pub struct KeyStatus {
     /// Seconds until it stops writing, if it has a successor (0 = already can't).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_in: Option<u64>,
+}
+
+/// `POST /v2/n/{net}/key/probe`: does the server know this write key? Unauthenticated and
+/// read-only; the body carries `kdf::key_probe(kdf::key_hash(key))`, never the key, so a
+/// client can check that an unverified URL is its server (`/server move`, SPEC §6.7)
+/// without showing the key to whatever answers there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyProbeRequest {
+    /// `kdf::key_probe` of the key's stored hash.
+    pub probe: B64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyProbeResponse {
+    /// The network has a key with this probe (writing, or in its rekey window).
+    pub known: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +211,9 @@ pub fn networks_path() -> String {
 }
 pub fn key_path(net: &ServerNetId) -> String {
     format!("{API_PREFIX}/n/{}/key", net.to_b64())
+}
+pub fn key_probe_path(net: &ServerNetId) -> String {
+    format!("{API_PREFIX}/n/{}/key/probe", net.to_b64())
 }
 /// Read path of a stored (outer or raw) mailbox ID.
 pub fn mailbox_path(id: &MailboxId) -> String {

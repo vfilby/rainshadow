@@ -108,7 +108,7 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       return;
     }
     case "server_move": {
-      const n = await be.moveServer(cmd.args.from, cmd.args.to);
+      const n = await be.moveServer(cmd.args.from, cmd.args.to, cmd.args.force);
       await app.refreshNetworks();
       await app.refreshServers();
       app.info(`${n} network(s) now use ${cmd.args.to}`);

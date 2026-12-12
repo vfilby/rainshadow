@@ -3008,8 +3008,8 @@ impl App {
                     self.info(&format!("server {}  ttl {}d  version {version}{state}", s.url, s.ttl_secs / 86400));
                 }
             }
-            Command::ServerMove { from, to } => {
-                let n = be.move_server(&from, &to).await?;
+            Command::ServerMove { from, to, force } => {
+                let n = be.move_server(&from, &to, force).await?;
                 self.info(&format!("{n} network(s) now use {to}"));
                 self.nets = be.networks().await;
             }

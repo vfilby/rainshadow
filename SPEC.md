@@ -431,6 +431,7 @@ Types and paths: `rainshadow_proto::api`. `{net}` is the server network ID (16 b
 | POST | `/v2/networks` | ticket in body | `CreateNetworkRequest{ticket, key_hash}` → `CreateNetworkResponse{network}` / 403 `bad_ticket` |
 | GET | `/v2/n/{net}/key` | network key (also in its rekey window) | → `KeyStatus{valid, expires_in?}` (§7.4) |
 | POST | `/v2/n/{net}/key` | network key (also in its rekey window) | `RotateKeyRequest{next_hash}` → 204 (§7.4) |
+| POST | `/v2/n/{net}/key/probe` | – | `KeyProbeRequest{probe}` → `KeyProbeResponse{known}`: whether the network has a key (writing or in its rekey window) whose `SHA-256("rainshadow/v3/key-probe" ‖ stored hash)` is `probe`. `false` alike for an unknown key or network. Read-only; `/server move` uses it (§6.7) |
 | POST | `/v2/n/{net}/mailbox/{id}` | network key | `AppendRequest{payload, commit}` → 200 `AppendResponse{seq, first_commit_seq?}` / **409** `CommitConflict` / **507** `mailbox_full` |
 | PUT | `/v2/n/{net}/slot/{id}` | network key | `SlotBody{payload}` → 204 |
 | POST | `/v2/n/{net}/kp/{id}` | network key | `KpDepositRequest{payloads}` (≤32) → `KpCountResponse{count}` |
@@ -525,7 +526,8 @@ made (`HttpTransport::new`), so links, stored networks and every client go throu
 * The server may terminate TLS itself (`--tls-cert/--tls-key`, the same TLS 1.3 settings,
   certificates reloaded when the files change) or sit behind something that does (Tailscale
   serve, a reverse proxy, a tunnel). With a TLS-terminating proxy, see L6 (§14) about access
-  logs.
+  logs: the proxy must not log request paths (Caddy and nginx settings in the wiki's Run a
+  server page, "Keep request paths out of proxy logs").
 
 ### 6.7 Versions and upgrades
 
@@ -545,8 +547,13 @@ made (`HttpTransport::new`), so links, stored networks and every client go throu
   Released migrations are never edited, only appended.
 * A server that gets a new address (most often: it moved behind HTTPS) keeps its networks:
   `/server move <old url> <new url>` points a client's networks, pending joins and server list at
-  the new URL, after checking that it answers as a rainshadow server and accepts each network's
-  write key (so it is the same server, not a typo or another one).
+  the new URL, after checking that it answers as a rainshadow server and knows each network's
+  write key (so it is the same server, not a typo or another one). Nothing has verified the new
+  URL at that point, so the check never sends a key: the client asks `POST /v2/n/{net}/key/probe`
+  with `kdf::key_probe(kdf::key_hash(key))`, a hash of the hash the server stores (§6.2), and a
+  wrong or hostile host learns only that 32-byte probe. A server from before the probe (404)
+  is refused with an error naming `--force`; `/server move <old> <new> --force` accepts
+  the older check, `GET /v2/n/{net}/key` with the live key, for that one command.
 * Releases are semver tags (`vX.Y.Z`); container images are tagged `X.Y.Z`, `X.Y` and `latest`
   (docker/README.md).
 
@@ -1278,7 +1285,12 @@ turned on later per data dir (TUI `--encrypt`, app Settings → Encryption). Cod
   delete `migration.json`. Every open (and `inspect`) first recovers: `migration.json` present
   → finish step 3 (idempotent); absent → delete stray `.migrating` files (the old files are
   intact). Leftover `*.tmp` files (possibly plaintext from before) are deleted too. Plaintext
-  originals are unlinked once the commit is done.
+  originals are unlinked once the commit is done. If the change fails and the running client
+  can't recover the dir either (an I/O error after the commit point, say), its key may no
+  longer match the files, so it refuses every further save with an error that says to restart
+  (`store::Paths::poisoned`); the next open recovers. Saving on would put files in the old
+  format beside a committed `migration.json`, and the next open would roll the older
+  `.migrating` copies over them.
 * **Residue the app can't remove:** unlinking doesn't erase. Plaintext from before encryption
   was turned on can survive in APFS snapshots (local Time Machine snapshots, `tmutil
   listlocalsnapshots /`), Time Machine backups, other backups/sync of the data dir, and

@@ -926,6 +926,9 @@ impl Transport for Spinner {
     async fn key_status(&self, n: &ServerNetId, k: &Secret32) -> std::result::Result<rainshadow_proto::api::KeyStatus, TransportError> {
         self.0.key_status(n, k).await
     }
+    async fn key_probe(&self, n: &ServerNetId, p: [u8; 32]) -> std::result::Result<bool, TransportError> {
+        self.0.key_probe(n, p).await
+    }
     async fn rotate_key(&self, n: &ServerNetId, k: &Secret32, h: [u8; 32]) -> std::result::Result<(), TransportError> {
         self.0.rotate_key(n, k, h).await
     }

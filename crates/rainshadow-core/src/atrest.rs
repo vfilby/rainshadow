@@ -849,6 +849,7 @@ pub(crate) fn recover(dir: &Path) -> Result<()> {
 }
 
 fn roll_forward(dir: &Path, m: &Migration) -> Result<()> {
+    crash_point("recover")?;
     for rel in &m.files {
         let from = migrating(dir, rel);
         if from.exists() {
@@ -872,13 +873,15 @@ fn roll_forward(dir: &Path, m: &Migration) -> Result<()> {
 
 #[cfg(test)]
 thread_local! {
-    /// Test hook: fail a migration right before or right after its commit point.
+    /// Test hook: fail a migration right before or right after its commit point
+    /// (`before-commit`, `after-commit`), or the roll-forward that recovers one (`recover`).
+    /// Several points, comma-separated, all fire.
     pub(crate) static CRASH_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
 fn crash_point(_at: &'static str) -> Result<()> {
     #[cfg(test)]
-    if CRASH_AT.with(|c| c.get()) == Some(_at) {
+    if CRASH_AT.with(|c| c.get()).is_some_and(|s| s.split(',').any(|p| p == _at)) {
         return Err(ClientError::Storage(format!("simulated crash {_at}")));
     }
     Ok(())

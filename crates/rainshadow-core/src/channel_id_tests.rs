@@ -504,6 +504,7 @@ async fn newer_layout_is_refused() {
     let paths = Paths {
         dir: n.dirs[0].path().to_path_buf(),
         key: None,
+        poisoned: false,
     };
     let mut st = n.alice.inner.engine.lock().await.state.clone();
     st.layout = crate::store::STATE_LAYOUT + 1;
