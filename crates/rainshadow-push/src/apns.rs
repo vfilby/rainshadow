@@ -5,7 +5,7 @@
 //! `.p8` key, reused for up to an hour (Apple rejects refreshing it more than every 20 min).
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
@@ -98,6 +98,26 @@ const JWT_LIFETIME: Duration = Duration::from_secs(40 * 60);
 const SANDBOX: &str = "https://api.sandbox.push.apple.com";
 const PRODUCTION: &str = "https://api.push.apple.com";
 
+/// TLS for APNs: TLS 1.3 only, preferring the post-quantum hybrid key exchange
+/// (X25519MLKEM768), against Mozilla's root store, on the aws-lc-rs provider the server and
+/// the core use (the core's `transport::tls_config`, with HTTP/2 first in ALPN: APNs needs
+/// it, and reqwest doesn't set ALPN on a preconfigured config).
+fn tls_config() -> anyhow::Result<rustls::ClientConfig> {
+    use rustls::crypto::aws_lc_rs::{self as provider, kx_group};
+    let mut p = provider::default_provider();
+    p.kx_groups = vec![kx_group::X25519MLKEM768, kx_group::X25519, kx_group::SECP256R1];
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let mut c = rustls::ClientConfig::builder_with_provider(Arc::new(p))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .context("TLS setup")?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    c.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(c)
+}
+
 impl ApnsPusher {
     pub fn new(cfg: ApnsConfig, p8_path: &Path) -> anyhow::Result<Self> {
         let pem = std::fs::read_to_string(p8_path)
@@ -112,6 +132,7 @@ impl ApnsPusher {
         base_override: Option<String>,
     ) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
+            .use_preconfigured_tls(tls_config()?)
             .timeout(Duration::from_secs(10))
             .pool_idle_timeout(Duration::from_secs(600))
             .build()?;

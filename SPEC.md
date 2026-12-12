@@ -518,7 +518,8 @@ made (`HttpTransport::new`), so links, stored networks and every client go throu
 `--allow-insecure-http`).
 
 * TLS 1.3 only, rustls with the aws-lc-rs provider. Key exchange prefers the post-quantum hybrid
-  X25519MLKEM768, then X25519, then P-256. Mozilla's root store (webpki-roots).
+  X25519MLKEM768, then X25519, then P-256. Mozilla's root store (webpki-roots). The push relay
+  reaches APNs with the same settings (HTTP/2), so every binary links one TLS crypto provider.
 * Redirects are not followed: a link names its server, and a redirect could only lead elsewhere
   or down to HTTP.
 * The server may terminate TLS itself (`--tls-cert/--tls-key`, the same TLS 1.3 settings,

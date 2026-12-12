@@ -50,11 +50,12 @@ pub fn nick_color(nick: &str) -> Color {
 /// `fmt` must already be validated (`config::valid_time_format`); bad input falls back to
 /// `%H:%M` rather than panicking.
 pub fn fmt_time(ts_ms: u64, offset_secs: i32, fmt: &str) -> String {
-    use chrono::{FixedOffset, TimeZone};
+    use jiff::tz::{Offset, TimeZone};
     let fmt = if crate::config::valid_time_format(fmt) { fmt } else { TIME_FMT };
-    let tz = FixedOffset::east_opt(offset_secs).unwrap_or(FixedOffset::east_opt(0).expect("utc"));
-    match tz.timestamp_millis_opt(ts_ms as i64).single() {
-        Some(t) => t.format(fmt).to_string(),
+    let tz = TimeZone::fixed(Offset::from_seconds(offset_secs).unwrap_or(Offset::UTC));
+    let ts = i64::try_from(ts_ms).ok().and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok());
+    match ts {
+        Some(t) => jiff::fmt::strtime::format(fmt, &t.to_zoned_datetime(tz)).unwrap_or_else(|_| "--:--".into()),
         None => "--:--".into(),
     }
 }
@@ -675,7 +676,7 @@ mod tests {
         assert_eq!(nick_cell("averyverylongnick", NICK_W).width(), NICK_W);
         assert_eq!(nick_cell("bob", 6), "   bob");
         assert_eq!(fmt_time((14 * 3600 + 2 * 60 + 9) * 1000, 0, "%H:%M:%S"), "14:02:09");
-        assert_eq!(fmt_time(0, 0, "%Q nope"), "00:00");
+        assert_eq!(fmt_time(0, 0, "%J nope"), "00:00");
         assert_eq!(truncate("hello world", 6), "hello…");
         assert_eq!(nick_color("Alice"), nick_color("alice"));
     }
