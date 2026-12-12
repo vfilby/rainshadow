@@ -487,7 +487,7 @@ commit point, so an interrupted run either finishes or leaves the old files inta
   or on a LAN when `RAINSHADOW_ALLOW_INSECURE_HTTP=1` is set for a demo.
 - TLS 1.3 only, through rustls with the aws-lc-rs provider. Key exchange prefers the hybrid
   X25519MLKEM768, then X25519, then P-256. Certificates are checked against Mozilla's root
-  store.
+  store. The push relay reaches APNs with the same settings.
 - Clients don't follow redirects: a link names its server, and a redirect could only lead
   somewhere else or down to HTTP.
 

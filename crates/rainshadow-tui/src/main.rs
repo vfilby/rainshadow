@@ -172,7 +172,7 @@ async fn main() -> anyhow::Result<()> {
     }
     .with_key(data_key);
 
-    let tz = chrono::Local::now().offset().local_minus_utc();
+    let tz = jiff::tz::TimeZone::system().to_offset(jiff::Timestamp::now()).seconds();
     let mut rx = backend.subscribe();
     backend.start();
     let mut app = App::new(backend.clone(), tz, store).await;

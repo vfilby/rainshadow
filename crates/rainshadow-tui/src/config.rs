@@ -140,11 +140,13 @@ fn parse_bool(v: &str) -> Option<bool> {
     }
 }
 
-/// A strftime format chrono can render without erroring (chrono's `to_string` panics on
-/// bad items, so this is checked before a format is ever used).
+/// A strftime format jiff can render without erroring, checked before a format is ever
+/// used so `/set timestamp` refuses a bad one instead of the time column showing `--:--`.
 pub fn valid_time_format(f: &str) -> bool {
-    use chrono::format::{Item, StrftimeItems};
-    !f.is_empty() && f.chars().count() <= 32 && !StrftimeItems::new(f).any(|i| matches!(i, Item::Error))
+    use jiff::{Timestamp, tz::TimeZone};
+    !f.is_empty()
+        && f.chars().count() <= 32
+        && jiff::fmt::strtime::format(f, &Timestamp::UNIX_EPOCH.to_zoned_datetime(TimeZone::UTC)).is_ok()
 }
 
 impl TuiConfig {
@@ -335,7 +337,7 @@ mod tests {
     fn round_trip_and_validation() {
         let mut c = TuiConfig::default();
         assert_eq!(c.set("timestamp", "%H:%M:%S"), Ok("%H:%M:%S".into()));
-        assert!(c.set("timestamp", "%Q bogus").is_err());
+        assert!(c.set("timestamp", "%J bogus").is_err());
         assert!(c.set("nick_width", "3").is_err());
         assert_eq!(c.set("nick_width", "16"), Ok("16".into()));
         assert_eq!(c.set("mouse", "off"), Ok("off".into()));

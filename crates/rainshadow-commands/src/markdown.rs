@@ -203,13 +203,18 @@ fn url_end(c: &[char], i: usize) -> usize {
     while j < c.len() && !c[j].is_whitespace() && !matches!(c[j], '<' | '>' | '"' | '`') {
         j += 1;
     }
-    // Sentence punctuation after a link isn't part of it; `)` only if unbalanced.
+    // Sentence punctuation after a link isn't part of it; `)` only if unbalanced. The
+    // parentheses are counted once: stripping only ever removes a trailing `)`, so the
+    // counts stay exact without rescanning (linear in the URL's length, not quadratic).
+    let opens = c[i..j].iter().filter(|&&x| x == '(').count();
+    let mut closes = c[i..j].iter().filter(|&&x| x == ')').count();
     while j > i {
         let last = c[j - 1];
-        let opens = c[i..j].iter().filter(|&&x| x == '(').count();
-        let closes = c[i..j].iter().filter(|&&x| x == ')').count();
-        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' | '~') || (last == ')' && closes > opens) {
+        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' | '~') {
             j -= 1;
+        } else if last == ')' && closes > opens {
+            j -= 1;
+            closes -= 1;
         } else {
             break;
         }
@@ -434,6 +439,24 @@ mod tests {
             Span { italic: true, code: true, ..t("*") },
             Span { italic: true, ..t(" b") },
         ]);
+    }
+
+    #[test]
+    fn url_end_trailing_parens_is_linear() {
+        // A URL at the 4096-byte text cap ending in a long run of `)`: every one is
+        // unbalanced and stripped. Counting parentheses once keeps this linear; recounting
+        // per stripped character cost tens of milliseconds, paid on every TUI redraw.
+        let u = format!("https://x.y/({}", "a".repeat(2047));
+        let text = format!("{u}{}", ")".repeat(4096 - u.len()));
+        assert_eq!(text.len(), 4096);
+        let c: Vec<char> = text.chars().collect();
+        let started = std::time::Instant::now();
+        let e = url_end(&c, 0);
+        let took = started.elapsed();
+        // The one `(` keeps one `)`.
+        assert_eq!(c[..e].iter().collect::<String>(), format!("{u})"));
+        assert!(took < std::time::Duration::from_millis(5), "url_end took {took:?}");
+        assert_eq!(spans(&text), vec![Span { link: Some(format!("{u})")), ..t(&format!("{u})")) }, t(&")".repeat(4096 - u.len() - 1))]);
     }
 
     #[test]

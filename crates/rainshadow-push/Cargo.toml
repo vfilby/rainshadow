@@ -28,8 +28,12 @@ clap = { version = "4", features = ["derive", "env"] }
 async-trait = "0.1"
 toml = "1"
 hex = "0.4"
-# APNs: HTTP/2 with an ES256 provider token signed by the .p8 key.
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
+# APNs: HTTP/2 with an ES256 provider token signed by the .p8 key. TLS through our own
+# config (apns::tls_config) on aws-lc-rs, the provider the server and the core use, so the
+# relay links one crypto provider; reqwest's `rustls-tls` would add ring.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots-no-provider", "http2"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
+webpki-roots = "1"
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "pem"] }
 # Request deadline, in-flight cap and header-read timeout, like the server's.
 axum-server = "0.9"

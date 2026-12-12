@@ -872,7 +872,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
     let b = app.current();
     let mut spans = vec![
         Span::styled("[", br),
-        Span::styled(chrono::Local::now().format("%H:%M").to_string(), dim),
+        Span::styled(jiff::fmt::strtime::format("%H:%M", &jiff::ZonedDateTime::now()).unwrap_or_default(), dim),
         Span::styled("] ", br),
     ];
     spans.push(Span::styled("[", br));

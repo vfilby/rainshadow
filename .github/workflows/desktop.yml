@@ -120,7 +120,7 @@ jobs:
       # bundle (CFBundleShortVersionString) with the computed version.
       - name: Build rainshadow.app
         working-directory: ${{ env.APP_DIR }}
-        run: pnpm tauri build --target "$TARGET" --bundles app --config "{\"version\":\"$RAINSHADOW_VERSION\"}"
+        run: pnpm tauri build --target "$TARGET" --bundles app --config "{\"version\":\"$RAINSHADOW_VERSION\"}" -- --locked
 
       - name: Package
         env:

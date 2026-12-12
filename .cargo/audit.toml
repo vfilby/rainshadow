@@ -39,4 +39,11 @@ ignore = [
     # optional sqlite storage is resolved into the lockfile even with its feature off, and
     # `links = sqlite3` allows one version; it moves with the openmls upgrade.
     "RUSTSEC-2026-0459",
+    # chrono 0.4 is unmaintained. Nothing builds it: `cargo tree -i chrono --target all -e all`
+    # is empty since the TUI moved to jiff. It stays in Cargo.lock as an optional dependency
+    # of serde_with (tauri-utils) that serde_with's `alloc` feature names weakly
+    # (`chrono_0_4?/alloc`); Cargo's lockfile resolver keeps such entries even though no
+    # feature enables them (rust-lang/cargo#10801). The same artefact keeps `ring` listed
+    # under rustls-webpki. Drop when Cargo prunes weak optional dependencies.
+    "RUSTSEC-2026-0543",
 ]
