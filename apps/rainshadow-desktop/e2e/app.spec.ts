@@ -605,18 +605,50 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("shell")).toBeVisible();
   });
 
-  test("settings: notification detail defaults to name only; nick column width applies", async ({ page }) => {
+  test("settings: notification detail defaults to name only", async ({ page }) => {
     await open(page);
     await page.getByTestId("open-settings").click();
     const detail = page.getByTestId("notification-detail");
     await expect(detail.getByRole("radio", { name: /Name only/ })).toBeChecked();
     await detail.getByRole("radio", { name: /Nothing/ }).check();
     await expect(detail.getByRole("radio", { name: /Nothing/ })).toBeChecked();
-    await page.getByTestId("nick-width").fill("14");
-    await page.getByTestId("nick-width").dispatchEvent("change");
-    await expect
-      .poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--nick-col")))
-      .toBe("14ch");
+  });
+
+  test("log layout: dragging the grip after the nicks resizes the nick column", async ({ page }) => {
+    await open(page);
+    const nickCol = () => page.evaluate(() => document.documentElement.style.getPropertyValue("--nick-col"));
+    // No grip in Letter (no nick column); Settings → Log puts one on the pane.
+    await expect(page.getByTestId("nick-grip")).toHaveCount(0);
+    await page.getByTestId("open-settings").click();
+    await page.getByTestId("density-log").click();
+    await page.keyboard.press("Escape");
+    const grip = page.getByTestId("nick-grip");
+    await expect(grip).toHaveAttribute("aria-valuenow", "10");
+    // Far right: clamps at the widest column, live and then saved.
+    const box = (await grip.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 600, box.y + box.height / 2, { steps: 6 });
+    await expect.poll(nickCol).toBe("24ch");
+    await page.mouse.up();
+    await expect(grip).toHaveAttribute("aria-valuenow", "24");
+    // Keyboard: one character per arrow; double-click goes back to the default.
+    await grip.focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(grip).toHaveAttribute("aria-valuenow", "23");
+    await expect.poll(nickCol).toBe("23ch");
+    await grip.dblclick();
+    await expect(grip).toHaveAttribute("aria-valuenow", "10");
+    await expect.poll(nickCol).toBe("10ch");
+    // The grip follows the column: it moved left with it.
+    const after = (await grip.boundingBox())!;
+    expect(after.x).toBeLessThan(box.x + 600);
+    await page.mouse.move(after.x + after.width / 2, after.y + after.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(Math.max(0, after.x - 600), after.y + after.height / 2, { steps: 6 });
+    await page.mouse.up();
+    await expect(grip).toHaveAttribute("aria-valuenow", "6");
+    await expect.poll(nickCol).toBe("6ch");
   });
 
   test("thread replies stay out of the channel by default; the root opens the panel", async ({ page }) => {

@@ -69,6 +69,12 @@ release lists its commits.
 - The TUI and desktop app wake people only through relays in `RAINSHADOW_PUSH_RELAYS`.
 - CI: `.github/workflows/images.yml` tests and builds both images.
 
+### Desktop app
+
+- Log layout: the nick column is resized by dragging the line between the nicks and the
+  messages (double-click for the default width; ← → when it has focus). The slider in
+  Settings is gone; the saved `nick_width` is unchanged.
+
 ## 0.1.0 (2026-12-10)
 
 First release meant for running a server for other people.

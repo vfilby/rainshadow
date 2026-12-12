@@ -116,7 +116,9 @@ The app has two message layouts. To switch, press <kbd>Command</kbd>+<kbd>Shift<
 
 - **Letter** groups consecutive messages from the same person under one name, in a
   centered column.
-- **Log** shows one line per message, like an IRC client.
+- **Log** shows one line per message, like an IRC client. To change the width of the nick
+  column, drag the line between the nicks and the messages. Double-click it to go back to
+  the default width.
 
 ## Settings
 
@@ -125,7 +127,7 @@ To open Settings, choose **rainshadow** > **Settings** or press
 
 | Section | Settings |
 |---|---|
-| **appearance** | Theme (**System**, **Light**, **Dark**), message font and size, nick column width, **Always show message ids**, **Also show thread replies in the channel** |
+| **appearance** | Theme (**System**, **Light**, **Dark**), message font and size, **Always show message ids**, **Also show thread replies in the channel** |
 | **messages** | Message layout; **When rainshadow opens**: Catch-up when something is for you, always Catch-up, or the conversation you left open |
 | **notifications** | Turn notifications on or off and choose **What notifications show**. See [Notifications](Notifications). |
 | **highlight words** | Words that count as mentions of you, per network |

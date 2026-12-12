@@ -55,7 +55,7 @@
 
   const LAYOUTS: Array<[Density, string, string]> = [
     ["letter", "Letter", "Runs under one name and time, a readable measure."],
-    ["log", "Log", "One IRC line per message, time and nick in columns."],
+    ["log", "Log", "One IRC line per message, time and nick in columns. Drag the line after the nicks to resize that column."],
   ];
   const LAUNCH: Array<[CatchUpOnLaunch, string, string]> = [
     ["when_for_you", "Catch-up when something is for you", "Otherwise the buffer you left open."],
@@ -123,22 +123,6 @@
           onchange={(e) => app.updateSettings({ font_size: Number(e.currentTarget.value) })}
         />
         <span class="mono dim">{app.settings.font_size}px</span>
-      </div>
-    </label>
-    <label class="field size">
-      <span>Nick column</span>
-      <div class="row">
-        <input
-          type="range"
-          min="6"
-          max="24"
-          step="1"
-          value={app.settings.nick_width}
-          aria-label="Nick column width in characters"
-          data-testid="nick-width"
-          onchange={(e) => app.updateSettings({ nick_width: Number(e.currentTarget.value) })}
-        />
-        <span class="mono dim">{app.settings.nick_width} ch</span>
       </div>
     </label>
     <label class="check">

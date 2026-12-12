@@ -69,7 +69,8 @@ pub struct SettingsDto {
     pub notifications: bool,
     /// What notifications reveal (see [`NotificationDetail`]).
     pub notification_detail: NotificationDetail,
-    /// Nick column width in characters (6..=24), like the TUI's `nick_width`.
+    /// Nick column width in characters (6..=24), like the TUI's `nick_width`. Set by
+    /// dragging the grip after the nick column in a Log-layout pane.
     pub nick_width: u32,
     pub show_msgids: bool,
     pub nicklist_visible: bool,

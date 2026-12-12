@@ -27,6 +27,14 @@
   import { mdPlain } from "../lib/markdown";
   import { threadRoot, type BufView, type UiLine } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
+  import {
+    applySettings,
+    clampNickWidth,
+    NICK_WIDTH_DEFAULT,
+    NICK_WIDTH_MAX,
+    NICK_WIDTH_MIN,
+    nickWidthAfterDrag,
+  } from "../lib/state/settings";
   import ridge from "../assets/mark-ridge.svg?raw";
   import MessageLine from "./MessageLine.svelte";
   import Mountains from "./Mountains.svelte";
@@ -332,9 +340,62 @@
   const kindWord = $derived(
     kind === "channel" ? (view.dto.closed ? "secret channel" : view.dto.invite_only ? "invite-only channel" : "open channel") : "",
   );
+
+  // ----- nick column grip (Log layout) -----
+  // A thin handle over the gap between the nick column and the text. Dragging it sets
+  // `--nick-col` live, in whole characters; letting go saves `nick_width`. Double-click
+  // goes back to the default; ← → Home End work from the keyboard (a window splitter).
+  let grip = $state<HTMLElement | null>(null);
+  let chProbe = $state<HTMLElement | null>(null);
+  /** The width while dragging (the saved setting otherwise). */
+  let gripLive = $state<number | null>(null);
+  let drag: { x: number; start: number; chPx: number } | null = null;
+  const nickWidth = $derived(gripLive ?? app.settings.nick_width);
+
+  function setNickWidth(n: number, save: boolean) {
+    const w = clampNickWidth(n);
+    gripLive = save ? null : w;
+    if (save) {
+      if (w !== app.settings.nick_width) void app.updateSettings({ nick_width: w });
+      else applySettings(app.settings); // undo a live preview that landed where it started
+    } else document.documentElement.style.setProperty("--nick-col", `${w}ch`);
+  }
+  function gripDown(e: PointerEvent) {
+    if (e.button !== 0 || !grip) return;
+    e.preventDefault();
+    // 1ch of the pane's font, measured rather than assumed (the font and size are settings)
+    const chPx = chProbe?.getBoundingClientRect().width ?? 0;
+    drag = { x: e.clientX, start: app.settings.nick_width, chPx };
+    grip.setPointerCapture(e.pointerId);
+    document.body.style.cursor = "col-resize";
+  }
+  function gripMove(e: PointerEvent) {
+    if (!drag) return;
+    setNickWidth(nickWidthAfterDrag(drag.start, e.clientX - drag.x, drag.chPx), false);
+  }
+  function gripUp(e: PointerEvent) {
+    if (!drag) return;
+    const w = nickWidthAfterDrag(drag.start, e.clientX - drag.x, drag.chPx);
+    drag = null;
+    document.body.style.cursor = "";
+    setNickWidth(w, true);
+  }
+  function gripKey(e: KeyboardEvent) {
+    const cur = app.settings.nick_width;
+    const next =
+      e.key === "ArrowLeft" ? cur - 1
+      : e.key === "ArrowRight" ? cur + 1
+      : e.key === "Home" ? NICK_WIDTH_MIN
+      : e.key === "End" ? NICK_WIDTH_MAX
+      : null;
+    if (next === null) return;
+    e.preventDefault();
+    setNickWidth(next, true);
+  }
 </script>
 
 <div class="sr-only" aria-live="polite" aria-atomic="true" data-testid="announce">{announce}</div>
+<div class="pane-wrap">
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
   class="pane scroll {density}"
@@ -492,8 +553,85 @@
     <div class="tail"></div>
   </div>
 </div>
+{#if density === "log"}
+  <!-- A window splitter: role=separator with a value is interactive by the ARIA pattern. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <div
+    class="nick-grip"
+    class:dragging={gripLive !== null}
+    role="separator"
+    aria-orientation="vertical"
+    aria-label="Nick column width"
+    aria-valuenow={nickWidth}
+    aria-valuemin={NICK_WIDTH_MIN}
+    aria-valuemax={NICK_WIDTH_MAX}
+    aria-valuetext="{nickWidth} characters"
+    title="Drag to resize the nick column"
+    tabindex="0"
+    data-testid="nick-grip"
+    bind:this={grip}
+    onpointerdown={gripDown}
+    onpointermove={gripMove}
+    onpointerup={gripUp}
+    onpointercancel={gripUp}
+    ondblclick={() => setNickWidth(NICK_WIDTH_DEFAULT, true)}
+    onkeydown={gripKey}
+  >
+    <span class="ch-probe" aria-hidden="true" bind:this={chProbe}></span>
+  </div>
+{/if}
+</div>
 
 <style>
+  .pane-wrap {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+  /* The grip sits on the 10px gap between the nick column and the text: the Log line's
+     16px padding, its 3.4em time column, the 10px gap, and the nick column, in the pane's
+     own font and size so `ch` and `em` resolve as they do in MessageLine's grid. */
+  .nick-grip {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 12px;
+    font-size: var(--msg-size, 13px);
+    left: calc(16px + 3.4em + 10px + var(--nick-col, 10ch) - 1px);
+    cursor: col-resize;
+    touch-action: none;
+    z-index: 1;
+    border-radius: 0;
+    outline: none;
+  }
+  .nick-grip::after {
+    content: "";
+    position: absolute;
+    top: 8px;
+    bottom: 10px;
+    left: 4px;
+    width: 2px;
+    border-radius: 1px;
+    background: var(--accent);
+    opacity: 0;
+    transition: opacity var(--dur-quick, 110ms) var(--ease-settle, ease);
+  }
+  .nick-grip:hover::after,
+  .nick-grip:focus-visible::after {
+    opacity: 0.35;
+  }
+  .nick-grip.dragging::after {
+    opacity: 0.7;
+  }
+  .ch-probe {
+    position: absolute;
+    visibility: hidden;
+    width: 1ch;
+    height: 1px;
+  }
+
   .pane {
     flex: 1;
     min-height: 0;

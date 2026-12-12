@@ -90,7 +90,9 @@ and ⌘0, not from the sidebar. It holds global notices and errors.
 **Message pane (center).** One line per message, IRC density, monospace optional
 (setting; default proportional UI font with a monospace timestamp/nick column):
 - `HH:MM  nick  text`. The nick color is stable per nick (same hash as the TUI's nick colors)
-  and right-aligned in a fixed-width column.
+  and right-aligned in a fixed-width column. The column's width (`nick_width`, 6..=24
+  characters) is set by dragging the grip in the gap after it, not from Settings: it follows
+  the pointer in whole characters, saves on release, double-click resets, ← → from the keyboard.
 - Message text is **markdown**, rendered the same in both clients (`rainshadow_commands::markdown`;
   the app's `src/lib/markdown.ts` is a port checked against Rust-generated fixtures):
   `**bold**`, `*italic*`/`_italic_`, `~~strike~~`, `` `code` ``, fenced code blocks, `> ` quotes,
@@ -321,7 +323,7 @@ confirmation + reason (authenticated "removed by" notice on both sides), leave n
 data-dir lock in both directions (TUI refuses; app shows the locked screen, Retry works).
 
 Only against the mock (Playwright): ⌘K / ⌘1..9 / menu events, theme switching, notification
-detail setting and nick width, "use a different data dir", channel creator kick (the real
+detail setting, the nick column grip, "use a different data dir", channel creator kick (the real
 path is covered by core tests).
 
 Not verified on screen: native notifications and the dock badge (decisions are unit-tested;

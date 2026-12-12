@@ -596,7 +596,8 @@ notifications: boolean,
  */
 notification_detail: NotificationDetail, 
 /**
- * Nick column width in characters (6..=24), like the TUI's `nick_width`.
+ * Nick column width in characters (6..=24), like the TUI's `nick_width`. Set by
+ * dragging the grip after the nick column in a Log-layout pane.
  */
 nick_width: number, show_msgids: boolean, nicklist_visible: boolean, 
 /**
