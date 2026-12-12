@@ -7,7 +7,7 @@
 //! * Every check emits [`AppEventDto::UpdateChecked`] with what GitHub has, so the UI can
 //!   also tell when a *server* is behind (every push releases everything under one
 //!   version). A newer release than this build also emits [`AppEventDto::UpdateAvailable`]
-//!   (the UI shows a banner) and, once per version and only if notifications are on, a macOS
+//!   (the UI shows a banner) and, once per version and only if notifications are on, a system
 //!   notification. The version already notified is kept in `update-notified` in the app
 //!   config dir.
 //! * rainshadow menu → Check for Updates… and Settings → Check now call [`check_for_updates`].
@@ -125,9 +125,6 @@ pub async fn open_update(updates: State<'_, Updates>) -> Result<(), ErrorDto> {
     let Some(url) = updates.update().map(|u| u.url) else {
         return Err(ErrorDto::invalid("no update to open"));
     };
-    std::process::Command::new("/usr/bin/open")
-        .arg(&url)
-        .spawn()
-        .map(|_| ())
+    tauri_plugin_opener::open_url(&url, None::<&str>)
         .map_err(|e| ErrorDto { kind: "io".into(), message: format!("opening {url}: {e}") })
 }

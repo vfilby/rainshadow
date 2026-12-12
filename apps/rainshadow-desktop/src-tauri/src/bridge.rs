@@ -297,6 +297,7 @@ pub async fn app_info(state: State<'_, AppState>) -> R<AppInfoDto> {
         needs_setup: *state.needs_setup.lock().expect("setup lock"),
         touch_id_available: keychain::availability().is_ok(),
         min_passcode_len: atrest::MIN_PASSCODE_LEN as u32,
+        os: std::env::consts::OS.into(),
     })
 }
 
@@ -438,8 +439,11 @@ pub async fn retry_startup(app: AppHandle, state: State<'_, AppState>) -> R<AppI
     app_info(state).await
 }
 
-/// Copy a secret (an invite link): concealed from clipboard managers and cleared after
-/// two minutes unless something else was copied since (see `secret_clip`).
+/// Copy a secret (an invite link) and clear it after two minutes unless something else was
+/// copied since (see `secret_clip`). On macOS it is also marked concealed, so clipboard
+/// managers and history tools skip it; Windows and Linux have no such convention, so there
+/// the link goes to the plain clipboard (clipboard history, if on, may keep it) and the
+/// clear only happens if the clipboard still reads back as exactly that text.
 #[tauri::command]
 pub async fn copy_secret(app: AppHandle, text: String) -> R<()> {
     #[cfg(target_os = "macos")]
@@ -463,20 +467,27 @@ pub async fn copy_secret(app: AppHandle, text: String) -> R<()> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, text);
-        Err(ErrorDto::invalid("copy_secret is macOS-only; use the clipboard plugin"))
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        app.clipboard()
+            .write_text(text.clone())
+            .map_err(|e| ErrorDto { kind: "io".into(), message: format!("couldn't write the clipboard: {e}") })?;
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(crate::secret_clip::CLEAR_AFTER).await;
+            // No change count here: clear only if the clipboard still holds exactly our text.
+            if app.clipboard().read_text().is_ok_and(|now| now == text) {
+                let _ = app.clipboard().clear();
+            }
+        });
+        Ok(())
     }
 }
 
-/// Show the core data dir in Finder.
+/// Show the core data dir in the file manager (Finder, Explorer, …).
 #[tauri::command]
 pub async fn reveal_data_dir(state: State<'_, AppState>) -> R<()> {
     let dir = state.data_dir();
-    std::process::Command::new("/usr/bin/open")
-        .arg(&dir)
-        .status()
+    tauri_plugin_opener::open_path(&dir, None::<&str>)
         .map_err(|e| ErrorDto { kind: "io".into(), message: format!("opening {}: {e}", dir.display()) })
-        .map(|_| ())
 }
 
 /// Switch to another core data dir and start (the locked-screen "use a different data
@@ -513,8 +524,19 @@ pub async fn use_data_dir(
     app_info(state).await
 }
 
+/// What the UI calls "Show in …" on this platform (src/lib/platform.ts agrees).
+fn file_manager() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "Finder",
+        "windows" => "Explorer",
+        _ => "Files",
+    }
+}
+
 fn expand_home(p: &str) -> PathBuf {
-    match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
+    // HOME on macOS and Linux; Windows has USERPROFILE instead.
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    match (p.strip_prefix("~/"), home) {
         (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
         _ => PathBuf::from(p),
     }
@@ -974,7 +996,7 @@ pub async fn file_pdf(state: State<'_, AppState>, buffer: BufferRef, id: String)
 }
 
 /// Save the file on a line to the Downloads folder under its own name (never overwriting:
-/// `name (1).ext`…). Returns the path written; `reveal_file` can show it in Finder.
+/// `name (1).ext`…). Returns the path written; `reveal_file` can show it in the file manager.
 #[tauri::command]
 pub async fn save_file(app: AppHandle, state: State<'_, AppState>, buffer: BufferRef, id: String) -> R<String> {
     let dir = app
@@ -990,24 +1012,22 @@ pub async fn save_file(app: AppHandle, state: State<'_, AppState>, buffer: Buffe
     Ok(path.display().to_string())
 }
 
-/// Show a file `save_file` wrote in Finder (selected). Other paths are refused.
+/// Show a file `save_file` wrote in the file manager (selected: Finder's reveal, Explorer's
+/// `/select`). Other paths are refused.
 #[tauri::command]
 pub async fn reveal_file(state: State<'_, AppState>, path: String) -> R<()> {
     let p = PathBuf::from(&path);
     if !state.saved_files.lock().expect("saved files lock").contains(&p) {
         return Err(ErrorDto::invalid("only files saved from rainshadow can be shown"));
     }
-    std::process::Command::new("/usr/bin/open")
-        .arg("-R")
-        .arg(&p)
-        .status()
+    tauri_plugin_opener::reveal_item_in_dir(&p)
         .map_err(|e| ErrorDto { kind: "io".into(), message: format!("showing {path}: {e}") })
-        .map(|_| ())
 }
 
-/// Open a file `save_file` wrote with its default app (macOS `open`). Other paths are refused,
-/// and so is anything but documents, pictures, audio and video (`OPENABLE_EXTS`, as the
-/// TUI's `o`): a file from someone else never runs. Show in Finder still works for those.
+/// Open a file `save_file` wrote with its default app (the platform's opener: `open`,
+/// ShellExecute, xdg-open). Other paths are refused, and so is anything but documents,
+/// pictures, audio and video (`OPENABLE_EXTS`, as the TUI's `o`): a file from someone else
+/// never runs. Showing it in the file manager still works for those.
 #[tauri::command]
 pub async fn open_file(state: State<'_, AppState>, path: String) -> R<()> {
     let p = PathBuf::from(&path);
@@ -1018,15 +1038,14 @@ pub async fn open_file(state: State<'_, AppState>, path: String) -> R<()> {
     if !crate::dto::openable_name(name) || !p.is_file() {
         return Err(ErrorDto {
             kind: "not_permitted".into(),
-            message: "not opened: rainshadow only opens documents, pictures, audio and video from others; it's saved, use Show in Finder".into(),
+            message: format!(
+                "not opened: rainshadow only opens documents, pictures, audio and video from others; it's saved, use Show in {}",
+                file_manager()
+            ),
         });
     }
-    std::process::Command::new("/usr/bin/open")
-        .arg("--")
-        .arg(&p)
-        .status()
+    tauri_plugin_opener::open_path(&p, None::<&str>)
         .map_err(|e| ErrorDto { kind: "io".into(), message: format!("opening {path}: {e}") })
-        .map(|_| ())
 }
 
 /// `%XX` decoding (UTF-8), for the file metadata header.

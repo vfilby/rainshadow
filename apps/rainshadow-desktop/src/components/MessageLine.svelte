@@ -10,6 +10,7 @@
   The line is one stop of the list's roving tabindex (audit A4); MessageList drives select mode.
 -->
 <script lang="ts">
+  import { here } from "../lib/platform";
   import { bufferKey, copyText, shortId, type BufferRef } from "../lib/api";
   import { reactionText, type LineCommand } from "../lib/conversation";
   import { toggleReaction } from "../lib/dispatch";
@@ -176,7 +177,7 @@
   let root: HTMLDivElement | undefined = $state();
 </script>
 
-{#snippet state()}{#if line.state === "pending"}<span class="queued" title="Queued on this Mac: it goes out when the server is back" data-testid="line-pending"
+{#snippet state()}{#if line.state === "pending"}<span class="queued" title="Queued on {here()}: it goes out when the server is back" data-testid="line-pending"
       ><Icon name="cloud" size={13} /> queued</span
     >{/if}{/snippet}
 

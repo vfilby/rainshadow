@@ -1,6 +1,7 @@
 <!-- Search: ⌘F this buffer, ⌘⇧F everything (/search). Core's local history search (newest first,
      notices skipped); "all" groups results by network. There is no server search. -->
 <script lang="ts">
+  import { here } from "../../lib/platform";
   import { onMount } from "svelte";
   import { bufferKey, type BufferRef, type ChatLineDto } from "../../lib/api";
   import { hhmm, nickColorVar, snippet } from "../../lib/format";
@@ -80,7 +81,7 @@
 </script>
 
 {#snippet note()}
-  {#if scope === "all"}Searched what this Mac has stored (since you joined each buffer). There is no server search.{:else}or type <code>/search &lt;text&gt;</code>{/if}
+  {#if scope === "all"}Searched what {here()} has stored (since you joined each buffer). There is no server search.{:else}or type <code>/search &lt;text&gt;</code>{/if}
 {/snippet}
 
 {#snippet row(l: ChatLineDto)}

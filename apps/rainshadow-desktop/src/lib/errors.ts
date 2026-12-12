@@ -2,6 +2,8 @@
 // ("transport: network error: error sending request for url (…): … os error 65 …").
 // Users see a short sentence; the raw text stays available behind a disclosure.
 
+import { isMac } from "./platform";
+
 export interface ErrInfo {
   /** One short sentence for the UI. */
   text: string;
@@ -37,7 +39,7 @@ export function errInfo(e: unknown): ErrInfo {
   }
   if (NETWORK.test(m)) {
     let text = `Can't reach${where}.`;
-    if (/local network/i.test(m)) text += " macOS may be blocking local network access for rainshadow (see Details).";
+    if (isMac() && /local network/i.test(m)) text += " macOS may be blocking local network access for rainshadow (see Details).";
     else if (/connection refused/i.test(m)) text += " Is the server running?";
     else text += " Check the server and your network.";
     return { text, detail: m, offline: true };

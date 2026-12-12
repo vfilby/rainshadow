@@ -29,6 +29,7 @@
 //   skip_encryption (plaintext); core calls fail with kind "setup" meanwhile.
 // The slash-command parser here approximates rainshadow-commands; the real one runs in Rust.
 
+import { fileManager } from "../platform";
 import type { Backend, Unsubscribe } from "./backend";
 import { bufferKey, MAX_FILE_SIZE } from "./backend";
 import * as chantag from "../chantag";
@@ -222,6 +223,9 @@ export interface MockOptions {
   update?: boolean;
   /** A new data dir: the setup screen (encrypt, or continue without) comes first. */
   needsSetup?: boolean;
+  /** What `app_info.os` says (`?os=windows`); macOS unless set, whatever the host, so tests
+   *  see one set of strings. */
+  os?: string;
 }
 
 /** The mock build's version. */
@@ -284,6 +288,7 @@ export class MockBackend implements Backend {
   private needsSetup: boolean;
   private touchIdAvailable: boolean;
   private touchId: boolean;
+  private os: string;
   /** Offline simulation: sends queue here until the server is reachable again. */
   private online = true;
   private offlineSince = Date.now();
@@ -306,6 +311,7 @@ export class MockBackend implements Backend {
     this.needsSetup = !!opts.needsSetup && !opts.encrypted;
     this.touchIdAvailable = !!opts.touchId;
     this.touchId = !!opts.encrypted && !!opts.touchId;
+    this.os = opts.os ?? "macos";
     this.updateOut = !!opts.update;
     this.openBuffer({ kind: "status" }, "status", null, false);
     if (!opts.empty) this.seed();
@@ -797,6 +803,7 @@ export class MockBackend implements Backend {
       needs_setup: !this.startupError && this.needsSetup,
       touch_id_available: this.touchIdAvailable,
       min_passcode_len: MIN_PASSCODE,
+      os: this.os,
     };
   }
 
@@ -1660,7 +1667,7 @@ export class MockBackend implements Backend {
 
   async openFile(path: string) {
     if (!this.saved.includes(path)) throw err("invalid", "invalid input: only files saved from rainshadow can be opened");
-    if (!openableName(path)) throw err("not_permitted", "not opened: rainshadow only opens documents, pictures, audio and video from others; it's saved, use Show in Finder");
+    if (!openableName(path)) throw err("not_permitted", `not opened: rainshadow only opens documents, pictures, audio and video from others; it's saved, use Show in ${fileManager()}`);
     this.opened.push(path);
   }
 

@@ -81,10 +81,13 @@ mod imp {
     }
 }
 
+/// Other platforms: no biometric unlock yet (Windows Hello and Linux secret services would
+/// each need their own wrapping-key store), so `availability()` is `Err` and the UI hides
+/// the option; the passcode path is complete on its own.
 #[cfg(not(target_os = "macos"))]
 mod imp {
     use zeroize::Zeroizing;
-    const NO: &str = "Touch ID unlock is macOS-only";
+    const NO: &str = "Biometric unlock isn't available on this platform yet";
     pub fn store(_: &str, _: &[u8; 32]) -> Result<(), String> {
         Err(NO.into())
     }

@@ -214,7 +214,19 @@ its footer ("or type `/network join <link> <nick>`").
 10. **Errors**: background `error` events → a dismissible banner in the affected buffer
    (or the status buffer); command errors → inline at the source (dialog field or composer).
 
-## 5. macOS integration
+## 5. Native integration (macOS first, then Windows and Linux)
+
+The shell builds for macOS, Windows and Linux from one tree. macOS-only pieces stay behind
+`cfg(target_os = "macos")` and degrade elsewhere: Touch ID → passcode only (`keychain.rs`
+reports "not available on this platform"), the concealed pasteboard → the clipboard plugin
+with the same two-minute clear (no concealment from clipboard history), the dock badge →
+nothing (Tauri has no Windows/Linux equivalent), the app menu → its items move into File and
+Help. Opening and revealing files and the release page go through `tauri-plugin-opener`.
+`app_info.os` tells the webview where it runs; `src/lib/platform.ts` turns that into
+shortcut spelling (`⌘⇧L` / `Ctrl+Shift+L`), wording ("this Mac" / "this computer", Finder /
+Explorer / Files) and a `mac` / `windows` / `linux` class on `<html>` that gates the
+overlay title bar inset. Windows installers (NSIS + MSI, unsigned) come from `desktop.yml`.
+The items below describe macOS.
 
 - **Notifications** (tauri-plugin-notification): on `line` events that mention me or
   arrive in a query, when the window is unfocused or another buffer is current. Title

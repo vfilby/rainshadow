@@ -6,6 +6,7 @@
   password managers offer to save the passcode.
 -->
 <script lang="ts">
+  import { diskEncryption, here } from "../lib/platform";
   import { onMount } from "svelte";
   import { useApp } from "../lib/state/context";
   import Mountains from "./Mountains.svelte";
@@ -52,7 +53,7 @@
   </div>
   <form class="card" onsubmit={submit} autocomplete="on" aria-labelledby="setup-title">
     <h1 id="setup-title" class="display">Choose a passcode.</h1>
-    <p class="lead">Your messages, keys and files on this Mac are encrypted with it. rainshadow asks for it at every start.</p>
+    <p class="lead">Your messages, keys and files on {here()} are encrypted with it. rainshadow asks for it at every start.</p>
     <!-- For password managers: which "account" this passcode belongs to. -->
     <input class="hidden" type="text" name="username" autocomplete="username" value="rainshadow ({app.dataDir})" readonly tabindex="-1" aria-hidden="true" />
     <label for="setup-passcode" class="lbl">Passcode <span class="dim">(at least {min} characters)</span></label>
@@ -101,7 +102,7 @@
       Continue without encryption
     </button>
     <p class="foot">
-      Without it, anyone with access to this Mac account or its backups can read your history (FileVault helps).
+      Without it, anyone with access to this user account or its backups can read your history{diskEncryption() ? ` (${diskEncryption()} helps)` : ""}.
       You can turn it on later in Settings.
     </p>
   </div>

@@ -33,9 +33,14 @@ pub struct AppInfoDto {
     /// encrypted; `skip_encryption` starts it in plaintext. The core isn't running.
     pub needs_setup: bool,
     /// Touch ID unlock can be set up in this build on this Mac (the setup screen's toggle).
+    /// Always false off macOS (keychain.rs), so the UI never shows the option there.
     pub touch_id_available: bool,
     /// Shortest passcode the core accepts (`atrest::MIN_PASSCODE_LEN`).
     pub min_passcode_len: u32,
+    /// The platform the shell runs on: `std::env::consts::OS`, so "macos", "windows" or
+    /// "linux" (anything else passed through). The UI picks shortcut glyphs, wording and
+    /// window chrome from it (src/lib/platform.ts).
+    pub os: String,
 }
 
 /// Encryption at rest for Settings (SPEC §9.1).

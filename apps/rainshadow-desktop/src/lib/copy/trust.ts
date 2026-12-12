@@ -6,6 +6,8 @@
 // Rules for editing: names and plain sentences, never crypto words; never "verified",
 // "trusted", "online", "delivered" or "read"; admit the leaks.
 
+import { Here, backupExamples, here, isMac, osName } from "../platform";
+
 /** Client-to-client protocol (`rainshadow_proto::CLIENT_PROTOCOL`) this copy describes. */
 export const COPY_CLIENT_PROTOCOL = 3;
 /** Server API (`rainshadow_proto::PROTOCOL_VERSION`) this copy describes. */
@@ -104,28 +106,30 @@ export function networkNeverLearns(network: string): Claim[] {
 export const exMembers =
   "Someone who leaves or is removed keeps what they already saw. Nothing after that reaches them; rainshadow can't take back what's on their device.";
 
-// ---- This Mac (SPEC §9, §9.1) ----
+// ---- This Mac / this computer (SPEC §9, §9.1) ----
 
 export function thisMac(encrypted: boolean): Claim[] {
+  // Touch ID is the only biometric unlock so far (macOS); elsewhere the passcode is it.
+  const unlock = isMac() ? "your passcode (or Touch ID)" : "your passcode";
   return [
     encrypted
       ? {
           lead: "Encrypted at rest.",
-          rest: " Messages, keys and files on this Mac are locked with your passcode (or Touch ID). Without it they're unreadable, and there is no recovery.",
+          rest: ` Messages, keys and files on ${here()} are locked with ${unlock}. Without it they're unreadable, and there is no recovery.`,
         }
       : {
           lead: "Not encrypted at rest.",
-          rest: " Messages, keys and files on this Mac are readable by anyone who can read your user's files, or a backup of them. Turn on a passcode in Settings.",
+          rest: ` Messages, keys and files on ${here()} are readable by anyone who can read your user's files, or a backup of them. Turn on a passcode in Settings.`,
         },
     {
       lead: "Notification previews",
-      rest: " are kept by macOS in its own database. Settings → Notifications decides how much they show.",
+      rest: ` are kept by ${osName()} in its own database. Settings → Notifications decides how much they show.`,
     },
     {
       lead: "Backups and snapshots",
       rest: encrypted
-        ? " made before you turned on the passcode can still hold readable copies (Time Machine, local snapshots, sync)."
-        : " (Time Machine, local snapshots, sync) hold readable copies.",
+        ? ` made before you turned on the passcode can still hold readable copies (${backupExamples()}).`
+        : ` (${backupExamples()}) hold readable copies.`,
     },
     {
       lead: "What shows anyway:",
@@ -235,7 +239,7 @@ export const tagExplain = (name: string) =>
 export function lasts(ttlSecs: number | null | undefined, encrypted: boolean): Array<[string, string]> {
   return [
     ["Server", `${retention(ttlSecs)}, then gone`],
-    ["This Mac", `until you leave · ${encrypted ? "encrypted at rest" : "not encrypted at rest"}`],
+    [Here(), `until you leave · ${encrypted ? "encrypted at rest" : "not encrypted at rest"}`],
     ["Others' devices", "up to them"],
   ];
 }
@@ -268,7 +272,9 @@ export function addPreview(o: { nick: string; me: string; channel: string; netwo
 export const compared = {
   mark: "compared",
   never: "not compared",
-  explain: "Only on this Mac. Nobody else is told, not even them.",
+  get explain() {
+    return `Only on ${here()}. Nobody else is told, not even them.`;
+  },
   changed: (nick: string) => `${nick}'s key changed since you compared. Compare again?`,
   how: (nick: string) =>
     `Read each other your fingerprints by voice or in person. If they match, the ${nick} here is the person you think.`,
@@ -283,7 +289,7 @@ export const inviteFacts = (who: string) => [
 ];
 
 export const inviteNoteHelp = (who: string) =>
-  `A note for you, so you can tell your invites apart. It stays on this Mac; nobody else sees it, not even ${who}.`;
+  `A note for you, so you can tell your invites apart. It stays on ${here()}; nobody else sees it, not even ${who}.`;
 
 export const inviteSend = {
   link: "Signal, a text, a note in person. It only lets someone ask; you still admit them.",
@@ -315,7 +321,9 @@ export const inviteUnused = "not used yet";
 export const welcome = {
   headline: "Gather where the storm doesn't reach.",
   lead: "Private chat for a few people who trust each other. No accounts: you get in with a link from someone already inside.",
-  terminal: "Using the terminal client too? It shares this Mac's identity; run one at a time.",
+  get terminal() {
+    return `Using the terminal client too? It shares ${here()}'s identity; run one at a time.`;
+  },
 };
 
 export const journey = [
@@ -360,7 +368,9 @@ export const waiting = {
     { title: "You're in", body: "The network and its open #channels appear." },
   ],
   fingerprint: "Inviter's fingerprint (from your link)",
-  meanwhile: "lock this Mac's copy of your messages with a passcode.",
+  get meanwhile() {
+    return `lock ${here()}'s copy of your messages with a passcode.`;
+  },
   resumes: "You can quit; it resumes next launch.",
 };
 

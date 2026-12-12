@@ -8,6 +8,7 @@
   import * as copy from "../../lib/copy/trust";
   import { comparedOf } from "../../lib/flows";
   import { nickColorVar } from "../../lib/format";
+  import { here, keys } from "../../lib/platform";
   import { errText } from "../../lib/state/app.svelte";
   import { useApp } from "../../lib/state/context";
   import Dialog from "../Dialog.svelte";
@@ -61,17 +62,17 @@
   }
 
   const SHORTCUTS: Array<[string, string]> = [
-    ["⌘K", "command palette: jump anywhere, / commands, # channels, @ people"],
-    ["⌘1 … ⌘9", "buffer N in the sidebar"],
-    ["⌘[  ⌘]", "previous / next buffer"],
-    ["⌥↑  ⌥↓", "next buffer with unread"],
-    ["⌘0", "status buffer"],
-    ["⌘N  ⌘J", "new network / join network"],
-    ["⌘I", "invite to this network"],
-    ["⌘T", "new channel"],
-    ["⌘F", "search"],
-    ["⌘⇧L", "toggle member list"],
-    ["⌘,", "settings"],
+    [keys("⌘K"), "command palette: jump anywhere, / commands, # channels, @ people"],
+    [`${keys("⌘1")} … ${keys("⌘9")}`, "buffer N in the sidebar"],
+    [`${keys("⌘[")}  ${keys("⌘]")}`, "previous / next buffer"],
+    [`${keys("⌥↑")}  ${keys("⌥↓")}`, "next buffer with unread"],
+    [keys("⌘0"), "status buffer"],
+    [`${keys("⌘N")}  ${keys("⌘J")}`, "new network / join network"],
+    [keys("⌘I"), "invite to this network"],
+    [keys("⌘T"), "new channel"],
+    [keys("⌘F"), "search"],
+    [keys("⌘⇧L"), "toggle member list"],
+    [keys("⌘,"), "settings"],
     ["↑ (empty composer)", "edit your last message"],
     ["Tab", "complete nick or #channel"],
     ["Esc", "close thread or dialog"],
@@ -91,7 +92,7 @@
       {#if !who.is_me}
         {@const c = comparedOf(who)}
         <p class="mark {c.state}" data-testid="whois-compared">
-          {c.state === "yes" ? "compared, on this Mac" : c.state === "changed" ? copy.compared.changed(who.nick) : "not compared"}
+          {c.state === "yes" ? `compared, on ${here()}` : c.state === "changed" ? copy.compared.changed(who.nick) : "not compared"}
         </p>
         <p class="dim small">{copy.compared.how(who.nick)} {copy.compared.explain}</p>
       {/if}
@@ -147,7 +148,7 @@
   {@const names = [...new Set(owed.map((t) => t.device))].join(", ")}
   <Dialog title="Quit rainshadow?" onclose={() => app.close()} testid="quit-dialog">
     <p>
-      History for <b>{names || "your new device"}</b> is still on its way from this Mac{owed.length > 1 ? ` (${owed.length} networks)` : ""}.
+      History for <b>{names || "your new device"}</b> is still on its way from {here()}{owed.length > 1 ? ` (${owed.length} networks)` : ""}.
     </p>
     <p class="dim">If you quit now, it gets the rest the next time both devices are online. Keeping rainshadow open a little longer finishes it.</p>
     {#snippet actions()}
@@ -178,7 +179,7 @@
       oncreated={(id) => {
         app.close();
         app.goTo({ kind: "network", network: id });
-        app.toast("network created; invite people with ⌘I");
+        app.toast(`network created; invite people with ${keys("⌘I")}`);
       }}
     />
   </Dialog>

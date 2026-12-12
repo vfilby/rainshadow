@@ -5,6 +5,7 @@
   notification previews, backups). All copy comes from lib/copy/trust.ts.
 -->
 <script lang="ts">
+  import { Here, here } from "../../lib/platform";
   import { sameBuffer, type DevNetworkDto, type EncryptionDto } from "../../lib/api";
   import * as copy from "../../lib/copy/trust";
   import { bucketFor, splitTag } from "../../lib/flows";
@@ -69,7 +70,7 @@
   const tabs = $derived([
     { id: "network", label: name },
     { id: "server", label: "Server" },
-    { id: "mac", label: "This Mac" },
+    { id: "mac", label: Here() },
   ]);
 </script>
 
@@ -82,7 +83,7 @@
 {/snippet}
 
 <Dialog
-  title={tab === "network" ? `What others on ${name} can tell` : tab === "mac" ? "What stays on this Mac" : `What ${server} sees`}
+  title={tab === "network" ? `What others on ${name} can tell` : tab === "mac" ? `What stays on ${here()}` : `What ${server} sees`}
   subtitle={tab === "server" ? serverLine : null}
   onclose={() => app.close()}
   testid="privacy-dialog"
@@ -177,7 +178,7 @@
         </ul>
       </div>
       <aside>
-        <h3 class="label">on this Mac now</h3>
+        <h3 class="label">on {here()} now</h3>
         <dl class="facts">
           <dt>At rest</dt><dd>{enc ? (enc.encrypted ? "encrypted with a passcode" : "not encrypted") : "…"}</dd>
           <dt>Notifications show</dt>

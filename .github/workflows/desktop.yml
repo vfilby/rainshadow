@@ -1,15 +1,22 @@
-# The macOS desktop app (apps/rainshadow-desktop), built as a universal (arm64 + x86_64)
-# rainshadow.app. Every build on main is a release (main is production): its version is
-# scripts/version.sh (MAJOR.MINOR from VERSION, PATCH = commits since VERSION changed), and
-# a GitHub release vX.Y.Z at that commit gets
-#   rainshadow-X.Y.Z-macos-universal.dmg   drag-to-Applications disk image
-#   rainshadow-X.Y.Z-macos-universal.zip   the bare .app (ditto, keeps the signature)
-#   SHA256SUMS
+# The desktop app (apps/rainshadow-desktop) for macOS and Windows, two jobs in parallel.
+# Every build on main is a release (main is production): its version is scripts/version.sh
+# (MAJOR.MINOR from VERSION, PATCH = commits since VERSION changed), and a GitHub release
+# vX.Y.Z at that commit (shared with linux.yml and android.yml through
+# scripts/github-release.sh) gets
+#   rainshadow-X.Y.Z-macos-universal.dmg          drag-to-Applications disk image (arm64 + x86_64)
+#   rainshadow-X.Y.Z-macos-universal.zip          the bare .app (ditto, keeps the signature)
+#   SHA256SUMS                                    for the macOS files (the name predates the other platforms)
+#   rainshadow-X.Y.Z-windows-x86_64-setup.exe     NSIS installer, per-user, no admin rights
+#   rainshadow-X.Y.Z-windows-x86_64.msi           the same app as a Windows Installer package
+#   SHA256SUMS-windows
 # with the commits since the previous release as notes. The app checks for newer releases
 # (src-tauri/src/update.rs), so this is also what tells users there's an update.
 #
 # Run by hand on main to (re)release the current commit; on any other branch it builds and
 # keeps the files as a workflow artifact only.
+#
+# Windows builds are unsigned (no certificate), so SmartScreen warns on first run; the release
+# notes say how to get past it. The job needs NASM for aws-lc-sys (the TLS library) on MSVC.
 #
 # Signing: without secrets the app is ad-hoc signed, so other Macs quarantine the download
 # (the release notes say how to open it). With these repository secrets it is signed with a
@@ -48,6 +55,7 @@ env:
 
 jobs:
   macos:
+    name: macos
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -160,5 +168,108 @@ jobs:
               echo "System Settings → Privacy & Security → \"Open Anyway\". Or clear the download flag:"
               echo "\`xattr -dr com.apple.quarantine /Applications/rainshadow.app\`."
             fi
+          } > "$RUNNER_TEMP/section.md"
+          scripts/github-release.sh "$VERSION" "$RUNNER_TEMP/section.md" out/*
+
+  windows:
+    name: windows
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      WIN_TARGET: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash # Git Bash: the same scripts as the macOS job
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0 # the patch number counts commits; the notes need earlier tags
+
+      # aws-lc-sys (TLS, via reqwest/rustls) assembles with NASM on MSVC; CMake is on the runner.
+      - name: NASM
+        run: |
+          choco install nasm -y --no-progress
+          echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
+      - name: Toolchain versions
+        run: |
+          nasm -v
+          cmake --version | head -1
+          rustup show active-toolchain # installs the version rust-toolchain.toml pins
+          cargo --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ${{ env.WIN_TARGET }}
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ${{ env.APP_DIR }}/pnpm-lock.yaml
+      - name: pnpm install
+        working-directory: ${{ env.APP_DIR }}
+        run: pnpm install --frozen-lockfile
+
+      # RAINSHADOW_VERSION / _GIT_HASH stamp the binaries (crates/rainshadow-version).
+      - name: Version
+        id: v
+        run: |
+          read -r VERSION HASH < <(scripts/version.sh --hash)
+          {
+            echo "RAINSHADOW_VERSION=$VERSION"
+            echo "RAINSHADOW_GIT_HASH=$HASH"
+          } >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "name=rainshadow-$VERSION-windows-x86_64" >> "$GITHUB_OUTPUT"
+          echo "rainshadow $VERSION ($HASH)"
+
+      # --config stamps the bundles with the computed version (a file, not inline JSON: one
+      # less thing for cmd/bash quoting to get wrong). The tauri CLI fetches NSIS and WiX.
+      - name: Build installers
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          printf '{"version":"%s"}\n' "$RAINSHADOW_VERSION" > "$RUNNER_TEMP/version.json"
+          pnpm tauri build --bundles nsis,msi --config "$RUNNER_TEMP/version.json" -- --locked
+
+      - name: Package
+        env:
+          NAME: ${{ steps.v.outputs.name }}
+        run: |
+          shopt -s nullglob
+          exe=(target/release/bundle/nsis/*-setup.exe)
+          msi=(target/release/bundle/msi/*.msi)
+          [ ${#exe[@]} -eq 1 ] || { echo "::error::expected one NSIS installer, got: ${exe[*]}"; ls -R target/release/bundle; exit 1; }
+          [ ${#msi[@]} -eq 1 ] || { echo "::error::expected one MSI, got: ${msi[*]}"; ls -R target/release/bundle; exit 1; }
+          mkdir -p out
+          cp "${exe[0]}" "out/$NAME-setup.exe"
+          cp "${msi[0]}" "out/$NAME.msi"
+          (cd out && sha256sum -- *.exe *.msi > SHA256SUMS-windows && cat SHA256SUMS-windows)
+          ls -l out
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.v.outputs.name }}
+          path: out/*
+          if-no-files-found: error
+
+      # The same release as the macOS job (and linux.yml, android.yml); the script merges
+      # sections and uploads without clobbering the others' files.
+      - name: Release
+        if: env.RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          {
+            echo "### Windows"
+            echo
+            echo "\`rainshadow-$VERSION-windows-x86_64-setup.exe\` installs on 64-bit Windows 10 or later; \`rainshadow-$VERSION-windows-x86_64.msi\`"
+            echo "is the same app as a Windows Installer package. Check either against \`SHA256SUMS-windows\`."
+            echo "The build isn't signed, so SmartScreen warns the first time: choose **More info → Run anyway**."
+            echo "The installer is per-user (no administrator rights) and a later version installs over it."
+            # shellcheck disable=SC2016 # literal backticks and %APPDATA% for the Markdown
+            printf '%s\n' 'The app keeps its data in `%APPDATA%\rainshadow`.'
           } > "$RUNNER_TEMP/section.md"
           scripts/github-release.sh "$VERSION" "$RUNNER_TEMP/section.md" out/*

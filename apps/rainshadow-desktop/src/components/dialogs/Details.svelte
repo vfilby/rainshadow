@@ -6,6 +6,7 @@
   Works for channels and direct conversations (no Settings tab there).
 -->
 <script lang="ts">
+  import { here } from "../../lib/platform";
   import { bufferKey, humanSize, type BufferRef, type EncryptionDto, type MemberDto } from "../../lib/api";
   import * as copy from "../../lib/copy/trust";
   import { splitTag } from "../../lib/flows";
@@ -178,7 +179,7 @@
     <div role="tabpanel" id="details-panel-files" aria-labelledby="details-tab-files">
       {#if files.length === 0}
         <p class="empty display">No files shared here yet.</p>
-        <p class="small center">Files go to {server} sealed, stay there {copy.retention(ttl)}, and are kept on this Mac once you open them.</p>
+        <p class="small center">Files go to {server} sealed, stay there {copy.retention(ttl)}, and are kept on {here()} once you open them.</p>
       {:else}
         <ul class="files">
           {#each [...files].reverse() as l (l._k)}
@@ -186,11 +187,11 @@
               <span class="fname">{l.file!.name}</span>
               <span class="mono muted">{humanSize(l.file!.size)}</span>
               <span class="muted">{l.nick} · {dayLabel(l.ts_ms).toLowerCase()} {hhmm(l.ts_ms)}</span>
-              <span class="exp">{expiry(l.ts_ms)}{l.file!.cached ? " · kept on this Mac" : ""}</span>
+              <span class="exp">{expiry(l.ts_ms)}{l.file!.cached ? ` · kept on ${here()}` : ""}</span>
             </li>
           {/each}
         </ul>
-        <p class="small">Only files in the history loaded on this Mac are listed.</p>
+        <p class="small">Only files in the history loaded on {here()} are listed.</p>
       {/if}
     </div>
   {:else if tab === "settings" && buffer.kind === "channel"}

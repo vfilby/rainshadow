@@ -14,6 +14,7 @@
   soon as it has been used or has run out.
 -->
 <script lang="ts">
+  import { keys } from "../../lib/platform";
   import { onMount } from "svelte";
   import { copySecret, SECRET_CLEAR_SECS, type DeviceDto, type HistoryTransferDto } from "../../lib/api";
   import { fpGroups } from "../../lib/flows";
@@ -160,7 +161,7 @@
     copied = await copySecret(app.backend, link);
     if (!copied) {
       field?.select();
-      error = "Couldn't reach the clipboard; the link is selected, press ⌘C.";
+      error = `Couldn't reach the clipboard; the link is selected, press ${keys("⌘C")}.`;
     }
   }
 

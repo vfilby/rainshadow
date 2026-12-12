@@ -4,6 +4,7 @@
   after the call. Real password fields (autocomplete new-password / current-password).
 -->
 <script lang="ts">
+  import { backupsAndSnapshots, here } from "../../lib/platform";
   import { onMount } from "svelte";
   import type { EncryptionDto } from "../../lib/api";
   import { errInfo } from "../../lib/errors";
@@ -74,7 +75,7 @@
 </script>
 
 <section data-testid="encryption-settings">
-  <h3>Encryption on this Mac</h3>
+  <h3>Encryption on {here()}</h3>
   {#if !status}
     <p class="dim">…</p>
   {:else if mode === "idle"}
@@ -131,7 +132,7 @@
           Every file goes back to plaintext (readable by anyone with your disk or a backup), and Touch ID unlock is removed.
         {:else}
           There is no way to recover your data without the passcode{mode === "change" ? "" : ": keep it in a password manager"}.
-          {#if mode === "enable"}Copies of the old plaintext files can survive in Time Machine backups and APFS snapshots made before now.{/if}
+          {#if mode === "enable"}Copies of the old plaintext files can survive in {backupsAndSnapshots()} made before now.{/if}
         {/if}
       </small>
       {#if error}<p class="error-text" role="alert" data-testid="encryption-error">{error}</p>{/if}

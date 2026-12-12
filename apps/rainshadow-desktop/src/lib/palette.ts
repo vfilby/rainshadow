@@ -6,6 +6,7 @@
 
 import { bufferKey, type BufferDto } from "./api";
 import { fuzzyScore } from "./format";
+import { here } from "./platform";
 import catalog from "./palette.catalog.json";
 
 /** Most items listed at once. */
@@ -23,7 +24,8 @@ export interface CmdInfo {
 /** Slash commands both clients support (generated from rainshadow-commands). */
 export const CATALOG = catalog as CmdInfo[];
 
-/** Shortcuts shown on rows (keys P5): people learn them where they look for the action. */
+/** Shortcuts shown on rows (keys P5): people learn them where they look for the action. Mac
+ *  glyphs; QuickSwitcher renders them through `platform.keys` (Ctrl+… on Windows and Linux). */
 export const COMMAND_KEYS: Record<string, string> = {
   "network invite": "⌘I",
   search: "⌘F",
@@ -279,7 +281,7 @@ export function paletteItems(src: Sources, query: string): Item[] {
       glyph: "⌕",
       icon: "search",
       label: `Search messages for “${text}”`,
-      hint: "everything this Mac holds",
+      hint: `everything ${here()} holds`,
       unread: 0,
       mentions: 0,
       target: { kind: "search", query: text },

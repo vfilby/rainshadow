@@ -1,5 +1,6 @@
 <!-- Settings (⌘,; GUI.md §4.9) with the About box. Stored by the backend (set_settings). -->
 <script lang="ts">
+  import { fileManager, here, keys, osName } from "../../lib/platform";
   import { tick } from "svelte";
   import { copyText, type CatchUpOnLaunch, type Density, type NotificationDetail, type ThemeDto } from "../../lib/api";
   import { errText } from "../../lib/state/app.svelte";
@@ -60,7 +61,7 @@
   const LAUNCH: Array<[CatchUpOnLaunch, string, string]> = [
     ["when_for_you", "Catch-up when something is for you", "Otherwise the buffer you left open."],
     ["always", "Always Catch-up", "Every launch starts with what's new."],
-    ["never", "The buffer you left open", "Catch-up stays one ⌘0 away."],
+    ["never", "The buffer you left open", `Catch-up stays one ${keys("⌘0")} away.`],
   ];
   // svelte-ignore state_referenced_locally
   let poll = $state(String(app.settings.poll_ms));
@@ -81,7 +82,7 @@
     try {
       await app.backend.revealDataDir();
     } catch {
-      app.toast("couldn't open Finder");
+      app.toast(`couldn't open ${fileManager()}`);
     }
   }
 
@@ -148,7 +149,7 @@
         >
       {/each}
     </div>
-    <small class="note inline">{LAYOUTS.find(([v]) => v === (app.settings.density ?? "letter"))?.[2]} <kbd>⌘⇧D</kbd> switches; a buffer can keep its own from its ⋯ menu.</small>
+    <small class="note inline">{LAYOUTS.find(([v]) => v === (app.settings.density ?? "letter"))?.[2]} <kbd>{keys("⌘⇧D")}</kbd> switches; a buffer can keep its own from its ⋯ menu.</small>
     <fieldset class="detail" data-testid="catch-up-on-launch">
       <legend>When rainshadow opens</legend>
       {#each LAUNCH as [v, label, help] (v)}
@@ -187,14 +188,14 @@
         </label>
       {/each}
       <small class="note">Each buffer can be set to all, for you or quiet from its ⋯ menu (<code>/notify</code>).</small>
-      <small class="note">Notifications are shown by macOS outside rainshadow's encryption: they can appear on the lock screen and in Notification Center history.</small>
+      <small class="note">Notifications are shown by {osName()} outside rainshadow's encryption: they can appear on the lock screen and in the system's notification history.</small>
     </fieldset>
   </section>
 
   {#if app.networks.length > 0}
     <section data-testid="highlight-words">
       <h3>highlight words</h3>
-      <small class="note inline">Words that count as mentions of you, on top of your nick. Kept on this Mac, per network. Same as <code>/highlight add</code>.</small>
+      <small class="note inline">Words that count as mentions of you, on top of your nick. Kept on {here()}, per network. Same as <code>/highlight add</code>.</small>
       {#each app.networks as n (n.id)}
         <form class="hl" onsubmit={(e) => addWord(e, n.id)}>
           <span class="hlnet">{n.name}</span>
@@ -224,7 +225,7 @@
       <div class="row">
         <code class="path">{app.dataDir}</code>
         <button class="btn ghost" onclick={() => copyText(app.backend, app.dataDir).then((ok) => ok && app.toast("path copied"))}>Copy</button>
-        <button class="btn ghost" onclick={reveal} data-testid="reveal-data-dir">Show in Finder</button>
+        <button class="btn ghost" onclick={reveal} data-testid="reveal-data-dir">Show in {fileManager()}</button>
       </div>
       <small>Shared with the TUI (same identity). Only one rainshadow client can open it at a time.</small>
     </label>

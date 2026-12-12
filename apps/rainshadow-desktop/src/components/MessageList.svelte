@@ -11,6 +11,7 @@
   Esc goes back to the composer. The composer shows the mode line from `app.selection`.
 -->
 <script lang="ts">
+  import { here, keys } from "../lib/platform";
   import { tick, untrack } from "svelte";
   import { bufferKey, copyText } from "../lib/api";
   import {
@@ -431,7 +432,7 @@
         <Mountains size={112} />
         <h2>r a i n s h a d o w</h2>
         <p>Gather where the storm doesn't reach. Private communication sheltered from the clouds.</p>
-        <p class="dim">Global notices and errors land here. <kbd>⌘K</kbd> jumps anywhere, <kbd>/help</kbd> lists commands.</p>
+        <p class="dim">Global notices and errors land here. <kbd>{keys("⌘K")}</kbd> jumps anywhere, <kbd>/help</kbd> lists commands.</p>
       </div>
     {/if}
 
@@ -537,7 +538,7 @@
         {#if kind === "channel"}
           <h2>Quiet up here.</h2>
           <p>
-            Nothing has been said in {view.dto.title} yet. Whatever you write is sealed for its members on this Mac,
+            Nothing has been said in {view.dto.title} yet. Whatever you write is sealed for its members on {here()},
             before it leaves for the server.
           </p>
           <p class="hint">Invite someone with <code>/invite nick</code>, or set a topic with <code>/topic</code>.</p>

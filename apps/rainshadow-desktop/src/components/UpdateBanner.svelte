@@ -42,7 +42,7 @@
     color: var(--fg);
     font-size: var(--text-md);
   }
-  :global(:root.tauri) .update {
+  :global(:root.tauri.mac) .update {
     padding-left: 84px; /* clear the traffic lights */
   }
   /* Under the weather banner the traffic lights are already cleared. */

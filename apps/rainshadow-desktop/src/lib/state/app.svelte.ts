@@ -23,6 +23,7 @@ import { isNewer } from "../version";
 import { applySettings } from "./settings";
 import { CATCHUP, ShellState } from "./shell.svelte";
 import { errInfo } from "../errors";
+import { keys, setOs } from "../platform";
 
 export const PAGE = 200;
 /** Most lines one view keeps in memory; older ones are dropped and re-paged on demand. */
@@ -204,7 +205,7 @@ export class AppState {
   unlocking = $state(false);
   /** The data dir is new: the one-time setup screen (encrypt it, or continue without). */
   needsSetup = $state(false);
-  /** Touch ID unlock can be set up on this Mac (the setup screen's toggle). */
+  /** Touch ID unlock can be set up here (the setup screen's toggle; macOS only). */
   touchIdAvailable = $state(false);
   minPasscodeLen = $state(8);
   settingUp = $state(false);
@@ -372,6 +373,7 @@ export class AppState {
 
   /** Follow app info: startup error, unlock and setup screens block; otherwise start. */
   private async applyInfo(info: AppInfoDto): Promise<void> {
+    setOs(info.os);
     this.dataDir = info.data_dir;
     this.pollMs = info.poll_ms;
     this.startupError = info.startup_error;
@@ -703,7 +705,7 @@ export class AppState {
   requestQuit(): void {
     if (this.historyOwed.length > 0) return this.open({ kind: "quit" });
     if (this.backend.kind === "tauri") void this.backend.quit();
-    else this.info("use ⌘Q to quit");
+    else this.info(`use ${keys("⌘Q")} to quit`);
   }
 
   /** A channel was renamed (core's BufferRenamed). A channel is its group, so the core keeps

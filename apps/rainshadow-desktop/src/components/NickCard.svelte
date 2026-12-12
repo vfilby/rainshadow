@@ -5,6 +5,7 @@
   Opened from the title bar roster (`app.shell.nickCard`); Esc or a click outside closes it.
 -->
 <script lang="ts">
+  import { here } from "../lib/platform";
   import { onMount } from "svelte";
   import { bufferKey } from "../lib/api";
   import { compared as comparedCopy } from "../lib/copy/trust";
@@ -99,12 +100,12 @@
     {#if !m.is_me}
       <dt>compared</dt>
       <dd class:yes={cmp === "yes"} class:changed={cmp === "changed"} data-testid="nick-card-compared">
-        {#if cmp === "yes"}yes, on this Mac{shell.comparedWhen(card.network, m) ? ` · ${whenText(shell.comparedWhen(card.network, m)!)}` : ""}{:else if cmp === "changed"}{comparedCopy.changed(m.nick)}{:else}not yet{/if}
+        {#if cmp === "yes"}yes, on {here()}{shell.comparedWhen(card.network, m) ? ` · ${whenText(shell.comparedWhen(card.network, m)!)}` : ""}{:else if cmp === "changed"}{comparedCopy.changed(m.nick)}{:else}not yet{/if}
       </dd>
     {/if}
     <dt>last spoke</dt>
     <dd data-testid="nick-card-last">
-      {#if lastSpoke}{whenText(lastSpoke.ts)}{lastSpoke.where ? ` ${lastSpoke.thread ? "in a thread in" : "in"} ${lastSpoke.where}` : ""}{:else}not in what this Mac holds{/if}
+      {#if lastSpoke}{whenText(lastSpoke.ts)}{lastSpoke.where ? ` ${lastSpoke.thread ? "in a thread in" : "in"} ${lastSpoke.where}` : ""}{:else}not in what {here()} holds{/if}
     </dd>
     {#if shared.length}
       <dt>also in</dt>
@@ -121,7 +122,7 @@
       </div>
     </div>
   {/if}
-  <p class="honest">From this Mac's history. rainshadow has no presence: nobody, the server included, knows who is online.</p>
+  <p class="honest">From {here()}'s history. rainshadow has no presence: nobody, the server included, knows who is online.</p>
   {#if !m.is_me}
     <div class="row">
       <button class="btn primary" onclick={message}>Message</button>

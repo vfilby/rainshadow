@@ -7,6 +7,7 @@
   on this Mac only.
 -->
 <script lang="ts">
+  import { here } from "../lib/platform";
   import { onMount } from "svelte";
   import { bufferKey, type ChatLineDto } from "../lib/api";
   import { splitMention } from "../lib/conversation";
@@ -159,7 +160,7 @@
         {:else}
           Nothing new since you were last here
         {/if}
-        <span class="muted"> · from this Mac's history only</span>
+        <span class="muted"> · from {here()}'s history only</span>
       </p>
     </div>
     <div class="seg" role="radiogroup" aria-label="Show">
@@ -265,7 +266,7 @@
         </section>
       {/if}
     {:else}
-      <p class="muted loading">Reading this Mac's history…</p>
+      <p class="muted loading">Reading {here()}'s history…</p>
     {/if}
   </div>
 
@@ -275,7 +276,7 @@
     <span><kbd>↩</kbd> open buffer</span>
     <span><kbd>e</kbd> done with network</span>
     <span class="grow"></span>
-    <span class="muted">Reading here marks lines read on this Mac only. Nobody is told.</span>
+    <span class="muted">Reading here marks lines read on {here()} only. Nobody is told.</span>
   </footer>
 </section>
 

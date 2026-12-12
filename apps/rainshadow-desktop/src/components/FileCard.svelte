@@ -17,6 +17,7 @@
 </script>
 
 <script lang="ts">
+  import { fileManager } from "../lib/platform";
   import { tick } from "svelte";
   import type { PDFDocumentProxy } from "pdfjs-dist/types/src/display/api";
   import { humanSize, type BufferRef, type FileDto } from "../lib/api";
@@ -285,7 +286,7 @@
     {/if}
     {#if saved || !file.openable}
       <!-- Not a document, picture, audio or video: never opened, only saved and shown. -->
-      <button class="link-btn" onclick={reveal} data-testid="file-reveal">Show in Finder</button>
+      <button class="link-btn" onclick={reveal} data-testid="file-reveal">Show in {fileManager()}</button>
     {/if}
   </div>
   {#if expiry && isAudio && !under}<span class="expiry below" data-testid="file-expiry">{expiry}</span>{/if}

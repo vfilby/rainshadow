@@ -1,9 +1,14 @@
-//! macOS integration (GUI.md §5): menu bar, dock badge, notifications.
+//! Native integration (GUI.md §5): menu bar, dock badge, notifications.
 //!
 //! Menu items with rainshadow actions emit [`AppEventDto::Menu`] on [`APP_CHANNEL`]; the
 //! frontend handles them. Their accelerators are owned by the menu, so the frontend must
 //! not also bind those keys (it would see each press once from the menu and never as a
-//! keydown on macOS anyway).
+//! keydown on macOS anyway). On Windows and Linux the menu is drawn inside the window and
+//! the keydown may also reach the webview; App.svelte drops the duplicate.
+//!
+//! Platform: the menu has a macOS layout (app menu with Services, Hide, …) and a File-menu
+//! layout for the others, where muda leaves those predefined items disabled. The badge is
+//! the macOS dock badge; Windows and Linux have no equivalent here (`refresh_badge`).
 
 use std::time::Instant;
 
@@ -63,32 +68,44 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .short_version(Some(rainshadow_version::GIT_HASH))
         .comments(Some("Private chat for small groups. MLS + X-Wing (post-quantum), no IDs on the server."))
         .build();
+    let mac = cfg!(target_os = "macos");
 
-    let app_menu = SubmenuBuilder::new(app, "rainshadow")
-        .about(Some(about))
-        .item(&item(MenuAction::CheckForUpdates)?)
-        .separator()
-        .item(&item(MenuAction::Settings)?)
-        .separator()
-        .services()
-        .separator()
-        .hide()
-        .hide_others()
-        .show_all()
-        .separator()
-        // Ours, not `.quit()`: the webview warns first while a new device's history is
-        // still going out (issue #1), then calls `bridge::quit`.
-        .item(&item(MenuAction::Quit)?)
-        .build()?;
-    let file = SubmenuBuilder::new(app, "File")
+    // macOS: the application menu. Elsewhere its items live in File and Help below.
+    let app_menu = if mac {
+        Some(
+            SubmenuBuilder::new(app, "rainshadow")
+                .about(Some(about.clone()))
+                .item(&item(MenuAction::CheckForUpdates)?)
+                .separator()
+                .item(&item(MenuAction::Settings)?)
+                .separator()
+                .services()
+                .separator()
+                .hide()
+                .hide_others()
+                .show_all()
+                .separator()
+                // Ours, not `.quit()`: the webview warns first while a new device's history is
+                // still going out (issue #1), then calls `bridge::quit`.
+                .item(&item(MenuAction::Quit)?)
+                .build()?,
+        )
+    } else {
+        None
+    };
+    let mut file = SubmenuBuilder::new(app, "File")
         .item(&item(MenuAction::NewNetwork)?)
         .item(&item(MenuAction::JoinNetwork)?)
         .item(&item(MenuAction::Invite)?)
         .separator()
-        .item(&item(MenuAction::NewChannel)?)
-        .separator()
-        .close_window()
-        .build()?;
+        .item(&item(MenuAction::NewChannel)?);
+    if mac {
+        file = file.separator().close_window();
+    } else {
+        // Settings and Quit are ours (see above); "Close Window" would just be Quit here.
+        file = file.separator().item(&item(MenuAction::Settings)?).separator().item(&item(MenuAction::Quit)?);
+    }
+    let file = file.build()?;
     let edit = SubmenuBuilder::new(app, "Edit")
         .undo()
         .redo()
@@ -106,15 +123,17 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&item(MenuAction::ThemeDark)?)
         .item(&item(MenuAction::ThemeLight)?)
         .build()?;
-    let view = SubmenuBuilder::new(app, "View")
+    let mut view = SubmenuBuilder::new(app, "View")
         .item(&item(MenuAction::ToggleNicklist)?)
         .item(&item(MenuAction::ToggleDensity)?)
         .item(&item(MenuAction::ToggleMsgids)?)
         .separator()
-        .item(&theme)
-        .separator()
-        .fullscreen()
-        .build()?;
+        .item(&theme);
+    if mac {
+        // "Enter Full Screen" is a macOS predefined item (disabled elsewhere by muda).
+        view = view.separator().fullscreen();
+    }
+    let view = view.build()?;
     let window = SubmenuBuilder::new(app, "Window")
         .item(&item(MenuAction::QuickSwitcher)?)
         .item(&item(MenuAction::CatchUp)?)
@@ -125,8 +144,15 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .minimize()
         .maximize()
         .build()?;
-    let help = SubmenuBuilder::new(app, "Help").item(&item(MenuAction::KeysSheet)?).build()?;
-    Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window, &help])
+    let mut help = SubmenuBuilder::new(app, "Help").item(&item(MenuAction::KeysSheet)?);
+    if !mac {
+        help = help.separator().item(&item(MenuAction::CheckForUpdates)?).about(Some(about));
+    }
+    let help = help.build()?;
+    match &app_menu {
+        Some(app_menu) => Menu::with_items(app, &[app_menu, &file, &edit, &view, &window, &help]),
+        None => Menu::with_items(app, &[&file, &edit, &view, &window, &help]),
+    }
 }
 
 /// Menu click → `rainshadow://app` event (predefined items never reach here).
@@ -146,8 +172,14 @@ pub fn debug(msg: impl FnOnce() -> String) {
     }
 }
 
-/// Recompute and set the dock badge from the tracked buffer counts.
+/// Recompute and set the dock badge from the tracked buffer counts. macOS only: Tauri's
+/// `set_badge_count` is unsupported on Windows (a taskbar overlay icon would need per-count
+/// bitmaps) and Linux (needs a launcher that implements the Unity badge protocol), so there
+/// this is a no-op and the sidebar's counts are the only indicator.
 pub fn refresh_badge(app: &AppHandle) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
     let Some(state) = app.try_state::<AppState>() else { return };
     let count = {
         let bufs = state.badge_buffers.lock().expect("badge lock");

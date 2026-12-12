@@ -2,14 +2,14 @@
 
 rainshadow is an end-to-end encrypted chat system that keeps as little as possible visible to
 the server. It uses IRC-style concepts: networks, `#channels`, direct messages, nicks, and ops.
-You can use it from a terminal client, a macOS app, an iOS app, or an Android app.
+You can use it from a terminal client, a desktop app for macOS and Windows, an iOS app, or an Android app.
 
 **Note:** rainshadow is a prototype. It hasn't had an external security audit.
 
 <!-- downloads:start -->
 ## Download the apps
 
-Download the macOS and Android apps from the
+Download the macOS, Windows and Android apps from the
 [releases page](https://github.com/vfilby/rainshadow/releases). For other clients, see
 [Getting started](Getting-started#install-a-client).
 <!-- downloads:end -->
@@ -31,7 +31,7 @@ Download the macOS and Android apps from the
 
 ### Clients
 
-- [Desktop app](Desktop-app) for macOS
+- [Desktop app](Desktop-app) for macOS and Windows
 - [Terminal client](Terminal-client)
 - [iOS app](iOS-app)
 - [Android app](Android-app)
