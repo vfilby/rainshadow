@@ -21,7 +21,7 @@ for the passcode at every start. To get started from inside the client, enter
 
 | Option | Description |
 |---|---|
-| `--data-dir <path>` | Where to keep your keys, networks, and history. The default is `~/Library/Application Support/rainshadow` on macOS. |
+| `--data-dir <path>` | Where to keep your keys, networks, and history. See [Where your data lives](#where-your-data-lives). |
 | `--poll-ms <n>` | How often to check for messages, in milliseconds. The default is `2000`. |
 | `--passcode-cmd <command>` | Run a command to get the passcode instead of asking. |
 | `--new-passcode-cmd <command>` | Run a command to get a new passcode, on first run or with `--encrypt` or `--change-passcode`. |
@@ -34,6 +34,18 @@ for the passcode at every start. To get started from inside the client, enter
 | `--version` | Print the version and the commit it was built from. |
 
 For details on the passcode options, see [Protect your data](Protect-your-data#terminal-client).
+
+### Where your data lives
+
+The data directory holds your keys, networks, history, and the client's settings. By default
+it's in the following place:
+
+| Platform | Default data directory |
+|---|---|
+| macOS | `~/Library/Application Support/rainshadow` |
+| Linux | `$XDG_DATA_HOME/rainshadow` if `XDG_DATA_HOME` is set to an absolute path, else `~/.local/share/rainshadow` |
+
+To use another directory, start the client with `--data-dir <path>`.
 
 ### Run two identities on one machine
 

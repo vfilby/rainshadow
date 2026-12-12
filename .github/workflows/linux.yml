@@ -1,0 +1,192 @@
+# The terminal client and the relay for Linux. Every build on main is a release (main is
+# production): its version is scripts/version.sh (MAJOR.MINOR from VERSION, PATCH = commits
+# since VERSION changed), and the GitHub release vX.Y.Z at that commit (shared with
+# desktop.yml and android.yml through scripts/github-release.sh) gets
+#   rainshadow-X.Y.Z-linux-x86_64.tar.gz    rainshadow + rainshadow-server + LICENSE
+#   rainshadow-X.Y.Z-linux-aarch64.tar.gz   the same for 64-bit Arm
+#   SHA256SUMS-linux
+# The binaries are static (musl), so they run on any distribution with no dependencies.
+#
+# Each architecture builds natively on its own runner (GitHub's arm64 runners are free for
+# public repositories) inside the same rust:alpine image as docker/Dockerfile: that recipe
+# already builds the server for both architectures (images.yml), and the alpine toolchain
+# links statically by default, so no cross toolchain or RUSTFLAGS are needed. `release`
+# then gathers both tarballs, writes one checksum file and publishes everything at once.
+#
+# Run by hand on main to (re)release the current commit; on any other branch it builds and
+# keeps the files as a workflow artifact only.
+name: linux
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "VERSION"
+      - "scripts/**"
+      - ".github/workflows/linux.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One release at a time, in push order.
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RELEASE: ${{ github.ref == 'refs/heads/main' }}
+
+jobs:
+  build:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0 # the patch number counts commits
+
+      # RAINSHADOW_VERSION / _GIT_HASH stamp the binaries (crates/rainshadow-version).
+      - name: Version
+        id: v
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          read -r VERSION HASH < <(scripts/version.sh --hash)
+          {
+            echo "RAINSHADOW_VERSION=$VERSION"
+            echo "RAINSHADOW_GIT_HASH=$HASH"
+          } >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "name=rainshadow-$VERSION-linux-$ARCH" >> "$GITHUB_OUTPUT"
+          echo "rainshadow $VERSION ($HASH) for linux-$ARCH"
+
+      # The image pinned in docker/Dockerfile (bump it there). Same packages as the
+      # Dockerfile: a C toolchain for SQLite (bundled) and cmake + perl for aws-lc (TLS).
+      # rustup installs the toolchain pinned in rust-toolchain.toml if the image's differs;
+      # --locked builds exactly what Cargo.lock says. CARGO_PROFILE_RELEASE_STRIP strips at
+      # link time, so the image needs no binutils.
+      - name: Build rainshadow and rainshadow-server (static, musl)
+        run: |
+          image="$(sed -n 's/^ARG RUST_IMAGE=//p' docker/Dockerfile)"
+          [ -n "$image" ] || { echo "::error::no RUST_IMAGE in docker/Dockerfile"; exit 1; }
+          echo "building in $image"
+          docker run --rm -v "$PWD:/src" -w /src \
+            -e RAINSHADOW_VERSION -e RAINSHADOW_GIT_HASH \
+            -e CARGO_PROFILE_RELEASE_STRIP=symbols \
+            "$image" sh -euc '
+              apk add --no-cache musl-dev gcc g++ make cmake perl
+              cargo build --release --locked -p rainshadow-tui -p rainshadow-server
+              for bin in rainshadow rainshadow-server; do
+                if ldd "target/release/$bin" 2>/dev/null | grep -q "=>"; then
+                  echo "::error::$bin is dynamically linked"; ldd "target/release/$bin"; exit 1
+                fi
+              done
+              install -D -m 0755 target/release/rainshadow /src/stage/rainshadow
+              install -D -m 0755 target/release/rainshadow-server /src/stage/rainshadow-server
+              install -D -m 0644 LICENSE /src/stage/LICENSE
+            '
+
+      - name: Check and package
+        env:
+          NAME: ${{ steps.v.outputs.name }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          for bin in rainshadow rainshadow-server; do
+            info="$(file -b "stage/$bin")"
+            echo "$bin: $info"
+            grep -q "static" <<<"$info" || fail "$bin isn't statically linked"
+            if ! grep -q "stripped" <<<"$info" || grep -q "not stripped" <<<"$info"; then fail "$bin isn't stripped"; fi
+            out="$("stage/$bin" --version)"
+            echo "  $out"
+            grep -qF "$VERSION" <<<"$out" || fail "$bin --version doesn't say $VERSION"
+          done
+          mkdir -p out
+          tar -czf "out/$NAME.tar.gz" --owner=0 --group=0 --numeric-owner -C stage rainshadow rainshadow-server LICENSE
+          tar -tzvf "out/$NAME.tar.gz"
+
+      # Handed to `release`, which makes the one checksum file for both architectures.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.v.outputs.name }}
+          path: out/*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0 # the patch number counts commits; the notes need earlier tags
+
+      - name: Version
+        id: v
+        run: |
+          VERSION="$(scripts/version.sh)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "name=rainshadow-$VERSION-linux" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: out
+          pattern: rainshadow-*-linux-*
+          merge-multiple: true
+
+      - name: Checksums
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          cd out
+          for arch in x86_64 aarch64; do
+            [ -f "rainshadow-$VERSION-linux-$arch.tar.gz" ] || { echo "::error::no tarball for $arch"; exit 1; }
+          done
+          sha256sum -- *.tar.gz > SHA256SUMS-linux
+          cat SHA256SUMS-linux
+
+      # Both architectures and the checksums together, for branch builds.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.v.outputs.name }}
+          path: out/*
+          if-no-files-found: error
+
+      # Shared with desktop.yml and android.yml, which release the same version's apps
+      # (scripts/github-release.sh).
+      - name: Release
+        if: env.RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          {
+            echo "### Linux"
+            echo
+            echo "\`rainshadow-$VERSION-linux-x86_64.tar.gz\` and \`rainshadow-$VERSION-linux-aarch64.tar.gz\` hold the"
+            echo "terminal client \`rainshadow\` and the relay \`rainshadow-server\` for x86_64 and 64-bit Arm Linux."
+            echo "The binaries are statically linked and run on any distribution; nothing else needs to be installed."
+            echo "Check the download against \`SHA256SUMS-linux\`, then unpack it and put the binaries on your PATH:"
+            echo
+            echo "\`\`\`sh"
+            echo "tar xzf rainshadow-$VERSION-linux-\$(uname -m).tar.gz"
+            echo "install -m 755 rainshadow rainshadow-server ~/.local/bin   # or /usr/local/bin"
+            echo "\`\`\`"
+            echo
+            echo "The client keeps its data in \`~/.local/share/rainshadow\` (\`\$XDG_DATA_HOME/rainshadow\` if set)."
+          } > "$RUNNER_TEMP/section.md"
+          scripts/github-release.sh "$VERSION" "$RUNNER_TEMP/section.md" out/*

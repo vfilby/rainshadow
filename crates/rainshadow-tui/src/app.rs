@@ -505,8 +505,9 @@ pub fn ago(ms: u64, now: u64) -> String {
 /// Best effort: put `text` on the clipboard. Never under `cargo test`.
 ///
 /// Sends OSC 52 so the terminal you're typing in sets *its* clipboard; that works over
-/// SSH and through tmux (`set-clipboard on`), where `pbcopy` would only fill the remote
-/// Mac's clipboard. Also runs `pbcopy` for the local case and for terminals without OSC 52.
+/// SSH and through tmux (`set-clipboard on`), where a clipboard tool would only fill the
+/// remote machine's clipboard. Also runs the system's clipboard tool
+/// ([`clipboard_tools`]) for the local case and for terminals without OSC 52.
 fn copy_to_clipboard(text: &str) -> bool {
     if cfg!(test) {
         return false;
@@ -516,32 +517,104 @@ fn copy_to_clipboard(text: &str) -> bool {
         crossterm::clipboard::CopyToClipboard::to_clipboard_from(text)
     )
     .is_ok();
-    osc52 | pbcopy(text)
+    osc52 | clipboard_tool_write(text)
 }
 
-fn pbcopy(text: &str) -> bool {
-    if !cfg!(target_os = "macos") {
-        return false;
+/// Which way a clipboard tool moves text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Clip {
+    Copy,
+    Paste,
+}
+
+/// A clipboard command: the program and its arguments. Text goes on stdin (copy) or comes
+/// out on stdout (paste).
+type ClipTool = (&'static str, &'static [&'static str]);
+
+/// The system clipboard tools to try, in order; the first one that runs and exits 0 wins.
+/// macOS has `pbcopy`/`pbpaste`. Elsewhere it's the Wayland tools (`wl-copy`/`wl-paste`)
+/// when `WAYLAND_DISPLAY` is set, then the X11 ones, `xclip` and `xsel`; whatever is
+/// installed. Nothing is required: without a tool, copy still sends OSC 52 and paste
+/// falls back to the link being pasted into the command.
+fn clipboard_tools(dir: Clip) -> Vec<ClipTool> {
+    if cfg!(target_os = "macos") {
+        return vec![match dir {
+            Clip::Copy => ("pbcopy", &[]),
+            Clip::Paste => ("pbpaste", &[]),
+        }];
     }
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
+    unix_clipboard_tools(dir, wayland)
+}
+
+/// The Linux/BSD candidates for [`clipboard_tools`]: `wl-copy`/`wl-paste` first under
+/// Wayland (X11 tools may still work there through XWayland, so they stay as fallbacks).
+fn unix_clipboard_tools(dir: Clip, wayland: bool) -> Vec<ClipTool> {
+    let mut tools: Vec<ClipTool> = Vec::new();
+    if wayland {
+        tools.push(match dir {
+            Clip::Copy => ("wl-copy", &[]),
+            Clip::Paste => ("wl-paste", &["--no-newline"]),
+        });
+    }
+    tools.push(match dir {
+        Clip::Copy => ("xclip", &["-selection", "clipboard"]),
+        Clip::Paste => ("xclip", &["-selection", "clipboard", "-o"]),
+    });
+    tools.push(match dir {
+        Clip::Copy => ("xsel", &["--clipboard", "--input"]),
+        Clip::Paste => ("xsel", &["--clipboard", "--output"]),
+    });
+    tools
+}
+
+/// Pipe `text` into the first working clipboard tool. Output is discarded: a tool's
+/// error message must not land on the TUI's screen.
+fn clipboard_tool_write(text: &str) -> bool {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() else {
-        return false;
-    };
-    let wrote = child
-        .stdin
-        .take()
-        .is_some_and(|mut s| s.write_all(text.as_bytes()).is_ok());
-    child.wait().is_ok_and(|st| st.success()) && wrote
+    for (prog, args) in clipboard_tools(Clip::Copy) {
+        let Ok(mut child) = Command::new(prog)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        let wrote = child
+            .stdin
+            .take()
+            .is_some_and(|mut s| s.write_all(text.as_bytes()).is_ok());
+        if child.wait().is_ok_and(|st| st.success()) && wrote {
+            return true;
+        }
+    }
+    false
 }
 
-/// Best effort: read the macOS clipboard via `pbpaste`. Never under `cargo test`.
+/// Best effort: read the system clipboard with the first working tool
+/// ([`clipboard_tools`]). Never under `cargo test`.
 fn read_clipboard() -> Option<String> {
-    if cfg!(test) || !cfg!(target_os = "macos") {
+    if cfg!(test) {
         return None;
     }
-    let out = std::process::Command::new("pbpaste").output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    use std::process::{Command, Stdio};
+    for (prog, args) in clipboard_tools(Clip::Paste) {
+        let Ok(out) = Command::new(prog)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if out.status.success() {
+            return Some(String::from_utf8_lossy(&out.stdout).into_owned());
+        }
+    }
+    None
 }
 
 fn err_text(e: &ClientError) -> String {
@@ -3629,6 +3702,57 @@ impl App {
                 Err(TryRecvError::Lagged(_)) => return true,
                 Err(_) => return false,
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::{Clip, unix_clipboard_tools};
+
+    fn names(tools: &[super::ClipTool]) -> Vec<&'static str> {
+        tools.iter().map(|(prog, _)| *prog).collect()
+    }
+
+    #[test]
+    fn wayland_first_then_x11() {
+        assert_eq!(
+            names(&unix_clipboard_tools(Clip::Copy, true)),
+            ["wl-copy", "xclip", "xsel"]
+        );
+        assert_eq!(
+            names(&unix_clipboard_tools(Clip::Paste, true)),
+            ["wl-paste", "xclip", "xsel"]
+        );
+    }
+
+    #[test]
+    fn x11_only_without_wayland() {
+        assert_eq!(
+            names(&unix_clipboard_tools(Clip::Copy, false)),
+            ["xclip", "xsel"]
+        );
+        assert_eq!(
+            names(&unix_clipboard_tools(Clip::Paste, false)),
+            ["xclip", "xsel"]
+        );
+    }
+
+    #[test]
+    fn paste_reads_the_clipboard_selection() {
+        for (prog, args) in unix_clipboard_tools(Clip::Paste, true) {
+            match prog {
+                "wl-paste" => assert_eq!(args, ["--no-newline"]),
+                "xclip" => assert_eq!(args, ["-selection", "clipboard", "-o"]),
+                "xsel" => assert_eq!(args, ["--clipboard", "--output"]),
+                other => panic!("unexpected tool {other}"),
+            }
+        }
+        for (prog, args) in unix_clipboard_tools(Clip::Copy, true) {
+            assert!(
+                !args.contains(&"-o") && !args.contains(&"--output"),
+                "{prog} {args:?} would read, not write"
+            );
         }
     }
 }

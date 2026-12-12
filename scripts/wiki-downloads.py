@@ -25,6 +25,8 @@ END = "<!-- downloads:end -->"
 APPS = {
     "macos": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-macos-universal\.dmg$"),
     "android": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-android\.apk$"),
+    "linux-x86_64": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-linux-x86_64\.tar\.gz$"),
+    "linux-aarch64": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-linux-aarch64\.tar\.gz$"),
 }
 QR_FILE = "images/android-download.png"
 
@@ -70,6 +72,13 @@ def section(found: dict) -> str:
     if android:
         v, url, name, day = android
         rows.append(f"| Android 7.0 or later, phones and tablets | {v}, released {when(day)} | [{name}]({url}) |")
+    # One row for both Linux tarballs (terminal client and server), each from the newest
+    # release that has it.
+    linux = [(arch, found[f"linux-{arch}"]) for arch in ("x86_64", "aarch64") if f"linux-{arch}" in found]
+    if linux:
+        v, _url, _name, day = linux[0][1]
+        links = ", ".join(f"[{arch}]({url})" for arch, (_v, url, _name, _day) in linux)
+        rows.append(f"| Linux, terminal client and server | {v}, released {when(day)} | {links} |")
     rows.append(
         "| Terminal client (macOS and Linux) | Homebrew | "
         "`brew tap vfilby/rainshadow https://github.com/vfilby/rainshadow.git && brew install rainshadow` |"
