@@ -85,7 +85,7 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: cargo test -p rainshadow-ffi
-        run: cargo test -p rainshadow-ffi
+        run: cargo test -p rainshadow-ffi --locked
 
   testflight:
     name: Archive and upload to TestFlight
@@ -113,8 +113,18 @@ jobs:
       - name: Select Xcode 27
         run: sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
 
+      # A pinned release with its checksum (brew installs whatever is current). The binary
+      # finds its SettingPresets next to itself, so the zip is used in place.
       - name: Install XcodeGen
-        run: brew install xcodegen
+        env:
+          XCODEGEN_VERSION: 2.49.1
+          XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
 
       # scripts/build-rust.sh (a build phase) builds the Rust core for the device slice.
       - name: Install the pinned Rust toolchain and the iOS target

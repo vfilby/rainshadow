@@ -1,0 +1,6 @@
+# Python packages for scripts/wiki-downloads.py, run by .github/workflows/wiki.yml with a
+# token that can push the wiki. Pinned with hashes (pip --require-hashes); the hashes are
+# the wheel's and the sdist's sha256 from PyPI. Bump by hand.
+segno==1.6.6 \
+    --hash=sha256:28c7d081ed0cf935e0411293a465efd4d500704072cdb039778a2ab8736190c7 \
+    --hash=sha256:e60933afc4b52137d323a4434c8340e0ce1e58cec71439e46680d4db188f11b3

@@ -58,7 +58,7 @@ for abi in "${abis[@]}"; do
   fi
   # A shared library for Android only (Cargo.toml keeps staticlib + rlib: a cdylib doesn't
   # link for iOS, whose build uses the same crate).
-  cargo rustc -p rainshadow-ffi --lib --release --target "$triple" --crate-type cdylib
+  cargo rustc -p rainshadow-ffi --lib --release --locked --target "$triple" --crate-type cdylib
   out="$android/app/src/main/jniLibs/$abi"
   mkdir -p "$out"
   "$bin/llvm-strip" --strip-unneeded -o "$out/librainshadow_ffi.so" "target/$triple/release/librainshadow_ffi.so"

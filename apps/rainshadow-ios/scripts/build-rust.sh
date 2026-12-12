@@ -33,5 +33,5 @@ export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/us
 
 cd "$repo"
 rustup target list --installed | grep -qx "$triple" || rustup target add "$triple"
-cargo build -p rainshadow-ffi --release --target "$triple"
+cargo build -p rainshadow-ffi --release --locked --target "$triple"
 echo "built $repo/target/$triple/release/librainshadow_ffi.a"

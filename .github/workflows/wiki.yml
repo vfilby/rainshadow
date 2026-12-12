@@ -58,7 +58,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          pip install --quiet 'segno>=1.6,<2'
+          pip install --quiet --require-hashes -r scripts/wiki-requirements.txt
           python3 scripts/wiki-downloads.py wiki-repo
 
       - name: Commit and push
