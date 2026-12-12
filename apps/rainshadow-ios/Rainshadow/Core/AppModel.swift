@@ -174,6 +174,7 @@ final class AppModel {
                 live = true
                 Platform.harden(Platform.dataDir())
                 await reloadAll()
+                if deviceLinkRunning { watchDeviceLink() } else { syncIdleTimer() }
                 await syncPush()
                 await checkForUpdate()
             }
@@ -189,6 +190,8 @@ final class AppModel {
     func lock() async {
         live = false
         lockGen &+= 1
+        deviceLinkWatch?.cancel()
+        syncIdleTimer()
         wipeMemory()
         do {
             info = try await core.call("lock")
@@ -228,6 +231,117 @@ final class AppModel {
         NotifyKeys.clear()
         pushWanted = false
         UIApplication.shared.unregisterForRemoteNotifications()
+    }
+
+    // ----- adding another device (SPEC §3.2) -----
+
+    /// A device link made this run and what follows it: the link until the new device is
+    /// in, then the history going out to it (one transfer per network, SPEC §8.10). Owned
+    /// here rather than by the sheet, so it outlives the sheet: a banner on the home screen
+    /// follows it, the screen stays awake while it runs, and it picks up again after an
+    /// unlock (the link lives in the core; this only watches).
+    struct DeviceLink {
+        /// How long a device link works (core: 30 minutes, single use).
+        static let goodFor: TimeInterval = 30 * 60
+        let network: String
+        /// The link while it's out; nil once the new device is in or the link ran out.
+        var link: String?
+        let madeAt: Date
+        /// Fingerprints I had when the link was made; nil until the first list arrives.
+        var before: Set<String>?
+        var arrived: DeviceDTO?
+        var arrivedAt: Date?
+        /// Transfers already there when the link was made: not this link's.
+        let transfersBefore: Set<String>
+        /// Ran out before anything scanned or pasted it.
+        var expired: Bool { arrived == nil && link == nil }
+    }
+    private(set) var deviceLink: DeviceLink?
+    private var deviceLinkWatch: Task<Void, Never>?
+    /// Bumped by every look at the device list, so views re-read the time-based state below.
+    private(set) var deviceLinkTick = 0
+
+    /// This link's history transfers.
+    var deviceLinkTransfers: [HistoryTransferDTO] {
+        guard let dl = deviceLink else { return [] }
+        return historyTransfers.filter { !dl.transfersBefore.contains($0.id) }
+    }
+    /// The new device is in but still waiting on this one. Right after it arrives the first
+    /// transfer may not have been reported yet: that counts as owed for a minute, so "done"
+    /// never flashes (and no longer, so a transfer the core forgot over a lock doesn't hold
+    /// this forever).
+    var deviceLinkOwed: Bool {
+        _ = deviceLinkTick
+        guard let dl = deviceLink, let at = dl.arrivedAt else { return false }
+        let ts = deviceLinkTransfers
+        if ts.contains(where: \.open) { return true }
+        return ts.isEmpty && Date().timeIntervalSince(at) < 60
+    }
+    /// Something is still happening: the link is out, or history is going to the new device.
+    var deviceLinkRunning: Bool {
+        guard let dl = deviceLink else { return false }
+        return dl.link != nil || deviceLinkOwed
+    }
+
+    /// `/device link`: make a link on `network` and follow what happens to it. A link that's
+    /// still running (out, or sending history) is kept unless `fresh`; a finished or run-out
+    /// one is replaced.
+    func startDeviceLink(network: String, fresh: Bool = false) async throws {
+        if !fresh, deviceLinkRunning { return }
+        deviceLinkWatch?.cancel()
+        let before = ((try? await core.call("devices", ["network": .s(network)]) as [DeviceDTO]?).map { Set($0.map(\.fingerprint)) })
+        let link: String = try await core.call("create_device_link", ["network": .s(network)])
+        deviceLink = DeviceLink(network: network, link: link, madeAt: Date(), before: before, transfersBefore: Set(historyTransfers.map(\.id)))
+        watchDeviceLink()
+    }
+
+    /// Forget a finished (or run-out) link; the banner goes. The core keeps answering the
+    /// new device regardless.
+    func clearDeviceLink() {
+        deviceLinkWatch?.cancel()
+        deviceLink = nil
+        syncIdleTimer()
+    }
+
+    /// Watch my device list for the new one (every 2 s, like the desktop sheet). The core
+    /// admits it on its own; this only notices, then follows the history out until it's done.
+    private func watchDeviceLink() {
+        deviceLinkWatch?.cancel()
+        syncIdleTimer()
+        deviceLinkWatch = Task { [weak self] in
+            while let self, !Task.isCancelled, self.live, var dl = self.deviceLink {
+                let gen = self.lockGen
+                if let ds: [DeviceDTO] = try? await self.core.call("devices", ["network": .s(dl.network)]) {
+                    // Locked, or replaced by a newer link, meanwhile: this watch is over.
+                    guard !Task.isCancelled, gen == self.lockGen, self.deviceLink?.madeAt == dl.madeAt else { return }
+                    if dl.before == nil {
+                        dl.before = Set(ds.map(\.fingerprint))
+                    } else if dl.arrived == nil, let b = dl.before,
+                              let new = ds.first(where: { !$0.thisDevice && !b.contains($0.fingerprint) }) {
+                        dl.arrived = new
+                        dl.arrivedAt = Date()
+                        dl.link = nil
+                    }
+                    if let a = dl.arrived {
+                        // its name can follow a moment after the device itself
+                        dl.arrived = ds.first { $0.fingerprint == a.fingerprint } ?? a
+                    }
+                }
+                if dl.arrived == nil, dl.link != nil, Date().timeIntervalSince(dl.madeAt) >= DeviceLink.goodFor { dl.link = nil }
+                self.deviceLink = dl
+                self.deviceLinkTick &+= 1
+                self.syncIdleTimer()
+                if !self.deviceLinkRunning { return }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    /// The screen stays on while a device link is running: iOS auto-lock would send the
+    /// app to the background, which locks it and stops the core, leaving the new device
+    /// waiting (issue #1). Off again the moment it's done, or the app locks.
+    private func syncIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = live && phase == .running && deviceLinkRunning
     }
 
     // ----- notifications (SPEC §8.9) -----
@@ -473,6 +587,7 @@ final class AppModel {
             Task { await syncNotifyKeys() }
         case .historyTransfer(let t):
             if let i = historyTransfers.firstIndex(where: { $0.id == t.id }) { historyTransfers[i] = t } else { historyTransfers.append(t) }
+            syncIdleTimer()
         case .resync:
             Task { await reloadAll() }
         case .other:

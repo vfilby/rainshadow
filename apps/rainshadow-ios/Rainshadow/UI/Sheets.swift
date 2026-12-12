@@ -16,7 +16,7 @@ struct HomeSheetView: View {
                 case .settings: SettingsView()
                 case .network(let n): NetworkView(networkId: n, present: present, select: select)
                 case .invite(let n): InviteView(networkId: n)
-                case .deviceLink(let n): DeviceLinkView(networkId: n)
+                case .deviceLink(let n, let details): DeviceLinkView(networkId: n, details: details)
                 case .newChannel(let n): NewChannelView(networkId: n, select: select)
                 case .newQuery(let n): NewQueryView(networkId: n, select: select)
                 case .directory(let n): DirectoryView(networkId: n, select: select)
@@ -24,18 +24,9 @@ struct HomeSheetView: View {
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    // The device link sheet brings its own Close: it asks first while the new
-                    // device's history is still going out.
-                    if !ownClose { CloseButton() }
-                }
+                ToolbarItem(placement: .cancellationAction) { CloseButton() }
             }
         }
-    }
-
-    private var ownClose: Bool {
-        if case .deviceLink = sheet { return true }
-        return false
     }
 }
 
@@ -360,36 +351,28 @@ struct InviteView: View {
 /// opens and shown as a QR code, for another phone or tablet to scan in Join a network; a
 /// computer takes the copied link in `/device add`.
 ///
-/// Once the new device is in, the sheet follows the history going out to it (one upload per
-/// network the link replicates to, SPEC §8.10) and asks before closing while any is still on
-/// its way: this app locks and stops the core when it leaves the foreground, so leaving
-/// early strands the new device (issue #1).
+/// What happens next (the new device arriving, its history going out, SPEC §8.10) is the
+/// model's `deviceLink`, not this sheet's: the home screen's banner follows it, the screen
+/// stays awake meanwhile, and closing this sheet changes nothing. `details` opens it on the
+/// link that's running or just finished, without making a new one.
 struct DeviceLinkView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
     let networkId: String
-    @State private var link: String?
+    var details = false
     @State private var error: String?
     @State private var copied = false
-    /// Fingerprints I had when the link was made; nil until the first list arrives.
-    @State private var before: Set<String>?
-    @State private var arrived: DeviceDTO?
-    @State private var confirmClose = false
-    /// Transfers already there when this sheet opened: not this link's.
-    @State private var transfersBefore: Set<String> = []
+    @State private var busy = false
 
-    private var transfers: [HistoryTransferDTO] { model.historyTransfers.filter { !transfersBefore.contains($0.id) } }
-    private var sending: [HistoryTransferDTO] { transfers.filter(\.open) }
+    private var dl: AppModel.DeviceLink? { model.deviceLink }
+    private var transfers: [HistoryTransferDTO] { model.deviceLinkTransfers }
     private var failed: [HistoryTransferDTO] { transfers.filter { $0.state == "failed" } }
     private var netsDone: Int { Set(transfers.filter { $0.state == "done" }.map(\.network)).count }
     private var netsTotal: Int { model.networks.count }
-    /// In, but still waiting on this device. Right after it arrives the first transfer may
-    /// not have been reported yet: that counts as owed too, so "done" never flashes.
-    private var owed: Bool { arrived != nil && (!sending.isEmpty || transfers.isEmpty) }
+    private var owed: Bool { model.deviceLinkOwed }
 
     var body: some View {
         Form {
-            if let arrived {
+            if let dl, let arrived = dl.arrived {
                 Section {
                     Label("\(arrived.name) is in", systemImage: owed ? "arrow.up.circle" : "checkmark.circle.fill")
                         .foregroundStyle(owed ? Theme.accent : Theme.sage)
@@ -400,7 +383,7 @@ struct DeviceLinkView: View {
                             Text("Sending it your channels, direct messages and the last 7 days of history\(netsTotal > 1 ? ", network by network (\(netsDone) of \(netsTotal) done)" : "")…")
                         }
                         .accessibilityIdentifier("device-history-sending")
-                        Text("Keep rainshadow in front until this says it's done: leaving locks the app and stops the upload.")
+                        Text("The screen stays on until this is done. Switching apps or locking the phone stops it until you come back. You can close this sheet; the home screen shows how it's going.")
                             .font(.footnote).foregroundStyle(Theme.muted)
                     } else if let f = failed.first {
                         Text("History for \(failed.map { netName($0.network) }.joined(separator: ", ")) couldn't be sent: \(f.error ?? "unknown error"). It can ask again there with /device history.")
@@ -421,7 +404,16 @@ struct DeviceLinkView: View {
                         }
                     }
                 }
-            } else if let link {
+                if !owed {
+                    Section {
+                        Button { Task { await make(fresh: true) } } label: {
+                            if busy { ProgressView() } else { Text("Add another device") }
+                        }
+                        .disabled(busy)
+                        .accessibilityIdentifier("device-link-another")
+                    }
+                }
+            } else if let dl, let link = dl.link {
                 Section {
                     if let img = QR.image(link) {
                         Image(uiImage: img).interpolation(.none).resizable().scaledToFit()
@@ -438,13 +430,25 @@ struct DeviceLinkView: View {
                     }
                     .accessibilityIdentifier("copy-device-link")
                 } footer: {
-                    Text("Single use, 30 minutes. On another phone: Join a network, then Scan QR. On a computer: /device add <link>. Whoever scans or pastes it becomes you, on every network you're on, so keep it between your own devices. Keep rainshadow open (in front) until the new device is in and this sheet says its history has been sent.")
+                    Text("Single use, 30 minutes. On another phone: Join a network, then Scan QR. On a computer: /device add <link>. Whoever scans or pastes it becomes you, on every network you're on, so keep it between your own devices. The screen stays on while this is running, but switching apps or locking the phone stops it until you come back. You can close this sheet; the home screen shows how it's going.")
                 }
-                if let n = model.network(networkId) {
+                if let n = model.network(dl.network) {
                     Section("The new device should show this fingerprint") {
                         Text(Fmt.fingerprint(n.myFingerprint)).font(.callout.monospaced())
                     }
                 }
+            } else if let dl, dl.expired {
+                Section {
+                    Text("That link has run out").font(.headline)
+                    Text("Device links work once, for 30 minutes. Make a new one when the other device is ready.")
+                        .font(.footnote).foregroundStyle(Theme.muted)
+                    Button { Task { await make(fresh: true) } } label: {
+                        if busy { ProgressView() } else { Text("Make a new link") }
+                    }
+                    .disabled(busy)
+                    .accessibilityIdentifier("device-link-again")
+                }
+                .accessibilityIdentifier("device-link-expired")
             } else if error == nil {
                 Section { ProgressView() }
             }
@@ -452,51 +456,21 @@ struct DeviceLinkView: View {
         }
         .navigationTitle("Add another device")
         .navigationBarTitleDisplayMode(.inline)
-        .interactiveDismissDisabled(owed)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Close") {
-                    if owed { confirmClose = true } else { dismiss() }
-                }
-                .accessibilityIdentifier("device-link-close")
-            }
-        }
-        .confirmationDialog("History is still being sent", isPresented: $confirmClose, titleVisibility: .visible) {
-            Button("Close anyway", role: .destructive) { dismiss() }
-            Button("Keep open", role: .cancel) {}
-        } message: {
-            Text("If you leave now, \(arrived?.name ?? "the new device") gets the rest the next time both devices are online. Staying here a little longer finishes it.")
-        }
-        .task { await make() }
-        .task { await watch() }
+        .task { await make(fresh: false) }
     }
 
-    private func make() async {
-        guard link == nil else { return }
+    /// Make the link: always for `/device link` unless one is still running (then that one
+    /// shows), never when opened from the banner, which is there to look.
+    private func make(fresh: Bool) async {
+        if details && !fresh { return }
+        if !fresh && model.deviceLinkRunning { return }
+        busy = true
+        error = nil
+        copied = false
+        defer { busy = false }
         do {
-            link = try await Core.shared.call("create_device_link", ["network": .s(networkId)])
+            try await model.startDeviceLink(network: networkId, fresh: true)
         } catch { self.error = error.localizedDescription }
-    }
-
-    /// Watch my device list for the new one (every 2 s, like the desktop sheet). The core
-    /// admits it on its own; this only notices.
-    private func watch() async {
-        transfersBefore = Set(model.historyTransfers.map(\.id))
-        while !Task.isCancelled {
-            if let ds: [DeviceDTO] = try? await Core.shared.call("devices", ["network": .s(networkId)]) {
-                if before == nil {
-                    before = Set(ds.map(\.fingerprint))
-                } else if arrived == nil, let b = before {
-                    arrived = ds.first { !$0.thisDevice && !b.contains($0.fingerprint) }
-                }
-                if let a = arrived {
-                    // its name can follow a moment after the device itself
-                    arrived = ds.first { $0.fingerprint == a.fingerprint } ?? a
-                    link = nil
-                }
-            }
-            try? await Task.sleep(for: .seconds(2))
-        }
     }
 
     private func netName(_ id: String) -> String { model.network(id)?.name ?? "a network" }

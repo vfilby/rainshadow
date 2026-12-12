@@ -7,7 +7,9 @@ enum HomeSheet: Identifiable, Hashable {
     case settings
     case network(String)
     case invite(String)
-    case deviceLink(String)
+    /// `details`: opened from the banner, to look at the link that's running (or finished),
+    /// never to make a new one.
+    case deviceLink(String, details: Bool = false)
     case newChannel(String)
     case newQuery(String)
     case directory(String)
@@ -20,7 +22,7 @@ enum HomeSheet: Identifiable, Hashable {
         case .settings: return "settings"
         case .network(let n): return "network:\(n)"
         case .invite(let n): return "invite:\(n)"
-        case .deviceLink(let n): return "deviceLink:\(n)"
+        case .deviceLink(let n, _): return "deviceLink:\(n)"
         case .newChannel(let n): return "newChannel:\(n)"
         case .newQuery(let n): return "newQuery:\(n)"
         case .directory(let n): return "directory:\(n)"
@@ -66,6 +68,9 @@ struct HomeView: View {
             }
             if let u = model.update {
                 UpdateBanner(update: u).listRowBackground(Color.clear)
+            }
+            if let dl = model.deviceLink {
+                DeviceLinkBanner(link: dl) { sheet = .deviceLink(dl.network, details: true) }.listRowBackground(Color.clear)
             }
             if !model.pendingJoins.isEmpty {
                 Section("Waiting to be let in") {
@@ -295,6 +300,73 @@ struct UpdateBanner: View {
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 12).fill(Theme.accent.opacity(0.12)))
         .accessibilityIdentifier("update-banner")
+    }
+}
+
+/// A device link on its way (SPEC §3.2): the link is out, the new device is in and its
+/// history is going, or that's done. Tapping opens the sheet with the details. Lives on the
+/// home screen rather than only in the sheet, which a lock throws away.
+struct DeviceLinkBanner: View {
+    @Environment(AppModel.self) private var model
+    let link: AppModel.DeviceLink
+    let open: () -> Void
+
+    private var transfers: [HistoryTransferDTO] { model.deviceLinkTransfers }
+    private var failed: [HistoryTransferDTO] { transfers.filter { $0.state == "failed" } }
+    private var netsDone: Int { Set(transfers.filter { $0.state == "done" }.map(\.network)).count }
+    private var netsTotal: Int { model.networks.count }
+    private var running: Bool { model.deviceLinkRunning }
+
+    private var title: String {
+        if let a = link.arrived {
+            if model.deviceLinkOwed { return "Sending \(a.name) your history…" }
+            if !failed.isEmpty { return "\(a.name) is in, but some history didn't go" }
+            return "\(a.name) is in"
+        }
+        return link.expired ? "That device link ran out" : "Adding another device…"
+    }
+
+    private var detail: String {
+        if link.arrived != nil {
+            if model.deviceLinkOwed {
+                return netsTotal > 1 ? "\(netsDone) of \(netsTotal) networks done. Keep rainshadow in front." : "Channels, direct messages and the last 7 days. Keep rainshadow in front."
+            }
+            if !failed.isEmpty { return "Tap for details. It can ask again there with /device history." }
+            return "It has your channels, direct messages and the last 7 days of history."
+        }
+        return link.expired ? "Tap to make a new one." : "Waiting for it to scan or paste the link. The screen stays on; don't switch apps."
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            if running {
+                ProgressView().controlSize(.small).padding(.top, 2)
+            } else if link.expired {
+                Image(systemName: "clock").foregroundStyle(Theme.muted)
+            } else {
+                Image(systemName: failed.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle")
+                    .foregroundStyle(failed.isEmpty ? Theme.sage : Theme.danger)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.medium))
+                Text(detail).font(.caption).foregroundStyle(Theme.dim)
+            }
+            Spacer()
+            if !running {
+                Button(link.expired ? "Dismiss" : "Done") { model.clearDeviceLink() }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("device-link-banner-done")
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.accent.opacity(0.12)))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: open)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Shows the details")
+        .accessibilityIdentifier("device-link-banner")
     }
 }
 

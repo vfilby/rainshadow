@@ -2314,6 +2314,11 @@ impl Engine {
                 });
             }
             AppBody::Part { reason } => {
+                // My other device parting (it leaves a channel I leave too, or the network
+                // on its own) isn't me leaving: this buffer closes or carries on as mine.
+                if self.my_member(net).is_ok_and(|me| me == sender) {
+                    return;
+                }
                 let reason = reason
                     .filter(|r| r.len() <= names::MAX_REASON_LEN)
                     .map(|r| names::strip_unsafe(&r));
@@ -4384,11 +4389,14 @@ impl Engine {
                 self.report(Some(BufferId::Network(*net)), &e);
             }
         }
-        self.part_here(buffer, reason).await
+        self.part_here(buffer, reason, true).await
     }
 
-    /// Leave a channel (or close a query) on this device only.
-    pub(super) async fn part_here(&mut self, buffer: &BufferId, reason: Option<&str>) -> Result<()> {
+    /// Leave a channel (or close a query) on this device only. `announce` sends the channel a
+    /// `Part` first, so everyone sees "{nick} has left" with the reason right away: that's
+    /// for me leaving, not for one of my devices going while the others stay (SPEC §3.2),
+    /// which no one else should notice (my member stays in the group through them).
+    pub(super) async fn part_here(&mut self, buffer: &BufferId, reason: Option<&str>, announce: bool) -> Result<()> {
         let g = GroupRef::from_buffer(buffer)?;
         match &g {
             GroupRef::Network(_) | GroupRef::Devices(_) => Err(ClientError::Invalid(
@@ -4405,16 +4413,18 @@ impl Engine {
                 self.grec(&g)?;
                 let name = self.where_name(&g);
                 // Best effort: tell the channel why, then propose our own removal.
-                let _ = self
-                    .send_app(
-                        &g,
-                        AppBody::Part {
-                            reason: reason
-                                .filter(|r| r.len() <= names::MAX_REASON_LEN)
-                                .map(str::to_string),
-                        },
-                    )
-                    .await;
+                if announce {
+                    let _ = self
+                        .send_app(
+                            &g,
+                            AppBody::Part {
+                                reason: reason
+                                    .filter(|r| r.len() <= names::MAX_REASON_LEN)
+                                    .map(str::to_string),
+                            },
+                        )
+                        .await;
+                }
                 let t = self.transport_for_net(net)?;
                 let signer = self.signer(net)?;
                 let rec = self.grec(&g)?.clone();

@@ -171,6 +171,18 @@ describe("AppState", () => {
     expect(app.current?.dto.title).toMatch(/^pod-/);
     expect(app.pending.length).toBe(0);
   });
+
+  it("closes the sheet that was waiting when the join lands, ⌘N as well as ⌘J", async () => {
+    for (const kind of ["join_network", "create_network"] as const) {
+      const { be, app } = await boot();
+      app.open({ kind });
+      await be.joinNetwork("rainshadow://127.0.0.1:7878/join?v=3&tls=0&s=cd&fp=AAAAAAAAAAAAAAAAAAAAAA", "bob");
+      app.awaitingJoin = true;
+      await tick(20);
+      expect(app.dialog, kind).toBeNull();
+      expect(app.current?.dto.title).toMatch(/^pod-/);
+    }
+  });
 });
 
 describe("channel management", () => {

@@ -865,3 +865,43 @@ async fn two_devices_opening_the_same_query_converge() {
         assert_eq!(e.net(n.net).unwrap().queries.len(), 1);
     }
 }
+
+/// Taking the device you're on off a network (`/device remove` naming itself) is not you
+/// leaving: you're still there on your other devices. No channel says "alicenick has left",
+/// not for bob and not on her other device; bob just sees one device fewer.
+#[tokio::test]
+async fn a_device_removing_itself_is_not_me_leaving() {
+    let n = setup().await;
+    let general = n.alice.create_channel(n.net, "#general", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.bob.join_channel(n.net, "#general").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    let all = [&n.alice, &phone, &n.bob, &n.carol];
+    settle(&all).await;
+    let a_id = n.alice.inner.engine.lock().await.net(n.net).unwrap().my_member;
+    assert_eq!(n.bob.names(&general).await.unwrap().iter().find(|m| m.id == a_id).unwrap().devices.len(), 2);
+
+    let me = phone.devices(n.net).await.unwrap().into_iter().find(|d| d.this_device).unwrap();
+    phone.remove_device(n.net, &me.fingerprint.to_hex()).await.unwrap();
+    settle(&all).await;
+
+    assert!(phone.networks().await.is_empty(), "the device is off the network");
+    for (who, c) in [("alice", &n.alice), ("bob", &n.bob)] {
+        let left: Vec<String> = texts(c, &general).await.into_iter().filter(|t| t.contains("has left")).collect();
+        assert!(left.is_empty(), "{who} saw {left:?}");
+    }
+    assert_eq!(n.alice.devices(n.net).await.unwrap().len(), 1);
+    let names = n.bob.names(&general).await.unwrap();
+    let alice = names.iter().find(|m| m.id == a_id).unwrap();
+    assert_eq!(alice.devices.len(), 1, "{names:?}");
+
+    // Leaving the network for real still tells every channel.
+    n.bob.leave_network(n.net).await.unwrap();
+    settle(&[&n.alice, &n.bob, &n.carol]).await;
+    let left: Vec<String> = texts(&n.alice, &general).await.into_iter().filter(|t| t.contains("has left")).collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].contains("left the network"), "{left:?}");
+}

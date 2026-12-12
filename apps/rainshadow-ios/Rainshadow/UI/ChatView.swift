@@ -583,7 +583,7 @@ struct Composer: View {
         case "device_add": homeSheet = .join(link: a?.string ?? "")
         case "device_link":
             // The sheet makes the link and shows it as a QR code, with a Copy button.
-            if let n = buffer.network { homeSheet = .deviceLink(n) }
+            if let n = buffer.network { homeSheet = .deviceLink(n, details: false) }
         case "device_list":
             let ds: [DeviceDTO] = try await Core.shared.call("devices", ["network": net])
             state.notice = ds.map { "\($0.name)  \($0.fingerprint)\($0.thisDevice ? "  (this device)" : "")" }.joined(separator: "\n")

@@ -303,11 +303,13 @@ impl Engine {
             self.report(Some(BufferId::Network(net)), &e);
         }
         let name = self.net(net)?.name.clone();
-        self.leave_network_here(net, &format!("you left {name}")).await
+        self.leave_network_here(net, &format!("you left {name}"), true).await
     }
 
-    /// Leave the network on this device only.
-    pub(super) async fn leave_network_here(&mut self, net: NetworkId, why: &str) -> Result<()> {
+    /// Leave the network on this device only. `announce` tells every channel I'm leaving
+    /// (see [`Self::part_here`]): yes when I'm leaving the network, no when only this device
+    /// is, or another device of mine already said so.
+    pub(super) async fn leave_network_here(&mut self, net: NetworkId, why: &str, announce: bool) -> Result<()> {
         let n = self.net(net)?;
         let chans: Vec<ChannelId> = n.channels.iter().map(cid).collect();
         let peers: Vec<MemberId> = n.queries.iter().map(|q| q.peer).collect();
@@ -320,7 +322,7 @@ impl Engine {
         for c in chans {
             let b = BufferId::Channel { network: net, id: c };
             let what = self.where_name(&GroupRef::Channel(net, c));
-            if let Err(e) = self.part_here(&b, Some("left the network")).await {
+            if let Err(e) = self.part_here(&b, Some("left the network"), announce).await {
                 self.leave_failed(&mut failed, &e, format!("couldn't send your part from {what} ({e})"));
             }
         }

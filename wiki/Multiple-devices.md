@@ -67,10 +67,15 @@ The new device joins with your nick, your channels and direct messages, and the 
 of history from the linking device. Your other networks follow, each with its own channels
 and history.
 
-While that history is going out, the existing device shows **Sending history…** and asks
-before you close the sheet or quit. If you close anyway, the new device gets the history the
-next time both devices are online. On a phone, keep rainshadow in front until it says the
-history has been sent: leaving the app locks it and pauses the upload.
+While that history is going out, the existing device shows **Sending history…**. On the
+desktop, the sheet asks before you close it or quit. If you quit anyway, the new device gets
+the history the next time both devices are online. On iOS, the home screen shows a banner
+from the moment the link is made until the history has been sent, and the screen stays on
+meanwhile; tap the banner for the details. Closing the sheet changes nothing, but switching
+apps or locking the phone locks rainshadow and pauses the upload until you come back.
+
+If you paste a device link into the desktop's **New network** or **Join** sheet, the sheet
+closes on its own once your other device has added it.
 
 ## Get more history on a new device
 

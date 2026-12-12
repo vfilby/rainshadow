@@ -777,7 +777,7 @@ impl Engine {
                     if self.net(net).is_err() {
                         continue;
                     }
-                    self.leave_network_here(net, "you left it on another device").await
+                    self.leave_network_here(net, "you left it on another device", false).await
                 }
                 SyncBuffer::Channel(gid) => {
                     let Some(id) = ChannelId::from_slice(&gid) else { continue };
@@ -785,7 +785,8 @@ impl Engine {
                     if self.channel(net, &id).is_none() {
                         continue;
                     }
-                    self.part_here(&buffer, Some("left on another device")).await
+                    // The device that left told the channel; this one just follows.
+                    self.part_here(&buffer, Some("left on another device"), false).await
                 }
                 SyncBuffer::Query(_) => continue,
             };
@@ -843,8 +844,10 @@ impl Engine {
         };
         if key == self.net(net)?.sig_pub.0 {
             let name = self.net(net)?.name.clone();
+            // Only this device goes; I'm still there on the others, so no channel hears
+            // that I left.
             return self
-                .leave_network_here(net, &format!("this device left {name}; your other devices are still on it"))
+                .leave_network_here(net, &format!("this device left {name}; your other devices are still on it"), false)
                 .await;
         }
         if !self.remove_leaf(net, &key).await? {

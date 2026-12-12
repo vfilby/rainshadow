@@ -8,6 +8,24 @@ release lists its commits.
 
 ## Unreleased
 
+### Linking a device from a phone
+
+- iOS: the device link now lives on the home screen, not only in the sheet. A banner shows
+  from the moment the link is made until the new device is in and its history has been sent
+  (or the link ran out); tap it for the details. The screen stays on while that runs, so
+  auto-lock no longer sends the app to the background, which locks it and stops the upload.
+  Closing the sheet changes nothing any more, so it no longer asks first. After an unlock the
+  app picks a running link back up.
+- Fixed (desktop): a device link pasted into the **New network** sheet left the sheet on
+  "Waiting for your other device" after this Mac had joined. Only the **Join** sheet closed
+  itself on `network_joined`; both do now.
+- Fixed: `/device remove` naming the device you're on told every channel that *you* left
+  ("V left #chatter (left the network)"), on your other devices and for everyone else. Only
+  that device leaves; you're still there through the others. A device going on its own no
+  longer announces a part (a member's devices come and go without a seam, SPEC §3.2), and a
+  part your own other device announces is not shown as you leaving. Leaving the network, or
+  a channel, still tells everyone as before.
+
 ### Server versions, and update checks that keep running
 
 - Every client now shows which release each server runs (from `GET /v2/info`) and marks a

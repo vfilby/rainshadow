@@ -621,7 +621,8 @@ export class AppState {
         if (this.awaitingJoin) {
           this.awaitingJoin = false;
           this.goTo({ kind: "network", network: e.network.id });
-          if (this.dialog?.kind === "join_network") this.close();
+          // Whichever sheet was waiting: ⌘J, or ⌘N with a device link pasted into it.
+          if (this.dialog?.kind === "join_network" || this.dialog?.kind === "create_network") this.close();
           this.toast(`joined ${e.network.name}`);
         }
         break;
