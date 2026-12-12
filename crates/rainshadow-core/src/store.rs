@@ -375,6 +375,26 @@ pub struct NetworkRec {
     /// op's client removes one that stays silent past `GHOST_LEAF_MS` (SPEC §7.4).
     #[serde(default)]
     pub silent_since: Vec<(MemberId, u64)>,
+    /// Member IDs that left or were removed from the network (SPEC §7.3): appended on
+    /// every network commit that drops a member's last leaf, and taken from the inviter's
+    /// `FormerMembersSnapshot` by joiners. A network Add of one of these is rejected
+    /// (§8.4a), so an op can't give a kicked member's ID (and their messages) to a new key.
+    #[serde(default)]
+    pub former_members: Vec<MemberId>,
+    /// Joiners: the inviter's `FormerMembersSnapshot` is still expected. Set when the
+    /// snapshot is applied, cleared by the first one accepted.
+    #[serde(default)]
+    pub former_snapshot_open: bool,
+    /// How former members were shown when they left, for the seams that still name them
+    /// (the cascade settles "removing X" after the kick). Not claims: a leaver's entry is
+    /// pruned from `nicks`, so a later claimant of the same nick gets it plain.
+    #[serde(default)]
+    pub former_nicks: Vec<(MemberId, String)>,
+    /// Welcomes in my inbox that matched none of my KeyPackages while this is my only
+    /// device (SPEC §3.2): each one is a KeyPackage of mine that a Welcome staged before
+    /// used up, which a server handing one KeyPackage to two claimers would cause.
+    #[serde(default)]
+    pub unmatched_welcomes: u32,
 }
 
 /// A network one of my devices offered me (SPEC §3.2 "Account-wide devices"): the

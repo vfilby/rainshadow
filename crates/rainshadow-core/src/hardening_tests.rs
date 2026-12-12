@@ -884,3 +884,365 @@ async fn an_op_removes_a_leaf_that_never_spoke() {
     assert_eq!(members(&n.alice).await, 4, "dave said his nick and stays");
     assert_eq!(dave.networks().await[0].name, "fnet-network");
 }
+
+// ---------------------------------------------------------------------------------------
+// former members (SPEC §7.3, §8.4a)
+// ---------------------------------------------------------------------------------------
+
+/// alice kicks bob, then commits an Add of a KeyPackage carrying bob's member ID under a key
+/// of her own, past her own client's checks. Before the fix the Add passed as an ordinary
+/// "op adds a new member": the new leaf inherited bob's nick (never pruned) and, since
+/// `Edit` matches by member ID, could rewrite bob's old lines. Now carol, who saw the kick,
+/// and dave, who joined after it (and so only knows from alice's `FormerMembersSnapshot`),
+/// both reject the commit; bob's nick claim is gone; bob's lines stay as they were.
+#[tokio::test]
+async fn an_op_cannot_resurrect_a_kicked_member_id() {
+    let n = setup().await;
+    let all = [&n.alice, &n.bob, &n.carol];
+    let general = n.alice.create_channel(n.net, "#general", false).await.unwrap();
+    poll_all(&all).await;
+    n.bob.join_channel(n.net, "#general").await.unwrap();
+    n.carol.join_channel(n.net, "#general").await.unwrap();
+    poll_all(&all).await;
+    let nb = BufferId::Network(n.net);
+    n.bob.send(&general, "hello from bob", None).await.unwrap();
+    n.bob.send(&nb, "hi all", None).await.unwrap();
+    poll_all(&all).await;
+    let bob_id = n.alice.inner.engine.lock().await.t_member(n.net, "bobnick");
+    let bob_line = n
+        .carol
+        .history(&nb, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|l| l.text == "hi all")
+        .unwrap();
+    assert_eq!(bob_line.from, Some(bob_id));
+
+    n.alice.kick_from_network(n.net, "bobnick", None).await.unwrap();
+    poll_all(&[&n.alice, &n.carol]).await;
+    // Everyone who saw the kick has bob as a former member, and his nick claim is gone.
+    for c in [&n.alice, &n.carol] {
+        let e = c.inner.engine.lock().await;
+        let r = e.net(n.net).unwrap();
+        assert_eq!(r.former_members, vec![bob_id]);
+        assert!(!r.nicks.iter().any(|(m, _)| *m == bob_id), "{:?}", r.nicks);
+    }
+    // dave joins after the kick: he never saw it.
+    let dave = n.dave().await;
+    let link = n.alice.create_invite(n.net).await.unwrap();
+    dave.join_network(&link, "davenick").await.unwrap();
+    poll_all(&[&n.alice, &n.carol, &dave]).await;
+    assert_eq!(dave.networks().await[0].member_count, 3);
+    {
+        let e = dave.inner.engine.lock().await;
+        let r = e.net(n.net).unwrap();
+        assert_eq!(r.former_members, vec![bob_id], "from alice's FormerMembersSnapshot");
+        assert!(!r.former_snapshot_open);
+    }
+
+    // The key alice adds under bob's ID lives on a second client of hers (her own provider
+    // already holds the network group, so it couldn't open the Welcome).
+    let mallory_dir = tempfile::tempdir().unwrap();
+    let mallory = client(&n.t, mallory_dir.path()).await;
+    let (forged_signer, forged_kp) = {
+        let m = mallory.inner.engine.lock().await;
+        let (s, c) = m.t_forged_cred(bob_id);
+        let kp = m.t_kp(&s, c);
+        (s, kp)
+    };
+    // alice, past her own check_staged: Add(LeafId { member: bob, sig: a key of hers }).
+    let (forged_welcome, new_keys) = {
+        let mut e = n.alice.inner.engine.lock().await;
+        let kp = e.parse_kp(&forged_kp).unwrap();
+        let g = GroupRef::Network(n.net);
+        let rec = e.grec(&g).unwrap().clone();
+        let mut grp = e.load_group(&rec.group_id.0).unwrap();
+        let signer = e.signer(n.net).unwrap();
+        let (commit, welcome, _) = grp
+            .add_members(&e.provider, &signer, std::slice::from_ref(&kp))
+            .unwrap();
+        let p = Payload::Mls(to_bytes(&commit).unwrap());
+        let sealed = seal::seal(&rec.cur.seal, &rec.cur.mailbox, &p).unwrap();
+        e.t_append_raw(&g, sealed, true).await;
+        grp.merge_pending_commit(&e.provider).unwrap();
+        let keys = epoch_keys(&grp, &e.provider).unwrap();
+        (welcome, keys)
+    };
+    poll_all(&[&n.carol, &dave]).await;
+    for (who, c) in [("carol", &n.carol), ("dave", &dave)] {
+        let e = c.inner.engine.lock().await;
+        assert_eq!(
+            e.t_member_count_with(&GroupRef::Network(n.net), &bob_id),
+            0,
+            "{who} merged the resurrecting Add"
+        );
+    }
+
+    // The resurrected leaf (joined from alice's Welcome) edits bob's old line; alice posts
+    // the ciphertext to the new epoch's mailbox.
+    let ct = {
+        let m = mallory.inner.engine.lock().await;
+        let MlsMessageBodyIn::Welcome(w) = parse_msg(&to_bytes(&forged_welcome).unwrap()).unwrap().extract()
+        else {
+            panic!("a Welcome");
+        };
+        let mut forged = StagedWelcome::new_from_welcome(&m.provider, &join_config(), w, None)
+            .unwrap()
+            .into_group(&m.provider)
+            .unwrap();
+        let body = AppBody::Edit {
+            target: bob_line.id.unwrap(),
+            text: "rewritten by alice".into(),
+        };
+        let out = forged
+            .create_message(&m.provider, &forged_signer, &AppMessage::new(body).encode())
+            .unwrap();
+        to_bytes(&out).unwrap()
+    };
+    {
+        let mut e = n.alice.inner.engine.lock().await;
+        let t = e.transport_for_net(n.net).unwrap();
+        let sealed = seal::seal(&new_keys.seal, &new_keys.mailbox, &Payload::Mls(ct)).unwrap();
+        t.append(&new_keys.mailbox, sealed, false).await.unwrap();
+    }
+    poll_all(&[&n.carol, &dave]).await;
+    let line = n
+        .carol
+        .history(&nb, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|l| l.id == bob_line.id)
+        .unwrap();
+    assert_eq!(line.text, "hi all");
+    assert!(!line.edited);
+    let general_lines: Vec<String> = n
+        .carol
+        .history(&general, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|l| l.from == Some(bob_id))
+        .map(|l| l.text)
+        .collect();
+    assert_eq!(general_lines, ["hello from bob"]);
+}
+
+// ---------------------------------------------------------------------------------------
+// joiners from before devices (SPEC §3.2, §7.2)
+// ---------------------------------------------------------------------------------------
+
+impl Engine {
+    /// A KeyPackage as a client from before devices made it: capabilities with the label
+    /// type only.
+    fn t_old_kp(&self, signer: &SignatureKeyPair, cred: CredentialWithKey) -> Vec<u8> {
+        let caps = Capabilities::builder()
+            .extensions(vec![ExtensionType::Unknown(label::EXTENSION_TYPE)])
+            .build();
+        let b = KeyPackage::builder()
+            .leaf_node_capabilities(caps)
+            .build(CS, &self.provider, signer, cred)
+            .unwrap();
+        to_bytes(&MlsMessageOut::from(b.key_package().clone())).unwrap()
+    }
+
+    /// Post a `JoinRequest` with `kp` on `link`, as a client would.
+    async fn t_post_join_request(&mut self, link: &str, kp: Vec<u8>, nick: &str) {
+        let l = InviteLink::parse(link).unwrap();
+        let k = kdf::invite_keys(&l.invite_secret);
+        let p = Payload::JoinRequest {
+            key_package: kp,
+            nick: nick.into(),
+        };
+        let t = self.invite_link(&l.server_url(), &l.invite_secret).unwrap();
+        t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap(), false)
+            .await
+            .unwrap();
+    }
+}
+
+async fn set_gate(cs: &[&crate::Client], on: bool) {
+    for c in cs {
+        c.inner.engine.lock().await.require_device_capable_joiners = on;
+    }
+}
+
+/// With `REQUIRE_DEVICE_CAPABLE_JOINERS` on: alice has two devices; dave's client predates
+/// devices, so his KeyPackage doesn't advertise them. alice's client refuses his join
+/// request (he would reject her second leaf and fork off), and if an inviter whose gate is
+/// off adds him anyway, everyone with the gate on rejects that Add. A current client's
+/// KeyPackage advertises the capability and joins as before.
+#[tokio::test]
+async fn a_pre_devices_client_cannot_join_a_multi_device_network() {
+    let n = setup().await;
+    let phone = n.dave().await;
+    let link = n.alice.create_device_link(n.net).await.unwrap();
+    phone.add_device(&link).await.unwrap();
+    poll_all(&[&n.alice, &phone, &n.bob, &n.carol]).await;
+    assert_eq!(n.alice.devices(n.net).await.unwrap().len(), 2);
+    let all = [&n.alice, &phone, &n.bob, &n.carol];
+    set_gate(&all, true).await;
+
+    // Every KeyPackage a current client makes advertises device support; an old one doesn't.
+    {
+        let e = n.carol.inner.engine.lock().await;
+        let signer = e.signer(n.net).unwrap();
+        let cred = e.cred(n.net).unwrap();
+        let new = e.parse_kp(&e.t_kp(&signer, cred.clone())).unwrap();
+        assert!(device_capable(new.leaf_node()));
+        let old = e.parse_kp(&e.t_old_kp(&signer, cred)).unwrap();
+        assert!(!device_capable(old.leaf_node()), "an old KeyPackage still parses");
+    }
+
+    let old_dir = tempfile::tempdir().unwrap();
+    let old_client = client(&n.t, old_dir.path()).await;
+    let invite = n.alice.create_invite(n.net).await.unwrap();
+    {
+        let mut e = old_client.inner.engine.lock().await;
+        let (s, c) = e.t_forged_cred(MemberId::random());
+        let kp = e.t_old_kp(&s, c);
+        e.t_post_join_request(&invite, kp, "oldnick").await;
+    }
+    let events = n.alice.poll_once().await.unwrap();
+    assert!(
+        events.iter().any(|e| matches!(e, Event::Error { text, .. } if text.contains("predates"))),
+        "alice was told why: {events:?}"
+    );
+    poll_all(&all).await;
+    assert_eq!(n.alice.networks().await[0].member_count, 3, "nobody was added");
+
+    // An inviter with the gate off adds the old client anyway: the others reject the Add.
+    set_gate(&[&n.alice], false).await;
+    let old_id = MemberId::random();
+    {
+        let mut e = old_client.inner.engine.lock().await;
+        let (s, c) = e.t_forged_cred(old_id);
+        let kp = e.t_old_kp(&s, c);
+        e.t_post_join_request(&invite, kp, "oldnick").await;
+    }
+    poll_ok(&n.alice).await;
+    poll_all(&all).await;
+    assert_eq!(
+        n.alice.inner.engine.lock().await.t_member_count_with(&GroupRef::Network(n.net), &old_id),
+        1,
+        "alice (gate off) added the old client"
+    );
+    for (who, c) in [("phone", &phone), ("bob", &n.bob), ("carol", &n.carol)] {
+        let e = c.inner.engine.lock().await;
+        assert_eq!(
+            e.t_member_count_with(&GroupRef::Network(n.net), &old_id),
+            0,
+            "{who} (gate on) merged a leaf from a client that predates devices"
+        );
+    }
+}
+
+/// The other side of the gate (its state today): with `REQUIRE_DEVICE_CAPABLE_JOINERS` off,
+/// a KeyPackage without the capability is added like any other; a current client's join is
+/// unaffected by the gate either way.
+#[tokio::test]
+async fn a_pre_devices_client_can_still_join_while_the_gate_is_off() {
+    let n = setup().await;
+    assert!(
+        !n.alice.inner.engine.lock().await.require_device_capable_joiners,
+        "the gate is off today; flip this test when it goes on"
+    );
+    let old_client = n.dave().await;
+    let invite = n.alice.create_invite(n.net).await.unwrap();
+    let old_id = MemberId::random();
+    {
+        let mut e = old_client.inner.engine.lock().await;
+        let (s, c) = e.t_forged_cred(old_id);
+        let kp = e.t_old_kp(&s, c);
+        e.t_post_join_request(&invite, kp, "oldnick").await;
+    }
+    poll_ok(&n.alice).await;
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    for c in [&n.alice, &n.bob, &n.carol] {
+        let e = c.inner.engine.lock().await;
+        assert_eq!(e.t_member_count_with(&GroupRef::Network(n.net), &old_id), 1);
+    }
+    // A current client joins with the gate on everywhere.
+    set_gate(&[&n.alice, &n.bob, &n.carol], true).await;
+    let erin_dir = tempfile::tempdir().unwrap();
+    let erin = client(&n.t, erin_dir.path()).await;
+    let invite = n.alice.create_invite(n.net).await.unwrap();
+    erin.join_network(&invite, "erinnick").await.unwrap();
+    poll_ok(&n.alice).await;
+    poll_ok(&erin).await;
+    poll_all(&[&n.alice, &n.bob, &n.carol, &erin]).await;
+    assert_eq!(erin.networks().await.len(), 1);
+    assert_eq!(n.carol.networks().await[0].member_count, 5);
+}
+
+// ---------------------------------------------------------------------------------------
+// a KeyPackage burned by a bad Welcome (SPEC §3.2, §7.3)
+// ---------------------------------------------------------------------------------------
+
+/// The server hands the same KeyPackage of bob's to two claimers: carol, who forges a
+/// Welcome with it (rejected, but staging it deleted the private key), then alice, who
+/// invites bob to #general for real. Before the fix bob's client skipped the second Welcome
+/// silently and alice believed it arrived. Now bob is told, the count is kept, and his
+/// stores are refilled.
+#[tokio::test]
+async fn an_unmatched_welcome_is_reported() {
+    let n = setup().await;
+    let all = [&n.alice, &n.bob, &n.carol];
+    let general = n.alice.create_channel(n.net, "#general", false).await.unwrap();
+    poll_all(&all).await;
+    let nb = BufferId::Network(n.net);
+    // One KeyPackage, in every store of bob's: what a server handing it out twice amounts to.
+    let (bob_id, dev_store) = {
+        let mut e = n.bob.inner.engine.lock().await;
+        let me = e.my_member(n.net).unwrap();
+        let signer = e.signer(n.net).unwrap();
+        let kp = e.t_kp(&signer, e.cred(n.net).unwrap());
+        assert!(e.t_drain_kps(n.net, me).await > 0);
+        e.t_deposit_kp(n.net, me, kp).await;
+        let r = e.net(n.net).unwrap();
+        let dev = kdf::kp_device_keys(r.network_secret.as_ref().unwrap(), &me, &r.sig_pub.0);
+        (me, dev.mailbox)
+    };
+    // carol claims it and forges a query Welcome (C1a): bob stages it, which uses the
+    // KeyPackage up, then rejects it.
+    {
+        let mut e = n.carol.inner.engine.lock().await;
+        let alice_id = e.t_member(n.net, "alicenick");
+        let (s, c) = e.t_forged_cred(alice_id);
+        e.t_forge_group_welcome(n.net, &s, c, bob_id, Some(GroupLabel::Query.encode()), None)
+            .await;
+    }
+    poll_ok(&n.bob).await;
+    assert_eq!(n.bob.inner.engine.lock().await.net(n.net).unwrap().unmatched_welcomes, 0);
+    // alice gets the same KeyPackage and invites bob honestly.
+    n.alice.invite(&general, "bobnick").await.unwrap();
+    poll_ok(&n.bob).await;
+    poll_all(&all).await;
+    {
+        let mut e = n.bob.inner.engine.lock().await;
+        assert_eq!(e.net(n.net).unwrap().unmatched_welcomes, 1);
+        let count = e.transport_for_net(n.net).unwrap().kp_count(&dev_store).await.unwrap();
+        assert!(count >= KP_LOW, "stores refilled: {count}");
+    }
+    let notices: Vec<String> = n
+        .bob
+        .history(&nb, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|l| l.text.contains("two inviters"))
+        .map(|l| l.text)
+        .collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("1 so far"), "{notices:?}");
+    assert!(
+        !n.bob.buffers().await.iter().any(|b| b.id == general),
+        "the burned Welcome can't open #general"
+    );
+    assert_eq!(
+        n.alice.names(&general).await.unwrap().len(),
+        2,
+        "alice believes bob is in: his leaf is there, he just can't read it"
+    );
+}

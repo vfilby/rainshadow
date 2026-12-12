@@ -325,6 +325,7 @@ impl Engine {
         if !meta.is_empty() {
             self.send_app(&GroupRef::Network(net), AppBody::ChannelMetaSnapshot(meta)).await?;
         }
+        self.send_former_members(net).await?;
         let k = kdf::invite_keys(secret);
         let n = self.net(net)?;
         let (url, server_net) = (n.server_url.clone(), n.server_net);

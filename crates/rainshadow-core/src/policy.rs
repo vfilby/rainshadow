@@ -68,6 +68,9 @@ pub(crate) struct Ctx<'a> {
     pub channel_creator: Option<MemberId>,
     /// Channels and queries: member ID → signature key of current network members.
     pub binding: Option<&'a Binding>,
+    /// Network only: member IDs that left or were removed (SPEC §7.3). From the network
+    /// log, or the inviter's `FormerMembersSnapshot` for members who joined later.
+    pub former_members: &'a [MemberId],
 }
 
 /// member ID → signature keys of that member's devices, from the network group's leaves
@@ -204,6 +207,13 @@ pub(crate) fn check_commit(ctx: &Ctx, s: &CommitSummary) -> Result<(), Reject> {
                                 if existing && !sibling {
                                     return no("only a member's own device may add another device of theirs");
                                 }
+                                // A member ID that left stays gone: a new leaf under it would
+                                // inherit the old member's nick, messages (`Edit`), reactions
+                                // and read marks. Nobody is both a former and a current
+                                // member, so `sibling` can't hold here.
+                                if ctx.former_members.contains(&l.member) {
+                                    return no("member ID belongs to a former member of the network");
+                                }
                                 // An op adds a new member with one device; more come by linking.
                                 if !sibling && added.iter().any(|a| a.member == l.member) {
                                     return no("member ID would appear twice");
@@ -290,12 +300,14 @@ mod tests {
     struct T {
         ops: Vec<MemberId>,
         binding: Binding,
+        former: Vec<MemberId>,
     }
 
     fn t() -> T {
         T {
             ops: vec![leaf(1).member],
             binding: binding_from(&[leaf(1), leaf(2), leaf(3), leaf(4)]),
+            former: vec![],
         }
     }
 
@@ -306,6 +318,7 @@ mod tests {
                 ops: &self.ops,
                 channel_creator: creator.map(|c| leaf(c).member),
                 binding: (kind != Kind::Network).then_some(&self.binding),
+                former_members: &self.former,
             }
         }
     }
@@ -440,6 +453,27 @@ mod tests {
         // Never a key that is already a leaf.
         let same_key = member_commit(leaf(2), vec![Prop::Add(leaf(2))], before);
         assert!(check_commit(&ctx, &same_key).is_err());
+    }
+
+    /// SPEC §7.3, §8.4a: a member ID that left the network can't come back under a new key,
+    /// not even by an op's Add (it would inherit the old member's nick and messages). The
+    /// list only binds network Adds: channel Adds are judged by the binding.
+    #[test]
+    fn a_former_member_id_cannot_be_added_again() {
+        let mut t = t();
+        t.former = vec![leaf(9).member];
+        let net = t.ctx(Kind::Network, None);
+        let before = vec![leaf(1), leaf(2)];
+        let back = member_commit(leaf(1), vec![Prop::Add(evil(9, 50))], before.clone());
+        assert_eq!(
+            check_commit(&net, &back),
+            Err(Reject("member ID belongs to a former member of the network".into()))
+        );
+        let same_key = member_commit(leaf(1), vec![Prop::Add(leaf(9))], before.clone());
+        assert!(check_commit(&net, &same_key).is_err());
+        // A fresh ID from the same op is fine; so is the rest of the commit without the Add.
+        let fresh = member_commit(leaf(1), vec![Prop::Add(leaf(7))], before);
+        assert_eq!(check_commit(&net, &fresh), Ok(()));
     }
 
     /// SPEC §3.2: devices remove each other; a removed device is cascaded out by anyone.

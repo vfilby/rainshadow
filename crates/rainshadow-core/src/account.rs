@@ -332,6 +332,7 @@ impl Engine {
             self.send_app(&GroupRef::Network(net), AppBody::ChannelMetaSnapshot(meta))
                 .await?;
         }
+        self.send_former_members(net).await?;
         let server_net = self
             .net(net)?
             .server_net
