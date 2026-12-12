@@ -125,12 +125,14 @@ fn common(app: Router, timeout: Duration) -> Router {
     )
 }
 
-/// Routes anyone may call: reads by stored ID, `/info`, and network creation (its ticket
-/// is checked inside, after a [`SMALL_BODY`] read).
+/// Routes anyone may call: reads by stored ID, `/info`, network creation (its ticket is
+/// checked inside, after a [`SMALL_BODY`] read) and the key probe, which carries a hash of a
+/// key's stored hash, never a key (SPEC §6.7).
 fn anon_routes(state: AppState) -> Router {
     Router::new()
         .route("/v2/info", get(info))
         .route("/v2/networks", post(create_network))
+        .route("/v2/n/{net}/key/probe", post(key_probe))
         .route("/v2/fetch", post(fetch_batch))
         .route("/v2/mailbox/{id}", get(fetch))
         .route("/v2/slot/{id}", get(slot_get))
@@ -142,7 +144,6 @@ fn anon_routes(state: AppState) -> Router {
 fn keyed_routes(state: AppState) -> Router {
     Router::new()
         .route("/v2/n/{net}/key", get(key_status).post(key_rotate))
-        .route("/v2/n/{net}/key/probe", post(key_probe))
         .route("/v2/n/{net}/mailbox/{id}", post(net_append))
         .route("/v2/n/{net}/slot/{id}", put(net_slot_put))
         .route("/v2/n/{net}/kp/{id}", post(net_kp_deposit))

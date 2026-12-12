@@ -665,6 +665,9 @@ mod fetch_group_tests {
         async fn key_status(&self, _: &ServerNetId, _: &Secret32) -> Result<KeyStatus, TransportError> {
             unreachable!()
         }
+        async fn key_probe(&self, _: &ServerNetId, _: [u8; 32]) -> Result<bool, TransportError> {
+            unreachable!()
+        }
         async fn rotate_key(&self, _: &ServerNetId, _: &Secret32, _: [u8; 32]) -> Result<(), TransportError> {
             unreachable!()
         }

@@ -1688,7 +1688,7 @@ Fixed in the December 2026 audit (no protocol change; tests in
 * **Last op.** `/deop` of the only op is refused: a network with no op could never again
   invite, kick or manage listed channels (any client could still do it with a modified
   build; this protects against the honest mistake).
-* **FFI secrets.** The two calls that hand the app a secret (`push_notify_seeds`, the
+* **FFI secrets.** The two calls that hand the app a secret (`push_notify_keys`, the
   Android biometric wrapping key) serialize it by hand into a zeroizing buffer instead of a
   `serde_json::Value`, so no unwiped copy is left on the Rust heap.
 
@@ -1822,6 +1822,111 @@ gains `POST /v2/fetch`, older clients and servers interoperate):
   pings HTTP/2 connections (30 s interval, 20 s timeout, 32 streams each). Test:
   `connections_past_the_cap_are_closed_at_accept`.
 
+Fixed from the open list, worked by a team of agents (2026-12-12, release 0.2.53; no protocol
+change; `FormerMembersSnapshot` is appended as a new `AppBody` variant that old clients skip):
+* **Resurrected member ID (High).** An op could Add a KeyPackage carrying a kicked member's ID
+  under a key of their own; the new leaf inherited the nick and could `Edit` the old member's
+  lines in every channel it joined. Every client now keeps the IDs of former members (from the
+  commits it merges; joiners from the adder's `FormerMembersSnapshot`) and rejects a network Add
+  of one; leavers' nick claims are pruned. Only new clients reject such an Add, so a mixed network
+  could fork if an op attempted one before everyone updated. Test:
+  `an_op_cannot_resurrect_a_kicked_member_id`.
+* **KeyPackage burned by a bad Welcome (Medium).** A Welcome to a KeyPackage an earlier Welcome
+  had used up (a server handing one KeyPackage to two claimers) was skipped silently while the
+  inviter believed it arrived. A single-device client now counts these, says so in the network
+  buffer with what to do, and refills its stores. Test: `an_unmatched_welcome_is_reported`.
+* **Relay cap minting (Medium).** Anyone with the relay's public key could mint caps for made-up
+  tokens, fill the rate table and spend pushes. The relay now rate-limits every POST per client
+  IP (10/s, burst 100), pauses tokens Apple reports as bad for an hour, and holds all pushing for
+  30 s when bad tokens arrive in bulk; `--trust-proxy` makes it read `X-Forwarded-For` behind a
+  proxy. Tests: `source_bucket_limits_posts_per_ip`, `bad_device_tokens_are_paused`.
+* **Wake spam, cap retraction (Medium, partial).** Republishing a wake cap never invalidated the
+  old one at the relay, so a removed member's copy worked for the cap's remaining life. Devices
+  now retract a replaced or withdrawn cap (`POST /v1/retract`, proven by the device token, which
+  only the publishing device and the relay know), and `/notify quiet` withdraws the cap for that
+  conversation. Per-sender limits inside a cap still need sender-bound tokens, so #17 stays open.
+  Tests: `retracted_cap_no_longer_wakes`, `republishing_retracts_the_old_cap_at_the_relay`.
+* **Removal window (Medium).** After `/network kick` the kicked member could still read channel
+  messages until another member's cascade commit landed, at least 10 s later. The op that kicks
+  now commits the cascade for every channel it is in inside the same call, so nothing sent after
+  the kick is readable by the ex-member there; channels the op isn't in still use the delayed
+  cascade. Test: `a_kick_removes_the_member_from_shared_channels_in_the_same_pass`.
+* **Inline image dimensions (Medium).** `file_preview` handed clients any PNG, JPEG, GIF or WebP
+  under 16 MB by magic bytes alone; a 20000×20000 PNG is a few KB on the wire and 1.6 GB decoded,
+  and killed the iOS app each time its line scrolled into view. The core now reads the size from
+  the header and refuses images over 8192 px on a side, or 8192² px in all, for every client (the
+  line shows a file card instead); the iOS app also downsamples to 2048 px like Android. Tests:
+  `sniff_image_refuses_huge_dimensions`, `file_preview_refuses_huge_dimensions`.
+* **Server move showed keys to an unverified host (Medium).** `/server move` proved the new URL
+  was the same server by fetching each network's live write key from it, before anything had
+  verified the host. The server now has `POST /v2/n/{net}/key/probe`, which answers whether it
+  knows a key from a hash of the stored key hash; the client sends that value and the key stays
+  home. Servers from before the probe are refused unless the member adds `--force`. Tests:
+  `server_move_never_shows_keys_to_an_unverified_server`, `key_probe_answers_by_hash_without_the_key`.
+* **At-rest migration: a failed recovery no longer lets the client save in the old format
+  (Low).** If turning encryption on or off failed after the commit point and recovery failed too,
+  the client kept its old key and its next save wrote beside a committed `migration.json`, which
+  the next open then overwrote with the older `.migrating` copy. The store is now poisoned after a
+  failed recovery: every save is refused with an error that says to restart, and the restart
+  finishes the migration. Test: `a_failed_migration_recovery_blocks_further_saves`.
+* **Mailbox IDs in proxy logs (docs, #9 stays open).** The server itself logs no request paths.
+  The operator guide now has "Keep request paths out of proxy logs" with Caddy and nginx
+  configuration and a Cloudflare note. Moving the IDs out of URL paths needs a protocol bump.
+* **Preview replay (Low).** A sealed notification preview had no timestamp and empty
+  associated data, so the push relay could re-attach an old preview to a later push. Previews
+  now carry the sealing time and are bound to the recipient's wake cap; the notification
+  extension opens each under its own cap and shows nothing older than an hour. Older clients'
+  previews show as "New activity" on updated phones until those clients update. Test:
+  `stale_preview_is_dropped`.
+* **Pre-devices joiners (Low, gated).** KeyPackages now advertise device support
+  (`label::DEVICES_EXTENSION_TYPE`). The JoinRequest refusal and network-Add check for leaves
+  without it exist behind `REQUIRE_DEVICE_CAPABLE_JOINERS` (off) until every client advertises
+  it; flipping it in a mixed fleet would fork the group, so #25 stays open. Tests:
+  `a_pre_devices_client_cannot_join_a_multi_device_network`,
+  `a_pre_devices_client_can_still_join_while_the_gate_is_off`.
+* **Secrets not wiped (Low).** `Secret32` and `SealKey` (network secrets, write keys, invite and
+  join secrets, notify seeds, file-share secrets, envelope seal keys) were `Copy` and never
+  zeroized, so every holder left the bytes in memory until something overwrote them. They are no
+  longer `Copy`, wipe themselves on drop, and the notify-seed list is built in a wiped buffer from
+  the start; compile-time assertions pin both properties. Wire format unchanged. Tests:
+  `secrets_are_wiped_on_drop`, `secrets_keep_their_wire_format`.
+* **Ghost leaf after an unfinished join (Low).** If the inviter's client died between the Add
+  commit and the snapshot, the joiner's leaf stayed in the network group forever, nickless and
+  holding no secret. Every member now remembers new members it saw added without a nick, and an
+  op's client removes a leaf still silent after 10 minutes (`GHOST_LEAF_MS`); a joiner that comes
+  back later rejoins with a fresh invite. Test: `an_op_removes_a_leaf_that_never_spoke`.
+* **Device sweep race (Low).** Two of my devices opening a query with the same peer at once ended
+  up in different query groups, and my other devices kept whichever Welcome reached them first.
+  Of two query groups with one peer, every device of both members now keeps the one with the
+  lower group ID, so all converge; the sweep brings the rest in (SPEC §8.3 has the trade-offs).
+  Test: `two_devices_opening_the_same_query_converge`.
+* **Android biometric unlock robustness (Low).** A Keystore error (a corrupt or unrecoverable
+  entry) surfaced as a raw exception string and skipped the cleanup, and `enable_biometric_key`
+  could be cut off by a lock between writing the vault's wrapping and answering, leaving
+  biometrics offered that always failed over to the passcode. Every Keystore call now falls back
+  to the passcode with a plain message and forgets the sealed key; `enable_biometric_key` and
+  `set_biometric` run to completion under a lock. Test: `enable_biometric_key_not_aborted_by_lock`.
+* **Biometric wrapping key crosses to Kotlin as bytes (Low, part of #20).** `enable_biometric_key`
+  returned the key as base64 inside a JSON string, so Kotlin held an immutable `String` copy until
+  garbage collection. It now returns raw bytes the app wipes after sealing. The passcode in both
+  apps' runtimes and the base64 argument of `unlock_biometric` remain (#20 stays open).
+* **Push relay linked two TLS crypto providers (Low).** reqwest's `rustls-tls` brought ring in next
+  to the aws-lc-rs provider the server and core use. The relay now builds its APNs client from the
+  same TLS config as the core (aws-lc-rs, TLS 1.3 only, X25519MLKEM768 first, HTTP/2 ALPN);
+  `cargo tree -i ring` is empty on every target.
+* **CI tool versions pinned, release builds use `--locked` (Low).** cargo-audit, XcodeGen (release
+  zip with a SHA-256 check) and segno (`pip --require-hashes`) are pinned; the desktop, Android and
+  iOS release builds and the FFI tests pass `--locked`, so a lockfile rewrite fails the build
+  instead of going unnoticed.
+* **TUI dropped unmaintained chrono (Low).** The terminal client formats times with jiff;
+  `/set timestamp` formats and rendering are unchanged. chrono remains in `Cargo.lock` only through
+  a weak optional feature of serde_with that nothing enables, so RUSTSEC-2026-0543 is ignored in
+  `.cargo/audit.toml` with that reason.
+* **Markdown URL parsing was quadratic in trailing punctuation (Low).** `url_end` recounted
+  parentheses over the URL for every trailing character it stripped; the TypeScript port also
+  allocated per strip. Both now count once. Test: `url_end_trailing_parens_is_linear` (Rust and
+  vitest).
+
 Still open, by design or because the fix is a redesign. Each row is a GitHub issue labelled
 `known-limitation` (https://github.com/vfilby/rainshadow/issues?q=label%3Aknown-limitation):
 
@@ -1830,7 +1935,6 @@ Still open, by design or because the fix is a redesign. Each row is a GitHub iss
 | M1-residual | Current members still see that a member received *an* invitation, when, how many, and its group-size bucket (§13.1). Ex-members no longer do (v3). | Per-network-epoch Welcome inbox and KP store IDs; pad Welcomes to one bucket per size class or a fixed size; decoy Welcomes. |
 | M2 | KP stores are addressed by `network_secret` + member ID. Any current member can **drain** a victim's KPs (they can't be invited or queried until they top up) or **plant junk** (claims skip up to 4 bad KPs, but enough junk still blocks), and the unauthenticated `/kp/{id}/count` lets them watch when the victim is invited. Ex-members can't since v3 (rotation). | Per-epoch store IDs, claim tokens handed out inside the network group. |
 | Key squatting | Any holder of a still-valid network key may register a successor (§7.4), because the server can't verify MLS. A removed member running a modified client can do so during the 300 s grace and keep **write** access to the network's scope: storage abuse within that network. They can't compute any current object ID, so they read nothing and can't touch the network's real mailboxes. The same holds for 7 days after the grace (the rekey window), which exists so honest members can't be locked out. A current member can also register a successor at any time, which makes every member rekey (a network commit) within about a minute: a nuisance, like H2-residual, not a lockout. Only if every honest member stays offline for the whole 7-day window after such a registration does the network become unwritable. Write revocation therefore holds against stock clients, and is bounded (storage, 7 days to start) against modified ones. | Server-verifiable rotation (the server checks a signature by a key bound to the MLS epoch), per-network quotas; Privacy Pass-style tokens. |
-| Window | An ex-member reads channel messages until the cascade commit lands (≥ 10 s after the network removal is seen) and keeps their old IDs until then. | Commit the cascade in the same pass as the removal when the committer is in the channel. |
 | M6 | Polling pattern reveals the group membership graph to the server (§13). Poll timing is jittered (§11), which only blurs timing. | One OHTTP request per mailbox fetch, random order and jitter, decoy fetches; batch-free PIR later. |
 | L5 | Members never compare epoch authenticators, so a server that forks a group or withholds messages goes unnoticed. | Gossip the epoch authenticator in app messages and alert on mismatch. |
 | L6-residual | Mailbox fetches moved into request bodies (`POST /v2/fetch`, 0.2.44), but slot reads (`GET /v2/slot/{id}`: join info, file chunks) and KP counts (`GET /v2/kp/{id}/count`) still carry stored IDs in URL paths, and every write path carries the inner ID and network ID, so reverse-proxy access logs record those next to client IPs. Whatever terminates TLS decides: nginx and Cloudflare log request paths by default. A TLS-terminating service (a Cloudflare tunnel) also sees the bearer network and invite keys on every write: a write capability for the network, not only a read one. | Body-addressed slot and KP-count reads; document that proxies must not log paths; prefer a tunnel that passes TLS through (Tailscale Funnel) so the edge sees neither IDs nor keys. |
@@ -1838,26 +1942,13 @@ Still open, by design or because the fix is a redesign. Each row is a GitHub iss
 | H2-residual | First-valid-commit-wins stops a *single* junk commit, but anyone holding the network key and an epoch mailbox ID (any member of the group; any network member for open channels) can fill the 16-commit cap with junk and block membership changes for that epoch. They can also block **external joins**: a joiner can't decrypt other commits, so a plausible-looking junk commit (right group ID and epoch in the clear header) makes it back off. Members can still invite via Welcome. | Server-verifiable commits: mailbox ID = H(epoch-derived verification key); the server accepts only commits signed by the matching key (insiders can still spam, but outsiders and ex-members can't), plus rate-limited anonymous tokens. |
 | Invite-only race | Invite-only (§8.1a) works by not publishing GroupInfo. A member who commits before its client has seen the `ChannelUpdate` still republishes JoinInfo for the new epoch, reopening the channel to self-joins until the next commit by an up-to-date member; old clients always do. | A channel-group app message or GroupContext extension for the mode, so it is ordered with the channel's own commits, plus rotating `join_secret` when a channel turns invite-only. |
 | Ghost member | If a joiner backs off because of a plausible junk commit but members accepted its join, members see a leaf the joiner doesn't have. The joiner's next join resyncs (replaces its old leaf), but until then the ghost holds a leaf. | Same as H2-residual; or peer confirmation of external joins. |
-| Tag grinding | An inviter can choose a group ID whose tag collides with one of my secret channels of the same name on the shown characters (§8.2a), so both show longer tags on my screen. Cosmetic and local; it reveals nothing to the inviter. | None needed; tags could be longer by default at the cost of noise. |
 | Push metadata | With notifications on, the relay (with Apple, or with the rainshadow server) can link devices woken together, and so learn likely co-membership tied to device tokens (§13.2). | OHTTP for wakes, wider batching and decoy wakes at the relay; users who need more turn notifications off. |
 | Preview spoofing | A preview isn't signed: any member of a group (they all hold my cap and notify key) can post a wake whose preview names any sender and says anything, and my lock screen shows it. The app shows only what really arrived. Not an issue at the default `Activity` tier. | Previews signed with the sender's MLS signature key, checked by the extension against a per-group roster the app keeps in the shared keychain. |
-| Wake spam | Any member of a group can make the relay wake the other members' devices, rate-limited per cap (30 s) and device (10 s). Removal doesn't end it: the relay keeps no revocation state, so a removed member's copy of my cap works until it expires (7 days at most, §8.9). | Per-sender limits inside the cap (needs sender-bound tokens), mute per group; a `retract` call so the owner can deny-list a cap at the relay. |
-| Relay cap minting | The relay's public key is public (`GET /v1/info`) and nothing proves a cap was made by the app, so anyone can mint caps for made-up tokens: filling the in-memory rate table (`max_tokens`, forgotten after 5 min) drops wakes for real devices meanwhile, and the relay spends APNs pushes on bad tokens. | A per-source token bucket; pause pushing when APNs answers `BadDeviceToken` in bulk; longer term, caps that carry a relay-issued proof of token registration. |
-| `/server move` shows keys | Moving a client's networks to a new URL probes it with each network's live write key (`GET /v2/n/{net}/key`) before anything proves it is the same server; a hostile or mistyped HTTPS host running rainshadow-server would receive the keys. | Probe with the key *hash* (a new read-only endpoint), or confirm with the user before the probe. |
-| Secrets in app runtimes | On Android the biometric wrapping key crosses to Kotlin as a base64 `String` (immutable, lives until GC; the `ByteArray` copies are wiped); the iOS and Android apps hold the passcode and seeds in their own runtimes while unlocking. Rust-side copies are `Zeroizing`, except what serde and the webview make (§9.1). | Pass the key as a byte array through the FFI; keep the review of app-side copies per release. |
-| At-rest migration failure | If turning encryption on or off fails *after* the commit point and recovery fails too (disk full, permissions), the running client keeps its previous key and its next save writes a file in the old format beside a committed `migration.json`; the next open's roll-forward then replaces it with the older `.migrating` copy. Needs an I/O failure at exactly that moment. | After a failed recovery, refuse further saves until restart (or re-run recovery before each save). |
-| KeyPackage burned by a bad Welcome | OpenMLS deletes a KeyPackage's private key when a Welcome to it is staged, before the engine's checks run. A hostile member gains nothing beyond the claim it already made, but a malicious server that hands one KeyPackage to two claimers turns the honest Welcome into a silent `NoMatchingKeyPackage` while the inviter believes it was delivered. | Count unexpected `NoMatchingKeyPackage`s and warn; peer confirmation of Welcomes. |
+| Wake spam | Any member of a group can make the relay wake the other members' devices, rate-limited per cap (30 s) and device (10 s), until muted (`/notify quiet` withdraws the cap). A removed member's copy of my cap works only until my device's retraction lands (at most the cap's 7 days if I'm offline). | Per-sender limits inside the cap (needs sender-bound tokens). |
+| Secrets in app runtimes | The iOS and Android apps hold the passcode in their runtimes while unlocking, and the iOS extension holds the notify seeds; on Android `unlock_biometric` still takes the wrapping key as a base64 argument (the key now crosses to Kotlin as bytes on enable). Rust-side copies are wiped, except what serde and the webview make (§9.1). | Pass the key back as bytes too; keep the review of app-side copies per release. |
 | IDs in error text | `reqwest` error strings carry the request URL, so a transport error shown in a buffer ("… /v2/mailbox/<id> …") names a stored mailbox ID or network scope. Not a secret the server lacks, but a client log written to disk would hold them. | Strip URLs from `TransportError::Network` messages. |
 | Any device is you | Each of my devices can act as me in full: speak, invite, link a further device, or remove my other devices. A stolen, unlocked device (or a leaked device link, for its 30 minutes) is a stolen identity until one of my other devices removes it, which every member sees. | A confirmation code at link time; a per-member device key that cross-signs device keys, with removals needing it; encryption at rest on by default (it is). |
-| Old client joins later | Linking waits for every current member's `MultiDevice` (§3.2), but nothing stops an op from later inviting someone whose client predates devices into a network where people already use several: that client treats those members as unbound (drops their messages, rejects their commits) and forks off. Everyone on the same release avoids it. | Refuse the `JoinRequest` when the joiner's KeyPackage doesn't advertise device support (a leaf capability), once networks are old enough that every client sets it. |
-| Device sweep race | If two of my devices both open a query with the same peer at once, they may end up in different query groups with that peer; my other devices keep whichever reached them first. | A deterministic query group ID derived from both member IDs (§12). |
+| Old client joins later | Linking waits for every current member's `MultiDevice` (§3.2), but an op can later invite someone whose client predates devices into a network where people already use several; that client treats those members as unbound and forks off. KeyPackages now advertise device support (`label::DEVICES_EXTENSION_TYPE`); the JoinRequest refusal and Add check exist behind `REQUIRE_DEVICE_CAPABLE_JOINERS` (engine.rs, off). | Flip the gate in a release every client runs. |
 | Pinned crypto deps | openmls 0.9 pins `libcrux-kem 0.0.9` and `libcrux-hmac-drbg 0.0.1` (panics on malformed or odd-length input, RUSTSEC-2026-0329/0330/0331) and, through its optional sqlite storage's `links = sqlite3`, `rusqlite 0.37` (bundled SQLite with CVE-2026-119375). The client never hands libcrux an unchecked key length (treecheck) and the server only binds client bytes as blobs. `.cargo/audit.toml` lists each ignored advisory with its reason; CI runs `cargo audit`. | Move to openmls 0.10 / `openmls_libcrux_crypto` 0.5 when released, then drop the ignores. |
-| Ghost leaf after an unfinished join | If the inviter's client dies between the Add commit and the snapshot, the joiner's leaf stays in the network group (it holds no secret and is unbound to any nick) until an op removes it; the joiner itself recovers with a fresh invite (above). | Joiner confirms with a `Nick` within a deadline, or any op's client removes leaves that never spoke. |
 | At rest | Encryption at rest (§9.1) is on by default for new data dirs (but can be declined, and older dirs stay as they were); when on, an attacker who can *write* the data dir can roll a file back to an older encrypted version, or remove the vault and plant a plaintext dir; plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. | Remember "this dir is encrypted" outside the dir (Keychain) and refuse plaintext; a monotonic counter in the vault, bound into each file's AAD. |
 | Envelope version | The outer envelope's version byte (§5) sits outside the AEAD's associated data. Harmless while one version exists; once a second does, a server could relabel a ciphertext's version and the receiver's parser would diverge unnoticed. The at-rest format binds its version. | Bind `ENVELOPE_VERSION` into the seal AAD at the next protocol bump. |
-| Preview replay | A sealed preview (§8.9) carries no timestamp and empty associated data, so the relay can re-attach an old sealed preview to a later push and the lock screen shows an old message as new. The app shows only what really arrived. | A timestamp in the preview and the cap ID in its AAD; the extension drops stale or mismatched previews. |
-| Secrets not wiped | `Secret32` and `SealKey` are `Copy` and never zeroized: network secrets, write keys, invite secrets, seal keys and notify seeds stay in memory until overwritten, and the seed list behind `push_notify_seeds` is built in a plain `Vec` before the FFI wraps a copy. §9.1's "Rust-side copies are Zeroizing" doesn't hold for them. | Drop `Copy`, implement `ZeroizeOnDrop`, return seeds in zeroizing buffers. |
-| Resurrected member ID | After a kick, an op can add a leaf carrying the kicked member's ID with a key the op controls (§8.4a sees a new member). Nicks aren't pruned on removal, so the leaf inherits the nick and, since `Edit` matches by member ID, can edit that member's old messages. Refusing such Adds client-side would fork unless every client, joiners included, knows the removal. | Carry former member IDs in the state snapshot and refuse network Adds for them; prune nicks on removal. |
-| iOS image dimensions | Inline images are decoded with `UIImage(data:)` from core-sniffed bytes of up to 16 MB with no pixel cap; a 20000×20000 PNG decodes to about 1.6 GB and the app is killed each time the line scrolls into view. Android downsamples to 2048 px. | Decode through `CGImageSourceCreateThumbnailAtIndex` with a 2048 px cap, or have the core's image sniff refuse oversized dimensions for every client. |
-| Android biometric robustness | `existingKey()` runs outside `runCatching`, so a KeyStore exception shows as a raw string and skips `forget()`; `enable_biometric_key` is abortable, so a lock between the vault update and the callback leaves an orphan wrapping (biometrics offered, always failing over to the passcode). No secret exposure. | Wrap in `runCatching`; make `enable_biometric_key` non-abortable or turn biometrics off on any failure. |
-| Markdown URL parsing | `url_end` recounts parentheses over the URL for every trailing character it strips: quadratic, bounded by the 4 KiB text cap to tens of milliseconds, paid per redraw in the TUI. | Count once. |

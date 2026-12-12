@@ -8,6 +8,28 @@ release lists its commits.
 
 ## Unreleased
 
+### The open list, worked by a team
+
+- A kicked or departed member's ID can't be added to the network again; joiners learn former members from the adder (#32).
+- Unmatched Welcomes (a KeyPackage used twice) are counted and reported in the network buffer; stores are topped up (#22).
+- Every leaf advertises device support, so a later release can refuse joiners from clients that predate devices; gate off for now (#25, partial).
+- `/server move` checks the new address with a hash of each network key instead of the key; new server endpoint `POST /v2/n/{net}/key/probe`; `--force` for servers that predate it (#19).
+- Encryption at rest: after a failed migration recovery the client refuses further saves until restart instead of writing files the next open would replace (#21).
+- Operator guide: how to keep request paths out of Caddy, nginx and Cloudflare logs (#9, docs part).
+- Notification previews are timestamped and bound to the wake cap; the iOS extension drops previews older than an hour (#30).
+- Push relay: per-IP request limits, bad-token pause and bulk slowdown; new `--source-rate`, `--source-burst`, `--bad-token-burst`, `--trust-proxy` (#18).
+- Devices retract replaced wake caps at the push relay (`POST /v1/retract`); a quiet conversation sends no wake cap (#17, partial).
+- A network kick removes the member from the kicker's channels in the same call, not 10 s later (#6).
+- Ops' clients remove network leaves from joins that never finished (no nick within 10 minutes) (#27).
+- Query groups converge when two of my devices open the same query at once: lowest group ID wins, SPEC §8.3 (#26).
+- Security: `Secret32` and `SealKey` are no longer `Copy` and are wiped when dropped; notify seeds never pass through an unwiped buffer (#31).
+- Inline images: the core refuses images whose header says more than 8192 px on a side; the iOS app downsamples previews to 2048 px like Android (#40).
+- Android: biometric unlock falls back to the passcode cleanly on any Keystore error, and turning it on can no longer be cut off by a lock (#41); the wrapping key crosses the FFI as bytes, never as a string (#20, partly).
+- Push relay: one TLS crypto provider (aws-lc-rs, same TLS 1.3 settings as the clients) instead of ring and aws-lc-rs side by side (#35).
+- CI: pinned cargo-audit, XcodeGen and segno; every release build runs cargo with `--locked` (#36).
+- Terminal client: timestamps formatted with jiff instead of the unmaintained chrono; same formats (#37).
+- Markdown: bare-URL parsing is linear in the URL's length, was quadratic in trailing punctuation (#43).
+
 ### Linking a device from a phone
 
 - iOS: the device link now lives on the home screen, not only in the sheet. A banner shows
