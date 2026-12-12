@@ -144,9 +144,9 @@ jobs:
             unzip -l "$apk" "lib/$abi/librainshadow_ffi.so" >/dev/null || fail "no rainshadow core for $abi"
           done
           certs="$("$BUILD_TOOLS/apksigner" verify --print-certs "$apk")" || fail "the signature doesn't verify"
-          # Distinct certificates, whatever apksigner calls the signer lines ("Signer #1",
-          # "Signer (minSdkVersion=…)" in newer build-tools).
-          digests="$(sed -n 's/^Signer.*certificate SHA-256 digest: //p' <<<"$certs" | sort -u)"
+          # Distinct certificates, whatever apksigner puts before the field ("Signer #1: ",
+          # "V3.0 Signer: " in newer build-tools); one per scheme, so duplicates collapse.
+          digests="$(sed -n 's/.*certificate SHA-256 digest: //p' <<<"$certs" | sort -u)"
           signers="$(grep -c . <<<"$digests" || true)"
           [ "$signers" = 1 ] || fail "$signers signing certificates, expected one: $certs"
           cert="$digests"
