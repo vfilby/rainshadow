@@ -19,7 +19,9 @@ name: linux
 
 on:
   push:
-    branches: [main]
+    # TEMP(cross-platform): the branch is listed so the workflow runs before it exists on
+    # main (workflow_dispatch can't target it until then). Remove before merging.
+    branches: [main, cross-platform]
     paths:
       - "crates/**"
       - "Cargo.toml"
