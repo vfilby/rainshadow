@@ -1341,10 +1341,10 @@ impl Client {
             reply_to,
         };
         let bytes = Arc::new(bytes);
-        let secret = share.secret;
+        let secret = share.secret.clone();
         let (t, shared) = (target.link.clone(), bytes.clone());
         let r = for_each_chunk(share.size, move |i| {
-            let (t, bytes) = (t.clone(), shared.clone());
+            let (t, bytes, secret) = (t.clone(), shared.clone(), secret.clone());
             async move {
                 let start = i as usize * pf::CHUNK_LEN;
                 let end = (start + pf::CHUNK_LEN).min(bytes.len());
@@ -1388,11 +1388,11 @@ impl Client {
         };
         let n = pf::chunk_count(share.size) as usize;
         let parts = Arc::new(std::sync::Mutex::new(vec![Vec::new(); n]));
-        let (secret, size) = (share.secret, share.size);
+        let (secret, size) = (share.secret.clone(), share.size);
         let t = target.link.clone();
         let p2 = parts.clone();
         let r = for_each_chunk(size, move |i| {
-            let (t, parts) = (t.clone(), p2.clone());
+            let (t, parts, secret) = (t.clone(), p2.clone(), secret.clone());
             async move {
                 let k = pf::chunk_keys(&secret, i);
                 let sealed = t

@@ -154,7 +154,7 @@ impl Link {
 
     fn net_key(&self) -> Result<(ServerNetId, Secret32), TransportError> {
         match &self.scope {
-            Scope::Net { net, key: Some(k) } => Ok((*net, *k)),
+            Scope::Net { net, key: Some(k) } => Ok((*net, k.clone())),
             Scope::Net { key: None, .. } => Err(TransportError::NoKey),
             _ => Err(TransportError::Unauthorized),
         }
@@ -162,7 +162,7 @@ impl Link {
 
     fn auth(&self) -> Result<WriteAuth, TransportError> {
         match &self.scope {
-            Scope::Invite { key } => Ok(WriteAuth::Invite { key: *key }),
+            Scope::Invite { key } => Ok(WriteAuth::Invite { key: key.clone() }),
             _ => {
                 let (net, key) = self.net_key()?;
                 Ok(WriteAuth::Network { net, key })
@@ -1175,10 +1175,10 @@ mod tests {
         };
         let m = MailboxId([1; 32]);
         t.rotate_key(&net, &k1, kdf::key_hash(&k2.0)).await.unwrap();
-        assert!(link(k1).append(&m, vec![1], false).await.is_ok(), "grace");
+        assert!(link(k1.clone()).append(&m, vec![1], false).await.is_ok(), "grace");
         t.advance(api::KEY_GRACE_SECS);
-        assert!(link(k1).append(&m, vec![1], false).await.is_err());
-        assert!(link(k2).append(&m, vec![1], false).await.is_ok());
+        assert!(link(k1.clone()).append(&m, vec![1], false).await.is_err());
+        assert!(link(k2.clone()).append(&m, vec![1], false).await.is_ok());
         let st = t.key_status(&net, &k1).await.unwrap();
         assert!(!st.valid);
 
@@ -1187,7 +1187,7 @@ mod tests {
         t.register_invite(&net, &k2, &inv, kdf::key_hash(&ik.0), 60).await.unwrap();
         let il = Link {
             t: t.clone(),
-            scope: Scope::Invite { key: ik },
+            scope: Scope::Invite { key: ik.clone() },
         };
         assert!(il.append(&inv, vec![1], false).await.is_ok());
         assert!(il.append(&MailboxId([5; 32]), vec![1], false).await.is_err());

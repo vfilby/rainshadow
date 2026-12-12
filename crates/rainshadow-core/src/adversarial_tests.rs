@@ -92,7 +92,7 @@ impl Engine {
     }
 
     fn t_secret(&self, net: NetworkId) -> Secret32 {
-        self.net(net).unwrap().network_secret.unwrap()
+        self.net(net).unwrap().network_secret.clone().unwrap()
     }
 
     /// A fresh signature key plus a credential that *claims* `claimed` as its member ID.

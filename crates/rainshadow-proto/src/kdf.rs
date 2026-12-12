@@ -50,12 +50,15 @@ pub const KEY_HASH_DOMAIN: &[u8] = b"rainshadow/v3/key-hash";
 pub const MSGID_DOMAIN: &[u8] = b"rainshadow/v1/msgid";
 pub const FINGERPRINT_DOMAIN: &[u8] = b"rainshadow/v1/fp";
 
-/// A mailbox address plus the key that seals everything stored in it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A mailbox address plus the key that seals everything stored in it. Not `Copy`: the
+/// seal key is wiped when the pair is dropped (see `ids.rs`).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MailboxKeys {
     pub mailbox: MailboxId,
     pub seal: SealKey,
 }
+
+static_assertions::assert_not_impl_any!(MailboxKeys: Copy);
 
 fn expand(prk: &Hkdf<Sha256>, info: &[u8], suffix: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];

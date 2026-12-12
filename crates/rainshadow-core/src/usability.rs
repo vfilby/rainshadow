@@ -95,12 +95,12 @@ impl Engine {
                 }
             };
             // A joiner without the snapshot reads its network log live (prescan).
-            if let Some(secret) = n.network_secret {
+            if let Some(secret) = n.network_secret.as_ref() {
                 group(&n.group, &mut cursors);
-                let k = kdf::welcome_keys(&secret, &n.my_member);
+                let k = kdf::welcome_keys(secret, &n.my_member);
                 cursors.push((k.mailbox, n.welcome_cursor));
-                if let Some(prev) = n.prev_secret.filter(|_| now <= n.prev_secret_until_ms) {
-                    let k = kdf::welcome_keys(&prev, &n.my_member);
+                if let Some(prev) = n.prev_secret.as_ref().filter(|_| now <= n.prev_secret_until_ms) {
+                    let k = kdf::welcome_keys(prev, &n.my_member);
                     cursors.push((k.mailbox, n.prev_welcome_cursor));
                 }
             }

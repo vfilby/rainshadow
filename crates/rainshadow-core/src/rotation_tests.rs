@@ -8,8 +8,8 @@ fn gen_state(e: &Engine, net: NetworkId) -> (u32, Secret32, Secret32, bool) {
     let r = e.net(net).unwrap();
     (
         r.generation,
-        r.network_secret.unwrap(),
-        r.write_key.unwrap(),
+        r.network_secret.clone().unwrap(),
+        r.write_key.clone().unwrap(),
         r.key_registered,
     )
 }
@@ -51,7 +51,7 @@ async fn network_kick_rotates_cascades_and_cuts_the_ex_member_off() {
     assert!(n.carol.networks().await.is_empty(), "carol's client dropped the network");
     let a = gen_state(&*n.alice.inner.engine.lock().await, n.net);
     let b = gen_state(&*n.bob.inner.engine.lock().await, n.net);
-    assert_eq!((a.0, a.1, a.2), (b.0, b.1, b.2), "both derived the same generation");
+    assert_eq!((a.0, &a.1, &a.2), (b.0, &b.1, &b.2), "both derived the same generation");
     assert_eq!(a.0, 1);
     assert!(a.3 && b.3, "the new key is registered");
     assert_ne!(a.1, old_secret);
@@ -105,7 +105,7 @@ async fn network_kick_rotates_cascades_and_cuts_the_ex_member_off() {
     dave.join_network(&link, "davenick").await.unwrap();
     poll_all(&[&n.alice, &n.bob, &dave]).await;
     let d = gen_state(&*dave.inner.engine.lock().await, n.net);
-    assert_eq!((d.0, d.1, d.2), (a.0, a.1, a.2));
+    assert_eq!((d.0, &d.1, &d.2), (a.0, &a.1, &a.2));
     dave.join_channel(n.net, "#general").await.unwrap();
     dave.send(&general, "hi from dave", None).await.unwrap();
     poll_all(&[&n.alice, &n.bob, &dave]).await;
@@ -122,7 +122,7 @@ async fn network_kick_rotates_cascades_and_cuts_the_ex_member_off() {
     assert!(info.groups.iter().any(|g| g.kind == "secret channel" && g.join_slot.is_none()));
     assert!(info.groups.iter().any(|g| g.kind == "channel" && g.join_slot.is_some()));
     let shown = format!("{info:?}");
-    for s in [a.1, a.2] {
+    for s in [&a.1, &a.2] {
         assert!(!shown.contains(&s.to_b64()) && !shown.contains(&s.to_hex()));
     }
 }
@@ -137,7 +137,7 @@ async fn insider_key_registration_makes_members_rekey() {
     let (sn, key) = {
         let e = n.carol.inner.engine.lock().await;
         let r = e.net(n.net).unwrap();
-        (r.server_net.unwrap(), r.write_key.unwrap())
+        (r.server_net.unwrap(), r.write_key.clone().unwrap())
     };
     n.t.rotate_key(&sn, &key, kdf::key_hash(&[9u8; 32])).await.unwrap();
 

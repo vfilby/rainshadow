@@ -4,15 +4,46 @@
 
 use rand::RngCore;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{Result, b64};
 
+/// Fixed-size byte newtypes.
+///
+/// `redact = false` makes a plain identifier: `Copy`, hex in `Debug`. `secret` makes a
+/// key or secret: not `Copy`, so every duplicate is a visible `.clone()`; redacted in
+/// `Debug`; and wiped when dropped (`Zeroize` + `ZeroizeOnDrop`). Both kinds share the
+/// same wire format (raw bytes in postcard, base64url in JSON).
 macro_rules! fixed_bytes {
-    ($(#[$m:meta])* $name:ident, $n:expr, redact = $redact:expr) => {
+    ($(#[$m:meta])* $name:ident, $n:expr, redact = false) => {
         $(#[$m])*
         #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub struct $name(pub [u8; $n]);
 
+        fixed_bytes!(@impls $name, $n, false);
+    };
+    ($(#[$m:meta])* $name:ident, $n:expr, secret) => {
+        $(#[$m])*
+        #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(pub [u8; $n]);
+
+        impl Zeroize for $name {
+            fn zeroize(&mut self) {
+                self.0.zeroize();
+            }
+        }
+
+        impl Drop for $name {
+            fn drop(&mut self) {
+                self.zeroize();
+            }
+        }
+
+        impl ZeroizeOnDrop for $name {}
+
+        fixed_bytes!(@impls $name, $n, true);
+    };
+    (@impls $name:ident, $n:expr, $redact:expr) => {
         impl $name {
             pub const LEN: usize = $n;
 
@@ -104,13 +135,20 @@ fixed_bytes!(
 
 fixed_bytes!(
     /// 32-byte symmetric seal key for the outer envelope (SPEC §5).
-    SealKey, 32, redact = true
+    SealKey, 32, secret
 );
 
 fixed_bytes!(
     /// 32-byte long-lived secret (network secret, channel join secret, invite secret).
-    Secret32, 32, redact = true
+    Secret32, 32, secret
 );
+
+// Pinned (issue #31): secrets are never silently copied and are wiped on drop. A
+// `Copy` type can't implement `Drop`, so this also holds for every struct that holds one.
+static_assertions::assert_not_impl_any!(Secret32: Copy);
+static_assertions::assert_not_impl_any!(SealKey: Copy);
+static_assertions::assert_impl_all!(Secret32: Zeroize, ZeroizeOnDrop);
+static_assertions::assert_impl_all!(SealKey: Zeroize, ZeroizeOnDrop);
 
 fixed_bytes!(
     /// 16-byte identity fingerprint: SHA-256("rainshadow/v1/fp" || sig_pubkey)[..16].
@@ -164,6 +202,67 @@ impl MsgId {
     /// True if `prefix` (hex, case-insensitive) is a prefix of this id's hex form.
     pub fn matches_prefix(&self, prefix: &str) -> bool {
         !prefix.is_empty() && self.to_hex().starts_with(&prefix.to_ascii_lowercase())
+    }
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+
+    /// Pinned: dropping `Copy` (issue #31) must not touch the wire format. A secret is still
+    /// a length-prefixed byte string in postcard and base64url in JSON, byte for byte the
+    /// same as an identifier of the same length.
+    #[test]
+    fn secrets_keep_their_wire_format() {
+        let s = Secret32([7u8; 32]);
+        let mut want = vec![32u8];
+        want.extend_from_slice(&[7u8; 32]);
+        assert_eq!(postcard::to_allocvec(&s).unwrap(), want);
+        assert_eq!(postcard::from_bytes::<Secret32>(&want).unwrap(), s);
+        assert_eq!(postcard::to_allocvec(&SealKey([7u8; 32])).unwrap(), want);
+        assert_eq!(postcard::from_bytes::<SealKey>(&want).unwrap(), SealKey([7u8; 32]));
+        assert_eq!(postcard::to_allocvec(&MailboxId([7u8; 32])).unwrap(), want, "same as an identifier");
+        // inside an Option, as NetworkRec stores them
+        let mut want_some = vec![1u8];
+        want_some.extend_from_slice(&want);
+        assert_eq!(postcard::to_allocvec(&Some(s.clone())).unwrap(), want_some);
+        assert_eq!(postcard::from_bytes::<Option<Secret32>>(&want_some).unwrap(), Some(s.clone()));
+        let j = serde_json::to_string(&s).unwrap();
+        assert_eq!(j, format!("\"{}\"", s.to_b64()));
+        assert_eq!(serde_json::from_str::<Secret32>(&j).unwrap(), s);
+    }
+
+    /// Issue #31: a secret is wiped when it is zeroized and when it is dropped, and a clone
+    /// is a separate value that is wiped on its own.
+    #[test]
+    fn secrets_are_wiped_on_drop() {
+        let mut s = Secret32([7u8; 32]);
+        let c = s.clone();
+        s.zeroize();
+        assert_eq!(s.0, [0u8; 32]);
+        assert_eq!(c.0, [7u8; 32], "a clone is its own copy");
+
+        for bytes in [[9u8; 32], [0xffu8; 32]] {
+            let mut k = std::mem::ManuallyDrop::new(SealKey(bytes));
+            let p: *const [u8; 32] = &k.0;
+            // SAFETY: `k` is dropped exactly once here. `ManuallyDrop` keeps the storage
+            // alive and valid to read afterwards, and `Drop` just wrote initialized bytes
+            // into it; `[u8; 32]` has no invalid bit patterns.
+            let after = unsafe {
+                std::mem::ManuallyDrop::drop(&mut k);
+                std::ptr::read(p)
+            };
+            assert_eq!(after, [0u8; 32], "wiped on drop");
+        }
+    }
+
+    /// Secrets still redact in `Debug`, so a clone that reaches a log line shows nothing.
+    #[test]
+    fn secrets_redact_in_debug() {
+        let s = Secret32([7u8; 32]);
+        assert_eq!(format!("{s:?}"), "Secret32(<redacted>)");
+        assert_eq!(format!("{:?}", SealKey([7u8; 32])), "SealKey(<redacted>)");
+        assert_eq!(format!("{:?}", MailboxId([7u8; 32])), "MailboxId(0707070707070707)");
     }
 }
 

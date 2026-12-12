@@ -25,13 +25,13 @@ impl Engine {
             // A joiner holds commits back until the snapshot; nothing to rotate yet.
             return Ok(());
         }
-        n.prev_secret = n.network_secret;
+        n.prev_secret = n.network_secret.take();
         n.prev_secret_until_ms = now + PREV_WELCOME_MS;
         n.prev_welcome_cursor = n.welcome_cursor;
         n.welcome_cursor = 0;
         n.network_secret = Some(ns);
-        if n.write_key != Some(wk) {
-            n.prev_write_key = n.write_key;
+        if n.write_key.as_ref() != Some(&wk) {
+            n.prev_write_key = n.write_key.take();
         }
         n.write_key = Some(wk);
         n.generation += 1;
@@ -51,10 +51,10 @@ impl Engine {
         if n.key_registered {
             return Ok(());
         }
-        let (Some(server_net), Some(cur)) = (n.server_net, n.write_key) else {
+        let (Some(server_net), Some(cur)) = (n.server_net, n.write_key.clone()) else {
             return Ok(());
         };
-        let (url, prev) = (n.server_url.clone(), n.prev_write_key);
+        let (url, prev) = (n.server_url.clone(), n.prev_write_key.clone());
         let t = self.transport_for(&url)?;
         let r = match prev {
             Some(p) => t.rotate_key(&server_net, &p, kdf::key_hash(&cur.0)).await,
@@ -161,7 +161,7 @@ impl Engine {
     /// After a rotation each open channel's join slot moved: publish where nobody has.
     async fn republish_joins(&mut self, net: NetworkId) -> Result<()> {
         let n = self.net(net)?;
-        let Some(ns) = n.network_secret else {
+        let Some(ns) = n.network_secret.clone() else {
             return Ok(());
         };
         let chans: Vec<(ChannelId, Vec<u8>)> = n
@@ -380,9 +380,9 @@ impl Engine {
         let shown = channel_displays(n);
         for (c, title) in n.channels.iter().zip(shown) {
             let g = self.load_group(&c.group.group_id.0).ok();
-            let join_slot = match (c.closed, n.network_secret) {
+            let join_slot = match (c.closed, n.network_secret.as_ref()) {
                 (false, Some(ns)) => {
-                    Some(mb(&kdf::join_keys(&kdf::channel_join_secret(&ns, &c.group.group_id.0)).mailbox, 0))
+                    Some(mb(&kdf::join_keys(&kdf::channel_join_secret(ns, &c.group.group_id.0)).mailbox, 0))
                 }
                 _ => None,
             };
@@ -430,6 +430,7 @@ impl Engine {
             my_fingerprint: kdf::fingerprint(&n.sig_pub.0).grouped(),
             write_key_id: n
                 .write_key
+                .as_ref()
                 .map(|k| hex(&kdf::key_hash(&k.0)[..8]))
                 .unwrap_or_default(),
             key_registered: n.key_registered,
@@ -437,14 +438,17 @@ impl Engine {
             prev_network_mailbox: n.group.prev.as_ref().map(|p| mb(&p.mailbox, p.cursor)),
             welcome_inbox: n
                 .network_secret
-                .map(|s| mb(&kdf::welcome_keys(&s, &n.my_member).mailbox, n.welcome_cursor)),
+                .as_ref()
+                .map(|s| mb(&kdf::welcome_keys(s, &n.my_member).mailbox, n.welcome_cursor)),
             prev_welcome_inbox: n
                 .prev_secret
+                .as_ref()
                 .filter(|_| now <= n.prev_secret_until_ms)
-                .map(|s| mb(&kdf::welcome_keys(&s, &n.my_member).mailbox, n.prev_welcome_cursor)),
+                .map(|s| mb(&kdf::welcome_keys(s, &n.my_member).mailbox, n.prev_welcome_cursor)),
             kp_store: n
                 .network_secret
-                .map(|s| mb(&kdf::kp_keys(&s, &n.my_member).mailbox, 0)),
+                .as_ref()
+                .map(|s| mb(&kdf::kp_keys(s, &n.my_member).mailbox, 0)),
             invites: n
                 .invites
                 .iter()
@@ -464,7 +468,7 @@ impl Engine {
     /// Ask the server about the current write key (`GET /v2/n/{net}/key`).
     pub async fn dev_check_key(&mut self, net: NetworkId) -> Result<KeyStatus> {
         let n = self.net(net)?;
-        let (Some(server_net), Some(key)) = (n.server_net, n.write_key) else {
+        let (Some(server_net), Some(key)) = (n.server_net, n.write_key.clone()) else {
             return Err(ClientError::Invalid("network not ready yet".into()));
         };
         let url = n.server_url.clone();

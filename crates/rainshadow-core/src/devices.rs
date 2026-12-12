@@ -210,11 +210,11 @@ impl Engine {
         let n = self.net(net)?;
         let secret = Secret32::random();
         let fp = kdf::fingerprint(&n.sig_pub.0);
-        let link = DeviceLink::new(&n.server_url, secret, fp, n.my_member)?;
+        let link = DeviceLink::new(&n.server_url, secret.clone(), fp, n.my_member)?;
         let k = kdf::invite_keys(&secret);
         let t = self.transport_for_net(net)?;
         let (server_net, key) = match &t.scope {
-            Scope::Net { net, key: Some(key) } => (*net, *key),
+            Scope::Net { net, key: Some(key) } => (*net, key.clone()),
             _ => return Err(ClientError::Invalid("network not ready yet".into())),
         };
         t.t.register_invite(
@@ -260,7 +260,7 @@ impl Engine {
             nick: self.state.device_name.clone().unwrap_or_default(),
         };
         let t = self.invite_link(&url, &link.secret)?;
-        let mut cursor = MailboxCursor::new(k);
+        let mut cursor = MailboxCursor::new(k.clone());
         if let AppendOutcome::Appended { seq, .. } =
             t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await?
         {
@@ -401,6 +401,7 @@ impl Engine {
         let secret = self
             .net(net)?
             .network_secret
+            .clone()
             .ok_or(ClientError::Invalid("network not ready".into()))?;
         let devices = self.device_keys_of(net, &target);
         let single = devices.len() == 1;
@@ -424,7 +425,7 @@ impl Engine {
     /// I'm my only device (so clients from before devices can still invite me).
     pub(super) async fn deposit_device_kps(&mut self, net: NetworkId, n: u64, legacy: bool) -> Result<()> {
         let rec = self.net(net)?;
-        let secret = rec.network_secret.ok_or(ClientError::Invalid("network not ready".into()))?;
+        let secret = rec.network_secret.clone().ok_or(ClientError::Invalid("network not ready".into()))?;
         let k = if legacy {
             kdf::kp_keys(&secret, &rec.my_member)
         } else {
@@ -445,7 +446,7 @@ impl Engine {
     /// one while I'm my only device.
     pub(super) async fn top_up_kps(&mut self, net: NetworkId) -> Result<()> {
         let rec = self.net(net)?;
-        let secret = rec.network_secret.ok_or(ClientError::Invalid("network not ready".into()))?;
+        let secret = rec.network_secret.clone().ok_or(ClientError::Invalid("network not ready".into()))?;
         let dev = kdf::kp_device_keys(&secret, &rec.my_member, &rec.sig_pub.0);
         let legacy = kdf::kp_keys(&secret, &rec.my_member);
         let single = self.my_device_keys(net).len() <= 1;

@@ -811,7 +811,7 @@ impl Engine {
             net: n
                 .server_net
                 .ok_or_else(|| ClientError::Invalid("network has no server ID yet".into()))?,
-            key: n.write_key,
+            key: n.write_key.clone(),
         };
         Ok(Link {
             t: self.transport_for(&url)?,
@@ -2059,7 +2059,7 @@ impl Engine {
         if ch.closed {
             return Ok(());
         }
-        let Some(ns) = self.net(*net)?.network_secret else {
+        let Some(ns) = self.net(*net)?.network_secret.clone() else {
             return Ok(());
         };
         let js = kdf::channel_join_secret(&ns, &ch.group.group_id.0);
@@ -2129,6 +2129,7 @@ impl Engine {
         let secret = self
             .net(net)?
             .network_secret
+            .clone()
             .ok_or(ClientError::Invalid("network not ready".into()))?;
         let k = kdf::welcome_keys(&secret, &target);
         // No label out here: it's inside the Welcome (SPEC §8.2).
@@ -2148,8 +2149,8 @@ impl Engine {
             network_name: n.name.clone(),
             server_network: n.server_net.ok_or_else(not_ready)?,
             generation: n.generation,
-            network_secret: n.network_secret.ok_or_else(not_ready)?,
-            write_key: n.write_key.ok_or_else(not_ready)?,
+            network_secret: n.network_secret.clone().ok_or_else(not_ready)?,
+            write_key: n.write_key.clone().ok_or_else(not_ready)?,
             nicks: n.nicks.clone(),
             ops: n.ops.clone(),
             channels: n.directory.clone(),
@@ -2677,7 +2678,7 @@ impl Engine {
             .state
             .pending_joins
             .iter()
-            .filter_map(|p| Some((p.invite_secret, self.network_with_inviter(&p.inviter_fp)?.0)))
+            .filter_map(|p| Some((p.invite_secret.clone(), self.network_with_inviter(&p.inviter_fp)?.0)))
             .collect();
         for (secret, name) in dups {
             self.state.pending_joins.retain(|p| p.invite_secret != secret);
@@ -2691,7 +2692,7 @@ impl Engine {
             .state
             .pending_joins
             .iter()
-            .map(|p| p.invite_secret)
+            .map(|p| p.invite_secret.clone())
             .collect();
         for s in pjs {
             let offline = self
@@ -3189,7 +3190,7 @@ impl Engine {
     async fn poll_welcomes(&mut self, net: NetworkId) -> Result<()> {
         let n = self.net(net)?;
         // A lagging inviter may still deliver to the previous generation's inbox.
-        if let Some(prev) = n.prev_secret {
+        if let Some(prev) = n.prev_secret.clone() {
             if now_ms() > n.prev_secret_until_ms {
                 let n = self.net_mut(net)?;
                 n.prev_secret = None;
@@ -3199,7 +3200,7 @@ impl Engine {
                 self.poll_welcome_inbox(net, prev, true).await?;
             }
         }
-        let Some(secret) = self.net(net)?.network_secret else {
+        let Some(secret) = self.net(net)?.network_secret.clone() else {
             return Ok(());
         };
         self.poll_welcome_inbox(net, secret, false).await
@@ -3521,7 +3522,7 @@ impl Engine {
             .networks
             .iter()
             .filter(|n| n.server_url == from)
-            .filter_map(|n| Some((n.name.clone(), n.server_net?, n.write_key)))
+            .filter_map(|n| Some((n.name.clone(), n.server_net?, n.write_key.clone())))
             .collect();
         let pending = self.state.pending_joins.iter().filter(|p| p.server_url == from).count();
         if nets.is_empty() && pending == 0 && !self.state.servers.iter().any(|s| s.url == from) {
@@ -3678,11 +3679,11 @@ impl Engine {
         self.require_online_net(net, "/network invite")?;
         let secret = Secret32::random();
         let fp = kdf::fingerprint(&n.sig_pub.0);
-        let link = InviteLink::new(&n.server_url, secret, fp)?;
+        let link = InviteLink::new(&n.server_url, secret.clone(), fp)?;
         let k = kdf::invite_keys(&secret);
         let t = self.transport_for_net(net)?;
         let (server_net, key) = match &t.scope {
-            Scope::Net { net, key: Some(key) } => (*net, *key),
+            Scope::Net { net, key: Some(key) } => (*net, key.clone()),
             _ => return Err(ClientError::Invalid("network not ready yet".into())),
         };
         t.t.register_invite(
@@ -3742,7 +3743,7 @@ impl Engine {
             nick: nick.to_string(),
         };
         let t = self.invite_link(&url, &link.invite_secret)?;
-        let mut cursor = MailboxCursor::new(k);
+        let mut cursor = MailboxCursor::new(k.clone());
         match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await? {
             AppendOutcome::Appended { seq, .. } => {
                 cursor.my_seqs.insert(seq);
@@ -4015,6 +4016,7 @@ impl Engine {
         let ns = self
             .net(net)?
             .network_secret
+            .clone()
             .ok_or_else(|| ClientError::Invalid("network not ready".into()))?;
         let k = kdf::join_keys(&kdf::channel_join_secret(&ns, &ann.group_id));
         for attempt in 0..COMMIT_ATTEMPTS {
@@ -4892,8 +4894,8 @@ pub(crate) mod rotation;
 impl Engine {
     /// An open channel's join slot keys at the network's current generation.
     pub(crate) fn t_join_keys(&self, net: NetworkId, gid: &[u8]) -> MailboxKeys {
-        let ns = self.net(net).unwrap().network_secret.unwrap();
-        kdf::join_keys(&kdf::channel_join_secret(&ns, gid))
+        let ns = self.net(net).unwrap().network_secret.as_ref().unwrap();
+        kdf::join_keys(&kdf::channel_join_secret(ns, gid))
     }
 
     /// The serialized `MLSMessage(GroupInfo)` I would publish for the group `gid` (with its

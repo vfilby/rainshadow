@@ -1261,8 +1261,10 @@ turned on later per data dir (TUI `--encrypt`, app Settings → Encryption). Cod
   unallocated SSD blocks until reused (APFS on a FileVault disk keeps those encrypted with the
   volume key). Both clients say so when encrypting. Not in scope either: swap/hibernation and
   core dumps (keys and plaintext are in RAM while unlocked; `Zeroizing` buffers cover the DEK,
-  derived keys, passcodes in Rust and serialized state, not every copy serde or the webview
-  makes), and macOS's own notification database (notification text, §GUI).
+  derived keys, passcodes in Rust and serialized state, and the 32-byte secrets and seal keys
+  (`Secret32`, `SealKey`) are not `Copy` and wipe themselves on drop, but not every copy serde
+  or the webview makes is wiped), and macOS's own notification database (notification text,
+  §GUI).
 * **Not protected:** file sizes, counts and mtimes; rollback (an attacker with write access can
   put back an *older* encrypted file, or delete the vault and plant a plaintext dir, which then
   opens as a plaintext dir). The goal is confidentiality against someone who gets the disk or a

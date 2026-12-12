@@ -103,14 +103,18 @@ impl Engine {
     /// Seeds of every notify key I have published and not replaced: what the
     /// notification extension needs to open previews.
     pub fn push_notify_seeds(&self) -> zeroize::Zeroizing<Vec<[u8; 32]>> {
-        let mut v: zeroize::Zeroizing<Vec<[u8; 32]>> = zeroize::Zeroizing::new(
-            self.all_grefs()
-                .iter()
-                .filter_map(|g| self.grec(g).ok())
-                .filter_map(|r| r.wake.mine.as_ref()?.notify_seed.map(|s| s.0))
-                .collect(),
-        );
-        v.sort();
+        // Built inside the Zeroizing buffer from the first push, with room for every
+        // group up front, so no plain Vec (or a reallocation of one) ever holds a seed.
+        // `sort_unstable` sorts in place; `sort` may allocate a scratch buffer.
+        let grefs = self.all_grefs();
+        let mut v: zeroize::Zeroizing<Vec<[u8; 32]>> = zeroize::Zeroizing::new(Vec::with_capacity(grefs.len()));
+        for g in &grefs {
+            let Ok(r) = self.grec(g) else { continue };
+            if let Some(seed) = r.wake.mine.as_ref().and_then(|m| m.notify_seed.as_ref()) {
+                v.push(seed.0);
+            }
+        }
+        v.sort_unstable();
         v.dedup();
         v
     }
