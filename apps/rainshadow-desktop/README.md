@@ -1,8 +1,16 @@
 # rainshadow desktop
 
-The macOS app: a Tauri 2 shell around `rainshadow-core` with a Svelte 5 UI. The core (keys,
-MLS state, crypto) runs in-process in Rust; the webview only sees display data. Design:
-[`../../GUI.md`](../../GUI.md).
+The desktop app for macOS and Windows: a Tauri 2 shell around `rainshadow-core` with a
+Svelte 5 UI. The core (keys, MLS state, crypto) runs in-process in Rust; the webview only
+sees display data. Design: [`../../GUI.md`](../../GUI.md).
+
+Platform differences live in two places: `src-tauri` keeps the macOS-only pieces behind
+`cfg(target_os = "macos")` (Touch ID, the concealed pasteboard, the dock badge, the app
+menu) and reports `app_info.os`; `src/lib/platform.ts` turns that into shortcut glyphs
+(`⌘⇧L` or `Ctrl+Shift+L`), wording ("this Mac" / "this computer", Finder / Explorer) and the
+`mac` / `windows` / `linux` class on `<html>`. In the browser mock, `?os=windows` previews
+another platform. Windows builds come from `.github/workflows/desktop.yml` (NSIS + MSI,
+unsigned); nobody has to build them locally.
 
 ## Develop
 

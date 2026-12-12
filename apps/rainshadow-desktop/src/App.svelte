@@ -28,6 +28,7 @@
   import { AppState } from "./lib/state/app.svelte";
   import { provideApp } from "./lib/state/context";
   import { matchKey, type ShortcutAction } from "./lib/state/shell";
+  import { applyPlatformClass, isMac, keys } from "./lib/platform";
 
   let { backend }: { backend: Backend } = $props();
 
@@ -45,13 +46,15 @@
     typeof location !== "undefined" &&
     /[?&](offline|dev)\b/.test(location.search);
   if (typeof document !== "undefined" && isTauri()) document.documentElement.classList.add("tauri");
+  // `mac` / `windows` / `linux` beside it (app.css keys the title-bar inset on `.tauri.mac`).
+  applyPlatformClass();
 
   const cur = $derived(app.current);
   const curNet = $derived(cur && cur.dto.id.kind !== "status" ? cur.dto.id.network : null);
 
   function placeholder(): string {
     const id = cur?.dto.id;
-    if (!id || id.kind === "status") return "/help for commands · ⌘K to jump";
+    if (!id || id.kind === "status") return `/help for commands · ${keys("⌘K")} to jump`;
     if (id.kind === "network") return `${cur?.dto.title}: commands here (/join #chan, /nick, /network invite)`;
     return `Write to ${cur?.dto.title} · / for commands`;
   }
@@ -122,7 +125,7 @@
   }
 
   function onAppEvent(e: AppEventDto) {
-    if (e.type === "menu") menu(e.action);
+    if (e.type === "menu") menuOnce(e.action);
     else if (e.type === "open_buffer") {
       app.close();
       app.goTo(e.buffer);
@@ -157,7 +160,12 @@
     };
   });
 
-  /** Shortcuts the native menu owns (it sends them as menu actions instead). */
+  /**
+   * Shortcuts the native menu owns (it sends them as menu actions instead). On macOS the
+   * webview never sees those keydowns. On Windows and Linux the menu lives inside the window
+   * and the keydown can reach the webview as well as (or instead of) the accelerator, so there
+   * the webview acts on it too and `menuOnce` drops the second arrival of the same action.
+   */
   const MENU_OWNED = new Set<ShortcutAction["kind"]>([
     "palette",
     "catch_up",
@@ -175,6 +183,19 @@
     "invite",
     "new_channel",
   ]);
+
+  /** The same action from the menu and the webview within this many ms is one keypress. */
+  const DEDUPE_MS = 400;
+  const lastMenu = new Map<MenuAction, number>();
+  function menuOnce(action: MenuAction) {
+    if (native && !isMac()) {
+      const now = performance.now();
+      const last = lastMenu.get(action);
+      lastMenu.set(action, now);
+      if (last !== undefined && now - last < DEDUPE_MS) return;
+    }
+    menu(action);
+  }
 
   /** F6 / ⇧F6: sidebar → messages → composer. */
   function cycleRegion(back: boolean) {
@@ -197,16 +218,16 @@
   function run(a: ShortcutAction) {
     switch (a.kind) {
       case "palette":
-        return menu("quick_switcher");
+        return menuOnce("quick_switcher");
       case "catch_up":
-        return menu("catch_up");
+        return menuOnce("catch_up");
       case "buffer":
         app.close();
         return void shell.goNumber(a.n);
       case "back":
-        return menu("prev_buffer");
+        return menuOnce("prev_buffer");
       case "forward":
-        return menu("next_buffer");
+        return menuOnce("next_buffer");
       case "next_for_you":
         app.close();
         return void shell.nextForYou();
@@ -215,27 +236,27 @@
       case "regions":
         return cycleRegion(a.back);
       case "who_can_read":
-        return menu("toggle_nicklist");
+        return menuOnce("toggle_nicklist");
       case "density":
-        return menu("toggle_density");
+        return menuOnce("toggle_density");
       case "msgids":
-        return menu("toggle_msgids");
+        return menuOnce("toggle_msgids");
       case "find":
-        return menu("find");
+        return menuOnce("find");
       case "search_all":
-        return menu("search_all");
+        return menuOnce("search_all");
       case "keys":
-        return menu("keys_sheet");
+        return menuOnce("keys_sheet");
       case "settings":
-        return menu("settings");
+        return menuOnce("settings");
       case "new_network":
-        return menu("new_network");
+        return menuOnce("new_network");
       case "join_network":
-        return menu("join_network");
+        return menuOnce("join_network");
       case "invite":
-        return menu("invite");
+        return menuOnce("invite");
       case "new_channel":
-        return menu("new_channel");
+        return menuOnce("new_channel");
     }
   }
 
@@ -259,7 +280,7 @@
     const field = (e.target as HTMLElement | null)?.closest?.("input, textarea") as HTMLInputElement | HTMLTextAreaElement | null;
     const a = matchKey(e, !!field && field.value.length > 0);
     if (!a) return;
-    if (native && MENU_OWNED.has(a.kind)) return; // the menu bar sends these as rainshadow://app actions
+    if (native && isMac() && MENU_OWNED.has(a.kind)) return; // the menu bar sends these as rainshadow://app actions
     // a sheet is open: only navigation closes it and moves; the rest stays inside the sheet
     if (app.dialog && !["buffer", "catch_up", "next_for_you", "previous_buffer", "palette", "keys"].includes(a.kind)) return;
     e.preventDefault();

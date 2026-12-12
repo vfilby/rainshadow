@@ -6,7 +6,8 @@
 // `?setup` a new data dir (the encryption setup screen; add `?empty` for a real first run),
 // `?catchup` open Catch-up on launch under `?fresh` (the app's default when something is for you),
 // `?offline` server unreachable (sends queue; with a dev control to bring
-// it back), `?dev` the dev control only, `?botdelay=ms`, `?joindelay=ms`.
+// it back), `?dev` the dev control only, `?botdelay=ms`, `?joindelay=ms`, `?os=windows|linux`
+// the platform the UI adapts to (shortcut glyphs, wording; see lib/platform.ts).
 
 import type { Backend } from "./backend";
 import { MockBackend } from "./mock";
@@ -41,6 +42,7 @@ export function createBackend(): Backend {
     joinDelayMs: num("joindelay"),
     persistSettings: !params?.has("fresh"),
     catchUp: params?.has("catchup") ?? false,
+    os: params?.get("os") ?? undefined,
   });
   // Playwright drives native-only events (menu actions, notification clicks) through this.
   (globalThis as { __rainshadowMock?: MockBackend }).__rainshadowMock = mock;

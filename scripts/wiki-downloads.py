@@ -4,7 +4,7 @@
     scripts/wiki-downloads.py <published wiki dir>
 
 Each app workflow releases only when its own code changed, so GitHub's "latest release" may
-hold the Android APK but no macOS app, or the other way round. This finds, per app, the newest
+hold the Android APK but no macOS or Windows app, or the other way round. This finds, per app, the newest
 published release that has its file, replaces the block between the markers in Home.md with a
 table of direct links, and writes a QR code for the APK to images/. Needs `segno`
 (pip install segno), GITHUB_REPOSITORY and, for API rate limits, GH_TOKEN.
@@ -24,6 +24,8 @@ START = "<!-- downloads:start -->"
 END = "<!-- downloads:end -->"
 APPS = {
     "macos": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-macos-universal\.dmg$"),
+    "windows-exe": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-windows-x86_64-setup\.exe$"),
+    "windows-msi": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-windows-x86_64\.msi$"),
     "android": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-android\.apk$"),
     "linux-x86_64": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-linux-x86_64\.tar\.gz$"),
     "linux-aarch64": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-linux-aarch64\.tar\.gz$"),
@@ -68,6 +70,13 @@ def section(found: dict) -> str:
     if mac:
         v, url, name, day = mac
         rows.append(f"| macOS 13 or later, Apple silicon and Intel | {v}, released {when(day)} | [{name}]({url}) |")
+    # One row for Windows with both installers, each from the newest release that has it
+    # (desktop.yml publishes them together, so normally the same release).
+    win = [(label, found[key]) for key, label in (("windows-exe", "installer (.exe)"), ("windows-msi", ".msi")) if key in found]
+    if win:
+        v, _url, _name, day = win[0][1]
+        links = ", ".join(f"[{label}]({url})" for label, (_v, url, _name, _day) in win)
+        rows.append(f"| Windows 10 or later, 64-bit | {v}, released {when(day)} | {links} |")
     android = found.get("android")
     if android:
         v, url, name, day = android
@@ -101,7 +110,7 @@ def section(found: dict) -> str:
         ]
     lines += [
         "Before you install, see [Getting started](Getting-started#install-a-client): the macOS "
-        "app needs one extra step on first launch, and you can check the Android app's signature. "
+        "and Windows apps need one extra step on first launch, and you can check the Android app's signature. "
         "Every release is listed on the [releases page](https://github.com/vfilby/rainshadow/releases).",
     ]
     return "\n".join(lines)

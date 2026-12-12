@@ -37,6 +37,24 @@ The app isn't notarized yet, so macOS blocks the first launch. To allow it, do t
 
 You only do this once per download. The app tells you when a newer release is available.
 
+### Windows desktop app
+
+The desktop app runs on 64-bit Windows 10 or later.
+
+1. Download `rainshadow-X.Y.Z-windows-x86_64-setup.exe` from
+   [Download the apps](Home#download-the-apps). If you prefer a Windows Installer package,
+   download the `.msi` instead.
+2. Run the installer. It installs rainshadow for your user account and needs no
+   administrator rights.
+3. Open rainshadow from the Start menu.
+
+The app isn't signed yet, so Windows SmartScreen warns the first time you run the installer.
+To continue, click **More info**, then **Run anyway**. You only do this once per download.
+
+On Windows, keyboard shortcuts use <kbd>Ctrl</kbd> where the documentation says
+<kbd>Command</kbd>, and <kbd>Alt</kbd> where it says <kbd>Option</kbd>. Your data is kept in
+`%APPDATA%\rainshadow`. For more, see [Desktop app](Desktop-app#windows).
+
 ### Terminal client
 
 The terminal client, `rainshadow`, runs on macOS and Linux.
@@ -119,7 +137,8 @@ passcode that unlocks it.
 
 1. Open the app. On iOS and Android, tap **Get started**.
 2. Enter a passcode of at least 8 characters, twice.
-3. Optional: on a Mac that supports it, select **Unlock with Touch ID too**.
+3. Optional: on a Mac that supports it, select **Unlock with Touch ID too**. On Windows
+   and Linux, the passcode is the only way to unlock.
 4. Click **Encrypt and continue**.
 
 **Caution:** Nobody can recover a forgotten passcode, including the rainshadow project.

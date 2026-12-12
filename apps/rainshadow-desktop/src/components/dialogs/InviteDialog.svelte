@@ -8,6 +8,7 @@
   (3) Invites: note, made, used / not used, Revoke (C9).
 -->
 <script lang="ts">
+  import { keys } from "../../lib/platform";
   import { onMount } from "svelte";
   import { copySecret, SECRET_CLEAR_SECS, type InviteDto, type MemberDto } from "../../lib/api";
   import * as copy from "../../lib/copy/trust";
@@ -84,7 +85,7 @@
     copied = await copySecret(app.backend, link);
     if (!copied) {
       field?.select();
-      error = "Couldn't reach the clipboard; the link is selected, press ⌘C.";
+      error = `Couldn't reach the clipboard; the link is selected, press ${keys("⌘C")}.`;
     }
   }
 

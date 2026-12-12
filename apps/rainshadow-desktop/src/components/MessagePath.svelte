@@ -9,6 +9,7 @@
   there's room, else below, always inside the window; it closes on scroll or resize.
 -->
 <script lang="ts">
+  import { here } from "../lib/platform";
   import type { BufferRef, MessagePathDto } from "../lib/api";
   import { andList } from "../lib/conversation";
   import type { UiLine } from "../lib/state/app.svelte";
@@ -126,7 +127,7 @@
     {#if line.mine && line.state === "pending"}
       <li class="step wait">
         <span class="dot" aria-hidden="true"></span>
-        <span><b>Queued on this Mac.</b> It's sealed and sent when {p.server} is back.</span>
+        <span><b>Queued on {here()}.</b> It's sealed and sent when {p.server} is back.</span>
       </li>
     {:else if line.mine}
       <li class="step done">
@@ -150,7 +151,7 @@
       <li class="step done">
         <span class="dot" aria-hidden="true"></span>
         <span
-          ><b>Kept</b> on {p.server} until {day(p.held_until_ms)}, sealed; the server can't open it. Your copy stays on this Mac.</span
+          ><b>Kept</b> on {p.server} until {day(p.held_until_ms)}, sealed; the server can't open it. Your copy stays on {here()}.</span
         >
       </li>
     {/if}

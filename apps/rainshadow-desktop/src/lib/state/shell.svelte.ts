@@ -14,6 +14,7 @@ import {
   type ThreadSummaryDto,
 } from "../api";
 import { errInfo } from "../errors";
+import { here } from "../platform";
 import type { AppState, BufView } from "./app.svelte";
 import { groupForYou, networkColorVar, networkSlot, showBanner, type ForYouItem } from "./shell";
 
@@ -288,7 +289,7 @@ export class ShellState {
         if (fresh) this.nickCard = { ...this.nickCard, member: fresh };
       }
       this.echo(
-        on ? `Marked ${m.nick} as compared, on this Mac only` : `${m.nick} is no longer marked compared`,
+        on ? `Marked ${m.nick} as compared, on ${here()} only` : `${m.nick} is no longer marked compared`,
         on ? `/verify ${m.nick}` : `/unverify ${m.nick}`,
       );
     } catch (e) {
@@ -493,7 +494,7 @@ export class ShellState {
     if (!reachable) {
       if (was === undefined) {
         this.downSince = { ...this.downSince, [url]: since ?? Date.now() };
-        this.announcement = `${label} is out of reach. Messages wait on this Mac until it's back.`;
+        this.announcement = `${label} is out of reach. Messages wait on ${here()} until it's back.`;
       } else if (since !== null && since < was) {
         this.downSince = { ...this.downSince, [url]: since };
       }

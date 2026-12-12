@@ -7,6 +7,7 @@
 import type { BufferRef } from "./api";
 import { bufferKey, type Command } from "./api";
 import { chanName, cleanLink, hasInviteLink, isCreationLink } from "./format";
+import { keys } from "./platform";
 import { type AppState, errKind, errText, threadRoot } from "./state/app.svelte";
 
 export interface Target {
@@ -29,8 +30,8 @@ function needNet(t: Target): string {
 }
 
 function needChat(t: Target): BufferRef {
-  if (t.buffer.kind === "status") return fail("this is the status buffer; switch to a channel or query (⌘K)");
-  if (t.buffer.kind === "network") return fail("this is the network buffer; switch to a channel or query (⌘K)");
+  if (t.buffer.kind === "status") return fail(`this is the status buffer; switch to a channel or query (${keys("⌘K")})`);
+  if (t.buffer.kind === "network") return fail(`this is the network buffer; switch to a channel or query (${keys("⌘K")})`);
   return t.buffer;
 }
 
@@ -92,8 +93,8 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
   switch (cmd.kind) {
     case "say": {
       if (t.buffer.kind === "status" && hasInviteLink(cmd.args)) {
-        if (isCreationLink(cmd.args)) return fail("that looks like a creation link; create a network with /network create <link> <name> (or ⌘N)");
-        return fail("that looks like an invite link; join with /network join <link> <nick> (or ⌘J)");
+        if (isCreationLink(cmd.args)) return fail(`that looks like a creation link; create a network with /network create <link> <name> (or ${keys("⌘N")})`);
+        return fail(`that looks like an invite link; join with /network join <link> <nick> (or ${keys("⌘J")})`);
       }
       await be.send(needChat(t), cmd.args, t.threadRoot);
       return;
@@ -125,7 +126,7 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       await app.refreshNetworks();
       await app.refreshServers();
       app.goTo({ kind: "network", network: id });
-      app.info(`network ${cmd.args.name} created; /network invite (⌘I) to bring people in`, bufferKey({ kind: "network", network: id }));
+      app.info(`network ${cmd.args.name} created; /network invite (${keys("⌘I")}) to bring people in`, bufferKey({ kind: "network", network: id }));
       return;
     }
     case "network_invite":

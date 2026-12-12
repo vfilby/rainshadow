@@ -4,9 +4,10 @@
 
 import type { BufferDto, BufferRef, ChatLineDto, ForYouItemDto, NotifyLevelDto } from "../api";
 import { bufferKey } from "../api";
+import { here, isMac } from "../platform";
 
 // ---------------------------------------------------------------------------------------
-// Network colours (nav P5): picked on this Mac, never sent. Hues from the nick ramp that
+// Network colours (nav P5): picked on this device, never sent. Hues from the nick ramp that
 // aren't alpenglow ("you") or red rock ("failed").
 
 export const NETWORK_PALETTE = [
@@ -49,7 +50,9 @@ export function networkColorVar(slot: number): string {
 // ---------------------------------------------------------------------------------------
 // The keymap (keys P8, REDESIGN §5). One table: the keys sheet renders it, and `matchKey`
 // reads the `id`s the window handler acts on. Shortcuts match `KeyboardEvent.code` so ⌥A
-// works on any layout; ⌥+letter types (å) while the composer has text.
+// works on any layout; ⌥+letter types (å) while the composer has text. `mac` holds the Mac
+// glyphs; the sheet renders them through `platform.keys`, which spells them Ctrl+Shift+L on
+// Windows and Linux.
 
 export type KeyId =
   | "palette"
@@ -77,7 +80,8 @@ export type KeyId =
 export interface KeyRow {
   id: KeyId;
   section: "move around" | "lines" | "panels";
-  what: string;
+  /** A function where the wording depends on the platform ("this Mac"). */
+  what: string | (() => string);
   mac: string[];
   terminal: string[];
   command: string[];
@@ -102,7 +106,7 @@ export const KEYS: KeyRow[] = [
   { id: "density", section: "panels", what: "Letter or Log layout", mac: ["⌘⇧D"], terminal: [], command: [], change: "new" },
   { id: "msgids", section: "panels", what: "message ids", mac: ["⌘⇧M"], terminal: ["F2"], command: ["/ids"] },
   { id: "find", section: "panels", what: "find in this buffer", mac: ["⌘F"], terminal: [], command: ["/search"] },
-  { id: "search_all", section: "panels", what: "search everything on this Mac", mac: ["⌘⇧F"], terminal: [], command: ["/search"], change: "new" },
+  { id: "search_all", section: "panels", what: () => `search everything on ${here()}`, mac: ["⌘⇧F"], terminal: [], command: ["/search"], change: "new" },
   { id: "keys", section: "panels", what: "this sheet", mac: ["⌘/"], terminal: [], command: ["/help"], change: "new" },
   { id: "settings", section: "panels", what: "settings", mac: ["⌘,"], terminal: [], command: ["/set"] },
   { id: "close", section: "panels", what: "close the topmost thing", mac: ["esc"], terminal: ["Esc"], command: [] },
@@ -132,12 +136,23 @@ export type ShortcutAction =
 type KeyLike = Pick<KeyboardEvent, "code" | "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
 
 /**
+ * The platform modifier is down: ⌘ on a Mac, Ctrl elsewhere. A Mac also takes Ctrl, so the
+ * mock in a browser on Linux (Playwright's ControlOrMeta) behaves the same; off a Mac the
+ * meta key is the OS's (Win) and is never a rainshadow shortcut.
+ */
+export function platformMod(e: Pick<KeyboardEvent, "metaKey" | "ctrlKey">): boolean {
+  return isMac() ? e.metaKey || e.ctrlKey : e.ctrlKey;
+}
+
+/**
  * The global shortcut a key event means, or null. `composing` = focus is in a text field
  * that holds text: then ⌥+letter is left to type (å on a Swedish layout), while ⌘ shortcuts
  * and ⌥⇥ still act. Matches `code` (physical key), so layouts don't move the shortcuts.
+ * None of the ⌘/Ctrl+letter shortcuts here are A, C, V, X or Z, so Windows editing keys
+ * in the composer are untouched.
  */
 export function matchKey(e: KeyLike, composing: boolean): ShortcutAction | null {
-  const mod = e.metaKey || e.ctrlKey;
+  const mod = platformMod(e);
   const code = e.code;
   if (e.key === "F6" || code === "F6") return { kind: "regions", back: e.shiftKey };
   if (e.altKey && !mod && code === "Tab") return { kind: "previous_buffer" };

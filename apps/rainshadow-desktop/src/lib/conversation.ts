@@ -7,6 +7,7 @@
 
 import type { ChatLineDto, Density } from "./api";
 import { dayKey, hhmm, mentions } from "./format";
+import { here } from "./platform";
 
 /** A line as the list holds it (UiLine without importing the state module). */
 export type RowLine = ChatLineDto & { _k: string; local?: boolean };
@@ -289,9 +290,9 @@ export function shortDate(ms: number): string {
 export function fileExpiry(sentMs: number, ttlSecs: number | null | undefined, cached: boolean, now: number = Date.now()): string | null {
   if (!ttlSecs) return null;
   const until = sentMs + ttlSecs * 1000;
-  const here = cached ? " Kept on this Mac." : "";
-  if (now < until) return `On the server until ${shortDate(until)}, then only in copies people opened.${here}`;
-  return cached ? `Gone from the server on ${shortDate(until)}. Kept on this Mac.` : `Gone from the server on ${shortDate(until)}.`;
+  const kept = cached ? ` Kept on ${here()}.` : "";
+  if (now < until) return `On the server until ${shortDate(until)}, then only in copies people opened.${kept}`;
+  return cached ? `Gone from the server on ${shortDate(until)}. Kept on ${here()}.` : `Gone from the server on ${shortDate(until)}.`;
 }
 
 /** The audience line above the composer (trust P1). */

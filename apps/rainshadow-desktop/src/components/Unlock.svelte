@@ -4,6 +4,7 @@
   password managers can fill it. No recovery if the passcode is lost.
 -->
 <script lang="ts">
+  import { Here } from "../lib/platform";
   import { onMount } from "svelte";
   import { useApp } from "../lib/state/context";
   import Mountains from "./Mountains.svelte";
@@ -39,7 +40,7 @@
   </div>
   <form class="card" onsubmit={submit} autocomplete="on" aria-labelledby="unlock-title">
     <h1 id="unlock-title" class="display">Welcome back.</h1>
-    <p class="lead">This Mac's copy of your messages and keys is locked. Your passcode opens it.</p>
+    <p class="lead">{Here()}'s copy of your messages and keys is locked. Your passcode opens it.</p>
     <!-- For password managers: which "account" this passcode belongs to. -->
     <input class="hidden" type="text" name="username" autocomplete="username" value="rainshadow ({app.dataDir})" readonly tabindex="-1" aria-hidden="true" />
     <label for="unlock-passcode" class="lbl">Passcode</label>

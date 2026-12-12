@@ -1,8 +1,14 @@
 # Desktop app
 
-This page describes the rainshadow app for macOS: its layout, keyboard shortcuts,
-settings, and where it keeps your data. It's for people who use rainshadow on a Mac. To
-install the app, see [Getting started](Getting-started#macos-desktop-app).
+This page describes the rainshadow desktop app for macOS and Windows: its layout, keyboard
+shortcuts, settings, and where it keeps your data. To install the app, see
+[Getting started](Getting-started#macos-desktop-app) for macOS or
+[Getting started](Getting-started#windows-desktop-app) for Windows.
+
+Shortcuts on this page are written for macOS. On Windows, press <kbd>Ctrl</kbd> where this
+page says <kbd>Command</kbd> and <kbd>Alt</kbd> where it says <kbd>Option</kbd>. The app
+itself shows the shortcuts for the system it runs on. For other differences, see
+[Windows](#windows).
 
 The desktop app and the [terminal client](Terminal-client) have the same features. Every
 action in the app also has a slash command that you can type in the composer. See the
@@ -97,7 +103,7 @@ In **Jump to or run…**, type a number to open that conversation, `#` to search
 | <kbd>Command</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> | Switch between the Letter and Log layouts |
 | <kbd>Command</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> | Show or hide message IDs |
 | <kbd>Command</kbd>+<kbd>F</kbd> | Find in this conversation |
-| <kbd>Command</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Search everything on this Mac |
+| <kbd>Command</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Search everything on this computer |
 | <kbd>Command</kbd>+<kbd>/</kbd> | Show keyboard shortcuts |
 | <kbd>Command</kbd>+<kbd>,</kbd> | Open Settings |
 | <kbd>Esc</kbd> | Close the topmost panel or sheet |
@@ -106,7 +112,7 @@ In **Jump to or run…**, type a number to open that conversation, `#` to search
 
 | Menu | Items |
 |---|---|
-| **rainshadow** | About, **Check for Updates…**, Settings (<kbd>Command</kbd>+<kbd>,</kbd>) |
+| **rainshadow** (macOS only) | About, **Check for Updates…**, Settings (<kbd>Command</kbd>+<kbd>,</kbd>). On Windows, Settings and **Exit** are in **File**, and About and **Check for Updates…** in **Help**. |
 | **File** | **New Network** (<kbd>Command</kbd>+<kbd>N</kbd>), **Join** (<kbd>Command</kbd>+<kbd>J</kbd>), **Invite** (<kbd>Command</kbd>+<kbd>I</kbd>), **New Channel** (<kbd>Command</kbd>+<kbd>T</kbd>) |
 | **Edit** | Standard editing, Find (<kbd>Command</kbd>+<kbd>F</kbd>) |
 | **View** | Nicklist (<kbd>Command</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>), Msgids (<kbd>Command</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>), Theme |
@@ -133,8 +139,8 @@ To open Settings, choose **rainshadow** > **Settings** or press
 | **messages** | Message layout; **When rainshadow opens**: Catch-up when something is for you, always Catch-up, or the conversation you left open |
 | **notifications** | Turn notifications on or off and choose **What notifications show**. See [Notifications](Notifications). |
 | **highlight words** | Words that count as mentions of you, per network |
-| **network** | **Poll interval (ms)**: how often the app checks for messages, 2000 by default, at least 250. **Data directory**, with **Copy** and **Show in Finder**. |
-| **Encryption on this Mac** | Encrypt, change the passcode, Touch ID, decrypt. See [Protect your data](Protect-your-data). |
+| **network** | **Poll interval (ms)**: how often the app checks for messages, 2000 by default, at least 250. **Data directory**, with **Copy** and **Show in Finder** (**Show in Explorer** on Windows). |
+| **Encryption on this Mac** (**on this computer** on Windows) | Encrypt, change the passcode, Touch ID (macOS only), decrypt. See [Protect your data](Protect-your-data). |
 | **developer** | **Developer mode**: shows network IDs, epochs, mailboxes, and fingerprints. It never shows secrets. |
 | About | Version, **Check for updates**, **Check now** |
 
@@ -167,8 +173,9 @@ open is noticed within the hour.
 ## Data directory
 
 The app keeps your keys, networks, and history in
-`~/Library/Application Support/rainshadow`. The terminal client uses the same directory by
-default, so the two share one identity and one passcode.
+`~/Library/Application Support/rainshadow` on macOS and in `%APPDATA%\rainshadow` on
+Windows (usually `C:\Users\<you>\AppData\Roaming\rainshadow`). The terminal client uses
+the same directory by default, so the two share one identity and one passcode.
 
 Only one client can open the data directory at a time. If the terminal client has it open,
 the app says so. Quit the other client and click **Retry**, or click
@@ -179,8 +186,34 @@ also set `RAINSHADOW_DATA_DIR` when you start the app:
 RAINSHADOW_DATA_DIR=~/rainshadow-lpod /Applications/rainshadow.app/Contents/MacOS/rainshadow-desktop
 ```
 
+On Windows, in PowerShell:
+
+```powershell
+$env:RAINSHADOW_DATA_DIR = "$HOME\rainshadow-lpod"; & "$env:LOCALAPPDATA\rainshadow\rainshadow-desktop.exe"
+```
+
 App settings such as the theme and window position are kept separately, in
-`~/Library/Application Support/com.eff3.rainshadow/`. They contain nothing private.
+`~/Library/Application Support/com.eff3.rainshadow/` on macOS and
+`%APPDATA%\com.eff3.rainshadow\` on Windows. They contain nothing private.
+
+## Windows
+
+The Windows app is the same app with a few differences:
+
+- **Install**: run `rainshadow-X.Y.Z-windows-x86_64-setup.exe`, or install the `.msi` with
+  Windows Installer. Both install for your user account only and need no administrator
+  rights. A newer version installs over the old one.
+- **SmartScreen**: the build isn't signed, so Windows warns the first time you run the
+  installer. Click **More info**, then **Run anyway**. See
+  [Getting started](Getting-started#windows-desktop-app).
+- **Shortcuts** use <kbd>Ctrl</kbd> instead of <kbd>Command</kbd> and <kbd>Alt</kbd> instead
+  of <kbd>Option</kbd>. The menu bar is inside the window.
+- **Unlock** is by passcode only. There is no Windows Hello unlock yet.
+- **Clipboard**: a copied invite link is cleared after two minutes as on macOS, but Windows
+  has no way to hide it from clipboard history. If you use clipboard history
+  (<kbd>Win</kbd>+<kbd>V</kbd>), delete the link there too.
+- **Badge**: the taskbar icon shows no unread count. The sidebar does.
+- **Data** lives in `%APPDATA%\rainshadow` (see [Data directory](#data-directory)).
 
 ## Related pages
 

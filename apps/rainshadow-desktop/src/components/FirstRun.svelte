@@ -4,6 +4,7 @@
   task on the right. Stays on screen until `network_joined` (audit F1, app.firstRunHold).
 -->
 <script lang="ts">
+  import { keys } from "../lib/platform";
   import * as copy from "../lib/copy/trust";
   import { useApp } from "../lib/state/context";
   import GetIn, { type GetInInfo, type GetInStep } from "./dialogs/GetIn.svelte";
@@ -61,7 +62,7 @@
       bind:info
       oncreated={(id) => {
         app.goTo({ kind: "network", network: id });
-        app.toast("network created; invite people with ⌘I");
+        app.toast(`network created; invite people with ${keys("⌘I")}`);
       }}
     />
   </section>

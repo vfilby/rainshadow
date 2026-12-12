@@ -5,12 +5,19 @@
 //! native UI events (menu, notification click-through) on [`bridge::APP_CHANNEL`].
 //!
 //! Configuration:
-//! * `RAINSHADOW_DATA_DIR` – local state directory (default `~/Library/Application Support/rainshadow`,
-//!   the same as the TUI, so both clients share one identity; core's data-dir lock stops
-//!   them running at once and the app shows that as a startup error with Retry).
+//! * `RAINSHADOW_DATA_DIR` – local state directory (default `ClientConfig::default_data_dir`:
+//!   `~/Library/Application Support/rainshadow` on macOS, `%APPDATA%\rainshadow` on Windows,
+//!   `~/.local/share/rainshadow` on Linux), the same as the TUI, so both clients share one
+//!   identity; core's data-dir lock stops them running at once and the app shows that as a
+//!   startup error with Retry.
 //! * `RAINSHADOW_POLL_MS` – poll interval override; otherwise Settings (default 2000).
 //! * `RAINSHADOW_UPDATE_URL` – where to look for releases (testing; see update.rs).
-//! * GUI settings: `settings.json` in the app config dir (`~/Library/Application Support/com.eff3.rainshadow`).
+//! * GUI settings: `settings.json` in Tauri's app config dir (`~/Library/Application Support/com.eff3.rainshadow`
+//!   on macOS, `%APPDATA%\com.eff3.rainshadow` on Windows, `~/.config/com.eff3.rainshadow` on Linux).
+//!
+//! Platform: the shell builds for macOS, Windows and Linux. macOS-only pieces (Touch ID in
+//! keychain.rs, the concealed pasteboard in secret_clip.rs, the dock badge) degrade to
+//! "not available" elsewhere; the webview learns the platform from `app_info.os`.
 
 pub mod attention;
 pub mod bridge;
@@ -43,6 +50,8 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        // Used from Rust only (bridge.rs reveal/open, update.rs); no JS capability is granted.
+        .plugin(tauri_plugin_opener::init())
         .menu(native::build_menu)
         .on_menu_event(|app, ev| native::on_menu_event(app, ev.id().as_ref()))
         .on_window_event(|window, ev| {

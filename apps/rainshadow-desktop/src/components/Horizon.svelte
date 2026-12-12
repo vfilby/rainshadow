@@ -6,6 +6,7 @@
   App's announcer says what changed, once.
 -->
 <script lang="ts">
+  import { here, keys } from "../lib/platform";
   import { horizonText } from "../lib/state/shell";
   import { useApp } from "../lib/state/context";
   import Icon from "./Icon.svelte";
@@ -34,7 +35,7 @@
   <div class="foot">
     <span
       class="st"
-      title={rain ? `can't reach ${down.join(", ")}; messages wait on this Mac` : "every server answers"}
+      title={rain ? `can't reach ${down.join(", ")}; messages wait on ${here()}` : "every server answers"}
       data-testid={rain ? "offline" : "online"}
     >
       <Icon name={rain ? "rain" : "moon"} size={14} />
@@ -43,7 +44,7 @@
     <button class="icon-btn" aria-label="Add a network" title="Create or join a network" onclick={() => app.open({ kind: "create_network" })} data-testid="add-network">
       <Icon name="plus" />
     </button>
-    <button class="icon-btn" aria-label="Settings" title="Settings (⌘,)" onclick={() => app.open({ kind: "settings" })} data-testid="open-settings">
+    <button class="icon-btn" aria-label="Settings" title="Settings ({keys('⌘,')})" onclick={() => app.open({ kind: "settings" })} data-testid="open-settings">
       <Icon name="tune" />
     </button>
   </div>

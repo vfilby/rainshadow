@@ -1,7 +1,7 @@
 /* Theme tokens (GUI.md §6; REDESIGN §1): the identity proposal's "lee side" palette
    (docs/design/proposals/identity/tokens.css). Night sky, moonlight text, one warm accent
    (alpenglow = "you"), rain for the server's weather, sage for ok, red rock for failed for good.
-   Dark is the default; light is sandstone paper. `data-theme` absent = follow macOS.
+   Dark is the default; light is sandstone paper. `data-theme` absent = follow the system.
    `--fg-faint` is decoration only; information text uses `--fg-muted` (>= 4.5:1).
    Check with `node docs/design/proposals/identity/contrast.cjs`. */
 :root {
@@ -250,8 +250,9 @@
   --font-msg: var(--font-mono);
 }
 
-/* The real app draws under a transparent title bar (titleBarStyle Overlay). */
-:root.tauri {
+/* The real app on a Mac draws under a transparent title bar (titleBarStyle Overlay, a macOS-only
+   setting); Windows and Linux have a normal title bar above the webview, so no inset. */
+:root.tauri.mac {
   --titlebar-h: 28px;
 }
 

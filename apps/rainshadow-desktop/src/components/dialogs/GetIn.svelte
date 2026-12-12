@@ -18,6 +18,7 @@
 </script>
 
 <script lang="ts">
+  import { here, keys } from "../../lib/platform";
   import { onMount, tick } from "svelte";
   import type { MemberDto, PendingJoinDto } from "../../lib/api";
   import * as copy from "../../lib/copy/trust";
@@ -329,7 +330,7 @@
           data-step-focus
           data-testid="link-field"
         ></textarea>
-        <kbd aria-hidden="true">⌘V</kbd>
+        <kbd aria-hidden="true">{keys("⌘V")}</kbd>
       </div>
       <div id="link-help-{uid}" class="help">
         {#if showProblem && read.problem}
@@ -339,7 +340,7 @@
         {:else if read.kind === "create"}
           <span class="ok"><Icon name="check" size={14} /> A creation link for <b>{read.host}</b> · works once</span>
         {:else if read.kind === "device"}
-          <span class="ok"><Icon name="check" size={14} /> A device link: adds this Mac to your identity on <b>{read.host}</b> · works once</span>
+          <span class="ok"><Icon name="check" size={14} /> A device link: adds {here()} to your identity on <b>{read.host}</b> · works once</span>
         {:else}
           {copy.pasteHelp}
         {/if}

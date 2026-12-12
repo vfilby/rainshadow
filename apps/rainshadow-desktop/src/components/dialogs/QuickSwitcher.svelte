@@ -12,6 +12,8 @@
   import { submit, exec } from "../../lib/dispatch";
   import { nickColorVar } from "../../lib/format";
   import { addRecent, paletteItems, type Item, type Section, type Sources, type Target } from "../../lib/palette";
+  // `here` is a local name in this file (the current buffer), so the platform helper is `thisDevice`.
+  import { here as thisDevice, isMac, keys } from "../../lib/platform";
   import { errText } from "../../lib/state/app.svelte";
   import { useApp } from "../../lib/state/context";
   import Icon from "../Icon.svelte";
@@ -81,7 +83,7 @@
       if (app.isOp(hereNet)) a.push({ id: "invite", label: "Invite someone…", hint: "single-use invite link" });
       a.push({ id: "privacy", label: "What the server sees", hint: "and what it never sees" });
     }
-    a.push({ id: "search", label: "Search messages…", hint: "this Mac's history" });
+    a.push({ id: "search", label: "Search messages…", hint: `${thisDevice()}'s history` });
     a.push({ id: "create_network", label: "Create a network…", hint: "with a creation link" });
     a.push({ id: "join_network", label: "Join a network…", hint: "with an invite link" });
     a.push({ id: "settings", label: "Settings…", hint: "theme, layout, notifications" });
@@ -233,10 +235,13 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
-    if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) {
+    // Ctrl-N / Ctrl-P walk the list on a Mac (Emacs habit); on Windows and Linux Ctrl+N is
+    // the New Network accelerator, so only the arrows move there.
+    const emacs = isMac() && e.ctrlKey && !e.metaKey && !e.altKey;
+    if (e.key === "ArrowDown" || (emacs && e.key === "n")) {
       e.preventDefault();
       move(1);
-    } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) {
+    } else if (e.key === "ArrowUp" || (emacs && e.key === "p")) {
       e.preventDefault();
       move(-1);
     } else if (e.key === "Tab" && !e.shiftKey && cur?.target.kind === "command") {
@@ -308,7 +313,7 @@
               >
               <span class="hint">{it.hint}</span>
               {#if it.mentions > 0}<span class="count">{it.mentions}</span>{:else if it.unread > 0}<span class="dot" aria-label="unread"></span>{/if}
-              {#if it.kbd}<kbd>{it.kbd}</kbd>{/if}
+              {#if it.kbd}<kbd>{keys(it.kbd)}</kbd>{/if}
             </button>
           </li>
         {:else}
@@ -334,7 +339,7 @@
               {/each}
               <dt>undo</dt>
               <dd>
-                {fxRows.undo === "irreversible" ? "can't be taken back" : fxRows.undo === "local" ? "only this Mac changes; nobody is told" : "another command puts it back"}
+                {fxRows.undo === "irreversible" ? "can't be taken back" : fxRows.undo === "local" ? `only ${thisDevice()} changes; nobody is told` : "another command puts it back"}
               </dd>
             </dl>
           {/if}
@@ -349,7 +354,7 @@
               {v.dto.for_you > 0 ? `${v.dto.for_you} for you · ` : ""}{v.dto.unread > 0 ? `${v.dto.unread} new` : "nothing new"}
             </p>
           {/if}
-          {#if cur.num}<p class="term"><kbd>{cur.num <= 9 ? `⌘${cur.num}` : `${cur.num} ↩`}</kbd> jumps here · <code>/buffer {cur.num}</code></p>{/if}
+          {#if cur.num}<p class="term"><kbd>{cur.num <= 9 ? keys(`⌘${cur.num}`) : `${cur.num} ↩`}</kbd> jumps here · <code>/buffer {cur.num}</code></p>{/if}
         {:else if cur?.target.kind === "person"}
           <h2 style:color={nickColorVar(cur.label)}>{cur.label}</h2>
           <p class="what">Start a direct conversation on {cur.hint.replace(/^message · /, "")}. Only the two of you can read it.</p>
@@ -360,14 +365,14 @@
           <p class="muted">Listed, so anyone on the network can join. You'll read from the moment you join, nothing earlier.</p>
           <p class="term"><code>/join {cur.label}</code></p>
         {:else if cur?.target.kind === "search"}
-          <h2>Search this Mac</h2>
-          <p class="what">Searches what this Mac has stored, every network. There is no server search: the server can't read your messages.</p>
+          <h2>Search {thisDevice()}</h2>
+          <p class="what">Searches what {thisDevice()} has stored, every network. There is no server search: the server can't read your messages.</p>
         {:else if cur?.target.kind === "action"}
           <h2>{cur.label}</h2>
           <p class="what">{cur.hint}</p>
         {:else}
           <p class="muted tip">
-            Every button in rainshadow is one of these commands, and every command works the same in the terminal app. <kbd>⌘/</kbd> lists the keys.
+            Every button in rainshadow is one of these commands, and every command works the same in the terminal app. <kbd>{keys("⌘/")}</kbd> lists the keys.
             Type a buffer's number (<kbd>8</kbd> <kbd>↩</kbd>) to jump straight to it.
           </p>
         {/if}

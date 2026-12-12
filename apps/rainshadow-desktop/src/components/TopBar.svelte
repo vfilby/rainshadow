@@ -6,6 +6,7 @@
   nick opens its card.
 -->
 <script lang="ts">
+  import { keys } from "../lib/platform";
   import { tick } from "svelte";
   import { bufferKey, type MemberDto } from "../lib/api";
   import { nickColorVar } from "../lib/format";
@@ -153,7 +154,7 @@
             class="pill"
             class:closed={v?.dto.closed}
             onclick={() => shell.openWho("who")}
-            title="Who can read {v?.dto.title}: members, files, settings (⌘⇧L)"
+            title="Who can read {v?.dto.title}: members, files, settings ({keys('⌘⇧L')})"
             data-testid="kind-pill"
           >
             {#if id.kind === "channel" && v?.dto.invite_only}<span data-testid="title-invite-only">{pill.split(" · ")[0]}</span>{:else}<b>{pill.split(" · ")[0]}</b>{/if}
@@ -201,7 +202,7 @@
               title="{m.nick}{m.op ? ' (op)' : ''}{m.is_me ? ' (you)' : ''}"
               onclick={(e) => openCard(e, m)}
               data-testid="roster-{m.nick}">{m.op ? "@" : ""}{m.nick}</button
-            >{/each}{#if roster.more > 0}<button class="rmore" onclick={() => shell.openWho("members")} title="All members (⌘⇧L)" data-testid="roster-more"
+            >{/each}{#if roster.more > 0}<button class="rmore" onclick={() => shell.openWho("members")} title="All members ({keys('⌘⇧L')})" data-testid="roster-more"
               >{roster.shown.length ? `+${roster.more}` : `${roster.more} members`}</button
             >{/if}</span>
         </span>
@@ -211,7 +212,7 @@
 
   {#if id && id.kind !== "status"}
     <div class="tools">
-      <button class="tool" onclick={() => app.open({ kind: "search", scope: "buffer" })} title="Find in this buffer (⌘F)" data-testid="open-search">
+      <button class="tool" onclick={() => app.open({ kind: "search", scope: "buffer" })} title="Find in this buffer ({keys('⌘F')})" data-testid="open-search">
         <Icon name="search" size={14} /><span class="tl">Find</span>
       </button>
       {#if id.kind === "channel" || id.kind === "query"}
@@ -245,11 +246,11 @@
             {/if}
             {#if net?.i_am_op}
               <button role="menuitem" onclick={() => act(() => app.open({ kind: "invite", network: net.id }))}>
-                <Icon name="envelope" size={14} />Invite someone to {net.name}…<kbd>⌘I</kbd>
+                <Icon name="envelope" size={14} />Invite someone to {net.name}…<kbd>{keys("⌘I")}</kbd>
               </button>
             {/if}
             <button role="menuitem" onclick={() => act(() => app.open({ kind: "new_channel", network: id.network }))}>
-              <Icon name="plus" size={14} />New channel…<kbd>⌘T</kbd>
+              <Icon name="plus" size={14} />New channel…<kbd>{keys("⌘T")}</kbd>
             </button>
             {#if id.kind !== "network"}
               <hr />
@@ -275,7 +276,7 @@
                   </button>
                 {/each}
                 {#if hasOverride}
-                  <button role="menuitem" onclick={() => act(() => app.setDensity(null, bufferKey(id)))}><span class="check"></span>Use the default (⌘⇧D)</button>
+                  <button role="menuitem" onclick={() => act(() => app.setDensity(null, bufferKey(id)))}><span class="check"></span>Use the default ({keys("⌘⇧D")})</button>
                 {/if}
               </div>
             {/if}

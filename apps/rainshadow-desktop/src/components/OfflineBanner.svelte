@@ -10,6 +10,7 @@
   import { slide } from "svelte/transition";
   import { useApp } from "../lib/state/context";
   import { errInfo } from "../lib/errors";
+  import { isMac } from "../lib/platform";
   import Icon from "./Icon.svelte";
 
   const app = useApp();
@@ -35,7 +36,8 @@
     }
   });
   const detail = $derived(app.lastNetworkError);
-  const lanHint = $derived(!!detail && /local network/i.test(detail));
+  // Local Network privacy is a macOS thing; the core's message names it, the banner only on a Mac.
+  const lanHint = $derived(isMac() && !!detail && /local network/i.test(detail));
   let retrying = $state(false);
 
   function hostOf(url: string): string {
@@ -95,7 +97,7 @@
   .weather > :global(.icon) {
     color: var(--rain);
   }
-  :global(:root.tauri) .weather {
+  :global(:root.tauri.mac) .weather {
     padding-left: 84px; /* clear the traffic lights */
   }
   .msg {

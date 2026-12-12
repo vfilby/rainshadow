@@ -7,6 +7,7 @@
   bold + a dot; quiet is dim. The horizon at the foot is the connection indicator.
 -->
 <script lang="ts">
+  import { here, keys } from "../lib/platform";
   import { bufferKey } from "../lib/api";
   import { nickColorVar } from "../lib/format";
   import { errText, type BufView } from "../lib/state/app.svelte";
@@ -108,9 +109,9 @@
 
 <nav class="sidebar" data-region="sidebar" aria-label="Networks and buffers">
   <div class="top" data-tauri-drag-region>
-    <button class="switcher" onclick={() => app.open({ kind: "switcher" })} aria-label="Jump to or run (⌘K)" data-testid="open-switcher">
+    <button class="switcher" onclick={() => app.open({ kind: "switcher" })} aria-label="Jump to or run ({keys('⌘K')})" data-testid="open-switcher">
       <Icon name="search" size={14} />
-      <span class="grow">Jump to or run…</span><kbd>⌘K</kbd>
+      <span class="grow">Jump to or run…</span><kbd>{keys("⌘K")}</kbd>
     </button>
   </div>
 
@@ -128,12 +129,12 @@
       <Icon name="dawn" size={15} />
       <span class="grow">Catch-up</span>
       {#if forYouTotal > 0}<span class="count" aria-label="{forYouTotal} for you">{forYouTotal}</span>{/if}
-      <kbd>⌘0</kbd>
+      <kbd>{keys("⌘0")}</kbd>
     </button>
 
     {#if fy.rows.length > 0}
       <section class="foryou" aria-label="For you" data-testid="for-you">
-        <h2 class="label head"><span>for you</span><span class="hint"><kbd>⌥A</kbd> next</span></h2>
+        <h2 class="label head"><span>for you</span><span class="hint"><kbd>{keys("⌥A")}</kbd> next</span></h2>
         {#each fy.rows as it (it.key)}
           <button class="fy" style:--network-color={shell.netColor(it.network)} onclick={() => openForYou(it)} data-testid="for-you-row">
             <span class="fy-top">
@@ -180,7 +181,7 @@
             <span class="ridge"><Icon name="ridge" size={16} /></span>
             <span class="nname">{s.net.name}</span>
             {#if status && !status.reachable}
-              <span class="rain" title="{s.net.name}'s server is out of reach; messages wait on this Mac"><Icon name="rain" size={14} label="out of reach" /></span>
+              <span class="rain" title="{s.net.name}'s server is out of reach; messages wait on {here()}"><Icon name="rain" size={14} label="out of reach" /></span>
             {/if}
             <span class="as">as <b>{s.net.my_nick}</b>{#if s.net.i_am_op}<span class="op" title="you are an op here">&nbsp;@</span>{/if}</span>
           </button>
@@ -234,8 +235,8 @@
                   })}>Change nick…</button
               >
               <button role="menuitem" onclick={() => menuAct(() => app.open({ kind: "privacy", network: s.net.id }))}>What the server sees</button>
-              <div class="swatches" role="group" aria-label="Colour for {s.net.name} (this Mac only)">
-                <span class="label">colour, this Mac only</span>
+              <div class="swatches" role="group" aria-label="Colour for {s.net.name} ({here()} only)">
+                <span class="label">colour, {here()} only</span>
                 <span class="sw-row">
                   {#each NETWORK_PALETTE as c (c.slot)}
                     <button
