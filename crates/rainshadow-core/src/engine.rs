@@ -72,12 +72,33 @@ const CASCADE_FLOOR_MS: u64 = 10_000;
 const CASCADE_STEP_MS: u64 = 5_000;
 
 /// Capabilities of every leaf we make (group creation, KeyPackages, external joins): MLS
-/// only admits leaves that support each GroupContext extension, here the group label.
+/// only admits leaves that support each GroupContext extension, here the group label. The
+/// devices type is a flag, not an extension in use: this client handles several devices
+/// per member (SPEC §3.2), which an inviter reads off a joiner's KeyPackage (§7.2).
 fn capabilities(extra: &[ExtensionType]) -> Capabilities {
-    let mut ext = vec![ExtensionType::Unknown(label::EXTENSION_TYPE)];
+    let mut ext = vec![
+        ExtensionType::Unknown(label::EXTENSION_TYPE),
+        ExtensionType::Unknown(label::DEVICES_EXTENSION_TYPE),
+    ];
     ext.extend_from_slice(extra);
     Capabilities::builder().extensions(ext).build()
 }
+
+/// Does this leaf's client handle several devices per member (SPEC §3.2)? Clients from
+/// before devices don't advertise it; added to a network where members have several
+/// devices, they would reject the second leaf and fork off.
+fn device_capable(leaf: &openmls::prelude::LeafNode) -> bool {
+    leaf.capabilities()
+        .extensions()
+        .contains(&ExtensionType::Unknown(label::DEVICES_EXTENSION_TYPE))
+}
+
+/// SPEC §7.2: refuse joiners whose KeyPackage doesn't advertise device support, and reject
+/// network Adds of such leaves. Off until every client people run advertises it (the
+/// capability shipped with this constant): with it on, a client from before that release
+/// can't join, and a client that still has it off would merge an Add that this one rejects
+/// (a fork), so flip it in a release everyone is on. Tests set the engine field directly.
+const REQUIRE_DEVICE_CAPABLE_JOINERS: bool = false;
 
 /// `label`: channels and queries carry one (SPEC §8.2); the network group doesn't.
 fn create_config(label: Option<&GroupLabel>) -> Result<MlsGroupCreateConfig> {
@@ -493,6 +514,8 @@ pub(crate) struct Engine {
     pub(crate) account_in: Vec<(NetworkId, Vec<u8>, AppBody)>,
     /// (network group ID, device ID) → when I last offered that network to that device.
     pub(crate) offered: HashMap<([u8; 16], [u8; 16]), u64>,
+    /// [`REQUIRE_DEVICE_CAPABLE_JOINERS`], as a field so tests can try both sides.
+    pub(crate) require_device_capable_joiners: bool,
     /// Test hook (adversarial tests): skip the StateSnapshot after the next network add.
     #[cfg(test)]
     pub(crate) t_skip_snapshot: bool,
@@ -587,6 +610,7 @@ impl Engine {
             thread_out: HashMap::new(),
             account_in: Vec::new(),
             offered: HashMap::new(),
+            require_device_capable_joiners: REQUIRE_DEVICE_CAPABLE_JOINERS,
             #[cfg(test)]
             t_skip_snapshot: false,
         })
@@ -876,7 +900,12 @@ impl Engine {
 
     fn display_nick_in(n: &NetworkRec, m: &MemberId) -> String {
         match n.nicks.iter().position(|(x, _)| x == m) {
-            None => short_hex(m),
+            None => n
+                .former_nicks
+                .iter()
+                .find(|(x, _)| x == m)
+                .map(|(_, k)| k.clone())
+                .unwrap_or_else(|| short_hex(m)),
             Some(i) => {
                 let nick = &n.nicks[i].1;
                 if n.nicks[..i]
@@ -1413,6 +1442,9 @@ impl Engine {
                     self.dirty = true;
                     self.membership_notices(g, &before, &after, Some(me), &kicks);
                     self.device_notices(g, &before_leaves, &leaves(&group));
+                    if matches!(g, GroupRef::Network(_)) {
+                        self.note_departures(net, &before, &group);
+                    }
                     self.kick_reasons.clear();
                     if let GroupRef::Channel(..) = g
                         && let Err(e) = self.publish_join_info(g).await
@@ -1759,8 +1791,56 @@ impl Engine {
             ops: &n.ops,
             channel_creator,
             binding: binding.as_ref(),
+            former_members: &n.former_members,
         };
-        policy::check_commit(&ctx, &s).map_err(|r| ClientError::NotPermitted(r.0))
+        policy::check_commit(&ctx, &s).map_err(|r| ClientError::NotPermitted(r.0))?;
+        // SPEC §7.2: a leaf from a client that predates devices would fork off a network
+        // where members have several. Gated: see `REQUIRE_DEVICE_CAPABLE_JOINERS`.
+        if self.require_device_capable_joiners
+            && matches!(g, GroupRef::Network(_))
+            && sc
+                .add_proposals()
+                .any(|p| !device_capable(p.add_proposal().key_package().leaf_node()))
+        {
+            return Err(ClientError::NotPermitted(
+                "added leaf comes from a client that predates several devices per member".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// After a network commit: members whose last leaf it removed are former members
+    /// (SPEC §7.3): their IDs can't be added again (§8.4a), and their nick claims go, so a
+    /// later claimant of the same nick gets it plain. Called after the membership notices,
+    /// which still name the leaver by nick.
+    fn note_departures(&mut self, net: NetworkId, before: &[MemberId], group: &MlsGroup) {
+        let after = member_ids(group);
+        let gone: Vec<MemberId> = before.iter().filter(|m| !after.contains(m)).copied().collect();
+        if gone.is_empty() {
+            return;
+        }
+        let nicks_before = self.nick_map(net);
+        let Ok(n) = self.net_mut(net) else { return };
+        for m in &gone {
+            if !n.former_members.contains(m) {
+                n.former_members.push(*m);
+            }
+            let shown = Self::display_nick_in(n, m);
+            n.former_nicks.retain(|(x, _)| x != m);
+            n.former_nicks.push((*m, shown));
+        }
+        n.nicks.retain(|(m, _)| !gone.contains(m));
+        self.dirty = true;
+        self.refresh_nicks(net, &nicks_before);
+    }
+
+    /// Right after `StateSnapshot` and `ChannelMetaSnapshot`, to a member I just added: who
+    /// has left (SPEC §7.3). Sent even when empty, so the joiner stops expecting one.
+    async fn send_former_members(&mut self, net: NetworkId) -> Result<()> {
+        let former = self.net(net)?.former_members.clone();
+        self.send_app(&GroupRef::Network(net), AppBody::FormerMembersSnapshot(former))
+            .await?;
+        Ok(())
     }
 
     fn process_entry(
@@ -1872,6 +1952,9 @@ impl Engine {
                 let after = member_ids(&group);
                 self.membership_notices(g, &before, &after, actor, &kicks);
                 self.device_notices(g, &before_leaves, &leaves(&group));
+                if matches!(g, GroupRef::Network(_)) {
+                    self.note_departures(net, &before, &group);
+                }
                 Ok(Outcome::Advanced(epoch_keys(&group, &self.provider)?))
             }
             _ => Ok(Outcome::Normal),
@@ -2525,9 +2608,27 @@ impl Engine {
                 }
                 n.directory = dir;
                 n.meta_snapshot_open = true;
+                n.former_snapshot_open = true;
                 self.emit(Event::DirectoryChanged(net));
                 self.refresh_nicks(net, &before);
                 self.members_changed_all(net);
+            }
+            AppBody::FormerMembersSnapshot(former) => {
+                // Only right after the inviter's snapshot, only from the inviter. Merged:
+                // a removal this joiner saw itself in the meantime stays.
+                if !n.former_snapshot_open || n.snapshot_from != Some(sender) {
+                    return;
+                }
+                let members = self.network_members(net).unwrap_or_default();
+                let n = self.net_mut(net).unwrap();
+                n.former_snapshot_open = false;
+                for m in former {
+                    // The inviter's word against the group: a current member isn't former.
+                    if !members.contains(&m) && !n.former_members.contains(&m) {
+                        n.former_members.push(m);
+                    }
+                }
+                self.dirty = true;
             }
             AppBody::ChannelUpdate(u) => self.apply_channel_update(net, sender, u),
             AppBody::MultiDevice => {
@@ -2959,6 +3060,14 @@ impl Engine {
         nick: &str,
     ) -> Result<()> {
         let kp = self.parse_kp(kp_bytes)?;
+        // SPEC §7.2: a client from before devices would fork off a network where members
+        // have several. Gated: see `REQUIRE_DEVICE_CAPABLE_JOINERS`.
+        if self.require_device_capable_joiners && !device_capable(kp.leaf_node()) {
+            return Err(ClientError::NotPermitted(format!(
+                "ignored a join request from {nick}: their rainshadow predates several devices \
+                 per member and would drop off this network. Ask them to update, then invite again"
+            )));
+        }
         let w = self
             .commit_with(&GroupRef::Network(net), |g, p, s| {
                 let (c, w, _) = g.add_members(p, s, std::slice::from_ref(&kp)).map_err(mls)?;
@@ -2981,6 +3090,7 @@ impl Engine {
                 self.send_app(&GroupRef::Network(net), AppBody::ChannelMetaSnapshot(meta))
                     .await?;
             }
+            self.send_former_members(net).await?;
         }
         let k = kdf::invite_keys(secret);
         let n = self.net(net)?;
@@ -3196,6 +3306,10 @@ impl Engine {
             device_ids: vec![],
             id_announced: false,
             silent_since: vec![],
+            former_members: vec![],
+            former_snapshot_open: false,
+            former_nicks: vec![],
+            unmatched_welcomes: 0,
         });
         self.dirty = true;
         self.sync_group(&GroupRef::Network(id)).await?;
@@ -3251,11 +3365,48 @@ impl Engine {
         Ok(())
     }
 
+    /// A Welcome in my inbox matched none of my KeyPackages. With several devices that is
+    /// routine (it was for a sibling's KeyPackage, SPEC §3.2). With one device every
+    /// Welcome here should match, so this one was to a KeyPackage of mine that an earlier
+    /// Welcome already used up: OpenMLS deletes the private key when a Welcome to it is
+    /// staged, before any check of ours. A server that hands one KeyPackage to two
+    /// claimers burns the honest invite this way while the inviter believes it arrived.
+    /// Count it, tell the user (once per pass), and refill the stores.
+    async fn unmatched_welcome(&mut self, net: NetworkId) {
+        if self.my_device_keys(net).len() > 1 {
+            return;
+        }
+        let Ok(n) = self.net_mut(net) else { return };
+        n.unmatched_welcomes = n.unmatched_welcomes.saturating_add(1);
+        let count = n.unmatched_welcomes;
+        self.dirty = true;
+        let b = BufferId::Network(net);
+        let key = format!("{b:?}|unmatched welcome");
+        if !self.cur_errors.contains(&key) && !self.prev_errors.contains(&key) {
+            self.notice(
+                &b,
+                "--",
+                format!(
+                    "ignored an invitation to a group this device could not open ({count} so far \
+                     on this network): the KeyPackage it was for had already been used up. If \
+                     someone just invited you somewhere and it didn't arrive, the server may \
+                     have handed one of your KeyPackages to two inviters; ask to be invited \
+                     again. Fresh KeyPackages were deposited"
+                ),
+            );
+        }
+        self.cur_errors.insert(key);
+        if let Err(e) = self.top_up_kps(net).await {
+            self.report(Some(b), &e);
+        }
+    }
+
     async fn accept_group_welcome(&mut self, net: NetworkId, bytes: &[u8]) -> Result<()> {
         let MlsMessageBodyIn::Welcome(w) = parse_msg(bytes)?.extract() else {
             return Ok(());
         };
         let Some(staged) = self.stage_welcome(w)? else {
+            self.unmatched_welcome(net).await;
             return Ok(());
         };
         if staged.group_context().ciphersuite() != CS {
@@ -3664,6 +3815,10 @@ impl Engine {
             device_ids: vec![],
             id_announced: false,
             silent_since: vec![],
+            former_members: vec![],
+            former_snapshot_open: false,
+            former_nicks: vec![],
+            unmatched_welcomes: 0,
         });
         self.dirty = true;
         let g = GroupRef::Network(id);

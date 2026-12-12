@@ -184,6 +184,11 @@ client sends `MultiDevice` (network app message) once per network, and `/device 
 refused until every current member has (the error names who hasn't). Joiners send it at
 bootstrap; upgraded clients on their next pass.
 
+Every leaf a current client makes (group creation, KeyPackages, external joins) also lists
+`rainshadow_proto::label::DEVICES_EXTENSION_TYPE` in its capabilities. Nothing uses that
+extension: it is a flag an inviter can read off a joiner's KeyPackage before adding them
+(§7.2), where `MultiDevice` would come too late.
+
 **Linking** (`rainshadow_proto::invite::DeviceLink`):
 
 ```
@@ -208,7 +213,12 @@ a device whose store is empty is left out and brought in by the sweep. A member 
 device also keeps the member-wide store (`kp_keys`) filled, for clients that don't know about
 devices, and a claimer falls back to it for a member with one device. Welcome inboxes stay
 per member: all of a member's devices read it, and a Welcome for another device's KP
-(`NoMatchingKeyPackage`) is skipped quietly.
+(`NoMatchingKeyPackage`) is skipped quietly. A member with a single device expects every
+Welcome in its inbox to match: one that doesn't was to a KP of its own that an earlier
+Welcome used up (OpenMLS deletes the private key on staging, before any check of ours), which
+is what a server handing one KP to two claimers causes. The client counts these per network
+(`unmatched_welcomes`), says so in the network buffer (once per pass) and tops up its stores;
+the inviter still believes the Welcome arrived, so the user has to ask to be invited again.
 
 **My devices come along.** Creating a channel, joining an open one, or opening a query
 brings my other devices in before the call returns, before I can say anything there: a
@@ -597,9 +607,16 @@ older/newer rainshadow". The link carries no server credential.
    `JoinRequest{key_package, nick}` to the invite mailbox with the invite key, and poll it.
 3. **Op client (automatic while online):** on the first `JoinRequest`:
    * validate the KeyPackage (its member ID must be new to the network: §8.4a rejects a
-     second leaf with an existing member ID, e.g. an op's);
+     second leaf with an existing member ID, e.g. an op's, and one that belonged to a former
+     member, §7.3). Once `REQUIRE_DEVICE_CAPABLE_JOINERS` (`engine.rs`, off today) is on, a
+     KeyPackage whose capabilities lack the devices flag (§3.2) is refused with a notice to
+     the op: that client would reject a member's second leaf and fork off. The same gate
+     makes every member reject a network Add of such a leaf, so it is flipped in a release
+     everyone runs;
    * `add_members` → commit to the network epoch mailbox with `commit=true` (§8.4);
-   * merge, then send a `StateSnapshot` as the **first app message of the new epoch**;
+   * merge, then send a `StateSnapshot` as the **first app message of the new epoch**,
+     followed by `ChannelMetaSnapshot` (§8.1a, if the directory has metadata) and
+     `FormerMembersSnapshot` (§7.3, always);
    * append `JoinAccept{welcome, network}` to the invite mailbox, mark the invite used and
      revoke its key on the server (`DELETE /v2/invite/{id}`).
    Later requests are ignored. Expired invites (7 days) are dropped.
@@ -631,7 +648,17 @@ nicks, ops, channels}`:
   matched by `group_id`, not name: a re-announce carrying an older name still updates its
   entry. `ChannelUpdate` (§8.1a) renames an entry and sets its mode and group;
 * generation, `network_secret` and write key: from the snapshot, then rotated by every
-  removal (§7.4).
+  removal (§7.4);
+* former members: the member IDs whose last leaf a network commit removed (a kick, a leave,
+  or the last device going). Kept by every member from the commits it merges, and given to a
+  joiner by the adder's `FormerMembersSnapshot` right after the snapshot (accepted once, from
+  `snapshot_from` only, merged with removals the joiner saw itself; a current member named in
+  it is ignored). A network Add of a former member's ID is rejected (§8.4a): a new leaf under
+  it would inherit the nick, the right to `Edit` their lines, and their reactions and read
+  marks. The nick claim of a member who left is dropped at the same time, so a later claimant
+  of that nick gets it plain (the name they were shown under is kept locally for the seams
+  that still mention them). Clients from before this message don't know these IDs and would
+  merge such an Add; the group then forks along release lines, as any new rule does.
 
 Members are the leaves of the network MLS group.
 
@@ -970,7 +997,7 @@ come from the shared logs, so honest clients agree.
 
 | | Network | Channel | Query |
 |---|---|---|---|
-| Add | ops add a new member ID (one leaf); any member adds a leaf with **its own** member ID (a device, §3.2); an existing member's ID by anyone else: never | added leaf must be bound (§3.1) | the creating commit (lone creator adds the peer's bound devices), then only the committer's own devices |
+| Add | ops add a new member ID (one leaf); any member adds a leaf with **its own** member ID (a device, §3.2); an existing member's ID by anyone else: never; a former member's ID (§7.3): never | added leaf must be bound (§3.1) | the creating commit (lone creator adds the peer's bound devices), then only the committer's own devices |
 | Remove someone else | ops only | network ops or, in an open channel, its creator (from the directory entry with this group ID; secret channels have no creator here); **anyone, if the removed leaf is no longer bound** (its member left the network or that device was removed: cascade, §7.4) | anyone, if the leaf is no longer bound |
 | Remove yourself, or another device of yours (`/part`, `/device remove`) | anyone may commit a self-remove; a member may remove its own leaves | same | same |
 | External commit | never | joiner bound; only ExternalInit + its own resync Remove | never |
@@ -1036,7 +1063,8 @@ appended after the network removal it follows, so every validator has seen that 
 * `File(FileShare)`: a shared file (§8.8); appended after v2.
 * `WakeCap(WakeCap)`: any group; wake me for this group, or stop (§8.9). Appended after v2.
 * Network-only: `Nick`, `ChannelAnnounce`, `ChannelRetire`, `Op`, `StateSnapshot`,
-  `ChannelUpdate`, `ChannelMetaSnapshot` (§8.1a).
+  `ChannelUpdate`, `ChannelMetaSnapshot` (§8.1a), `FormerMembersSnapshot` (§7.3; appended
+  after v3).
 
 Sender = the member ID from the authenticated MLS credential of the message, accepted in
 channels and queries only if the sender's leaf is bound (§3.1). Message ID per §4.

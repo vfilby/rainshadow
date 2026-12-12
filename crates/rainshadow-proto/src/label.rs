@@ -16,6 +16,12 @@ use crate::{ProtoError, Result};
 /// private-use range (RFC 9420 §17.3: 0xF000–0xFFFF).
 pub const EXTENSION_TYPE: u16 = 0xF2C5;
 
+/// Advertised in the capabilities of every leaf a client makes that handles several
+/// devices per member (SPEC §3.2). Never used as an actual extension: it is a flag in the
+/// KeyPackage, so an inviter can tell a joiner's client from before devices apart from a
+/// current one before it adds them (SPEC §7.2). Private-use range, next to the label.
+pub const DEVICES_EXTENSION_TYPE: u16 = 0xF2C6;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GroupLabel {
     /// A channel. Closed channels are never announced in the network directory; members

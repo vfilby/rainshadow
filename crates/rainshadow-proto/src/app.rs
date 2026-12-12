@@ -124,6 +124,14 @@ pub enum AppBody {
         welcome: Vec<u8>,
         server_net: ServerNetId,
     },
+
+    // ---- former members (SPEC §7.3, §8.4a) ----
+    /// Network group. Sent by the adder right after `StateSnapshot` and
+    /// `ChannelMetaSnapshot`: the member IDs that have left or been removed from the
+    /// network, so a joiner refuses the same Adds everyone else does (an op re-adding a
+    /// kicked member's ID would inherit their messages). Accepted once, only from the
+    /// snapshot's sender; merged with what the joiner saw itself. Older clients skip it.
+    FormerMembersSnapshot(Vec<MemberId>),
 }
 
 /// A buffer named the same way on all of a member's devices: a channel is its group, a
@@ -334,6 +342,10 @@ mod tests {
         let b = f.encode();
         assert_eq!(b[idx_at], 13);
         assert_eq!(AppMessage::decode(&b).unwrap(), f);
+        let fm = AppMessage::new(AppBody::FormerMembersSnapshot(vec![MemberId::random()]));
+        let b = fm.encode();
+        assert_eq!(b[idx_at], 26, "appended last");
+        assert_eq!(AppMessage::decode(&b).unwrap(), fm);
     }
 
     #[test]
