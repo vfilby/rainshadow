@@ -16,6 +16,44 @@ pub(crate) struct FetchJob {
 /// The result of a [`FetchJob`], handed back to [`Engine::apply_prefetch`].
 pub(crate) type FetchResult = (String, MailboxId, u64, std::result::Result<FetchPage, TransportError>);
 
+/// Fetch one server's jobs as batches ([`Transport::fetch_batch`]): the server answers a
+/// prefix of each request, so this loops until every job has a page. If a batch fails, the
+/// remaining jobs all record that error (the pass reads a network error on any mailbox as
+/// the server being unavailable); if a server answers nothing at all, the rest are fetched
+/// one by one so a poll never stalls on a quirky server.
+pub(crate) async fn fetch_group(url: String, jobs: Vec<FetchJob>) -> Vec<FetchResult> {
+    let mut out = Vec::with_capacity(jobs.len());
+    let Some(first) = jobs.first() else { return out };
+    let t = first.t.t.clone();
+    let items: Vec<(MailboxId, u64)> = jobs.iter().map(|j| (j.t.stored(&j.mailbox), j.after)).collect();
+    let mut i = 0;
+    while i < jobs.len() {
+        match t.fetch_batch(&items[i..], FETCH_LIMIT).await {
+            Ok(pages) if !pages.is_empty() => {
+                for p in pages.into_iter().take(jobs.len() - i) {
+                    let j = &jobs[i];
+                    out.push((url.clone(), j.mailbox, j.after, Ok(p)));
+                    i += 1;
+                }
+            }
+            Ok(_) => {
+                for j in &jobs[i..] {
+                    let r = j.t.fetch(&j.mailbox, j.after, FETCH_LIMIT).await;
+                    out.push((url.clone(), j.mailbox, j.after, r));
+                }
+                break;
+            }
+            Err(e) => {
+                for j in &jobs[i..] {
+                    out.push((url.clone(), j.mailbox, j.after, Err(e.clone())));
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// Word-boundary, case-insensitive match of `nick` in `text` (C3).
 pub(crate) fn mentions_nick(text: &str, nick: &str) -> bool {
     let nick = nick.trim().to_lowercase();
@@ -581,5 +619,162 @@ mod tests {
         assert!(mentions_nick("bobby and bob", "bob"));
         assert!(mentions_nick("ünï bob", "bob"));
         assert!(!mentions_nick("anything", ""));
+    }
+}
+
+#[cfg(test)]
+mod fetch_group_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use async_trait::async_trait;
+    use rainshadow_proto::api::{KeyStatus, ServerInfo};
+    use rainshadow_proto::ids::{MailboxId, Secret32, ServerNetId};
+
+    use super::{FetchJob, fetch_group};
+    use crate::transport::{AppendOutcome, FetchPage, FetchedEntry, Link, Scope, Transport, TransportError, WriteAuth};
+
+    /// Serves fetches from a table and answers batches with at most `prefix` pages (or an
+    /// error), counting calls. Everything else is unreachable from `fetch_group`.
+    struct Table {
+        prefix: usize,
+        fail: bool,
+        single: AtomicUsize,
+        batches: AtomicUsize,
+    }
+
+    fn page(seq: u64) -> FetchPage {
+        FetchPage {
+            entries: vec![FetchedEntry {
+                seq,
+                sealed: vec![seq as u8],
+                commit: false,
+            }],
+            more: false,
+        }
+    }
+
+    #[async_trait]
+    impl Transport for Table {
+        async fn info(&self) -> Result<ServerInfo, TransportError> {
+            unreachable!()
+        }
+        async fn create_network(&self, _: &str, _: [u8; 32]) -> Result<ServerNetId, TransportError> {
+            unreachable!()
+        }
+        async fn key_status(&self, _: &ServerNetId, _: &Secret32) -> Result<KeyStatus, TransportError> {
+            unreachable!()
+        }
+        async fn rotate_key(&self, _: &ServerNetId, _: &Secret32, _: [u8; 32]) -> Result<(), TransportError> {
+            unreachable!()
+        }
+        async fn register_invite(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId, _: [u8; 32], _: u64) -> Result<(), TransportError> {
+            unreachable!()
+        }
+        async fn revoke_invite(&self, _: &MailboxId, _: &Secret32) -> Result<(), TransportError> {
+            unreachable!()
+        }
+        async fn append(&self, _: &WriteAuth, _: &MailboxId, _: Vec<u8>, _: bool) -> Result<AppendOutcome, TransportError> {
+            unreachable!()
+        }
+        async fn fetch(&self, stored: &MailboxId, after: u64, _: u32) -> Result<FetchPage, TransportError> {
+            self.single.fetch_add(1, Ordering::SeqCst);
+            Ok(page(stored.0[0] as u64 * 100 + after))
+        }
+        async fn fetch_batch(&self, items: &[(MailboxId, u64)], limit: u32) -> Result<Vec<FetchPage>, TransportError> {
+            self.batches.fetch_add(1, Ordering::SeqCst);
+            if self.fail {
+                return Err(TransportError::Network("down".into()));
+            }
+            let mut out = Vec::new();
+            for (id, after) in items.iter().take(self.prefix) {
+                out.push(self.fetch(id, *after, limit).await?);
+                self.single.fetch_sub(1, Ordering::SeqCst);
+            }
+            Ok(out)
+        }
+        async fn put_slot(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId, _: Vec<u8>) -> Result<(), TransportError> {
+            unreachable!()
+        }
+        async fn get_slot(&self, _: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+            unreachable!()
+        }
+        async fn kp_deposit(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId, _: Vec<Vec<u8>>) -> Result<u64, TransportError> {
+            unreachable!()
+        }
+        async fn kp_claim(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+            unreachable!()
+        }
+        async fn kp_count(&self, _: &MailboxId) -> Result<u64, TransportError> {
+            unreachable!()
+        }
+    }
+
+    fn jobs(t: &Arc<Table>, n: u8) -> Vec<FetchJob> {
+        (1..=n)
+            .map(|i| FetchJob {
+                t: Link {
+                    t: t.clone() as Arc<dyn Transport>,
+                    scope: Scope::Raw,
+                },
+                url: "http://s".into(),
+                mailbox: MailboxId([i; 32]),
+                after: i as u64,
+            })
+            .collect()
+    }
+
+    /// A server that answers a prefix of each batch is asked again for the rest; every job
+    /// ends up with its own page and no single fetches are made.
+    #[tokio::test]
+    async fn prefixes_are_followed_up_until_every_job_has_a_page() {
+        let t = Arc::new(Table {
+            prefix: 2,
+            fail: false,
+            single: AtomicUsize::new(0),
+            batches: AtomicUsize::new(0),
+        });
+        let out = fetch_group("http://s".into(), jobs(&t, 5)).await;
+        assert_eq!(out.len(), 5);
+        for (url, mailbox, after, r) in out {
+            assert_eq!(url, "http://s");
+            let i = mailbox.0[0] as u64;
+            assert_eq!(after, i);
+            assert_eq!(r.unwrap().entries[0].seq, i * 100 + i, "page for its own job");
+        }
+        assert_eq!(t.batches.load(Ordering::SeqCst), 3, "2 + 2 + 1");
+        assert_eq!(t.single.load(Ordering::SeqCst), 0);
+    }
+
+    /// One failed batch marks every remaining job with that error, so the pass sees the
+    /// server as unavailable rather than half-read.
+    #[tokio::test]
+    async fn a_failed_batch_fails_all_remaining_jobs() {
+        let t = Arc::new(Table {
+            prefix: 2,
+            fail: true,
+            single: AtomicUsize::new(0),
+            batches: AtomicUsize::new(0),
+        });
+        let out = fetch_group("http://s".into(), jobs(&t, 3)).await;
+        assert_eq!(out.len(), 3);
+        assert!(out.iter().all(|(_, _, _, r)| matches!(r, Err(TransportError::Network(_)))));
+        assert_eq!(t.batches.load(Ordering::SeqCst), 1);
+    }
+
+    /// A server that returns no pages at all gets the rest fetched one by one.
+    #[tokio::test]
+    async fn an_empty_answer_falls_back_to_single_fetches() {
+        let t = Arc::new(Table {
+            prefix: 0,
+            fail: false,
+            single: AtomicUsize::new(0),
+            batches: AtomicUsize::new(0),
+        });
+        let out = fetch_group("http://s".into(), jobs(&t, 3)).await;
+        assert_eq!(out.len(), 3);
+        assert!(out.iter().all(|(_, _, _, r)| r.is_ok()));
+        assert_eq!(t.batches.load(Ordering::SeqCst), 1);
+        assert_eq!(t.single.load(Ordering::SeqCst), 3);
     }
 }

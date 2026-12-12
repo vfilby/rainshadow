@@ -13,12 +13,22 @@ use axum_server::tls_rustls::RustlsConfig;
 use clap::{Parser, Subcommand};
 use rainshadow_proto::invite::{CreateLink, server_url_security};
 use rainshadow_server::{
-    AppState, Clock, DEFAULT_MAX_IN_FLIGHT, DEFAULT_NETWORK_IDLE_DAYS, DEFAULT_TTL_SECS, Db,
+    AppState, Clock, ConnectionLimit, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_IN_FLIGHT,
+    DEFAULT_MAX_KEYED_IN_FLIGHT, DEFAULT_NETWORK_IDLE_DAYS, DEFAULT_TTL_SECS, Db,
     SWEEP_INTERVAL, ServerConfig, SystemClock, mint_ticket, router, spawn_sweeper,
 };
 
-/// Time a client gets to send a request's headers; slower connections are dropped.
+/// Time a client gets to send a request's headers (HTTP/1), and for any connection to send
+/// its first request once accepted; slower connections are dropped.
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// HTTP/2: ping an idle connection this often, and drop it if the ping goes unanswered for
+/// [`H2_KEEP_ALIVE_TIMEOUT`]. Without this an HTTP/2 connection that has sent one request
+/// could sit open forever, holding its descriptor and TLS state.
+const H2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(30);
+const H2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(20);
+/// HTTP/2: requests one connection may have open at once. A client polls with one request
+/// per server; this keeps one connection from holding a large share of a request pool.
+const H2_MAX_CONCURRENT_STREAMS: u32 = 32;
 /// Time in-flight requests get to finish after SIGTERM / Ctrl-C.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 /// How often the TLS certificate files are checked for renewal.
@@ -50,9 +60,18 @@ struct Args {
     /// A request not answered within this many seconds gets 408.
     #[arg(long, env = "RAINSHADOW_REQUEST_TIMEOUT_SECS", default_value_t = 60)]
     request_timeout_secs: u64,
-    /// Requests handled at once; further ones wait.
+    /// Unauthenticated requests (reads, /info, network creation) handled at once; further
+    /// ones are refused with 503.
     #[arg(long, env = "RAINSHADOW_MAX_IN_FLIGHT", default_value_t = DEFAULT_MAX_IN_FLIGHT)]
     max_in_flight: usize,
+    /// Requests carrying a network or invite key handled at once: a separate pool, so a
+    /// flood of anonymous requests can't stall members' writes.
+    #[arg(long, env = "RAINSHADOW_MAX_KEYED_IN_FLIGHT", default_value_t = DEFAULT_MAX_KEYED_IN_FLIGHT)]
+    max_keyed_in_flight: usize,
+    /// Open connections at once, counting those still in the TLS handshake; further ones
+    /// are closed as they arrive.
+    #[arg(long, env = "RAINSHADOW_MAX_CONNECTIONS", default_value_t = DEFAULT_MAX_CONNECTIONS)]
+    max_connections: usize,
     /// Allow mailbox IDs in debug-level logs. Never enable this in production.
     #[arg(long)]
     debug_log_ids: bool,
@@ -109,6 +128,7 @@ async fn main() -> anyhow::Result<()> {
     anyhow::ensure!(args.ttl_secs > 0, "--ttl-secs must be > 0");
     anyhow::ensure!(args.network_idle_days > 0, "--network-idle-days must be > 0");
     anyhow::ensure!(args.request_timeout_secs > 0, "--request-timeout-secs must be > 0");
+    anyhow::ensure!(args.max_connections > 0, "--max-connections must be > 0");
 
     let db = Db::open(&args.db).with_context(|| format!("opening database {}", args.db))?;
     if let Some(Cmd::Ticket {
@@ -141,9 +161,11 @@ async fn main() -> anyhow::Result<()> {
             debug_log_ids: args.debug_log_ids,
             request_timeout: Duration::from_secs(args.request_timeout_secs),
             max_in_flight: args.max_in_flight,
+            max_keyed_in_flight: args.max_keyed_in_flight,
         },
         SystemClock,
     );
+    let limit = ConnectionLimit::new(args.max_connections);
     let sweeper = spawn_sweeper(state.clone(), SWEEP_INTERVAL);
     let app = router(state).into_make_service();
 
@@ -172,14 +194,20 @@ async fn main() -> anyhow::Result<()> {
         Some((cert, key)) => {
             let config = RustlsConfig::from_config(tls_config(&cert, &key)?);
             let reloader = tokio::spawn(reload_certs(config.clone(), cert, key));
-            let mut server = axum_server::bind_rustls(args.listen, config).handle(handle);
+            let mut server = axum_server::bind_rustls(args.listen, config)
+                .map(|tls| tls.acceptor(limit))
+                .handle(handle)
+                .first_request_timeout(HEADER_READ_TIMEOUT);
             tune(server.http_builder());
             let r = server.serve(app).await;
             reloader.abort();
             r
         }
         None => {
-            let mut server = axum_server::bind(args.listen).handle(handle);
+            let mut server = axum_server::bind(args.listen)
+                .acceptor(limit)
+                .handle(handle)
+                .first_request_timeout(HEADER_READ_TIMEOUT);
             tune(server.http_builder());
             server.serve(app).await
         }
@@ -188,10 +216,20 @@ async fn main() -> anyhow::Result<()> {
     served.with_context(|| format!("serving on {}", args.listen))
 }
 
+/// Protocol timeouts (SPEC §6.5). HTTP/1 drops a connection whose request headers take
+/// longer than [`HEADER_READ_TIMEOUT`]; HTTP/2 has no such phase, so it gets keep-alive
+/// pings instead, and a cap on streams per connection. The server's `first_request_timeout`
+/// covers both: a connection that completes its handshake and then says nothing is dropped
+/// after the same [`HEADER_READ_TIMEOUT`].
 fn tune(b: &mut hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>) {
     b.http1()
         .timer(hyper_util::rt::TokioTimer::new())
         .header_read_timeout(HEADER_READ_TIMEOUT);
+    b.http2()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .keep_alive_interval(Some(H2_KEEP_ALIVE_INTERVAL))
+        .keep_alive_timeout(H2_KEEP_ALIVE_TIMEOUT)
+        .max_concurrent_streams(Some(H2_MAX_CONCURRENT_STREAMS));
 }
 
 async fn shutdown_signal() {

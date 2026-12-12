@@ -18,6 +18,7 @@
 //! | PUT    | `/v2/n/{net}/invite/{id}`     | network key | [`RegisterInviteRequest`] → 204                  |
 //! | POST   | `/v2/invite/{id}`             | invite key  | [`AppendRequest`] (no commits) → 200 [`AppendResponse`] |
 //! | DELETE | `/v2/invite/{id}`             | invite key  | → 204                                            |
+//! | POST   | `/v2/fetch`                   | –           | [`FetchBatchRequest`] → 200 [`FetchBatchResponse`] (pages for a prefix of the request) |
 //! | GET    | `/v2/mailbox/{id}?after=&limit=` | –        | → 200 [`FetchResponse`] (unknown mailbox = empty) |
 //! | GET    | `/v2/slot/{id}`               | –           | → 200 [`SlotBody`] / 404                         |
 //! | GET    | `/v2/kp/{id}/count`           | –           | → 200 [`KpCountResponse`]                        |
@@ -57,8 +58,11 @@ pub const MAX_INVITE_ENTRIES: u64 = 64;
 /// Largest payload an invite mailbox accepts. A sealed JoinRequest is under 16 KiB.
 pub const MAX_INVITE_PAYLOAD: usize = 64 * 1024;
 /// A fetch response carries at most this many payload bytes (at least one entry), then
-/// sets `more = true`.
+/// sets `more = true`. A batch ([`FetchBatchRequest`]) shares one such budget across all
+/// its pages.
 pub const MAX_FETCH_BYTES: usize = 4 * 1024 * 1024;
+/// Most mailboxes one [`FetchBatchRequest`] may name; more is a 400.
+pub const MAX_FETCH_BATCH: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerInfo {
@@ -166,6 +170,35 @@ pub struct FetchResponse {
     pub more: bool,
 }
 
+/// One mailbox in a [`FetchBatchRequest`]: the same parameters as a single fetch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchItem {
+    /// The stored (outer or raw) mailbox ID.
+    pub id: MailboxId,
+    /// Return entries with seq > after. 0 = from the start.
+    #[serde(default)]
+    pub after: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// `POST /v2/fetch`: read several mailboxes in one request, so a client's poll is one
+/// request per server instead of one per mailbox, and the IDs travel in the body rather
+/// than in URL paths that proxies log (SPEC §14, L6). At most [`MAX_FETCH_BATCH`] items.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchBatchRequest {
+    pub mailboxes: Vec<FetchItem>,
+}
+
+/// Pages for a **prefix** of the request's mailboxes, in the same order: `pages[i]`
+/// answers `mailboxes[i]`. The server stops once the batch's payload budget
+/// ([`MAX_FETCH_BYTES`]) is spent, always answering at least the first mailbox; the client
+/// fetches the rest in another batch or one by one. An unknown mailbox is an empty page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchBatchResponse {
+    pub pages: Vec<FetchResponse>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlotBody {
     pub payload: B64,
@@ -194,6 +227,10 @@ pub fn networks_path() -> String {
 }
 pub fn key_path(net: &ServerNetId) -> String {
     format!("{API_PREFIX}/n/{}/key", net.to_b64())
+}
+/// Batched reads; IDs go in the body.
+pub fn fetch_batch_path() -> String {
+    format!("{API_PREFIX}/fetch")
 }
 /// Read path of a stored (outer or raw) mailbox ID.
 pub fn mailbox_path(id: &MailboxId) -> String {

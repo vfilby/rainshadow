@@ -73,12 +73,15 @@ Traefik) or a tunnel. Then:
 * Set `RAINSHADOW_PUBLIC_URL` to the https URL it serves.
 * Turn off its access log for this site, or at least don't keep paths: mailbox IDs are in
   request paths (SPEC §14, L6).
-* Rate-limit per client IP at the proxy. The server refuses requests beyond its in-flight cap
-  with 503 instead of queueing them, but it has no per-IP limit of its own, so one public
-  client can still take every slot for the length of its own slow requests.
-* A Cloudflare tunnel works, but Cloudflare then terminates TLS: it sees every client's IP and
-  when it polls which mailbox (not message content). Cloudflare Access can't front the relay,
-  because rainshadow's clients aren't browsers.
+* Rate-limit per client IP at the proxy. The server refuses requests beyond its in-flight caps
+  with 503 instead of queueing them, keeps anonymous and keyed requests in separate pools and
+  caps open connections (`RAINSHADOW_MAX_CONNECTIONS`, 1024), but it has no per-IP limit of its
+  own, so one public client can still take every anonymous slot for the length of its own slow
+  requests.
+* A Cloudflare tunnel works, but Cloudflare then terminates TLS: it sees every client's IP,
+  when it polls which mailbox, and the bearer write key on every write (not message content).
+  Tailscale Funnel passes TLS through to the sidecar instead. Cloudflare Access can't front the
+  relay, because rainshadow's clients aren't browsers.
 
 ## Updating
 

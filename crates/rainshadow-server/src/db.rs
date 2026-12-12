@@ -414,6 +414,21 @@ impl Db {
         now: u64,
         ttl: u64,
     ) -> rusqlite::Result<(Vec<StoredEntry>, bool)> {
+        self.fetch_within(id, after, limit, MAX_FETCH_BYTES, now, ttl)
+    }
+
+    /// [`Db::fetch`] with an explicit payload budget: a batch (SPEC §6.2, `POST /v2/fetch`)
+    /// spreads one [`MAX_FETCH_BYTES`] over all its pages. At least one entry is returned
+    /// whatever the budget, so a single oversize entry can't stall a cursor.
+    pub fn fetch_within(
+        &self,
+        id: &[u8; 32],
+        after: u64,
+        limit: u32,
+        max_bytes: usize,
+        now: u64,
+        ttl: u64,
+    ) -> rusqlite::Result<(Vec<StoredEntry>, bool)> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
             "SELECT seq, payload, is_commit FROM entries
@@ -437,7 +452,7 @@ impl Db {
         let mut bytes = 0usize;
         let mut keep = 0usize;
         for e in &out {
-            if keep > 0 && bytes + e.payload.len() > MAX_FETCH_BYTES {
+            if keep > 0 && bytes + e.payload.len() > max_bytes {
                 break;
             }
             bytes += e.payload.len();

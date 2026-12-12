@@ -5344,6 +5344,7 @@ dependencies = [
  "axum",
  "axum-server",
  "clap",
+ "futures-util",
  "http-body-util",
  "hyper-util",
  "rainshadow-proto",

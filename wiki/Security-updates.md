@@ -15,6 +15,35 @@ Report security problems privately through the repository's
 [security advisories](https://github.com/vfilby/rainshadow/security/advisories/new), not in a
 public issue.
 
+## 0.2.44 (2026-12-12): resource limits for a server anyone can reach
+
+Four changes that bound what an anonymous client can consume on a public server (a Tailscale
+Funnel or a tunnel). Nothing here changes who can read or write: outsiders still can't. The
+API gains `POST /v2/fetch`; older clients and servers keep working together. Tests live in the
+server's [`tests/api.rs`](https://github.com/vfilby/rainshadow/blob/main/crates/rainshadow-server/tests/api.rs)
+and `tests/limits.rs`, and the core's `usability.rs`.
+
+- **Batched reads (Medium).** A client's poll was one request per mailbox every 2 seconds,
+  with the stored ID in each URL path. The poller now sends one request per server with all
+  its mailboxes and cursors in the body, which cuts request volume by the client's mailbox
+  count and keeps fetch IDs out of proxy access logs (most of L6). Tests:
+  `fetch_batch_answers_each_mailbox_in_order`, `fetch_batch_stops_at_the_payload_budget`,
+  `fetch_group_tests`.
+- **Separate request pools (Medium).** Anonymous and keyed requests shared one in-flight cap,
+  so anyone could fill it with slow reads and stall every member's writes. They now draw on
+  separate pools, and a keyed route answers 401 to a request without a well-formed bearer key
+  before it takes a slot. Tests: `anonymous_requests_cannot_take_keyed_slots`,
+  `keyed_requests_without_a_bearer_never_reach_the_pool`.
+- **Body caps before checks (Low).** Network creation read up to about 1.4 MiB before
+  checking the ticket, so an anonymous slow upload held a slot for up to a minute. Routes that
+  carry only tickets and hashes now take 1 KiB, a fetch batch 64 KiB, refused as the body
+  streams in. Test: `small_bodies_are_capped_before_any_check`.
+- **Connection limits (Medium).** The request cap didn't count connections, and the 10 second
+  header timeout covered HTTP/1 only while TLS also offered HTTP/2, so idle or half-open
+  connections could hold descriptors and TLS state without bound. The server now caps open
+  connections (`--max-connections`, 1024), drops any connection silent for 10 seconds after
+  accept, and pings HTTP/2 connections. Test: `connections_past_the_cap_are_closed_at_accept`.
+
 ## 0.2.32 (2026-12-12): five fixes from the open list
 
 Five of the limitations the second pass left open, each closed with a regression test. No

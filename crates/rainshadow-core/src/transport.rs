@@ -12,18 +12,20 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use rainshadow_proto::api::{
     self, AppendRequest, AppendResponse, CommitConflict, CreateNetworkRequest,
-    CreateNetworkResponse, FetchResponse, KeyStatus, KpCountResponse, KpDepositRequest,
-    RegisterInviteRequest, RotateKeyRequest, ServerInfo, SlotBody,
+    CreateNetworkResponse, FetchBatchRequest, FetchBatchResponse, FetchItem, FetchResponse,
+    KeyStatus, KpCountResponse, KpDepositRequest, MAX_FETCH_BATCH, RegisterInviteRequest,
+    RotateKeyRequest, ServerInfo, SlotBody,
 };
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::ids::{MailboxId, Secret32, ServerNetId};
 use rainshadow_proto::kdf;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum TransportError {
     #[error("network error: {0}")]
     Network(String),
@@ -107,6 +109,17 @@ pub trait Transport: Send + Sync {
     ) -> Result<AppendOutcome, TransportError>;
     /// Reads take the stored ID.
     async fn fetch(&self, stored: &MailboxId, after: u64, limit: u32) -> Result<FetchPage, TransportError>;
+    /// Read several mailboxes (stored IDs with cursors) in one request where the server
+    /// has `POST /v2/fetch`. Returns pages for a **prefix** of `items`, in order, and at
+    /// least one page for a non-empty `items`; the caller fetches the rest. The default
+    /// fetches one by one.
+    async fn fetch_batch(&self, items: &[(MailboxId, u64)], limit: u32) -> Result<Vec<FetchPage>, TransportError> {
+        let mut pages = Vec::with_capacity(items.len());
+        for (id, after) in items {
+            pages.push(self.fetch(id, *after, limit).await?);
+        }
+        Ok(pages)
+    }
     async fn put_slot(&self, net: &ServerNetId, key: &Secret32, inner: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError>;
     async fn get_slot(&self, stored: &MailboxId) -> Result<Option<Vec<u8>>, TransportError>;
     /// Returns the store's count after depositing.
@@ -204,6 +217,9 @@ impl Link {
 pub struct HttpTransport {
     base_url: String,
     http: reqwest::Client,
+    /// Set once the server answers `POST /v2/fetch` with 404: a server from before batched
+    /// reads. Fetches then go one by one for the life of this transport.
+    no_batch: AtomicBool,
 }
 
 /// Set to `1` to let clients use plain HTTP to a server on another machine. For LAN demos
@@ -262,6 +278,7 @@ impl HttpTransport {
         Ok(Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             http,
+            no_batch: AtomicBool::new(false),
         })
     }
 
@@ -298,6 +315,30 @@ impl HttpTransport {
             Err(Self::error_for(resp).await)
         }
     }
+}
+
+fn page_from(r: FetchResponse) -> FetchPage {
+    FetchPage {
+        entries: r
+            .entries
+            .into_iter()
+            .map(|e| FetchedEntry {
+                seq: e.seq,
+                sealed: e.payload.0,
+                commit: e.commit,
+            })
+            .collect(),
+        more: r.more,
+    }
+}
+
+/// The trait's default, spelled out for a transport that overrides `fetch_batch`.
+async fn fetch_one_by_one(t: &HttpTransport, items: &[(MailboxId, u64)], limit: u32) -> Result<Vec<FetchPage>, TransportError> {
+    let mut pages = Vec::with_capacity(items.len());
+    for (id, after) in items {
+        pages.push(t.fetch(id, *after, limit).await?);
+    }
+    Ok(pages)
 }
 
 fn net_err(e: reqwest::Error) -> TransportError {
@@ -575,18 +616,50 @@ impl Transport for HttpTransport {
             return Err(Self::error_for(resp).await);
         }
         let r: FetchResponse = read_json(resp).await?;
-        Ok(FetchPage {
-            entries: r
-                .entries
-                .into_iter()
-                .map(|e| FetchedEntry {
-                    seq: e.seq,
-                    sealed: e.payload.0,
-                    commit: e.commit,
-                })
-                .collect(),
-            more: r.more,
-        })
+        Ok(page_from(r))
+    }
+
+    /// One `POST /v2/fetch` for the first [`MAX_FETCH_BATCH`] items; the server answers a
+    /// prefix of those. A 404 means an older server: remember that and fetch one by one.
+    async fn fetch_batch(&self, items: &[(MailboxId, u64)], limit: u32) -> Result<Vec<FetchPage>, TransportError> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.no_batch.load(Ordering::Relaxed) {
+            return fetch_one_by_one(self, items, limit).await;
+        }
+        let chunk = &items[..items.len().min(MAX_FETCH_BATCH)];
+        let resp = self
+            .http
+            .post(self.url(&api::fetch_batch_path()))
+            .json(&FetchBatchRequest {
+                mailboxes: chunk
+                    .iter()
+                    .map(|(id, after)| FetchItem {
+                        id: *id,
+                        after: *after,
+                        limit: Some(limit),
+                    })
+                    .collect(),
+            })
+            .send()
+            .await
+            .map_err(net_err)?;
+        if resp.status().as_u16() == 404 {
+            self.no_batch.store(true, Ordering::Relaxed);
+            return fetch_one_by_one(self, items, limit).await;
+        }
+        if !resp.status().is_success() {
+            return Err(Self::error_for(resp).await);
+        }
+        let r: FetchBatchResponse = read_json(resp).await?;
+        let mut pages: Vec<FetchPage> = r.pages.into_iter().map(page_from).collect();
+        // A server may answer fewer than asked, never more.
+        pages.truncate(chunk.len());
+        if pages.is_empty() {
+            return Err(TransportError::Protocol("empty fetch batch".into()));
+        }
+        Ok(pages)
     }
 
     async fn put_slot(&self, net: &ServerNetId, key: &Secret32, inner: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError> {

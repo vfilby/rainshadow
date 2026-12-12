@@ -324,13 +324,22 @@ device. See [Notifications](Notifications).
 
 - Put the server where only the people you invite can reach it. Tailscale is the recommended
   setup; see [Run a server](Run-a-server).
-- If a reverse proxy terminates TLS, turn off its access log for this site. Request paths contain
-  mailbox IDs, and an access log would pair them with client IP addresses (L6). A leaked ID is
-  a read capability, not a write one: a mailbox only takes writes through the path that
-  created it, and an invite mailbox's key can't be replaced by another network's members
-  while it is live.
+- If a reverse proxy terminates TLS, turn off its access log for this site. Write paths and
+  some read paths contain mailbox IDs, and an access log would pair them with client IP
+  addresses (L6). A leaked ID is a read capability, not a write one: a mailbox only takes
+  writes through the path that created it, and an invite mailbox's key can't be replaced by
+  another network's members while it is live. Mailbox polling itself sends its IDs in request
+  bodies since 0.2.44, so the paths an access log sees are writes, slot reads and key-package
+  counts.
 - A TLS-terminating service such as a Cloudflare tunnel sees every client's IP address and
-  polling pattern, but not message content.
+  polling pattern, and the bearer network and invite keys on every write. It can't read
+  messages or forge valid commits, but with a network's key it could append junk to that
+  network's mailboxes. Tailscale Funnel passes TLS through to your own sidecar, so the edge
+  sees neither IDs nor keys; prefer it when you can.
+- The server limits what anyone who can reach it can consume: separate request pools for
+  anonymous and keyed requests, small body caps on routes that carry only tickets and hashes,
+  a cap on open connections, and idle timeouts for both HTTP versions. It has no per-IP rate
+  limit of its own; a public server should still get one at the proxy or tunnel.
 - The container image runs as an unprivileged user on a read-only file system with no
   capabilities.
 
@@ -351,7 +360,7 @@ with the proposed fix in it.
 | H2-residual | Anyone who can write to a group's mailbox can fill its 16-commit limit with junk and block membership changes for that epoch, or block external joins to an open channel. | The server accepts only commits signed by a key bound to the epoch. |
 | Key squatting | A removed member with a modified client can keep write access to the network's storage for up to about 7 days. They can't read anything. | Server-verifiable rotation and per-network quotas. |
 | Window | An ex-member can read channel messages for at least 10 seconds after a network removal. | Commit the cascade in the same pass as the removal. |
-| L6 | Mailbox IDs are in URL paths, so reverse-proxy access logs can record them next to client IP addresses. | Move IDs into request bodies, or don't log paths. |
+| L6-residual | Mailbox polling sends IDs in request bodies, but slot reads, key-package counts and every write still carry IDs in URL paths, so reverse-proxy access logs can record them next to client IP addresses. A TLS-terminating tunnel also sees bearer write keys. | Body-addressed slot and key-package reads; don't log paths; prefer a tunnel that passes TLS through. |
 | L7 | Size buckets and the commit flag let the server tell control traffic from chat. | One bucket for control traffic, and server-verifiable commits. |
 | Invite-only race | A member whose client hasn't yet seen a channel switch to invite-only can reopen it to self-joins until the next commit. | Order the mode with the channel's own commits. |
 | Ghost member | A joiner who backed off from a junk commit may still hold a leaf that other members accepted, until their next join. | Same fix as H2-residual. |

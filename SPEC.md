@@ -438,13 +438,14 @@ Types and paths: `rainshadow_proto::api`. `{net}` is the server network ID (16 b
 | PUT | `/v2/n/{net}/invite/{id}` | network key | `RegisterInviteRequest{key_hash, ttl_secs}` → 204: the invite key may append to mailbox `{id}` (raw) / **409** `invite_taken` if another key is registered there and hasn't expired (the same key may re-register) |
 | POST | `/v2/invite/{id}` | invite key | `AppendRequest` (`commit` must be false) → 200 `AppendResponse` |
 | DELETE | `/v2/invite/{id}` | invite key | → 204 (the key stops working; entries stay until TTL) |
-| GET | `/v2/mailbox/{id}?after=N&limit=M` | – | → `FetchResponse{entries:[Entry{seq,payload,commit}], more}` (seq > after, ascending, limit default 100, max 500, at most 4 MiB of payload but always ≥ 1 entry) |
+| POST | `/v2/fetch` | – | `FetchBatchRequest{mailboxes:[{id, after, limit?}]}` (1–256 stored IDs) → `FetchBatchResponse{pages:[FetchResponse]}`: one page per mailbox, in order, for a **prefix** of the request. All pages share one 4 MiB payload budget; the server stops after the page that spends it (always answering the first mailbox) and the client asks again for the rest. The poller's normal read: one request per server per pass, and no IDs in the path (§14, L6) |
+| GET | `/v2/mailbox/{id}?after=N&limit=M` | – | → `FetchResponse{entries:[Entry{seq,payload,commit}], more}` (seq > after, ascending, limit default 100, max 500, at most 4 MiB of payload but always ≥ 1 entry). Kept for single reads and older clients |
 | GET | `/v2/slot/{id}` | – | → 200 `SlotBody` / 404 |
 | GET | `/v2/kp/{id}/count` | – | → `KpCountResponse` |
 
 Errors other than 409 return `ErrorBody{error}` with status 400 (bad ID or body), 401 (no or
-wrong key, or a key for another network), 403 (bad ticket), 413 (payload > 1 MiB), or 507
-(the mailbox holds 16384 live entries).
+wrong key, or a key for another network), 403 (bad ticket), 413 (payload > 1 MiB, or a body
+over its route's cap), or 507 (the mailbox holds 16384 live entries).
 
 **Commit ordering (v1: first *valid* commit wins).** The server can't tell a real commit
 from junk, so it must not let the first writer decide. A mailbox keeps up to **16** live
@@ -499,14 +500,25 @@ drops expired tickets, network keys past their grace, expired invite keys and id
   the server at `--listen` answers (container health checks). Every option can be set from
   the environment instead (`RAINSHADOW_LISTEN`, `RAINSHADOW_DB`, `RAINSHADOW_PUBLIC_URL`,
   `RAINSHADOW_TLS_CERT`, …). `:memory:` is for tests.
-* Caps: 16 live commits and 16384 live entries per mailbox; 4 MiB of payload per fetch.
-* Request deadline 60 s (408), at most 256 requests in flight across all routes (more are
-  refused at once with 503), 10 s to send request headers. Responses carry `Cache-Control: no-store`. SIGTERM finishes
-  in-flight requests (up to 10 s) and exits.
+* Caps: 16 live commits and 16384 live entries per mailbox; 4 MiB of payload per fetch or
+  fetch batch; 256 mailboxes per batch.
+* Request deadline 60 s (408). Two request pools, each shedding load (503) when full:
+  `--max-in-flight` (256) for unauthenticated routes (reads, `/info`, `/networks`) and
+  `--max-keyed-in-flight` (64) for routes that carry a network or invite key, so a flood of
+  anonymous requests can't take members' slots. A keyed route refuses a request without a
+  well-formed bearer key (401) before it takes a slot or reads a body.
+* Connections: `--max-connections` (1024) open at once, counting those still in the TLS
+  handshake; further ones are closed at accept. 10 s to send request headers (HTTP/1) or the
+  first request (any version); HTTP/2 connections are pinged every 30 s and dropped after 20 s
+  without an answer, and may have 32 streams open. Responses carry
+  `Cache-Control: no-store`. SIGTERM finishes in-flight requests (up to 10 s) and exits.
 * **No request logging of mailbox IDs, network IDs or client IPs** at info level. Debug
   logging may print them only behind an explicit `--debug-log-ids` flag.
 * No per-client state, sessions or cookies.
-* Body limit 1 MiB plus JSON/base64 overhead (≈1.4 MiB raw).
+* Body limit 1 MiB plus JSON/base64 overhead (≈1.4 MiB raw) on appends, slots and KP
+  deposits. Routes that carry only hashes and tickets (`/networks`, key rotation, invite
+  registration) take 1 KiB, and a fetch batch 64 KiB; the cap is enforced as the body
+  streams in, before any check that needs the database.
 
 ### 6.6 Transport
 
@@ -1709,6 +1721,32 @@ Fixed from the second pass's open list (2026-12-12, release 0.2.32; no protocol 
   themselves. Public deployments should still rate-limit per IP at the proxy (docker/README).
   Tests: `requests_past_the_in_flight_cap_are_shed_not_queued` (server and relay).
 
+Resource exhaustion by anyone who can reach the server (2026-12-12, release 0.2.44; the API
+gains `POST /v2/fetch`, older clients and servers interoperate):
+* **Batched reads.** A client's poll was one `GET /v2/mailbox/{id}` per mailbox every 2 s,
+  with every stored ID in a URL path. The poller now sends one `POST /v2/fetch` per server
+  with all its (ID, cursor) pairs in the body (§6.2), and loops on the prefix the server
+  answers. A server without the route (404) is remembered and read one by one. This is also
+  most of L6: fetch IDs no longer appear in paths; slot and KP-count reads still do. Tests:
+  `fetch_batch_answers_each_mailbox_in_order`, `fetch_batch_stops_at_the_payload_budget`,
+  `fetch_batch_rejects_bad_requests` (server); `fetch_group_tests` (core).
+* **Two request pools.** Unauthenticated and keyed routes had one in-flight cap, so anyone
+  could fill it with slow reads and stall every member's writes. They now have separate
+  pools (§6.5), and a keyed route answers 401 before the pool to a request without a
+  well-formed bearer key. Tests: `anonymous_requests_cannot_take_keyed_slots`,
+  `keyed_requests_without_a_bearer_never_reach_the_pool`.
+* **Body caps before checks.** `POST /v2/networks` read up to ≈1.4 MiB before looking at
+  the ticket, so an anonymous slow upload held a slot for up to 60 s. Routes that carry only
+  hashes and tickets now take 1 KiB, a fetch batch 64 KiB, refused as the body streams in.
+  Test: `small_bodies_are_capped_before_any_check`.
+* **Connection limits.** The request cap counted requests, not connections: a connection
+  idle, mid-handshake or trickling headers held a descriptor and TLS state unbounded, and the
+  10 s header timeout applied to HTTP/1 only while TLS advertised h2. The server now caps open
+  connections (`--max-connections`, 1024, enforced in the acceptor so a TLS handshake can't
+  start without a permit), drops any connection that sends nothing for 10 s after accept, and
+  pings HTTP/2 connections (30 s interval, 20 s timeout, 32 streams each). Test:
+  `connections_past_the_cap_are_closed_at_accept`.
+
 Still open, by design or because the fix is a redesign. Each row is a GitHub issue labelled
 `known-limitation` (https://github.com/vfilby/rainshadow/issues?q=label%3Aknown-limitation):
 
@@ -1720,7 +1758,7 @@ Still open, by design or because the fix is a redesign. Each row is a GitHub iss
 | Window | An ex-member reads channel messages until the cascade commit lands (≥ 10 s after the network removal is seen) and keeps their old IDs until then. | Commit the cascade in the same pass as the removal when the committer is in the channel. |
 | M6 | Polling pattern reveals the group membership graph to the server (§13). Poll timing is jittered (§11), which only blurs timing. | One OHTTP request per mailbox fetch, random order and jitter, decoy fetches; batch-free PIR later. |
 | L5 | Members never compare epoch authenticators, so a server that forks a group or withholds messages goes unnoticed. | Gossip the epoch authenticator in app messages and alert on mismatch. |
-| L6 | Mailbox IDs are in URL paths, so reverse-proxy access logs record them next to client IPs, against the intent of §6.5. Whatever terminates TLS decides: nginx and Cloudflare log request paths by default. | Move IDs into request bodies/headers, or document that proxies must not log paths. |
+| L6-residual | Mailbox fetches moved into request bodies (`POST /v2/fetch`, 0.2.44), but slot reads (`GET /v2/slot/{id}`: join info, file chunks) and KP counts (`GET /v2/kp/{id}/count`) still carry stored IDs in URL paths, and every write path carries the inner ID and network ID, so reverse-proxy access logs record those next to client IPs. Whatever terminates TLS decides: nginx and Cloudflare log request paths by default. A TLS-terminating service (a Cloudflare tunnel) also sees the bearer network and invite keys on every write: a write capability for the network, not only a read one. | Body-addressed slot and KP-count reads; document that proxies must not log paths; prefer a tunnel that passes TLS through (Tailscale Funnel) so the edge sees neither IDs nor keys. |
 | L7 | The `commit` flag plus size buckets let the server tell KPs, Welcomes, GroupInfo, commits and chat apart. | Uniform bucket for control traffic; drop the plaintext flag (needs server-verifiable commits). |
 | H2-residual | First-valid-commit-wins stops a *single* junk commit, but anyone holding the network key and an epoch mailbox ID (any member of the group; any network member for open channels) can fill the 16-commit cap with junk and block membership changes for that epoch. They can also block **external joins**: a joiner can't decrypt other commits, so a plausible-looking junk commit (right group ID and epoch in the clear header) makes it back off. Members can still invite via Welcome. | Server-verifiable commits: mailbox ID = H(epoch-derived verification key); the server accepts only commits signed by the matching key (insiders can still spam, but outsiders and ex-members can't), plus rate-limited anonymous tokens. |
 | Invite-only race | Invite-only (§8.1a) works by not publishing GroupInfo. A member who commits before its client has seen the `ChannelUpdate` still republishes JoinInfo for the new epoch, reopening the channel to self-joins until the next commit by an up-to-date member; old clients always do. | A channel-group app message or GroupContext extension for the mode, so it is ordered with the channel's own commits, plus rotating `join_secret` when a channel turns invite-only. |

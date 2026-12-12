@@ -10,13 +10,15 @@
 
 pub mod db;
 mod http;
+pub mod limits;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use db::Db;
-pub use http::{router, with_limits};
+pub use http::{BATCH_BODY, SMALL_BODY, router, with_limits};
+pub use limits::{ConnectionLimit, DEFAULT_MAX_CONNECTIONS};
 
 /// Source of "now" in whole seconds. Injected so tests can move time forward for TTL.
 pub trait Clock: Send + Sync + 'static {
@@ -71,8 +73,12 @@ pub const DEFAULT_NETWORK_IDLE_DAYS: u64 = 365;
 
 /// Default deadline for a whole request, body included (a 1 MiB payload on a slow link).
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-/// Default number of requests handled at once; further ones wait their turn.
+/// Default number of unauthenticated requests (reads, `/info`, network creation) handled at
+/// once; further ones are refused with 503.
 pub const DEFAULT_MAX_IN_FLIGHT: usize = 256;
+/// Default number of keyed requests (network and invite writes, key status) handled at
+/// once: a separate pool, so anonymous traffic can't take members' slots.
+pub const DEFAULT_MAX_KEYED_IN_FLIGHT: usize = 64;
 
 pub struct ServerConfig {
     pub ttl_secs: u64,
@@ -81,8 +87,10 @@ pub struct ServerConfig {
     pub debug_log_ids: bool,
     /// A request not answered within this gets 408.
     pub request_timeout: Duration,
-    /// Requests handled at once, across all routes.
+    /// Unauthenticated requests handled at once.
     pub max_in_flight: usize,
+    /// Requests carrying a network or invite key handled at once.
+    pub max_keyed_in_flight: usize,
 }
 
 impl Default for ServerConfig {
@@ -93,6 +101,7 @@ impl Default for ServerConfig {
             debug_log_ids: false,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             max_in_flight: DEFAULT_MAX_IN_FLIGHT,
+            max_keyed_in_flight: DEFAULT_MAX_KEYED_IN_FLIGHT,
         }
     }
 }

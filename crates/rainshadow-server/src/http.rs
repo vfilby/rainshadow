@@ -12,14 +12,16 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::error_handling::HandleErrorLayer;
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use rainshadow_proto::api::{
     AUTH_SCHEME, AppendRequest, AppendResponse, CommitConflict, CreateNetworkRequest,
-    CreateNetworkResponse, DEFAULT_FETCH_LIMIT, Entry, ErrorBody, FetchQuery, FetchResponse,
-    KeyStatus, KpCountResponse, KpDepositRequest, MAX_FETCH_LIMIT, MAX_INVITE_TTL_SECS,
+    CreateNetworkResponse, DEFAULT_FETCH_LIMIT, Entry, ErrorBody, FetchBatchRequest,
+    FetchBatchResponse, FetchQuery, FetchResponse, KeyStatus, KpCountResponse,
+    KpDepositRequest, MAX_FETCH_BATCH, MAX_FETCH_BYTES, MAX_FETCH_LIMIT, MAX_INVITE_TTL_SECS,
     MAX_KP_PER_DEPOSIT, MAX_PAYLOAD, RegisterInviteRequest, RotateKeyRequest, ServerInfo,
     SlotBody,
 };
@@ -40,24 +42,58 @@ use crate::db::{AppendOutcome, Db, KeyState, MailboxKind};
 /// Largest accepted request body: one max-size payload as base64 (4/3) plus JSON framing.
 /// Also caps a whole KP deposit, which is far below this in practice (~8 KiB sealed each).
 pub const MAX_BODY: usize = MAX_PAYLOAD / 3 * 4 + 4 + 4096;
+/// Body cap for requests that carry only hashes and tickets (network creation, key
+/// rotation, invite registration): a few hundred bytes of JSON. Read before any check that
+/// needs the database, so the cap is what bounds an unauthenticated upload.
+pub const SMALL_BODY: usize = 1024;
+/// Body cap for a fetch batch: [`MAX_FETCH_BATCH`] items of under 100 bytes each.
+pub const BATCH_BODY: usize = 64 * 1024;
 
-/// The API with its limits ([`with_limits`]) and headers telling caches and proxies (a
-/// Cloudflare tunnel, say) not to keep responses.
+/// The API with its limits and headers telling caches and proxies (a Cloudflare tunnel,
+/// say) not to keep responses.
+///
+/// Routes run in two pools (SPEC §6.5). Unauthenticated routes (reads, network creation,
+/// `/info`) share `max_in_flight` slots; routes that carry a network or invite key share
+/// `max_keyed_in_flight`. A flood of anonymous requests can therefore fill only its own
+/// pool, and members' writes keep going. Each pool sheds load the same way
+/// ([`with_limits`]). A request to a keyed route without a well-formed bearer key is
+/// refused with 401 before it takes a slot or reads a body.
 pub fn router(state: AppState) -> Router {
     let timeout = state.inner.cfg.request_timeout;
-    let in_flight = state.inner.cfg.max_in_flight.max(1);
-    with_limits(routes(state), timeout, in_flight)
+    let anon = state.inner.cfg.max_in_flight.max(1);
+    let keyed = state.inner.cfg.max_keyed_in_flight.max(1);
+    let app = pooled(anon_routes(state.clone()), anon)
+        .merge(pooled(keyed_routes(state), keyed).layer(middleware::from_fn(require_bearer)))
+        .fallback(|| async { ApiError::NotFound });
+    common(app, timeout)
 }
 
 /// Wrap `app` in the server's limits: a deadline per request (408), a cap on requests in
-/// flight across all routes, and, outside the cap, load shedding: a request that arrives
-/// while every slot is taken is refused at once with 503 instead of queueing for a slot
-/// until its deadline (SPEC §14, "Server load shedding"). Authentication happens inside the
-/// handler, so a queue would let anyone hold the slots with slow requests and stall every
-/// client for a deadline per round; refusing keeps the stall to the slow requests themselves.
-/// Every response, including a 408 or 503, carries `Cache-Control: no-store` and
+/// flight, and, outside the cap, load shedding: a request that arrives while every slot is
+/// taken is refused at once with 503 instead of queueing for a slot until its deadline
+/// (SPEC §14, "Server load shedding"). Authentication happens inside the handler, so a
+/// queue would let anyone hold the slots with slow requests and stall every client for a
+/// deadline per round; refusing keeps the stall to the slow requests themselves. Every
+/// response, including a 408 or 503, carries `Cache-Control: no-store` and
 /// `X-Content-Type-Options: nosniff`.
 pub fn with_limits(app: Router, timeout: Duration, in_flight: usize) -> Router {
+    common(pooled(app, in_flight), timeout)
+}
+
+/// One pool: `in_flight` slots, load shed (503) outside them.
+fn pooled(app: Router, in_flight: usize) -> Router {
+    app.layer(
+        tower::ServiceBuilder::new()
+            .layer(HandleErrorLayer::new(|_: BoxError| async {
+                StatusCode::SERVICE_UNAVAILABLE
+            }))
+            .layer(LoadShedLayer::new())
+            .layer(GlobalConcurrencyLimitLayer::new(in_flight.max(1))),
+    )
+}
+
+/// The deadline and the headers every response carries, outside the pools.
+fn common(app: Router, timeout: Duration) -> Router {
     app.layer(
         tower::ServiceBuilder::new()
             .layer(SetResponseHeaderLayer::overriding(
@@ -71,19 +107,26 @@ pub fn with_limits(app: Router, timeout: Duration, in_flight: usize) -> Router {
             .layer(TimeoutLayer::with_status_code(
                 StatusCode::REQUEST_TIMEOUT,
                 timeout,
-            ))
-            .layer(HandleErrorLayer::new(|_: BoxError| async {
-                StatusCode::SERVICE_UNAVAILABLE
-            }))
-            .layer(LoadShedLayer::new())
-            .layer(GlobalConcurrencyLimitLayer::new(in_flight.max(1))),
+            )),
     )
 }
 
-fn routes(state: AppState) -> Router {
+/// Routes anyone may call: reads by stored ID, `/info`, and network creation (its ticket
+/// is checked inside, after a [`SMALL_BODY`] read).
+fn anon_routes(state: AppState) -> Router {
     Router::new()
         .route("/v2/info", get(info))
         .route("/v2/networks", post(create_network))
+        .route("/v2/fetch", post(fetch_batch))
+        .route("/v2/mailbox/{id}", get(fetch))
+        .route("/v2/slot/{id}", get(slot_get))
+        .route("/v2/kp/{id}/count", get(kp_count))
+        .with_state(state)
+}
+
+/// Routes that need a network key or an invite key.
+fn keyed_routes(state: AppState) -> Router {
+    Router::new()
         .route("/v2/n/{net}/key", get(key_status).post(key_rotate))
         .route("/v2/n/{net}/mailbox/{id}", post(net_append))
         .route("/v2/n/{net}/slot/{id}", put(net_slot_put))
@@ -91,11 +134,17 @@ fn routes(state: AppState) -> Router {
         .route("/v2/n/{net}/kp/{id}/claim", post(net_kp_claim))
         .route("/v2/n/{net}/invite/{id}", put(net_invite_register))
         .route("/v2/invite/{id}", post(invite_append).delete(invite_revoke))
-        .route("/v2/mailbox/{id}", get(fetch))
-        .route("/v2/slot/{id}", get(slot_get))
-        .route("/v2/kp/{id}/count", get(kp_count))
-        .fallback(|| async { ApiError::NotFound })
         .with_state(state)
+}
+
+/// Outside the keyed pool: a request without a `Bearer` header holding 32 base64 bytes is
+/// answered 401 here, before it can occupy a slot or stream a body. Which key it is, and
+/// whether it is valid, is still the handler's job.
+async fn require_bearer(req: Request, next: Next) -> Response {
+    if bearer_hash(req.headers()).is_err() {
+        return ApiError::Unauthorized.into_response();
+    }
+    next.run(req).await
 }
 
 #[derive(Debug)]
@@ -193,9 +242,12 @@ async fn require_net_key(state: &AppState, headers: &HeaderMap, net: ServerNetId
 }
 
 async fn read_json<T: DeserializeOwned>(body: Body) -> ApiResult<T> {
-    let bytes = to_bytes(body, MAX_BODY)
-        .await
-        .map_err(|_| ApiError::TooLarge)?;
+    read_json_capped(body, MAX_BODY).await
+}
+
+/// Reads at most `cap` bytes of JSON; a longer body is 413 as soon as the cap is passed.
+async fn read_json_capped<T: DeserializeOwned>(body: Body, cap: usize) -> ApiResult<T> {
+    let bytes = to_bytes(body, cap).await.map_err(|_| ApiError::TooLarge)?;
     serde_json::from_slice(&bytes).map_err(|_| ApiError::BadRequest("bad_body"))
 }
 
@@ -253,7 +305,7 @@ async fn create_network(
     State(state): State<AppState>,
     body: Body,
 ) -> ApiResult<axum::Json<CreateNetworkResponse>> {
-    let req: CreateNetworkRequest = read_json(body).await?;
+    let req: CreateNetworkRequest = read_json_capped(body, SMALL_BODY).await?;
     if !ticket_ok(&req.ticket) {
         return Err(ApiError::BadTicket);
     }
@@ -302,7 +354,7 @@ async fn key_rotate(
 ) -> ApiResult<StatusCode> {
     let net = parse_net(&net)?;
     let h = bearer_hash(&headers)?;
-    let req: RotateKeyRequest = read_json(body).await?;
+    let req: RotateKeyRequest = read_json_capped(body, SMALL_BODY).await?;
     let next = hash32(&req.next_hash)?;
     let ok = with_db(&state, move |db, now, _| {
         db.key_rotate(net.as_bytes(), &h, &next, now)
@@ -434,7 +486,7 @@ async fn net_invite_register(
     let net = parse_net(&net)?;
     let id = parse_id(&id)?;
     require_net_key(&state, &headers, net).await?;
-    let req: RegisterInviteRequest = read_json(body).await?;
+    let req: RegisterInviteRequest = read_json_capped(body, SMALL_BODY).await?;
     let h = hash32(&req.key_hash)?;
     let ttl = req.ttl_secs.clamp(1, MAX_INVITE_TTL_SECS);
     log_id(&state, "invite_register", &id);
@@ -506,7 +558,11 @@ async fn fetch(
         db.fetch(id.as_bytes(), q.after, limit, now, ttl)
     })
     .await?;
-    Ok(axum::Json(FetchResponse {
+    Ok(axum::Json(page(entries, more)))
+}
+
+fn page(entries: Vec<crate::db::StoredEntry>, more: bool) -> FetchResponse {
+    FetchResponse {
         entries: entries
             .into_iter()
             .map(|e| Entry {
@@ -516,7 +572,50 @@ async fn fetch(
             })
             .collect(),
         more,
-    }))
+    }
+}
+
+/// `POST /v2/fetch`: one page per requested mailbox, in order, for as many as fit one
+/// [`MAX_FETCH_BYTES`] budget (always at least the first). Empty mailboxes cost nothing, so
+/// a quiet client's whole poll is one request and one database task.
+async fn fetch_batch(
+    State(state): State<AppState>,
+    body: Body,
+) -> ApiResult<axum::Json<FetchBatchResponse>> {
+    let req: FetchBatchRequest = read_json_capped(body, BATCH_BODY).await?;
+    if req.mailboxes.is_empty() || req.mailboxes.len() > MAX_FETCH_BATCH {
+        return Err(ApiError::BadRequest("bad_batch"));
+    }
+    let items: Vec<(MailboxId, u64, u32)> = req
+        .mailboxes
+        .iter()
+        .map(|m| {
+            (
+                m.id,
+                m.after,
+                m.limit.unwrap_or(DEFAULT_FETCH_LIMIT).clamp(1, MAX_FETCH_LIMIT),
+            )
+        })
+        .collect();
+    for (id, _, _) in &items {
+        log_id(&state, "fetch", id);
+    }
+    let pages = with_db(&state, move |db, now, ttl| {
+        let mut budget = MAX_FETCH_BYTES;
+        let mut pages = Vec::with_capacity(items.len());
+        for (id, after, limit) in items {
+            let (entries, more) = db.fetch_within(id.as_bytes(), after, limit, budget, now, ttl)?;
+            let used: usize = entries.iter().map(|e| e.payload.len()).sum();
+            budget = budget.saturating_sub(used);
+            pages.push(page(entries, more));
+            if budget == 0 {
+                break;
+            }
+        }
+        Ok(pages)
+    })
+    .await?;
+    Ok(axum::Json(FetchBatchResponse { pages }))
 }
 
 async fn slot_get(

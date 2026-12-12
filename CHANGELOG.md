@@ -26,6 +26,19 @@ release lists its commits.
   part your own other device announces is not shown as you leaving. Leaving the network, or
   a channel, still tells everyone as before.
 
+### Server: limits for anyone who can reach it, and batched polling
+
+- Clients poll each server with one `POST /v2/fetch` carrying every mailbox and cursor in the
+  body, instead of one `GET` per mailbox every 2 seconds. Fetch IDs no longer appear in URL
+  paths that proxies log. Older servers are detected and read one mailbox at a time.
+- The server keeps anonymous and keyed requests in separate in-flight pools
+  (`--max-in-flight`, `--max-keyed-in-flight`), refuses keyed requests without a bearer key
+  before they take a slot, caps small-body routes at 1 KiB before any check, caps open
+  connections (`--max-connections`, 1024), drops connections silent for 10 seconds after
+  accept, and pings HTTP/2 connections. See Security updates in the wiki.
+- Docs: a TLS-terminating tunnel (Cloudflare) sees bearer write keys as well as IDs and IP
+  addresses; Tailscale Funnel passes TLS through and is preferred.
+
 ### Server versions, and update checks that keep running
 
 - Every client now shows which release each server runs (from `GET /v2/info`) and marks a

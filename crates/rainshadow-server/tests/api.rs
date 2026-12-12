@@ -1142,3 +1142,209 @@ async fn requests_past_the_in_flight_cap_are_shed_not_queued() {
     let third = app.oneshot(get()).await.unwrap();
     assert_eq!(third.status(), StatusCode::OK);
 }
+
+// ---------------------------------------------------------------------------------------
+// batched reads, body caps and request pools (SPEC §6.2 `POST /v2/fetch`, §6.5)
+// ---------------------------------------------------------------------------------------
+
+fn batch_body(items: &[(&MailboxId, u64)]) -> String {
+    let items: Vec<Value> = items
+        .iter()
+        .map(|(id, after)| json!({ "id": id.to_b64(), "after": after }))
+        .collect();
+    json!({ "mailboxes": items }).to_string()
+}
+
+async fn fetch_batch(app: &Router, items: &[(&MailboxId, u64)]) -> Resp {
+    call(app, Method::POST, &api::fetch_batch_path(), None, Some(batch_body(items))).await
+}
+
+/// One request answers several mailboxes, in the order asked, with cursors honoured and an
+/// unknown mailbox read as empty, exactly like the single `GET`.
+#[tokio::test]
+async fn fetch_batch_answers_each_mailbox_in_order() {
+    let s = server();
+    for i in 0..3u8 {
+        assert_eq!(append(&s.app, &mid(1), &[i], false).await.status, StatusCode::OK);
+    }
+    assert_eq!(append(&s.app, &mid(2), b"two", true).await.status, StatusCode::OK);
+
+    let a = outer(&mid(1));
+    let b = outer(&mid(2));
+    let unknown = mid(99);
+    let r = fetch_batch(&s.app, &[(&a, 1), (&unknown, 0), (&b, 0)]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", String::from_utf8_lossy(&r.body));
+    let pages = r.json::<api::FetchBatchResponse>().pages;
+    assert_eq!(pages.len(), 3);
+    assert_eq!(pages[0].entries.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![2, 3]);
+    assert_eq!(pages[0].entries[0].payload.0, vec![1]);
+    assert!(pages[1].entries.is_empty() && !pages[1].more);
+    assert_eq!(pages[2].entries.len(), 1);
+    assert!(pages[2].entries[0].commit);
+    // The same pages the single read gives.
+    assert_eq!(pages[0], fetch(&s.app, &mid(1), 1, None).await);
+    assert_eq!(pages[2], fetch(&s.app, &mid(2), 0, None).await);
+}
+
+/// A batch shares one payload budget: once `MAX_FETCH_BYTES` are spent it stops, so the
+/// response is bounded like a single fetch and the client asks again for the rest.
+#[tokio::test]
+async fn fetch_batch_stops_at_the_payload_budget() {
+    let s = server();
+    let big = vec![0xAB; MAX_PAYLOAD];
+    let per_budget = MAX_FETCH_BYTES / MAX_PAYLOAD; // 4
+    for _ in 0..per_budget - 1 {
+        assert_eq!(append(&s.app, &mid(1), &big, false).await.status, StatusCode::OK);
+    }
+    for _ in 0..2 {
+        assert_eq!(append(&s.app, &mid(2), &big, false).await.status, StatusCode::OK);
+    }
+    assert_eq!(append(&s.app, &mid(3), b"small", false).await.status, StatusCode::OK);
+
+    let (a, b, c) = (outer(&mid(1)), outer(&mid(2)), outer(&mid(3)));
+    let r = fetch_batch(&s.app, &[(&a, 0), (&b, 0), (&c, 0)]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let pages = r.json::<api::FetchBatchResponse>().pages;
+    // Mailbox 1 takes 3 MiB, mailbox 2 gets one of its two entries (budget spent, `more`),
+    // mailbox 3 isn't answered this time.
+    assert_eq!(pages.len(), 2, "pages for a prefix only");
+    assert_eq!(pages[0].entries.len(), per_budget - 1);
+    assert!(!pages[0].more);
+    assert_eq!(pages[1].entries.len(), 1);
+    assert!(pages[1].more);
+
+    // A single oversize entry never stalls: the first mailbox always gets at least one.
+    let r = fetch_batch(&s.app, &[(&b, 1), (&c, 0)]).await;
+    let pages = r.json::<api::FetchBatchResponse>().pages;
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[1].entries[0].payload.0, b"small");
+}
+
+#[tokio::test]
+async fn fetch_batch_rejects_bad_requests() {
+    let s = server();
+    let empty = call(&s.app, Method::POST, &api::fetch_batch_path(), None, Some(json!({ "mailboxes": [] }).to_string())).await;
+    assert_eq!(empty.status, StatusCode::BAD_REQUEST);
+    assert_eq!(empty.error(), "bad_batch");
+
+    let too_many: Vec<Value> = (0..=api::MAX_FETCH_BATCH)
+        .map(|_| json!({ "id": mid(1).to_b64(), "after": 0 }))
+        .collect();
+    let r = call(&s.app, Method::POST, &api::fetch_batch_path(), None, Some(json!({ "mailboxes": too_many }).to_string())).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(r.error(), "bad_batch");
+
+    let garbage = call(&s.app, Method::POST, &api::fetch_batch_path(), None, Some("{".into())).await;
+    assert_eq!(garbage.status, StatusCode::BAD_REQUEST);
+
+    let huge = "x".repeat(rainshadow_server::BATCH_BODY + 1);
+    let r = call(&s.app, Method::POST, &api::fetch_batch_path(), None, Some(huge)).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+/// Network creation carries a ticket and a hash: its body is capped at `SMALL_BODY` and
+/// refused before the ticket is looked at, so an anonymous upload can't hold a slot for a
+/// megabyte at a time. Rotation and invite registration have the same cap.
+#[tokio::test]
+async fn small_bodies_are_capped_before_any_check() {
+    let s = server();
+    let padded = json!({ "ticket": "x".repeat(rainshadow_server::SMALL_BODY), "key_hash": b64::encode(&[1; 32]) }).to_string();
+    let r = call(&s.app, Method::POST, &api::networks_path(), None, Some(padded)).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let padded = json!({ "next_hash": b64::encode(&[1; 32]), "pad": "x".repeat(rainshadow_server::SMALL_BODY) }).to_string();
+    let r = call(&s.app, Method::POST, &api::key_path(&NET), Some(TOKEN), Some(padded)).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let padded = json!({ "key_hash": b64::encode(&[1; 32]), "ttl_secs": 60, "pad": "x".repeat(rainshadow_server::SMALL_BODY) }).to_string();
+    let r = call(&s.app, Method::PUT, &api::net_invite_path(&NET, &mid(5)), Some(TOKEN), Some(padded)).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // A normal creation still works with the same cap.
+    let ticket = mint_ticket(s.state.db(), T0).unwrap();
+    let body = json!({ "ticket": ticket, "key_hash": b64::encode(&[1; 32]) }).to_string();
+    let r = call(&s.app, Method::POST, &api::networks_path(), None, Some(body)).await;
+    assert_eq!(r.status, StatusCode::OK);
+}
+
+/// A body that never finishes, holding whichever pool slot its route uses.
+fn endless_body() -> Body {
+    Body::from_stream(futures_util::stream::pending::<Result<axum::body::Bytes, std::convert::Infallible>>())
+}
+
+fn one_slot_server() -> Srv {
+    let clock = Arc::new(ManualClock::new(T0));
+    let state = AppState::new(
+        Db::open(":memory:").unwrap(),
+        ServerConfig {
+            ttl_secs: TTL,
+            max_in_flight: 1,
+            max_keyed_in_flight: 1,
+            ..Default::default()
+        },
+        clock.clone(),
+    );
+    let t = kdf::key_hash(b"test-ticket");
+    state.db().ticket_add(&t, T0).unwrap();
+    assert!(state.db().network_create(&t, &kdf::key_hash(&KEY), NET.as_bytes(), T0).unwrap());
+    Srv {
+        app: router(state.clone()),
+        state,
+        clock,
+    }
+}
+
+/// Anonymous and keyed routes draw on separate pools: a flood of slow anonymous requests
+/// fills only the anonymous pool, and members' keyed requests keep being served.
+#[tokio::test]
+async fn anonymous_requests_cannot_take_keyed_slots() {
+    let s = one_slot_server();
+    // An anonymous batch whose body never arrives: holds the one anonymous slot.
+    let held = Request::builder()
+        .method(Method::POST)
+        .uri(api::fetch_batch_path())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(endless_body())
+        .unwrap();
+    let app = s.app.clone();
+    let _holder = tokio::spawn(async move { app.oneshot(held).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let shed = call(&s.app, Method::GET, &api::info_path(), None, None).await;
+    assert_eq!(shed.status, StatusCode::SERVICE_UNAVAILABLE, "anonymous pool is full");
+
+    let keyed = call(&s.app, Method::GET, &api::key_path(&NET), Some(TOKEN), None).await;
+    assert_eq!(keyed.status, StatusCode::OK, "keyed pool is separate");
+    let r = append(&s.app, &mid(1), b"still writing", false).await;
+    assert_eq!(r.status, StatusCode::OK);
+}
+
+/// The other way round, plus the pre-check: with the keyed pool full, a keyed request
+/// without a well-formed bearer key is still answered 401 at once (it never reaches the
+/// pool), anonymous reads go on, and a real keyed request is shed.
+#[tokio::test]
+async fn keyed_requests_without_a_bearer_never_reach_the_pool() {
+    let s = one_slot_server();
+    let held = Request::builder()
+        .method(Method::POST)
+        .uri(api::net_mailbox_path(&NET, &mid(1)))
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(endless_body())
+        .unwrap();
+    let app = s.app.clone();
+    let _holder = tokio::spawn(async move { app.oneshot(held).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let no_key = call(&s.app, Method::GET, &api::key_path(&NET), None, None).await;
+    assert_eq!(no_key.status, StatusCode::UNAUTHORIZED);
+    let short_key = call(&s.app, Method::GET, &api::key_path(&NET), Some("abc"), None).await;
+    assert_eq!(short_key.status, StatusCode::UNAUTHORIZED);
+    let shed = call(&s.app, Method::GET, &api::key_path(&NET), Some(TOKEN), None).await;
+    assert_eq!(shed.status, StatusCode::SERVICE_UNAVAILABLE, "keyed pool is full");
+
+    let read = fetch(&s.app, &mid(1), 0, None).await;
+    assert!(read.entries.is_empty());
+    let info = call(&s.app, Method::GET, &api::info_path(), None, None).await;
+    assert_eq!(info.status, StatusCode::OK);
+}

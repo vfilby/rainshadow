@@ -992,17 +992,22 @@ impl Client {
             e.apply_probes(probe_results);
             e.fetch_plan()
         };
-        let mut set = tokio::task::JoinSet::new();
+        // One batched request per server (`POST /v2/fetch`), servers in parallel.
+        let mut groups: Vec<(String, Vec<crate::engine::usability::FetchJob>)> = Vec::new();
         for j in jobs {
-            set.spawn(async move {
-                let r = j.t.fetch(&j.mailbox, j.after, crate::engine::FETCH_LIMIT).await;
-                (j.url, j.mailbox, j.after, r)
-            });
+            match groups.iter_mut().find(|(u, _)| *u == j.url) {
+                Some((_, g)) => g.push(j),
+                None => groups.push((j.url.clone(), vec![j])),
+            }
+        }
+        let mut set = tokio::task::JoinSet::new();
+        for (url, g) in groups {
+            set.spawn(crate::engine::usability::fetch_group(url, g));
         }
         let mut results = Vec::new();
         while let Some(r) = set.join_next().await {
-            if let Ok(r) = r {
-                results.push(r);
+            if let Ok(mut r) = r {
+                results.append(&mut r);
             }
         }
         let events = {
