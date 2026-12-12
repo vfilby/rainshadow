@@ -455,10 +455,16 @@ struct SettingsView: View {
             } footer: {
                 Text("Removes your identity, keys, networks and history from this device. It can't be undone.")
             }
-            Section("About") {
+            Section {
                 LabeledContent("Version", value: model.info?.version ?? "")
+                if let latest = model.latestRelease {
+                    LabeledContent("Newest release", value: latest)
+                }
+                Toggle("Check for updates", isOn: $model.checkUpdates)
                 Text("MLS with the X-Wing post-quantum ciphersuite, relayed through a server that stores only sealed blobs. Keys never leave this device.")
                     .font(.caption).foregroundStyle(Theme.muted)
+            } header: { Text("About") } footer: {
+                Text("Asks GitHub for the newest release every few hours while rainshadow is unlocked, to say when this app or a server you use is behind. Nothing about you goes with the request. Updates themselves come through TestFlight.")
             }
         }
         .navigationTitle("Settings")

@@ -23,6 +23,7 @@ use rainshadow_proto::app::{
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::chantag;
 use rainshadow_proto::ids::{Fingerprint, MailboxId, MemberId, MsgId, Secret32, ServerNetId};
+use rainshadow_proto::api::ServerInfo;
 use rainshadow_proto::invite::{CreateLink, InviteLink};
 use rainshadow_proto::kdf::{self, MailboxKeys};
 use rainshadow_proto::label::{self, GroupLabel};
@@ -151,6 +152,14 @@ fn check_layout(paths: &Paths, state: &mut State) -> Result<()> {
 
 /// A channel record's ID. Every channel group we keep has a 16-byte group ID (we create
 /// them so, and Welcomes and directory entries with other lengths are refused).
+fn server_entry(s: &ServerRec) -> ServerEntry {
+    ServerEntry {
+        url: s.url.clone(),
+        ttl_secs: s.ttl_secs,
+        version: s.version.clone(),
+    }
+}
+
 fn cid(c: &ChannelRec) -> ChannelId {
     ChannelId::from_slice(&c.group.group_id.0).unwrap_or(ChannelId([0; 16]))
 }
@@ -3445,19 +3454,16 @@ impl Engine {
         }
         let t = self.transport_for(&url)?;
         let info = t.info().await?;
-        let added = match self.state.servers.iter_mut().find(|s| s.url == url) {
-            Some(s) => {
-                s.ttl_secs = info.ttl_secs;
-                false
-            }
-            None => {
-                self.state.servers.push(ServerRec {
-                    url: url.clone(),
-                    ttl_secs: info.ttl_secs,
-                });
-                true
-            }
-        };
+        let added = !self.state.servers.iter().any(|s| s.url == url);
+        if added {
+            self.state.servers.push(ServerRec {
+                url: url.clone(),
+                ttl_secs: info.ttl_secs,
+                version: None,
+                info_ms: 0,
+            });
+        }
+        self.record_info(&url, &info);
         self.dirty = true;
         self.mark_online(&url);
         if added {
@@ -3469,18 +3475,35 @@ impl Engine {
         Ok(ServerEntry {
             url,
             ttl_secs: info.ttl_secs,
+            version: info.version,
         })
     }
 
     pub fn servers(&self) -> Vec<ServerEntry> {
-        self.state
-            .servers
-            .iter()
-            .map(|s| ServerEntry {
-                url: s.url.clone(),
-                ttl_secs: s.ttl_secs,
-            })
-            .collect()
+        self.state.servers.iter().map(server_entry).collect()
+    }
+
+    /// Remember what `GET /v2/info` said about a server (retention, release); announce a
+    /// change with [`Event::ServerUpdated`].
+    pub(crate) fn record_info(&mut self, url: &str, info: &ServerInfo) {
+        let Some(s) = self.state.servers.iter_mut().find(|s| s.url == url) else { return };
+        let changed = s.ttl_secs != info.ttl_secs || s.version != info.version;
+        s.ttl_secs = info.ttl_secs;
+        s.version = info.version.clone();
+        s.info_ms = now_ms();
+        self.dirty = true;
+        if changed {
+            let e = server_entry(s);
+            self.emit(Event::ServerUpdated(e));
+        }
+    }
+
+    /// Note that `GET /v2/info` was tried just now, whatever it said, so an answer that is
+    /// neither usable nor "unreachable" (a 500, say) isn't retried every pass.
+    pub(crate) fn touch_info(&mut self, url: &str) {
+        if let Some(s) = self.state.servers.iter_mut().find(|s| s.url == url) {
+            s.info_ms = now_ms();
+        }
     }
 
     /// Point everything that uses server `from` at `to`: the same server reached at a new
@@ -3528,6 +3551,8 @@ impl Engine {
         self.state.servers.push(ServerRec {
             url: to.clone(),
             ttl_secs: info.ttl_secs,
+            version: info.version.clone(),
+            info_ms: now_ms(),
         });
         self.transports.remove(&from);
         self.conn.remove(&from);

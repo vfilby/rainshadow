@@ -268,6 +268,11 @@ private fun NetworkHeader(n: NetworkDTO) {
         Row(Modifier.weight(1f).clickable { AppModel.present(Sheet.Network(n.id)) }, verticalAlignment = Alignment.CenterVertically) {
             Text(n.name, color = T.fg, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             if (n.iAmOp) Text(" @", color = T.accent, fontFamily = FontFamily.Monospace)
+            // Its server is behind the newest release; Network details say which.
+            AppModel.serverUpdate(n.serverUrl)?.let { latest ->
+                Spacer(Modifier.width(6.dp))
+                Icon(Icons.Outlined.Info, "server update $latest available", tint = T.accent, modifier = Modifier.size(16.dp).testTag("server-update"))
+            }
         }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "${n.name} actions", tint = T.dim) }

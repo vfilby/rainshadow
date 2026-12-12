@@ -164,6 +164,9 @@
 
     {#each app.sidebar as s (s.net.id)}
       {@const status = app.serverStatus[s.net.server_url]}
+      {@const serverVersion = app.serverVersion(s.net.server_url)}
+      {@const serverUpdate = app.serverUpdate(s.net.server_url)}
+      {@const serverHost = s.net.server_url.replace(/^https?:\/\//, "")}
       {@const netActive = !!s.netBuf && bufferKey(s.netBuf.dto.id) === app.currentKey}
       <section class="net" aria-label="Network {s.net.name}" style:--network-color={shell.netColor(s.net.id)}>
         <div class="band" class:active={netActive}>
@@ -181,6 +184,17 @@
             {/if}
             <span class="as">as <b>{s.net.my_nick}</b>{#if s.net.i_am_op}<span class="op" title="you are an op here">&nbsp;@</span>{/if}</span>
           </button>
+          {#if serverUpdate}
+            <button
+              class="icon-btn server-update"
+              data-testid="server-update-{s.net.name}"
+              aria-label="{serverHost} runs rainshadow {serverVersion}; {serverUpdate} is out"
+              title="{serverHost} runs rainshadow {serverVersion} · {serverUpdate} is out. Whoever runs it can update it."
+              onclick={() => app.open({ kind: "privacy", network: s.net.id })}
+            >
+              <Icon name="info" size={14} />
+            </button>
+          {/if}
           <span class="band-actions">
             <button class="icon-btn" aria-label="New channel in {s.net.name}" title="New channel" onclick={() => app.open({ kind: "new_channel", network: s.net.id })}>
               <Icon name="plus" size={14} />
@@ -197,6 +211,15 @@
           </span>
           {#if menuFor === s.net.id}
             <div class="net-menu" role="menu">
+              <div class="server-line" data-testid="server-line-{s.net.name}">
+                <span class="label">server</span>
+                <span class="host">{serverHost}</span>
+                <span class="ver">
+                  {#if serverVersion}rainshadow {serverVersion}{:else}version not known yet{/if}
+                  {#if serverUpdate}<span class="behind" title="Whoever runs the server can update it.">· {serverUpdate} is out</span>{/if}
+                </span>
+              </div>
+              <hr />
               {#if s.net.i_am_op}
                 <button role="menuitem" onclick={() => menuAct(() => app.open({ kind: "invite", network: s.net.id }))}>Invite someone to {s.net.name}…</button>
               {/if}
@@ -513,6 +536,11 @@
     display: inline-flex;
     color: var(--rain);
   }
+  /* Beside the name, always (not only on hover): it says the server is behind. */
+  .band .server-update {
+    flex: none;
+    color: var(--accent);
+  }
   .as {
     margin-left: auto;
     flex: none;
@@ -576,6 +604,23 @@
     border: 0;
     border-top: 1px solid var(--border);
     margin: 4px 0;
+  }
+  .server-line {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 4px 10px 2px;
+    font-size: var(--text-sm);
+    color: var(--fg-dim);
+  }
+  .server-line .host {
+    color: var(--fg-strong);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .server-line .behind {
+    color: var(--accent);
   }
   .swatches {
     display: flex;

@@ -64,8 +64,9 @@ export interface Backend {
   revealDataDir(): Promise<void>;
 
   // updates (src-tauri/src/update.rs): every build on main is a GitHub release
-  /** The newer release found so far, if any (later ones arrive as `update_available`). */
-  updateStatus(): Promise<UpdateDto | null>;
+  /** What the last update check found, if one has run (later checks arrive as
+   *  `update_checked`; a newer release also as `update_available`). */
+  updateStatus(): Promise<UpdateCheckDto | null>;
   /** Ask GitHub now. Rejects {kind:"network"} when it can't be reached. */
   checkForUpdates(): Promise<UpdateCheckDto>;
   /** Open the newer release's page in the browser. */

@@ -8,6 +8,25 @@ release lists its commits.
 
 ## Unreleased
 
+### Server versions, and update checks that keep running
+
+- Every client now shows which release each server runs (from `GET /v2/info`) and marks a
+  network with an info icon when its server is older than the newest release, since every
+  push releases the apps and the server images under one version. Desktop: the icon sits
+  beside the network name in the sidebar (hover for both versions; click for "What the server
+  sees"), the network menu names the server and its release, and Settings > About shows the
+  newest release. Android and iOS: the icon sits beside the network name on the home screen
+  and Network details shows the server version and which release it should move to.
+  Terminal: `/server list` prints the version. The core re-reads `/v2/info` about once an
+  hour and whenever a server comes back, and emits `server_updated` on change.
+- The iOS app now checks for updates (it didn't before): a banner opens TestFlight when this
+  build is behind, and Settings has **Check for updates**. Android re-checks when the app
+  comes back to the foreground and every 6 hours while unlocked, not only after an unlock.
+  The desktop app already re-checked every 6 hours; it now also keeps the newest release
+  around for the server comparison and emits `update_checked` after every check.
+- `check_update` (FFI) and the desktop checker share one implementation
+  (`rainshadow_core::update::check`).
+
 ### A removed device can be linked again
 
 - Fixed: a device that was removed with `/device remove` and then linked again with a new

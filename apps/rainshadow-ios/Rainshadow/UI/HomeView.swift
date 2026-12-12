@@ -64,6 +64,9 @@ struct HomeView: View {
             if !model.offline.isEmpty {
                 OfflineBanner().listRowBackground(Color.clear)
             }
+            if let u = model.update {
+                UpdateBanner(update: u).listRowBackground(Color.clear)
+            }
             if !model.pendingJoins.isEmpty {
                 Section("Waiting to be let in") {
                     ForEach(model.pendingJoins) { j in PendingJoinRow(join: j) }
@@ -188,6 +191,7 @@ struct BufferRow: View {
 }
 
 private struct NetworkHeader: View {
+    @Environment(AppModel.self) private var model
     let network: NetworkDTO
     @Binding var sheet: HomeSheet?
 
@@ -197,6 +201,12 @@ private struct NetworkHeader: View {
                 HStack(spacing: 4) {
                     Text(network.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.fg)
                     if network.iAmOp { Text("@").font(.subheadline.monospaced()).foregroundStyle(Theme.accent) }
+                    // Its server is behind the newest release; Network details say which.
+                    if let latest = model.serverUpdate(network.serverUrl) {
+                        Image(systemName: "info.circle").font(.caption).foregroundStyle(Theme.accent)
+                            .accessibilityLabel("server update \(latest) available")
+                            .accessibilityIdentifier("server-update")
+                    }
                 }
             }
             .buttonStyle(.plain)
@@ -262,6 +272,29 @@ struct OfflineBanner: View {
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 12).fill(Theme.rain.opacity(0.12)))
+    }
+}
+
+/// A newer release than this build. TestFlight installs it; this just says so, since the
+/// app can be open for days without a trip to TestFlight.
+struct UpdateBanner: View {
+    let update: UpdateCheck
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "arrow.down.circle").foregroundStyle(Theme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("rainshadow \(update.latest ?? "") is available").font(.subheadline.weight(.medium))
+                Text("You have \(update.current). Update in TestFlight.").font(.caption).foregroundStyle(Theme.dim)
+            }
+            Spacer()
+            if let url = URL(string: "itms-beta://") {
+                Link("Open", destination: url).font(.caption.weight(.semibold))
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.accent.opacity(0.12)))
+        .accessibilityIdentifier("update-banner")
     }
 }
 

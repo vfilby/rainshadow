@@ -85,7 +85,17 @@ struct BufferDTO: Codable, Hashable, Identifiable {
     var read: ReadPosition
 }
 
-struct ServerDTO: Codable, Hashable { let url: String; let ttlSecs: Int }
+/// A server in use. `version` is its release from `/v2/info` (nil until read, or when the
+/// server predates reporting it); older than the newest release means it needs updating.
+struct ServerDTO: Codable, Hashable { let url: String; let ttlSecs: Int; let version: String? }
+
+/// `check_update`: this build against the newest GitHub release.
+struct UpdateCheck: Codable, Hashable {
+    let current: String
+    let latest: String?
+    let url: String?
+    let newer: Bool
+}
 
 struct NetworkDTO: Codable, Hashable, Identifiable {
     let id: String
@@ -356,6 +366,7 @@ enum CoreEvent: Decodable {
     case status(buffer: BufferRef, text: String)
     case error(buffer: BufferRef?, text: String)
     case connectivity(serverUrl: String, online: Bool, queued: Int)
+    case serverUpdated(ServerDTO)
     case threadUpdated(ThreadSummary)
     case comparedKeyChanged(network: String, nick: String)
     case pushKeysChanged
@@ -364,7 +375,7 @@ enum CoreEvent: Decodable {
     case other
 
     private enum K: String, CodingKey {
-        case type, line, buffer, from, to, topic, by, network, text, serverUrl, online, queued, id, thread, nick, transfer
+        case type, line, buffer, from, to, topic, by, network, text, serverUrl, online, queued, id, thread, nick, transfer, server
     }
 
     init(from decoder: Decoder) throws {
@@ -394,6 +405,7 @@ enum CoreEvent: Decodable {
         case "connectivity":
             self = .connectivity(serverUrl: try c.decode(String.self, forKey: .serverUrl), online: try c.decode(Bool.self, forKey: .online),
                                  queued: try c.decode(Int.self, forKey: .queued))
+        case "server_updated": self = .serverUpdated(try c.decode(ServerDTO.self, forKey: .server))
         case "thread_updated": self = .threadUpdated(try c.decode(ThreadSummary.self, forKey: .thread))
         case "compared_key_changed":
             self = .comparedKeyChanged(network: try c.decode(String.self, forKey: .network), nick: try c.decode(String.self, forKey: .nick))

@@ -93,4 +93,17 @@ enum Fmt {
     static func host(_ url: String) -> String {
         URL(string: url)?.host() ?? url
     }
+
+    /// `X.Y.Z` as numbers (a leading `v` and any tail ignored); nil when it isn't a version.
+    static func version(_ v: String?) -> [Int]? {
+        guard let v, let m = v.trimmingCharacters(in: .whitespaces).wholeMatch(of: /v?(\d+)\.(\d+)\.(\d+).*/) else { return nil }
+        return [Int(m.1) ?? 0, Int(m.2) ?? 0, Int(m.3) ?? 0]
+    }
+
+    /// Is `candidate` a newer release than `current`? False when either isn't a version.
+    static func isNewer(_ candidate: String?, than current: String?) -> Bool {
+        guard let a = version(candidate), let b = version(current) else { return false }
+        for i in 0..<3 where a[i] != b[i] { return a[i] > b[i] }
+        return false
+    }
 }

@@ -4,9 +4,12 @@
 //!
 //! * Release builds check 15 s after launch and every 6 hours while Settings → Check for
 //!   updates is on (debug builds only with `RAINSHADOW_UPDATE_URL`, so dev builds don't nag).
-//! * A newer release emits [`AppEventDto::UpdateAvailable`] (the UI shows a banner) and, once
-//!   per version and only if notifications are on, a macOS notification. The version already
-//!   notified is kept in `update-notified` in the app config dir.
+//! * Every check emits [`AppEventDto::UpdateChecked`] with what GitHub has, so the UI can
+//!   also tell when a *server* is behind (every push releases everything under one
+//!   version). A newer release than this build also emits [`AppEventDto::UpdateAvailable`]
+//!   (the UI shows a banner) and, once per version and only if notifications are on, a macOS
+//!   notification. The version already notified is kept in `update-notified` in the app
+//!   config dir.
 //! * rainshadow menu → Check for Updates… and Settings → Check now call [`check_for_updates`].
 //! * [`open_update`] opens the release page that the check found, never a URL from the webview.
 
@@ -24,10 +27,17 @@ const FIRST_CHECK: Duration = Duration::from_secs(15);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const NOTIFIED_FILE: &str = "update-notified";
 
-/// The newer release found last, if any.
+/// What the last check found: the newest release (whatever its age) and, if it is newer
+/// than this build, the update to offer.
 #[derive(Default)]
 pub struct Updates {
-    latest: Mutex<Option<UpdateDto>>,
+    last: Mutex<Option<UpdateCheckDto>>,
+}
+
+impl Updates {
+    fn update(&self) -> Option<UpdateDto> {
+        self.last.lock().expect("updates lock").as_ref().and_then(|c| c.update.clone())
+    }
 }
 
 /// Start the periodic check (see the module docs for when it runs).
@@ -50,25 +60,29 @@ pub fn spawn_periodic(app: &AppHandle) {
     });
 }
 
-/// Ask GitHub; remember, announce and (once per version) notify a newer release.
+/// Ask GitHub; remember and announce what it has, and (once per version) notify a newer
+/// release.
 async fn check(app: &AppHandle) -> Result<UpdateCheckDto, ErrorDto> {
-    let current = rainshadow_version::VERSION.to_string();
-    let release = rainshadow_core::update::latest_release(&format!("rainshadow/{current}"))
+    let r = rainshadow_core::update::check()
         .await
         .map_err(|e| ErrorDto { kind: "network".into(), message: e.to_string() })?;
-    let latest = release.as_ref().map(|r| r.version.clone());
-    let update = release
-        .filter(|r| rainshadow_version::is_newer(&r.version, &current))
-        .map(|r| UpdateDto { current: current.clone(), latest: r.version, url: r.url });
-    debug(|| format!("update check: {current} → {latest:?}"));
-    if let Some(u) = &update {
-        let known = app.state::<Updates>().latest.lock().expect("updates lock").replace(u.clone());
-        if known.as_ref() != Some(u) {
+    debug(|| format!("update check: {} → {:?}", r.current, r.latest));
+    let update = match (&r.latest, &r.url) {
+        (Some(latest), Some(url)) if r.newer => {
+            Some(UpdateDto { current: r.current.clone(), latest: latest.clone(), url: url.clone() })
+        }
+        _ => None,
+    };
+    let result = UpdateCheckDto { current: r.current, latest: r.latest, update };
+    let known = app.state::<Updates>().last.lock().expect("updates lock").replace(result.clone());
+    let _ = app.emit(APP_CHANNEL, AppEventDto::UpdateChecked { check: result.clone() });
+    if let Some(u) = &result.update {
+        if known.and_then(|k| k.update).as_ref() != Some(u) {
             let _ = app.emit(APP_CHANNEL, AppEventDto::UpdateAvailable { update: u.clone() });
         }
         notify_once(app, u);
     }
-    Ok(UpdateCheckDto { current, latest, update })
+    Ok(result)
 }
 
 fn notify_once(app: &AppHandle, u: &UpdateDto) {
@@ -92,10 +106,11 @@ fn notify_once(app: &AppHandle, u: &UpdateDto) {
     }
 }
 
-/// The newer release found so far (the UI asks at startup; later ones arrive as events).
+/// What the last check found, if one has run (the UI asks at startup; later checks arrive
+/// as `update_checked` events).
 #[tauri::command]
-pub async fn update_status(updates: State<'_, Updates>) -> Result<Option<UpdateDto>, ErrorDto> {
-    Ok(updates.latest.lock().expect("updates lock").clone())
+pub async fn update_status(updates: State<'_, Updates>) -> Result<Option<UpdateCheckDto>, ErrorDto> {
+    Ok(updates.last.lock().expect("updates lock").clone())
 }
 
 /// Check now, whatever the setting says (the user asked).
@@ -107,7 +122,7 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckDto, ErrorDt
 /// Open the newer release's page in the browser.
 #[tauri::command]
 pub async fn open_update(updates: State<'_, Updates>) -> Result<(), ErrorDto> {
-    let Some(url) = updates.latest.lock().expect("updates lock").as_ref().map(|u| u.url.clone()) else {
+    let Some(url) = updates.update().map(|u| u.url) else {
         return Err(ErrorDto::invalid("no update to open"));
     };
     std::process::Command::new("/usr/bin/open")

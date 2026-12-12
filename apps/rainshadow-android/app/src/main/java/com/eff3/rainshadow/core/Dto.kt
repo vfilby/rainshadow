@@ -211,6 +211,11 @@ data class InviteDTO(val id: String, val createdMs: Long = 0, val used: Boolean 
 @Serializable
 data class ConnectivityDTO(val url: String, val online: Boolean, val sinceMs: Long = 0, val queued: Int = 0)
 
+/** A server in use. `version` is its release from `/v2/info` (absent until read, or when the
+ *  server predates reporting it); older than the newest release means it needs updating. */
+@Serializable
+data class ServerDTO(val url: String, val ttlSecs: Long = 0, val version: String? = null)
+
 @Serializable
 data class DevMailbox(val inner: String = "", val stored: String = "", val cursor: Long = 0)
 
@@ -268,6 +273,7 @@ sealed interface CoreEvent {
     data class Status(val buffer: BufferRef, val text: String) : CoreEvent
     data class Error(val buffer: BufferRef?, val text: String) : CoreEvent
     data class Connectivity(val serverUrl: String, val online: Boolean, val queued: Int) : CoreEvent
+    data class ServerUpdated(val server: ServerDTO) : CoreEvent
     data object ThreadUpdated : CoreEvent
     data class ComparedKeyChanged(val nick: String) : CoreEvent
     data class HistoryTransfer(val transfer: HistoryTransferDTO) : CoreEvent
@@ -297,6 +303,7 @@ sealed interface CoreEvent {
                 "error" -> Error(o["buffer"]?.takeUnless { it is kotlinx.serialization.json.JsonNull }?.let { Core.json.decodeFromJsonElement(BufferRef.serializer(), it) }, str("text"))
                 "connectivity" -> Connectivity(str("server_url"), o.getValue("online").jsonPrimitive.booleanOrNull == true,
                     o["queued"]?.jsonPrimitive?.intOrNull ?: 0)
+                "server_updated" -> ServerUpdated(get("server", ServerDTO.serializer()))
                 "thread_updated" -> ThreadUpdated
                 "compared_key_changed" -> ComparedKeyChanged(str("nick"))
                 "history_transfer" -> HistoryTransfer(get("transfer", HistoryTransferDTO.serializer()))

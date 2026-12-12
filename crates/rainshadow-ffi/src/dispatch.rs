@@ -159,19 +159,9 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
         }
         // Is there a newer release? (The Android app is sideloaded: nothing else tells it.)
         // Works while locked; asks GitHub only, nothing about the user goes with it.
-        "check_update" => {
-            let current = rainshadow_version::VERSION.to_string();
-            let latest = rainshadow_core::update::latest_release(&format!("rainshadow/{current}"))
-                .await
-                .map_err(|e| ErrorDto { kind: "network".into(), message: e.to_string() })?;
-            let newer = latest.as_ref().is_some_and(|r| rainshadow_version::is_newer(&r.version, &current));
-            ok(serde_json::json!({
-                "current": current,
-                "latest": latest.as_ref().map(|r| r.version.clone()),
-                "url": latest.as_ref().map(|r| r.url.clone()),
-                "newer": newer,
-            }))
-        }
+        "check_update" => ok(rainshadow_core::update::check()
+            .await
+            .map_err(|e| ErrorDto { kind: "network".into(), message: e.to_string() })?),
         "set_poll_ms" => {
             let a = args!(args, { ms: u64 });
             ok(st.set_poll_ms(a.ms).await?)

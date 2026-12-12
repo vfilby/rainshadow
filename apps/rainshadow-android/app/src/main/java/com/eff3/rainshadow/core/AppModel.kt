@@ -42,6 +42,9 @@ object AppModel {
     /** Paging cursor per buffer: absent once the start of history is loaded. */
     private val older = mutableStateMapOf<String, Long>()
     val offline = mutableStateMapOf<String, Int>()
+    /** The servers the networks use, with the release each runs (from `/v2/info`). */
+    var servers by mutableStateOf<List<ServerDTO>>(emptyList())
+        private set
     var pendingJoins by mutableStateOf<List<PendingJoinDTO>>(emptyList())
         private set
     /** History owed to / sent to my other devices from this one, this run (SPEC §8.10). */
@@ -62,6 +65,21 @@ object AppModel {
     /** A newer release on GitHub (sideloaded: nothing else says so). */
     var update by mutableStateOf<UpdateCheck?>(null)
         private set
+    /** The newest release the last check found, newer than this build or not. Every push
+     *  releases everything under one version, so a server older than this needs updating. */
+    var latestRelease by mutableStateOf<String?>(null)
+        private set
+
+    /** What a network's server runs (null until read, or when it predates reporting it). */
+    fun serverVersion(url: String?): String? = servers.firstOrNull { it.url == url }?.version
+
+    /** The release a server should move to when the newest release is newer than what it
+     *  runs; null when it's current or either version is unknown. */
+    fun serverUpdate(url: String?): String? {
+        val v = serverVersion(url) ?: return null
+        val latest = latestRelease ?: return null
+        return if (Fmt.isNewer(latest, v)) latest else null
+    }
 
     /** Screens stacked over the home screen (the iOS app's sheets). */
     val sheets = mutableStateListOf<Sheet>()
@@ -99,6 +117,13 @@ object AppModel {
         scope.launch {
             syncBiometricAvailability()
             refreshInfo()
+        }
+        // Instances stay open a long time: re-ask while unlocked, not only at unlock.
+        scope.launch {
+            while (true) {
+                delay(UPDATE_EVERY_MS)
+                if (live && phase == "running") checkForUpdate()
+            }
         }
     }
 
@@ -183,6 +208,7 @@ object AppModel {
 
     private fun wipeMemory() {
         networks = emptyList()
+        servers = emptyList()
         historyTransfers = emptyList()
         buffers.clear()
         lines.clear()
@@ -256,20 +282,25 @@ object AppModel {
         if (booted) scope.launch {
             syncBiometricAvailability()
             if (info == null) refreshInfo()
+            if (live && phase == "running") checkForUpdate()
         }
     }
 
     // ----- updates -----
 
+    private const val UPDATE_EVERY_MS = 6 * 3600_000L
     private var lastUpdateCheck = 0L
 
-    /** Ask GitHub (through the core) at most every 6 hours; release builds only. */
+    /** Ask GitHub (through the core) at most every 6 hours (after unlock, on return to the
+     *  foreground, and on a timer while unlocked); release builds only. */
     suspend fun checkForUpdate(force: Boolean = false) {
         if (!checkUpdates || (BuildConfig.DEBUG && !force)) return
         val now = SystemClock.elapsedRealtime()
-        if (!force && lastUpdateCheck != 0L && now - lastUpdateCheck < 6 * 3600_000L) return
+        if (!force && lastUpdateCheck != 0L && now - lastUpdateCheck < UPDATE_EVERY_MS) return
         lastUpdateCheck = now
-        update = runCatching { Core.call<UpdateCheck>("check_update") }.getOrNull()?.takeIf { it.newer }
+        val r = runCatching { Core.call<UpdateCheck>("check_update") }.getOrNull() ?: return
+        r.latest?.let { latestRelease = it }
+        update = r.takeIf { it.newer }
     }
 
     // ----- loading -----
@@ -282,9 +313,12 @@ object AppModel {
         val c = scope.async { runCatching { Core.call<List<ConnectivityDTO>>("connectivity") }.getOrNull() }
         val p = scope.async { runCatching { Core.call<List<PendingJoinDTO>>("pending_joins") }.getOrNull() }
         val h = scope.async { runCatching { Core.call<List<HistoryTransferDTO>>("history_transfers") }.getOrNull() }
+        val s = scope.async { runCatching { Core.call<List<ServerDTO>>("servers") }.getOrNull() }
         val (nets, bufs, conn, joins) = listOf(n.await(), b.await(), c.await(), p.await())
         val hist = h.await()
+        val srv = s.await()
         if (!live || gen != lockGen) return
+        servers = srv.orEmpty()
         @Suppress("UNCHECKED_CAST")
         networks = (nets as List<NetworkDTO>?).orEmpty()
         historyTransfers = hist.orEmpty()
@@ -410,6 +444,8 @@ object AppModel {
                 toast = ev.text
             }
             is CoreEvent.Connectivity -> if (ev.online) offline.remove(ev.serverUrl) else offline[ev.serverUrl] = ev.queued
+            is CoreEvent.ServerUpdated ->
+                servers = if (servers.any { it.url == ev.server.url }) servers.map { if (it.url == ev.server.url) ev.server else it } else servers + ev.server
             CoreEvent.ThreadUpdated -> threadVersion++
             is CoreEvent.ComparedKeyChanged ->
                 toast = "${ev.nick}'s key changed since you compared fingerprints. Compare again before trusting it."

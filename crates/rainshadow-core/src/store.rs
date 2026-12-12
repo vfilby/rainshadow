@@ -439,6 +439,14 @@ pub struct PendingJoin {
 pub struct ServerRec {
     pub url: String,
     pub ttl_secs: u64,
+    /// The server's release (`version` in `GET /v2/info`), if it says. Shown to the user and
+    /// compared with the newest release to tell when the server needs updating.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// When `/v2/info` was last read (ms since Unix epoch); re-read every so often so a
+    /// server updated behind the client's back is noticed.
+    #[serde(default)]
+    pub info_ms: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

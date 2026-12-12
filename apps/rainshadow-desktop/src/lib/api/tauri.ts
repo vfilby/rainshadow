@@ -35,7 +35,6 @@ import type {
   SettingsDto,
   ThreadSummaryDto,
   UpdateCheckDto,
-  UpdateDto,
 } from "./bindings";
 
 export const EVENT_CHANNEL = "rainshadow://event";
@@ -55,7 +54,7 @@ export class TauriBackend implements Backend {
   appInfo = () => invoke<AppInfoDto>("app_info");
   retryStartup = () => invoke<AppInfoDto>("retry_startup");
   revealDataDir = () => invoke<void>("reveal_data_dir");
-  updateStatus = () => invoke<UpdateDto | null>("update_status");
+  updateStatus = () => invoke<UpdateCheckDto | null>("update_status");
   checkForUpdates = () => invoke<UpdateCheckDto>("check_for_updates");
   openUpdate = () => invoke<void>("open_update");
   useDataDir = (path: string | null) => invoke<AppInfoDto>("use_data_dir", { path });

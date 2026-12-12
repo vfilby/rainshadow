@@ -1448,6 +1448,8 @@ impl App {
                     self.server_lost(&server_url);
                 }
             }
+            // Shown by /server list; nothing to keep here.
+            Event::ServerUpdated(_) => {}
             // An in-progress seam ("removing scarlet…") settled: same line, final words.
             Event::SeamUpdated(l) => {
                 if let Some(i) = self.idx_of(&l.buffer)
@@ -3002,7 +3004,8 @@ impl App {
                 }
                 for s in servers {
                     let state = if self.offline.contains(&s.url) { "  (unreachable)" } else { "" };
-                    self.info(&format!("server {}  ttl {}d{state}", s.url, s.ttl_secs / 86400));
+                    let version = s.version.as_deref().unwrap_or("unknown");
+                    self.info(&format!("server {}  ttl {}d  version {version}{state}", s.url, s.ttl_secs / 86400));
                 }
             }
             Command::ServerMove { from, to } => {

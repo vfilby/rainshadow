@@ -24,7 +24,9 @@ From top to bottom, the sidebar shows:
 - One section per network, with your nick on that network and `@` if you're an op. Under
   it are the network's channels and direct messages, numbered for
   <kbd>Command</kbd>+<kbd>1</kbd> through <kbd>Command</kbd>+<kbd>9</kbd>. Secret channels
-  show a lock and their tag. Channels in a group show under the group's name.
+  show a lock and their tag. Channels in a group show under the group's name. A rain icon
+  beside the network name means its server is out of reach; an info icon means the server
+  is running an older release than the newest one (see [Updates](#updates)).
 
 Each network has a menu with actions such as **Invite someone to jpod…**,
 **New channel…**, **Browse channels…**, **Change nick…**, **What the server sees**, and
@@ -145,6 +147,22 @@ the app with the new one. The app doesn't install updates itself.
 To check now, choose **rainshadow** > **Check for Updates…**. To stop checking, turn off
 **Check for updates** in Settings. The update check is the only request rainshadow makes to
 anyone other than your servers; GitHub sees your IP address.
+
+Settings > About shows this app's version and the newest release.
+
+### Server versions
+
+Every release publishes the apps and the server under one version number, so the same check
+tells you when a server is behind. Each network's menu shows its server and the release it
+runs. When a newer release is out, an info icon appears beside the network name in the
+sidebar; hold the pointer over it to see both versions, or click it to open
+**What the server sees**, which names them too. Only the server's operator can update it;
+until they do, everything keeps working, as long as the two sides still speak the same API
+(see [Troubleshooting](Troubleshooting)).
+
+The app reads a server's version when it first uses it, whenever the server comes back after
+being out of reach, and about once an hour, so a server that's updated while the app is
+open is noticed within the hour.
 
 ## Data directory
 

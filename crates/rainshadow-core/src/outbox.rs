@@ -18,6 +18,9 @@ const BACKOFF_BASE_MS: u64 = 2_000;
 const BACKOFF_MAX_MS: u64 = 30_000;
 /// Given-up messages kept for `retry_pending`.
 const MAX_FAILED: usize = 200;
+/// How old a server's `/v2/info` may get before the poller re-reads it (its release, for
+/// "this server needs updating"; its retention).
+const INFO_REFRESH_MS: u64 = 60 * 60 * 1000;
 
 /// Reachability of one server URL.
 #[derive(Clone, Debug)]
@@ -244,15 +247,22 @@ impl Engine {
         }
     }
 
-    /// Offline servers whose next probe is due.
+    /// Offline servers whose next probe is due, plus online servers whose `/v2/info` is
+    /// older than [`INFO_REFRESH_MS`] (so a server updated behind the client's back is
+    /// noticed within the hour).
     pub(crate) fn probe_plan(&mut self) -> Vec<(String, Arc<dyn Transport>)> {
         let now = now_ms();
-        let due: Vec<String> = self
+        let mut due: Vec<String> = self
             .conn
             .iter()
             .filter(|(_, s)| !s.online && s.next_probe_ms <= now)
             .map(|(u, _)| u.clone())
             .collect();
+        for s in &self.state.servers {
+            if s.info_ms + INFO_REFRESH_MS <= now && !self.is_offline(&s.url) && !due.contains(&s.url) {
+                due.push(s.url.clone());
+            }
+        }
         due.into_iter()
             .filter_map(|u| self.transport_for(&u).ok().map(|t| (u, t)))
             .collect()
@@ -260,7 +270,12 @@ impl Engine {
 
     pub(crate) fn apply_probes(&mut self, results: Vec<(String, std::result::Result<ServerInfo, TransportError>)>) {
         for (url, r) in results {
+            self.touch_info(&url);
             match r {
+                Ok(info) => {
+                    self.record_info(&url, &info);
+                    self.mark_online(&url);
+                }
                 Err(e) if is_unavailable(&e) => self.mark_offline(&url),
                 // Reachable but unusable: the server's API differs from this client's (one
                 // of them needs updating). Keep it offline, so messages stay queued, and say

@@ -127,6 +127,7 @@
       app.close();
       app.goTo(e.buffer);
     } else if (e.type === "update_available") app.setUpdate(e.update);
+    else if (e.type === "update_checked") app.setUpdateCheck(e.check);
   }
 
   onMount(() => {

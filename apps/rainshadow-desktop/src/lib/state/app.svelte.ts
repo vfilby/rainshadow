@@ -14,10 +14,12 @@ import type {
   ServerDto,
   SettingsDto,
   ThreadSummaryDto,
+  UpdateCheckDto,
   UpdateDto,
   HistoryTransferDto,
 } from "../api";
 import { bufferKey, DEFAULT_SETTINGS, sameBuffer } from "../api";
+import { isNewer } from "../version";
 import { applySettings } from "./settings";
 import { CATCHUP, ShellState } from "./shell.svelte";
 import { errInfo } from "../errors";
@@ -210,6 +212,9 @@ export class AppState {
   version = $state("");
   /** A newer release than this build (update.rs), and whether "Later" hid its banner. */
   update = $state<UpdateDto | null>(null);
+  /** The newest release the last check found, newer than this build or not. Every push
+   *  releases everything under one version, so a server older than this needs updating. */
+  latestRelease = $state<string | null>(null);
   updateDismissed = $state(false);
   dataDir = $state("");
   /** RAINSHADOW_DATA_DIR pins the data dir: the locked screen can't offer another one. */
@@ -355,7 +360,7 @@ export class AppState {
       const info = await this.backend.appInfo();
       this.version = info.version;
       void this.backend.updateStatus().then(
-        (u) => u && this.setUpdate(u),
+        (c) => c && this.setUpdateCheck(c),
         () => {},
       );
       this.dataDirPinned = info.data_dir_from_env;
@@ -643,6 +648,12 @@ export class AppState {
       case "connectivity":
         this.onConnectivity(e.server_url, e.online, e.queued);
         break;
+      case "server_updated": {
+        const i = this.servers.findIndex((s) => s.url === e.server.url);
+        if (i >= 0) this.servers[i] = e.server;
+        else this.servers = [...this.servers, e.server];
+        break;
+      }
       case "status":
         this.info(e.text, bufferKey(e.buffer));
         if (e.buffer.kind === "status") void this.refreshPending();
@@ -851,14 +862,34 @@ export class AppState {
   setUpdate(u: UpdateDto): void {
     if (this.update?.latest !== u.latest) this.updateDismissed = false;
     this.update = u;
+    if (!this.latestRelease || isNewer(u.latest, this.latestRelease)) this.latestRelease = u.latest;
+  }
+
+  /** An update check finished (startup status, the periodic check, or Check now). */
+  setUpdateCheck(c: UpdateCheckDto): void {
+    if (c.latest) this.latestRelease = c.latest;
+    if (c.update) this.setUpdate(c.update);
+  }
+
+  /** What a network's server is running, from its `/v2/info` (null until read, or when
+   *  the server predates reporting it). */
+  serverVersion(url: string | null | undefined): string | null {
+    return this.servers.find((s) => s.url === url)?.version ?? null;
+  }
+
+  /** The release a server should move to, when the newest release is newer than what it
+   *  runs; null when it's current or either version is unknown. */
+  serverUpdate(url: string | null | undefined): string | null {
+    const v = this.serverVersion(url);
+    return v && isNewer(this.latestRelease, v) ? this.latestRelease : null;
   }
 
   /** rainshadow menu → Check for Updates…, Settings → Check now. */
   async checkForUpdates(): Promise<void> {
     try {
       const r = await this.backend.checkForUpdates();
+      this.setUpdateCheck(r);
       if (r.update) {
-        this.setUpdate(r.update);
         this.updateDismissed = false;
       } else {
         this.toast(r.latest ? `rainshadow ${r.current} is the latest version` : `no releases published yet (this is ${r.current})`);

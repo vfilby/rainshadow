@@ -169,6 +169,9 @@ pub struct ServerEntry {
     /// e.g. `http://127.0.0.1:7878`
     pub url: String,
     pub ttl_secs: u64,
+    /// The server's release (`X.Y.Z`), once learned from `GET /v2/info`. Every build on main
+    /// is a release of everything, so a server older than the newest release needs updating.
+    pub version: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -763,6 +766,10 @@ pub enum Event {
     /// A server went offline or came back, or the number of queued outbox messages for it
     /// changed. Drives the "offline" banner: show it while any server is `online: false`.
     Connectivity { server_url: String, online: bool, since_ms: u64, queued: usize },
+    /// A server's release or retention changed (learned from `GET /v2/info`: when it is
+    /// first used, when it comes back, and about once an hour). Replace the entry with the
+    /// same `url`; [`Client::servers`] has the whole list.
+    ServerUpdated(ServerEntry),
     /// A line was removed from local history for good ([`Client::discard_pending`]).
     /// Drop it from the view; it will not appear in any history, search or thread again.
     LineRemoved { buffer: BufferId, id: MsgId },

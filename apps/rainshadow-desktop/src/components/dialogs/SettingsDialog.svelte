@@ -246,6 +246,9 @@
     <div>
       <div class="brand">rainshadow</div>
       <div class="dim" data-testid="about-version">version {app.version} · {app.backend.kind === "mock" ? "mock backend (no server, no crypto)" : "rainshadow-core"}</div>
+      {#if app.latestRelease}
+        <div class="dim small" data-testid="about-latest">newest release {app.latestRelease}{#if app.update} · <button class="linkish" onclick={() => app.openUpdate()}>download</button>{/if}</div>
+      {/if}
       <div class="updates">
         <label class="check small">
           <input type="checkbox" checked={app.settings.check_updates} onchange={(e) => app.updateSettings({ check_updates: e.currentTarget.checked })} data-testid="set-check-updates" />

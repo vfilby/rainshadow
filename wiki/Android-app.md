@@ -80,9 +80,17 @@ text, or mark it unread from there. Links in messages are shown but never opened
 
 ## Updates
 
-The app checks GitHub for a newer release every few hours while it's unlocked, and shows a
-banner that opens the release page. Download the new APK and open it to update. To stop
-checking, turn off **Check for updates** in Settings.
+The app checks GitHub for a newer release after you unlock it, when you come back to it, and
+every 6 hours while it stays unlocked. When there is one, it shows a banner that opens the
+release page. Download the new APK and open it to update. To stop checking, turn off
+**Check for updates** in Settings. Settings > About shows the app's version and the newest
+release.
+
+Every release publishes the apps and the server under one version number, so the same check
+tells you when a server is behind. **Network details** shows the server's version. When a
+newer release is out, an info icon appears beside the network's name on the home screen, and
+Network details says which release the server should move to. Only the server's operator can
+update it; until they do, everything keeps working.
 
 ## Erase the app's data
 

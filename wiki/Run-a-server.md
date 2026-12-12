@@ -207,6 +207,11 @@ mailbox, and invite mailboxes hold at most 64 entries of 64 KiB each.
 If a release changes the client API, clients that can't talk to the server say so and keep
 their messages queued until one side is updated.
 
+Clients show the server's version (from `GET /v2/info`) in each network's menu or details,
+and mark the network with an info icon when the server runs an older release than the newest
+one on GitHub. They re-read the version about once an hour and whenever the server comes
+back, so the icon clears within the hour of an update.
+
 ### Roll back an update
 
 1. Stop the stack.

@@ -43,6 +43,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -601,6 +602,12 @@ fun NetworkSheet(network: String) {
         FormSection("Network") {
             LabeledValue("Name", n.name)
             LabeledValue("Server", Fmt.host(n.serverUrl))
+            LabeledValue("Server version", AppModel.serverVersion(n.serverUrl) ?: "not known yet")
+            AppModel.serverUpdate(n.serverUrl)?.let { latest -> Row {
+                Icon(Icons.Outlined.Info, null, tint = T.accent, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("rainshadow $latest is out. Whoever runs ${Fmt.host(n.serverUrl)} can update it; until then everything keeps working.", color = T.accent, fontSize = 12.sp)
+            } }
             if (!n.serverUrl.startsWith("https://")) Row {
                 Icon(Icons.Outlined.Warning, null, tint = T.rain, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))

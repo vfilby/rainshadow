@@ -29,6 +29,44 @@ pub struct Release {
     pub url: String,
 }
 
+/// This build against the newest release ([`check`]). Every build on main releases every
+/// client and the server images under one version, so `latest` is also what a server
+/// should be running: a server whose `/v2/info` version is older needs updating
+/// ([`server_behind`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct UpdateCheck {
+    /// This build's version (X.Y.Z).
+    pub current: String,
+    /// The newest published release (None before the first one).
+    pub latest: Option<String>,
+    /// Its release page.
+    pub url: Option<String>,
+    /// `latest` is newer than `current`.
+    pub newer: bool,
+}
+
+/// Ask GitHub for the newest release and compare it with this build.
+pub async fn check() -> Result<UpdateCheck, TransportError> {
+    let current = rainshadow_version::VERSION.to_string();
+    let release = latest_release(&format!("rainshadow/{current}")).await?;
+    let newer = release.as_ref().is_some_and(|r| rainshadow_version::is_newer(&r.version, &current));
+    Ok(UpdateCheck {
+        current,
+        latest: release.as_ref().map(|r| r.version.clone()),
+        url: release.map(|r| r.url),
+        newer,
+    })
+}
+
+/// Does a server running `server_version` (from `/v2/info`; None when it doesn't say)
+/// have a newer release waiting? Unknown versions are never "behind".
+pub fn server_behind(server_version: Option<&str>, latest: Option<&str>) -> bool {
+    match (server_version, latest) {
+        (Some(s), Some(l)) => rainshadow_version::is_newer(l, s),
+        _ => false,
+    }
+}
+
 #[derive(Deserialize)]
 struct GhRelease {
     tag_name: String,
@@ -117,6 +155,17 @@ mod tests {
         assert!(parse_release(b"not json", RELEASES_PAGE).is_err());
         let local = br#"{"tag_name":"v1.0.0","html_url":"http://127.0.0.1:9/r/1"}"#;
         assert!(parse_release(local, &origin("http://127.0.0.1:9/latest").unwrap()).is_ok());
+    }
+
+    #[test]
+    fn server_behind_compares_releases() {
+        assert!(server_behind(Some("0.2.30"), Some("0.2.31")));
+        assert!(server_behind(Some("0.2.30"), Some("0.3.0")));
+        assert!(!server_behind(Some("0.2.31"), Some("0.2.31")));
+        assert!(!server_behind(Some("0.2.32"), Some("0.2.31")));
+        // Unknown on either side is never "behind".
+        assert!(!server_behind(None, Some("0.2.31")));
+        assert!(!server_behind(Some("0.2.30"), None));
     }
 
     /// Talks to GitHub: `cargo test -p rainshadow-core -- --ignored live_latest_release`.

@@ -24,6 +24,8 @@ final class AppModel {
     /// Paging cursor per buffer: `nil` once the start of history is loaded.
     private(set) var older: [String: Int?] = [:]
     private(set) var offline: [String: (queued: Int, since: Date)] = [:]
+    /// The servers the networks use, with the release each runs (from `/v2/info`).
+    private(set) var servers: [ServerDTO] = []
     private(set) var pendingJoins: [PendingJoinDTO] = []
     /// History owed to / sent to my other devices from this one, this run (SPEC §8.10).
     private(set) var historyTransfers: [HistoryTransferDTO] = []
@@ -47,6 +49,47 @@ final class AppModel {
     private(set) var pollMs = UserDefaults.standard.object(forKey: "pollMs") as? Int ?? 2000 {
         didSet { UserDefaults.standard.set(pollMs, forKey: "pollMs") }
     }
+    /// Ask GitHub for the newest release (the only request that goes anywhere but a server).
+    var checkUpdates = UserDefaults.standard.object(forKey: "checkUpdates") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(checkUpdates, forKey: "checkUpdates")
+            if checkUpdates { Task { await checkForUpdate(force: true) } } else { update = nil }
+        }
+    }
+
+    // ----- updates -----
+
+    /// A newer release than this build (TestFlight has it).
+    private(set) var update: UpdateCheck?
+    /// The newest release the last check found, newer than this build or not. Every push
+    /// releases everything under one version, so a server older than this needs updating.
+    private(set) var latestRelease: String?
+    private var lastUpdateCheck: Date?
+    private static let updateEvery: TimeInterval = 6 * 3600
+
+    /// Ask GitHub (through the core) at most every 6 hours: after unlock, on return to the
+    /// foreground, and on a timer while unlocked. Release builds only.
+    func checkForUpdate(force: Bool = false) async {
+        guard checkUpdates else { return }
+        #if DEBUG
+        guard force else { return }
+        #endif
+        if !force, let last = lastUpdateCheck, Date().timeIntervalSince(last) < Self.updateEvery { return }
+        lastUpdateCheck = Date()
+        guard let r: UpdateCheck = try? await core.call("check_update") else { return }
+        if let l = r.latest { latestRelease = l }
+        update = r.newer ? r : nil
+    }
+
+    /// What a network's server runs (nil until read, or when it predates reporting it).
+    func serverVersion(_ url: String?) -> String? { servers.first { $0.url == url }?.version }
+
+    /// The release a server should move to when the newest release is newer than what it
+    /// runs; nil when it's current or either version is unknown.
+    func serverUpdate(_ url: String?) -> String? {
+        guard let v = serverVersion(url), let latest = latestRelease, Fmt.isNewer(latest, than: v) else { return nil }
+        return latest
+    }
 
     private let core = Core.shared
 
@@ -67,6 +110,13 @@ final class AppModel {
         AppModel.current = self
         bootPush()
         await refreshInfo()
+        // Instances stay open a long time: re-ask while unlocked, not only at unlock.
+        Task { [weak self] in
+            while let self {
+                try? await Task.sleep(for: .seconds(Self.updateEvery))
+                if self.live, self.phase == .running { await self.checkForUpdate() }
+            }
+        }
     }
 
     /// Events go to the one live model.
@@ -125,6 +175,7 @@ final class AppModel {
                 Platform.harden(Platform.dataDir())
                 await reloadAll()
                 await syncPush()
+                await checkForUpdate()
             }
         } catch let e as CoreError {
             if gen != lockGen { return }
@@ -155,6 +206,7 @@ final class AppModel {
 
     private func wipeMemory() {
         networks = []
+        servers = []
         buffers = [:]
         lines = [:]
         older = [:]
@@ -290,10 +342,12 @@ final class AppModel {
         async let c: [ConnectivityDTO] = core.call("connectivity")
         async let p: [PendingJoinDTO] = core.call("pending_joins")
         async let h: [HistoryTransferDTO] = core.call("history_transfers")
+        async let s: [ServerDTO] = core.call("servers")
         let gen = lockGen
-        let (nets, bufs, conn, joins, hist) = (try? await n, try? await b, try? await c, try? await p, try? await h)
+        let (nets, bufs, conn, joins, hist, srv) = (try? await n, try? await b, try? await c, try? await p, try? await h, try? await s)
         guard live, gen == lockGen else { return }
         historyTransfers = hist ?? []
+        servers = srv ?? []
         networks = nets ?? []
         buffers = Dictionary((bufs ?? []).map { ($0.id.id, $0) }, uniquingKeysWith: { _, x in x })
         offline = [:]
@@ -409,6 +463,8 @@ final class AppModel {
             toast = text
         case .connectivity(let url, let online, let queued):
             if online { offline[url] = nil } else { offline[url] = (queued, offline[url]?.since ?? Date()) }
+        case .serverUpdated(let s):
+            if let i = servers.firstIndex(where: { $0.url == s.url }) { servers[i] = s } else { servers.append(s) }
         case .threadUpdated:
             threadVersion &+= 1
         case .comparedKeyChanged(_, let nick):

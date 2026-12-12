@@ -531,6 +531,12 @@ made (`HttpTransport::new`), so links, stored networks and every client go throu
 * `GET /v2/info` reports `protocol` (the API, [`PROTOCOL_VERSION`]) and, since 0.1, `version`
   (the server release). A client whose probe finds another protocol keeps the server offline,
   queues as usual and reports the mismatch once (`Event::Error`), naming which side to update.
+* A client keeps each server's `version` (read when the server is first used, when it comes
+  back after being unreachable, and about hourly; `Event::ServerUpdated` on change) and shows
+  it. Every build on main releases the clients and the server images under one version, so
+  the client's own update check (the newest GitHub release) also says when a server is behind;
+  the client marks the network and names the release, and nothing else changes: an older
+  server keeps working while the protocol matches.
 * The database schema is numbered (`PRAGMA user_version`). A server applies the migrations it
   is missing at start, each in a transaction, after copying the database to
   `<db>.schema<N>-<unix time>.bak`; downgrading means stopping the server and restoring that

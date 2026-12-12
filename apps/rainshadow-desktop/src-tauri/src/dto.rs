@@ -146,6 +146,9 @@ pub enum AppEventDto {
     OpenBuffer { buffer: BufferRef },
     /// A newer release is out (update.rs; found by the periodic or a manual check).
     UpdateAvailable { update: UpdateDto },
+    /// An update check finished (update.rs): what the newest release is, newer or not. The
+    /// UI compares it with each server's version.
+    UpdateChecked { check: UpdateCheckDto },
 }
 
 /// A newer release than this build.

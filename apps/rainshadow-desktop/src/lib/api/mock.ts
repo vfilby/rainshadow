@@ -569,7 +569,9 @@ export class MockBackend implements Backend {
   }
 
   private seed() {
-    this.servers_.push({ url: SERVER, ttl_secs: 14 * 86400 });
+    // The server runs this build's version, so `?update` (GitHub has a newer one) also
+    // means the server is behind.
+    this.servers_.push({ url: SERVER, ttl_secs: 14 * 86400, version: MOCK_VERSION });
     const berry = this.member("blackberry", true, false);
     const ruffles = this.member("ruffles", false, false);
     const granny = this.member("granny", false, false);
@@ -765,8 +767,8 @@ export class MockBackend implements Backend {
       : null;
   }
 
-  async updateStatus(): Promise<UpdateDto | null> {
-    return this.mockUpdate();
+  async updateStatus(): Promise<UpdateCheckDto | null> {
+    return this.checkForUpdates();
   }
 
   async checkForUpdates(): Promise<UpdateCheckDto> {

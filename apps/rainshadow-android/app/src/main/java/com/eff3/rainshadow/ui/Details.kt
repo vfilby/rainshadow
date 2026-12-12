@@ -326,6 +326,7 @@ fun SettingsSheet(activity: FragmentActivity) {
         }
         FormSection("About") {
             LabeledValue("Version", AppModel.info?.version ?: "")
+            AppModel.latestRelease?.let { LabeledValue("Newest release", it) }
             Text(
                 "MLS with the X-Wing post-quantum ciphersuite, relayed through a server that stores only sealed blobs. Keys never leave this device.",
                 color = T.muted, fontSize = 12.sp,

@@ -29,6 +29,31 @@ test.describe("updates", () => {
     await expect(banner).toBeVisible();
   });
 
+  test("a server behind the newest release gets an info icon and a note in its menu", async ({ page }) => {
+    await page.goto(`${APP}&update`);
+    await expect(page.getByTestId("shell")).toBeVisible();
+    const icon = page.getByTestId("server-update-jpod");
+    await expect(icon).toBeVisible();
+    await expect(icon).toHaveAttribute("title", /runs rainshadow 0\.0\.1 · 0\.0\.2 is out/);
+    await page.getByTestId("net-jpod").hover();
+    await page.getByRole("button", { name: "More for jpod" }).click();
+    await expect(page.getByTestId("server-line-jpod")).toContainText("rainshadow 0.0.1");
+    await expect(page.getByTestId("server-line-jpod")).toContainText("0.0.2 is out");
+    await page.keyboard.press("Escape");
+    // Opens "What the server sees", which names the version too.
+    await icon.click();
+    await expect(page.getByTestId("privacy-dialog")).toContainText("rainshadow 0.0.1 (0.0.2 is out");
+  });
+
+  test("no icon when the server is current", async ({ page }) => {
+    await page.goto(APP);
+    await expect(page.getByTestId("shell")).toBeVisible();
+    await expect(page.getByTestId("server-update-jpod")).toHaveCount(0);
+    await page.getByTestId("net-jpod").hover();
+    await page.getByRole("button", { name: "More for jpod" }).click();
+    await expect(page.getByTestId("server-line-jpod")).toContainText("rainshadow 0.0.1");
+  });
+
   test("no banner when up to date; checking says so", async ({ page }) => {
     await page.goto(APP);
     await expect(page.getByTestId("shell")).toBeVisible();

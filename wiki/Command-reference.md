@@ -96,7 +96,7 @@ To see help for one command in the client, enter `/help <command>`.
 | `/network revoke <id>` | Stop an unused invite link from working. |
 | `/network leave` | Leave the current network on all your devices and delete its local history. In the terminal client, enter it twice within 30 seconds to confirm. |
 | `/network list` | List the networks you're on. Alias: `/net` for `/network`. |
-| `/server list` | List the servers your networks use. |
+| `/server list` | List the servers your networks use, with each one's retention and the release it runs. |
 | `/server move <old url> <new url>` | Point your networks at a server's new address, after checking that it's the same server. |
 
 ## Devices

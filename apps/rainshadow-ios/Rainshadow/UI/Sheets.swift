@@ -695,6 +695,11 @@ struct NetworkView: View {
                 Section("Network") {
                     LabeledContent("Name", value: n.name)
                     LabeledContent("Server", value: Fmt.host(n.serverUrl))
+                    LabeledContent("Server version", value: model.serverVersion(n.serverUrl) ?? "not known yet")
+                    if let latest = model.serverUpdate(n.serverUrl) {
+                        Label("rainshadow \(latest) is out. Whoever runs \(Fmt.host(n.serverUrl)) can update it; until then everything keeps working.", systemImage: "info.circle")
+                            .font(.caption).foregroundStyle(Theme.accent)
+                    }
                     if !n.serverUrl.hasPrefix("https://") {
                         Label("This server isn't using TLS. Messages are still end-to-end encrypted, but your network can see when you talk to it.", systemImage: "exclamationmark.triangle")
                             .font(.caption).foregroundStyle(Theme.rain)

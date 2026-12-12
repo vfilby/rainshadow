@@ -234,11 +234,15 @@ impl From<&BufferInfo> for BufferDto {
 pub struct ServerDto {
     pub url: String,
     pub ttl_secs: u64,
+    /// The server's release (X.Y.Z) from `GET /v2/info`; absent until first read, or when
+    /// the server predates reporting it. Older than the newest release = it needs updating.
+    #[ts(optional)]
+    pub version: Option<String>,
 }
 
 impl From<&ServerEntry> for ServerDto {
     fn from(s: &ServerEntry) -> Self {
-        ServerDto { url: s.url.clone(), ttl_secs: s.ttl_secs }
+        ServerDto { url: s.url.clone(), ttl_secs: s.ttl_secs, version: s.version.clone() }
     }
 }
 
@@ -1187,6 +1191,9 @@ pub enum EventDto {
     /// offline banner while any server is `online: false`; call `connectivity` for retry
     /// timing.
     Connectivity { server_url: String, online: bool, since_ms: u64, queued: usize },
+    /// A server's release or retention changed (read from `/v2/info` when it is first used,
+    /// when it comes back, and about hourly). Replace the `servers` entry with the same url.
+    ServerUpdated { server: ServerDto },
     /// A discarded queued/failed message is gone for good: drop it from the view. Parents
     /// whose reply count changed arrive as `line_updated`.
     LineRemoved { buffer: BufferRef, id: String },
@@ -1245,6 +1252,7 @@ impl From<&Event> for EventDto {
                 since_ms: *since_ms,
                 queued: *queued,
             },
+            Event::ServerUpdated(s) => EventDto::ServerUpdated { server: s.into() },
             Event::LineRemoved { buffer, id } => {
                 EventDto::LineRemoved { buffer: buffer.into(), id: id.to_hex() }
             }

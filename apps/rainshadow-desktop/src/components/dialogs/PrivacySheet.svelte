@@ -19,6 +19,13 @@
   const name = $derived(net?.name ?? "this network");
   const server = $derived(net?.server_url.replace(/^https?:\/\//, "") ?? "the server");
   const ttl = $derived(app.servers.find((s) => s.url === net?.server_url)?.ttl_secs ?? null);
+  const serverVersion = $derived(app.serverVersion(net?.server_url));
+  const serverUpdate = $derived(app.serverUpdate(net?.server_url));
+  const serverLine = $derived(
+    `the server ${name} uses · run by whoever gave the creation link` +
+      (serverVersion ? ` · rainshadow ${serverVersion}` : "") +
+      (serverUpdate ? ` (${serverUpdate} is out; its operator can update it)` : ""),
+  );
 
   // svelte-ignore state_referenced_locally
   let tab = $state(["network", "server", "mac"].includes(initial) ? initial : "server");
@@ -76,7 +83,7 @@
 
 <Dialog
   title={tab === "network" ? `What others on ${name} can tell` : tab === "mac" ? "What stays on this Mac" : `What ${server} sees`}
-  subtitle={tab === "server" ? `the server ${name} uses · run by whoever gave the creation link` : null}
+  subtitle={tab === "server" ? serverLine : null}
   onclose={() => app.close()}
   testid="privacy-dialog"
   width={960}

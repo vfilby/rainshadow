@@ -133,4 +133,16 @@ object Fmt {
 
     /** Host of a server URL, for banners. */
     fun host(url: String): String = runCatching { Uri.parse(url).host }.getOrNull() ?: url
+
+    /** `X.Y.Z` as numbers (a leading `v` and any tail ignored); null when it isn't a version. */
+    fun version(v: String?): List<Int>? =
+        Regex("""^v?(\d+)\.(\d+)\.(\d+)""").find(v?.trim() ?: return null)?.groupValues?.drop(1)?.map { it.toInt() }
+
+    /** Is `candidate` a newer release than `current`? False when either isn't a version. */
+    fun isNewer(candidate: String?, current: String?): Boolean {
+        val a = version(candidate) ?: return false
+        val b = version(current) ?: return false
+        for (i in 0..2) if (a[i] != b[i]) return a[i] > b[i]
+        return false
+    }
 }

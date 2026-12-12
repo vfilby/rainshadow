@@ -767,7 +767,7 @@ impl FakeBackend {
     pub fn new(start_ms: u64, bots: bool) -> Self {
         let (tx, _) = broadcast::channel(1024);
         let mut st = State {
-            servers: vec![ServerEntry { url: "http://127.0.0.1:7878".into(), ttl_secs: 14 * 86400 }],
+            servers: vec![ServerEntry { url: "http://127.0.0.1:7878".into(), ttl_secs: 14 * 86400, version: None }],
             nets: vec![],
             buffers: vec![],
             lines: BTreeMap::new(),
@@ -1233,7 +1233,7 @@ impl Backend for FakeBackend {
         let (info, buf, note) = {
             let mut st = self.lock();
             if !st.servers.iter().any(|s| s.url == url) {
-                st.servers.push(ServerEntry { url: url.clone(), ttl_secs: 14 * 86400 });
+                st.servers.push(ServerEntry { url: url.clone(), ttl_secs: 14 * 86400, version: None });
             }
             st.counter += 1;
             let id = NetworkId(bytes(900 + st.counter));

@@ -17,11 +17,21 @@ struct Cut {
     down: AtomicBool,
     /// Writes get 401 (a permanent, non-network error).
     unauth: AtomicBool,
+    /// What `/v2/info` reports as the server's release.
+    version: std::sync::Mutex<Option<String>>,
 }
 
 impl Cut {
     fn new(inner: Arc<MemTransport>) -> Arc<Self> {
-        Arc::new(Cut { inner, down: AtomicBool::new(false), unauth: AtomicBool::new(false) })
+        Arc::new(Cut {
+            inner,
+            down: AtomicBool::new(false),
+            unauth: AtomicBool::new(false),
+            version: std::sync::Mutex::new(Some("0.2.30".into())),
+        })
+    }
+    fn set_version(&self, v: &str) {
+        *self.version.lock().unwrap() = Some(v.into());
     }
     fn set(&self, down: bool) {
         self.down.store(down, Ordering::SeqCst);
@@ -39,7 +49,9 @@ impl Cut {
 impl Transport for Cut {
     async fn info(&self) -> Result<ServerInfo, TransportError> {
         self.check()?;
-        self.inner.info().await
+        let mut i = self.inner.info().await?;
+        i.version = self.version.lock().unwrap().clone();
+        Ok(i)
     }
     async fn create_network(&self, ticket: &str, key_hash: [u8; 32]) -> Result<ServerNetId, TransportError> {
         self.check()?;
@@ -555,4 +567,45 @@ async fn failed_message_can_be_retried_or_discarded() {
     poll(&[&n.alice, &n.bob]).await;
     let t = texts(&n.bob.history(&general, 50).await.unwrap());
     assert!(t.contains(&"retry me".to_string()) && !t.contains(&"throw me away".to_string()), "{t:?}");
+}
+
+/// The server's release is kept from `/v2/info` (shown to the user; compared with the newest
+/// release to say when the server needs updating) and re-read when the server comes back,
+/// with a `ServerUpdated` event when it changed.
+#[tokio::test]
+async fn server_version_is_kept_and_refreshed_on_reconnect() {
+    let n = setup().await;
+    let before = n.alice.servers().await;
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].version.as_deref(), Some("0.2.30"));
+    // bob talks to the bare MemTransport, which says nothing about its version.
+    assert_eq!(n.bob.servers().await[0].version, None);
+
+    // The server is updated while alice is cut off; the probe that finds it back reads it.
+    n.cut.set(true);
+    n.alice.retry_now().await;
+    n.alice.poll_once().await.unwrap();
+    n.cut.set_version("0.2.31");
+    let evs = reconnect(&n).await;
+    let updated: Vec<_> = evs
+        .iter()
+        .filter_map(|e| match e {
+            Event::ServerUpdated(s) => Some((s.url.clone(), s.version.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(updated, vec![(URL.to_string(), Some("0.2.31".to_string()))]);
+    assert_eq!(n.alice.servers().await[0].version.as_deref(), Some("0.2.31"));
+
+    // The same version again is no news.
+    n.cut.set(true);
+    n.alice.retry_now().await;
+    n.alice.poll_once().await.unwrap();
+    let evs = reconnect(&n).await;
+    assert!(!evs.iter().any(|e| matches!(e, Event::ServerUpdated(_))), "{evs:?}");
+
+    // It survives a restart.
+    drop(n.alice);
+    let again = client(n.cut.clone(), n.dirs[0].path()).await;
+    assert_eq!(again.servers().await[0].version.as_deref(), Some("0.2.31"));
 }

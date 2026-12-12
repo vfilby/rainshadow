@@ -72,6 +72,20 @@ link's label differs from its URL, the URL is shown.
 Notifications are off until you turn them on in Settings. See
 [Notifications](Notifications#ios-app).
 
+## Updates
+
+New builds arrive through TestFlight. The app also checks GitHub for the newest release after
+you unlock it, when you come back to it, and every 6 hours while it stays unlocked, and shows
+a banner with an **Open** button for TestFlight when this build is behind. To stop checking,
+turn off **Check for updates** in Settings. Settings > About shows the app's version and the
+newest release.
+
+Every release publishes the apps and the server under one version number, so the same check
+tells you when a server is behind. **Network details** shows the server's version. When a
+newer release is out, an info icon appears beside the network's name on the home screen, and
+Network details says which release the server should move to. Only the server's operator can
+update it; until they do, everything keeps working.
+
 ## Erase the app's data
 
 To remove everything from this iPhone, tap **Erase everything on this iPhone…** in
