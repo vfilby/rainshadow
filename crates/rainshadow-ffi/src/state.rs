@@ -148,8 +148,14 @@ impl State {
     pub async fn app_info(&self) -> AppInfo {
         let running = self.client.read().await.is_some();
         let avail = keychain::availability();
-        let at_rest = if running { None } else { self.inspect().ok() };
-        let startup_error = self.startup_error.lock().expect("startup lock").clone();
+        let inspected = if running { None } else { Some(self.inspect()) };
+        // A data dir that can't be read is an error worth showing, not a blank screen.
+        let unreadable = match &inspected {
+            Some(Err(e)) => Some(e.message.clone()),
+            _ => None,
+        };
+        let at_rest = inspected.and_then(Result::ok);
+        let startup_error = self.startup_error.lock().expect("startup lock").clone().or(unreadable);
         let phase = if running {
             "running"
         } else if startup_error.is_some() {
@@ -225,8 +231,9 @@ impl State {
         self.start(Some(key?), generation).await
     }
 
-    /// Shows the system Face ID prompt (blocking thread), then starts.
-    pub async fn unlock_biometric(&self) -> R<()> {
+    /// Shows the system Face ID prompt (blocking thread), then starts. On Android the app
+    /// has already shown its biometric prompt and passes the wrapping key it unsealed.
+    pub async fn unlock_biometric(&self, kek: Option<Zeroizing<[u8; 32]>>) -> R<()> {
         if self.client.read().await.is_some() {
             return Ok(());
         }
@@ -240,9 +247,12 @@ impl State {
                 kind: "biometric".into(),
                 message: "Face ID unlock no longer works (enrolment changed?); use the passcode".into(),
             };
-            let kek = keychain::load(&account)
-                .map_err(|m| ErrorDto { kind: "biometric".into(), message: m })?
-                .ok_or_else(gone)?;
+            let kek = match kek {
+                Some(k) => k,
+                None => keychain::load(&account)
+                    .map_err(|m| ErrorDto { kind: "biometric".into(), message: m })?
+                    .ok_or_else(gone)?,
+            };
             atrest::unlock_with_keychain_key(&dir, &kek)?.ok_or_else(gone)
         })
         .await?;
@@ -367,6 +377,23 @@ impl State {
             keychain::delete(&account);
         }
         Ok(())
+    }
+
+    /// Android: turn biometric unlock on and hand the new wrapping key to the app, which
+    /// seals it in the Android Keystore (behind a biometric prompt it has already passed).
+    /// Returns `(account, key)`; if the app can't keep it, it turns biometric unlock off
+    /// again with `set_biometric` false.
+    pub async fn enable_biometric_key(&self) -> R<(String, Zeroizing<[u8; 32]>)> {
+        keychain::availability().map_err(|m| ErrorDto { kind: "biometric".into(), message: m })?;
+        let client = self.client().await?;
+        let mut out: Option<(String, Zeroizing<[u8; 32]>)> = None;
+        client
+            .add_keychain_unlock(|account, kek| {
+                out = Some((account.to_owned(), Zeroizing::new(*kek)));
+                Ok(())
+            })
+            .await?;
+        out.ok_or_else(|| ErrorDto::invalid("no wrapping key was made"))
     }
 
     /// Erase everything: stop, delete the Keychain item and the data dir. Needs the

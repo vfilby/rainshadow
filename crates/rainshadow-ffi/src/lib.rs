@@ -1,4 +1,5 @@
-//! rainshadow-ffi: the C ABI the iOS app (SwiftUI) uses to run `rainshadow-core` in-process.
+//! rainshadow-ffi: the C ABI the iOS app (SwiftUI) uses to run `rainshadow-core` in-process,
+//! and the same calls over JNI for the Android app (jni.rs).
 //!
 //! Same contract as the desktop's Tauri bridge (GUI.md §7), over plain C: keys, MLS state and
 //! passcodes stay in Rust; Swift gets display DTOs (`rainshadow-dto`) as JSON, and file bytes.
@@ -14,6 +15,8 @@
 //! Buffers handed to callbacks are only valid during the call; Swift copies them.
 
 mod dispatch;
+#[cfg(target_os = "android")]
+mod jni;
 mod keychain;
 mod push;
 mod state;
@@ -119,29 +122,47 @@ pub unsafe extern "C" fn rs_call(
     // Args can hold a passcode: wiped once the call is over.
     let args = zeroize::Zeroizing::new(copy(args, args_len));
     let body = copy(body, body_len);
+    spawn_call(state, method, args, body, move |ok, data| {
+        let c = ctx;
+        done(c.0, ok, data.as_ptr(), data.len());
+    });
+}
+
+/// Run one call on the runtime; `done(ok, data)` is called exactly once, on a worker
+/// thread. Shared by the C ABI and the JNI entry points (jni.rs).
+pub(crate) fn spawn_call(
+    state: Arc<State>,
+    method: String,
+    args: zeroize::Zeroizing<Vec<u8>>,
+    body: Vec<u8>,
+    done: impl FnOnce(bool, &[u8]) + Send + 'static,
+) {
     let rt = runtime();
     // Lifecycle calls run to completion; everything else holds a `Client` and is aborted by
     // a `lock` that finds it still running.
-    let abortable = !matches!(method.as_str(), "lock" | "erase_all" | "app_info" | "setup" | "unlock" | "unlock_biometric");
+    let abortable = !matches!(
+        method.as_str(),
+        "lock" | "erase_all" | "app_info" | "setup" | "unlock" | "unlock_biometric" | "set_biometric_availability"
+    );
     rt.spawn(async move {
-        // The inner task may panic or be aborted; the outer one still answers, so Swift's
-        // continuation always resumes.
+        // The inner task may panic or be aborted; the outer one still answers, so the
+        // caller's continuation always resumes.
         let st = state.clone();
         let inner = tokio::spawn(async move { dispatch::call(&state, &method, &args, body).await });
         let id = abortable.then(|| st.track(inner.abort_handle()));
-        let c = ctx;
         let result = inner.await;
         if let Some(id) = id {
             st.untrack(id);
         }
+        let fail = |e: ErrorDto| serde_json::to_vec(&e).unwrap_or_default();
         match result {
             Ok(Ok(dispatch::Out::Json(v))) => {
                 let json = serde_json::to_vec(&v).unwrap_or_else(|_| b"null".to_vec());
-                done(c.0, true, json.as_ptr(), json.len());
+                done(true, &json);
             }
-            Ok(Ok(dispatch::Out::Bytes(b))) => done(c.0, true, b.as_ptr(), b.len()),
-            Ok(Err(e)) => fail(e),
-            Err(e) => fail(ErrorDto { kind: "internal".into(), message: format!("rainshadow failed: {e}") }),
+            Ok(Ok(dispatch::Out::Bytes(b))) => done(true, &b),
+            Ok(Err(e)) => done(false, &fail(e)),
+            Err(e) => done(false, &fail(ErrorDto { kind: "internal".into(), message: format!("rainshadow failed: {e}") })),
         }
     });
 }

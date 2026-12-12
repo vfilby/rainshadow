@@ -6,6 +6,8 @@
 //!
 //! Reading the item shows the system Face ID prompt and blocks: call it off the main thread
 //! (the FFI runs it on a blocking tokio thread).
+//!
+//! Android works differently (`imp` for Android below): the app holds the sealed key.
 
 use zeroize::Zeroizing;
 
@@ -80,29 +82,57 @@ mod imp {
     }
 }
 
+/// Android (and any other non-iOS build, so host tests cover it): no keychain Rust can reach. The wrapping key goes to the app once, when
+/// biometric unlock is turned on (`State::enable_biometric_key`); the app seals it with an
+/// Android Keystore key that needs a strong biometric and is invalidated by new enrolments,
+/// and hands it back to `unlock_biometric`. Whether the device can do that is the app's to
+/// say (`set_biometric_availability`), so `store`/`load` here are never used.
 #[cfg(not(target_os = "ios"))]
 mod imp {
+    use std::sync::Mutex;
+
     use zeroize::Zeroizing;
 
-    const NONE: &str = "biometric unlock is only available on iOS";
+    pub static HOST: Mutex<Option<super::Availability>> = Mutex::new(None);
+
+    const APP: &str = "the app keeps the key on Android";
 
     pub fn store(_account: &str, _key: &[u8; 32]) -> Result<(), String> {
-        Err(NONE.into())
+        Err(APP.into())
     }
     pub fn load(_account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-        Err(NONE.into())
+        Err(APP.into())
     }
     pub fn delete(_account: &str) {}
-    pub fn probe() -> super::Availability {
-        Err(NONE.into())
-    }
 }
 
 /// Probed once per process (the answer doesn't change while running, except for enrolment,
 /// which only matters when storing; `store` reports that itself).
+#[cfg(target_os = "ios")]
 pub fn availability() -> Availability {
     static A: std::sync::OnceLock<Availability> = std::sync::OnceLock::new();
     A.get_or_init(imp::probe).clone()
+}
+
+/// Android: what the app said with `set_biometric_availability` (not yet: unavailable).
+#[cfg(not(target_os = "ios"))]
+pub fn availability() -> Availability {
+    imp::HOST
+        .lock()
+        .expect("availability lock")
+        .clone()
+        .unwrap_or_else(|| Err("checking for fingerprint or face unlock".into()))
+}
+
+/// Android: the app's answer to "can this device do strong biometric unlock?". Ignored on
+/// iOS (the Keychain answers there).
+pub fn set_host_availability(a: Availability) {
+    #[cfg(not(target_os = "ios"))]
+    {
+        *imp::HOST.lock().expect("availability lock") = Some(a);
+    }
+    #[cfg(target_os = "ios")]
+    let _ = a;
 }
 
 pub fn store(account: &str, key: &[u8; 32]) -> Result<(), String> {

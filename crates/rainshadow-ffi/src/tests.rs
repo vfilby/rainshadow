@@ -133,8 +133,32 @@ fn lifecycle_setup_lock_unlock_erase() {
     // Typos in argument names fail loudly; unknown methods too.
     assert_eq!(app.err("set_nick", json!({"network": "00", "nik": "x"}))["kind"], "invalid");
     assert_eq!(app.err("no_such_method", json!({}))["kind"], "invalid");
-    // Biometric unlock isn't available off iOS, and says so.
+    // Biometric unlock isn't available off iOS until the app says the device can do it, and
+    // says so.
     assert_eq!(app.err("set_biometric", json!({"enabled": true}))["kind"], "biometric");
+    assert_eq!(app.err("enable_biometric_key", json!({}))["kind"], "biometric");
+
+    // Android's way: the app checks the device, gets the wrapping key once to seal in the
+    // Keystore, and hands it back to unlock.
+    let info = app.call("set_biometric_availability", json!({"available": true}));
+    assert_eq!((info["biometric_available"].clone(), info["biometric_unlock"].clone()), (json!(true), json!(false)));
+    let k = app.call("enable_biometric_key", json!({}));
+    let kek = k["kek"].as_str().unwrap().to_owned();
+    assert!(!k["account"].as_str().unwrap().is_empty());
+    assert_eq!(rainshadow_proto::b64::decode(&kek).unwrap().len(), 32);
+    assert_eq!(app.call("app_info", json!({}))["biometric_unlock"], true);
+    assert_eq!(app.call("lock", json!({}))["biometric_unlock"], true);
+    let wrong = rainshadow_proto::b64::encode(&[7u8; 32]);
+    assert_eq!(app.err("unlock_biometric", json!({"kek": wrong}))["kind"], "biometric");
+    assert_eq!(app.err("unlock_biometric", json!({"kek": "short"}))["kind"], "biometric");
+    assert_eq!(app.err("unlock_biometric", json!({}))["kind"], "biometric");
+    assert_eq!(app.call("unlock_biometric", json!({"kek": kek}))["phase"], "running");
+    assert_eq!(app.call("set_biometric", json!({"enabled": false}))["biometric_unlock"], false);
+    app.call("lock", json!({}));
+    assert_eq!(app.err("unlock_biometric", json!({"kek": kek}))["kind"], "invalid");
+    assert_eq!(app.call("unlock", json!({"passcode": PASSCODE}))["phase"], "running");
+    let info = app.call("set_biometric_availability", json!({"available": false, "reason": "no sensor"}));
+    assert_eq!(info["biometric_unavailable_reason"], "no sensor");
 
     // Erasing needs the passcode.
     assert_eq!(app.err("erase_all", json!({"passcode": "wrong passcode"}))["kind"], "wrong_passcode");

@@ -1,4 +1,5 @@
-// C ABI of rainshadow-ffi (crates/rainshadow-ffi/src/lib.rs). Hand-written; keep in sync.
+// C ABI of rainshadow-ffi (crates/rainshadow-ffi/src/lib.rs), used by the iOS app. Hand-written;
+// keep in sync. The Android app calls the same dispatch over JNI (src/jni.rs).
 //
 // One handle per process. Every rs_call answers exactly once, on a Rust worker thread:
 // ok = true with the JSON result (or raw bytes for file_preview / fetch_file), or

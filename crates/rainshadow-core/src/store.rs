@@ -69,6 +69,28 @@ pub(crate) fn write_new_private(path: &Path, bytes: &[u8]) -> Result<()> {
     f.sync_all().map_err(storage_err)
 }
 
+/// `File::try_lock`, except on Android, where std doesn't implement it (it answers
+/// "unsupported"): there it's the same `flock(LOCK_EX | LOCK_NB)` std uses on Linux.
+#[cfg(not(target_os = "android"))]
+fn try_lock(f: &std::fs::File) -> std::result::Result<(), std::fs::TryLockError> {
+    f.try_lock()
+}
+
+#[cfg(target_os = "android")]
+fn try_lock(f: &std::fs::File) -> std::result::Result<(), std::fs::TryLockError> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: flock on a descriptor this File owns for the duration of the call.
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
+        Err(std::fs::TryLockError::WouldBlock)
+    } else {
+        Err(std::fs::TryLockError::Error(e))
+    }
+}
+
 /// C5: take an exclusive advisory lock on `<dir>/lock` so two rainshadow clients (TUI and
 /// desktop default to the same dir) never write the same state. Held until the returned
 /// file is dropped. The file records the holder's pid for the error message.
@@ -94,7 +116,7 @@ pub fn lock_data_dir(dir: &Path) -> Result<std::fs::File> {
         use std::os::unix::fs::PermissionsExt;
         let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
     }
-    match f.try_lock() {
+    match try_lock(&f) {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
             let mut pid = String::new();

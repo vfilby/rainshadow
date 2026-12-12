@@ -50,6 +50,18 @@ macro_rules! args {
     }};
 }
 
+/// A 32-byte key, base64url. Wiped when dropped.
+fn key32(s: &str) -> R<Zeroizing<[u8; 32]>> {
+    let bad = || ErrorDto { kind: "biometric".into(), message: "biometric unlock key is malformed; use the passcode".into() };
+    let v = Zeroizing::new(rainshadow_proto::b64::decode(s).map_err(|_| bad())?);
+    if v.len() != 32 {
+        return Err(bad());
+    }
+    let mut k = Zeroizing::new([0u8; 32]);
+    k.copy_from_slice(&v);
+    Ok(k)
+}
+
 /// Passcode-bearing arguments: zeroized as soon as they're used.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,8 +84,31 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
             ok(st.app_info().await)
         }
         "unlock_biometric" => {
-            st.unlock_biometric().await?;
+            // `kek` (base64url): Android's app-held wrapping key; iOS reads the Keychain.
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct A {
+                kek: Option<String>,
+            }
+            let a = parse::<A>(args)?;
+            let kek = a.kek.map(Zeroizing::new).map(|s| key32(&s)).transpose()?;
+            st.unlock_biometric(kek).await?;
             ok(st.app_info().await)
+        }
+        // Android only: the app's biometric check (BiometricManager, strong class).
+        "set_biometric_availability" => {
+            let a = args!(args, { available: bool, reason: Option<String> });
+            crate::keychain::set_host_availability(if a.available {
+                Ok(())
+            } else {
+                Err(a.reason.unwrap_or_else(|| "biometric unlock isn't available on this device".into()))
+            });
+            ok(st.app_info().await)
+        }
+        // Android only: turn biometric unlock on; the app seals the returned key.
+        "enable_biometric_key" => {
+            let (account, kek) = st.enable_biometric_key().await?;
+            ok(serde_json::json!({ "account": account, "kek": rainshadow_proto::b64::encode(kek.as_slice()) }))
         }
         "lock" => {
             st.lock().await;
@@ -103,6 +138,21 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
             let p = parse::<Passcode>(args)?;
             st.erase_all(Zeroizing::new(p.passcode)).await?;
             ok(st.app_info().await)
+        }
+        // Is there a newer release? (The Android app is sideloaded: nothing else tells it.)
+        // Works while locked; asks GitHub only, nothing about the user goes with it.
+        "check_update" => {
+            let current = rainshadow_version::VERSION.to_string();
+            let latest = rainshadow_core::update::latest_release(&format!("rainshadow/{current}"))
+                .await
+                .map_err(|e| ErrorDto { kind: "network".into(), message: e.to_string() })?;
+            let newer = latest.as_ref().is_some_and(|r| rainshadow_version::is_newer(&r.version, &current));
+            ok(serde_json::json!({
+                "current": current,
+                "latest": latest.as_ref().map(|r| r.version.clone()),
+                "url": latest.as_ref().map(|r| r.url.clone()),
+                "newer": newer,
+            }))
         }
         "set_poll_ms" => {
             let a = args!(args, { ms: u64 });

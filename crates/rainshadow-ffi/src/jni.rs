@@ -1,0 +1,86 @@
+//! The same bridge for the Android app, over JNI: `com.eff3.rainshadow.core.Native`
+//! (apps/rainshadow-android). Same contract as `rs_init` / `rs_call`: JSON args in, the
+//! JSON result (or bytes) or an `ErrorDto` out, exactly once per call, from a Rust worker
+//! thread. Kotlin's `Native.Callback.onResult(ok, data)` gets them; the byte array is its
+//! own copy.
+//!
+//! One state per process, made by the first `init` (the app calls it once, from
+//! `Application.onCreate`); later calls return the same one.
+
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+
+use jni::JNIEnv;
+use jni::JavaVM;
+use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
+use jni::sys::{jboolean, jlong};
+use rainshadow_dto::ErrorDto;
+
+use crate::state::{EventSink, State};
+
+static STATE: OnceLock<Arc<State>> = OnceLock::new();
+
+/// Call `target.onResult(ok, data)` from whatever thread this is (tokio workers are attached
+/// once, as daemons, and stay attached).
+fn deliver(vm: &JavaVM, target: &GlobalRef, ok: bool, data: &[u8]) {
+    let Ok(mut env) = vm.attach_current_thread_as_daemon() else { return };
+    let Ok(arr) = env.byte_array_from_slice(data) else {
+        let _ = env.exception_clear();
+        return;
+    };
+    let r = env.call_method(target, "onResult", "(Z[B)V", &[JValue::Bool(ok as jboolean), JValue::Object(&arr)]);
+    if r.is_err() || env.exception_check().unwrap_or(false) {
+        // A throwing callback is Kotlin's bug; don't let it unwind into Rust.
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+    let _ = env.delete_local_ref(arr);
+}
+
+/// `Native.init(dataDir: String, pollMs: Long, events: Callback): Boolean`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_eff3_rainshadow_core_Native_init(
+    mut env: JNIEnv,
+    _class: JClass,
+    data_dir: JString,
+    poll_ms: jlong,
+    events: JObject,
+) -> jboolean {
+    if STATE.get().is_some() {
+        return 1;
+    }
+    let Ok(dir) = env.get_string(&data_dir).map(String::from) else { return 0 };
+    let (Ok(vm), Ok(target)) = (env.get_java_vm(), env.new_global_ref(events)) else { return 0 };
+    let vm = Arc::new(vm);
+    let sink: EventSink = Arc::new(move |json: &[u8]| deliver(&vm, &target, true, json));
+    let _ = STATE.set(Arc::new(State::new(PathBuf::from(dir), poll_ms.max(0) as u64, sink)));
+    1
+}
+
+/// `Native.call(method: String, args: ByteArray?, body: ByteArray?, done: Callback)`.
+/// The arrays are copied before this returns.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_eff3_rainshadow_core_Native_call(
+    mut env: JNIEnv,
+    _class: JClass,
+    method: JString,
+    args: JByteArray,
+    body: JByteArray,
+    done: JObject,
+) {
+    let (Ok(vm), Ok(target)) = (env.get_java_vm(), env.new_global_ref(done)) else { return };
+    let fail = |vm: &JavaVM, e: ErrorDto| deliver(vm, &target, false, &serde_json::to_vec(&e).unwrap_or_default());
+    let Some(state) = STATE.get().cloned() else {
+        return fail(&vm, ErrorDto::invalid("Native.call before Native.init"));
+    };
+    let Ok(method) = env.get_string(&method).map(String::from) else {
+        return fail(&vm, ErrorDto::invalid("Native.call: bad method"));
+    };
+    let copy = |a: &JByteArray| -> Vec<u8> {
+        if a.is_null() { Vec::new() } else { env.convert_byte_array(a).unwrap_or_default() }
+    };
+    // Args can hold a passcode or a wrapping key: wiped once the call is over.
+    let args = zeroize::Zeroizing::new(copy(&args));
+    let body = copy(&body);
+    crate::spawn_call(state, method, args, body, move |ok, data| deliver(&vm, &target, ok, data));
+}
