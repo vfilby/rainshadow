@@ -287,8 +287,8 @@ fn caps_claiming_a_far_future_expiry_are_refused() {
     let now = now_ms();
     let life = rainshadow_proto::wake::CAP_LIFETIME_MS;
     assert!(f.relay.open(&mk(now + 60_000)).is_some());
-    assert!(f.relay.open(&mk(now + life + 3600_000)).is_some(), "skew allowed");
-    assert!(f.relay.open(&mk(now + life + 2 * 24 * 3600_000)).is_none());
+    assert!(f.relay.open(&mk(now + life + 3_600_000)).is_some(), "skew allowed");
+    assert!(f.relay.open(&mk(now + life + 2 * 24 * 3_600_000)).is_none());
     assert!(f.relay.open(&mk(u64::MAX)).is_none());
     assert!(f.relay.open(&mk(now - 1)).is_none(), "expired");
 }

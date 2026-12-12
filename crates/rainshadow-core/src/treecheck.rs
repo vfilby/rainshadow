@@ -84,7 +84,7 @@ pub(crate) fn tree_in_ok(tree: &RatchetTreeIn) -> bool {
 
 /// Every leaf of a group offered by a Welcome (before it is joined) has a key of the right
 /// length. Parent nodes are checked with [`tree_ok`] once the group exists.
-pub(crate) fn members_ok<'a>(members: impl Iterator<Item = Member>) -> bool {
+pub(crate) fn members_ok(members: impl Iterator<Item = Member>) -> bool {
     members
         .into_iter()
         .all(|m| m.encryption_key.len() == XWING_PK_LEN)
@@ -190,7 +190,7 @@ mod tests {
         assert_eq!(g.members().count(), 3);
         assert!(members_ok(g.members()));
         let tree_in =
-            RatchetTreeIn::tls_deserialize_exact(&tree.tls_serialize_detached().unwrap()).unwrap();
+            RatchetTreeIn::tls_deserialize_exact(tree.tls_serialize_detached().unwrap()).unwrap();
         assert!(tree_in_ok(&tree_in));
     }
 }

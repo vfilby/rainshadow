@@ -28,6 +28,9 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # The Android and iOS jobs build with warnings denied; catch that here first.
+      - name: cargo clippy
+        run: cargo clippy --workspace --exclude rainshadow-desktop --all-targets -- -D warnings
       - name: cargo test
         run: cargo test --workspace --exclude rainshadow-desktop --no-fail-fast
 
