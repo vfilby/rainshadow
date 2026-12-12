@@ -260,12 +260,19 @@ impl Engine {
     // ===================================================================================
 
     /// Best effort: propose my own removal from a group (the remaining members commit it,
-    /// SPEC §8.4a). No-op if I'm the only member.
+    /// SPEC §8.4a). No-op if I'm the only member, or if the group is gone.
+    ///
+    /// Syncs the group first so the proposal is built for its current epoch. One written to
+    /// a stale epoch's mailbox is never read by members who have moved on, and nothing
+    /// retries it (the leaver drops its state a moment later), so they would keep listing
+    /// the leaver for good.
     pub(super) async fn self_remove(&mut self, g: &GroupRef) -> Result<()> {
         let net = g.net();
+        self.sync_group(g).await?;
+        // The sync may have dropped the group (the peer, or I, left the network already).
+        let Ok(rec) = self.grec(g).cloned() else { return Ok(()) };
         let t = self.transport_for_net(net)?;
         let signer = self.signer(net)?;
-        let rec = self.grec(g)?.clone();
         let mut group = self.load_group(&rec.group_id.0)?;
         if group.members().count() > 1 {
             let prop = group.leave_group(&self.provider, &signer).map_err(mls)?;
@@ -292,29 +299,59 @@ impl Engine {
         let chans: Vec<ChannelId> = n.channels.iter().map(cid).collect();
         let peers: Vec<MemberId> = n.queries.iter().map(|q| q.peer).collect();
         let name = n.name.clone();
+        let nick = n.my_nick.clone();
+        // Every step is best effort, and the network's buffers close in a moment, taking
+        // anything reported to them along. So failures are collected and shown in the
+        // status buffer after the teardown.
+        let mut failed: Vec<String> = vec![];
         for c in chans {
             let b = BufferId::Channel { network: net, id: c };
+            let what = self.where_name(&GroupRef::Channel(net, c));
             if let Err(e) = self.part_here(&b, Some("left the network")).await {
-                self.report(Some(b), &e);
+                self.leave_failed(&mut failed, &e, format!("couldn't send your part from {what} ({e})"));
             }
         }
         for p in peers {
             let g = GroupRef::Query(net, p);
+            let what = self.where_name(&g);
             if let Err(e) = self.self_remove(&g).await {
-                self.report(Some(g.buffer()), &e);
+                self.leave_failed(&mut failed, &e, format!("couldn't send your removal from the {what} ({e})"));
             }
         }
-        if self.net(net)?.devices.is_some()
+        if self.net(net).is_ok_and(|n| n.devices.is_some())
             && let Err(e) = self.self_remove(&GroupRef::Devices(net)).await
         {
-            self.report(Some(BufferId::Network(net)), &e);
+            self.leave_failed(&mut failed, &e, format!("couldn't send your removal from your devices group ({e})"));
         }
         if let Err(e) = self.self_remove(&GroupRef::Network(net)).await {
-            self.report(Some(BufferId::Network(net)), &e);
+            self.leave_failed(
+                &mut failed,
+                &e,
+                format!(
+                    "couldn't send your removal from the network ({e}); the others will keep listing \
+                     you until an op runs /network kick {nick}"
+                ),
+            );
         }
-        let _ = name;
         self.drop_network_local(net, why);
+        for text in failed {
+            self.emit(Event::Error {
+                buffer: Some(BufferId::Status),
+                text: format!("leaving {name}: {text}"),
+            });
+        }
         Ok(())
+    }
+
+    /// Record one failed best-effort step of [`Self::leave_network_here`]. An unreachable
+    /// server is still marked offline, as `report` would.
+    fn leave_failed(&mut self, failed: &mut Vec<String>, e: &ClientError, text: String) {
+        if outbox::is_unavailable_err(e)
+            && let Some(u) = self.last_url.clone()
+        {
+            self.mark_offline(&u);
+        }
+        failed.push(text);
     }
 
     /// Forget everything about a network locally: its MLS groups, history files and

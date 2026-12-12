@@ -251,8 +251,13 @@ it joined). An empty name changes nothing on the reader. `/device remove` takes 
 **Membership follows the person.** A message from any of my devices is mine on all of them
 (edit rights, unread counts, read-over-mine). `/part` sends `Parted(channel)` to my devices
 first, then parts; each of my other devices parts too when it reads it. `/network leave`
-sends `Parted(Network)` and leaves; my other devices leave too. Invites, kicks and network
-kicks take every leaf of a member at once (they always matched leaves by member ID).
+sends `Parted(Network)` and leaves; my other devices leave too. Leaving is a self-remove
+proposal (§8.4a) in each of my groups, built only after syncing that group: one written to
+a stale epoch's mailbox is never read, and nothing retries it once my state is gone. A
+proposal that can't be sent is reported in the status buffer after the teardown (the
+network's buffers are closed by then); until an op runs `/network kick`, the others still
+list me. Invites, kicks and network kicks take every leaf of a member at once (they always
+matched leaves by member ID).
 
 **Removing a device** (`/device remove <name or fingerprint>`): any of my devices commits the Remove
 of that leaf in the network group (§8.4a: a member may remove its own leaves). That starts a

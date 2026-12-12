@@ -317,6 +317,17 @@ async fn leave_network_cleans_up_everywhere() {
     poll(&[&n.alice, &n.carol]).await;
     assert_eq!(n.alice.names(&BufferId::Network(n.net)).await.unwrap().len(), 2);
     assert_eq!(n.alice.names(&general).await.unwrap().len(), 2);
+    // carol's query with bob is gone too (SPEC §7.4: queries with ex-members are dropped),
+    // not left open with a one-member group in it.
+    let carol_queries: Vec<BufferId> = n
+        .carol
+        .buffers()
+        .await
+        .into_iter()
+        .map(|b| b.id)
+        .filter(|b| matches!(b, BufferId::Query { .. }))
+        .collect();
+    assert!(carol_queries.is_empty(), "carol still has a query with bob: {carol_queries:?}");
     // bob can still be part of nothing, and joining again works with a fresh invite
     let link = n.alice.create_invite(n.net).await.unwrap();
     n.bob.join_network(&link, "bob2").await.unwrap();
@@ -324,6 +335,35 @@ async fn leave_network_cleans_up_everywhere() {
     n.bob.poll_once().await.unwrap();
     poll(&[&n.alice, &n.bob, &n.carol]).await;
     assert_eq!(n.bob.networks().await.len(), 1);
+}
+
+/// A client that is behind on the network group (here: it hasn't polled a network kick)
+/// must sync before proposing its own removal. A proposal written to a stale epoch's
+/// mailbox is never read by the members who moved on, and nothing retries it: the leaver's
+/// state is gone a moment later, and they'd stay in everyone's member lists for good.
+#[tokio::test]
+async fn leave_network_from_a_stale_client_still_removes_it() {
+    let n = setup().await;
+    let general = chan(&n.alice, n.net, "#general").await;
+    n.bob.open_query(n.net, "carol").await.unwrap();
+    poll(&[&n.alice, &n.bob, &n.carol]).await;
+
+    // A network-group commit bob doesn't see: alice kicks carol, and only alice polls.
+    n.alice.kick_from_network(n.net, "carol", Some("bye")).await.unwrap();
+    poll(&[&n.alice]).await;
+    assert_eq!(n.alice.names(&BufferId::Network(n.net)).await.unwrap().len(), 2);
+
+    n.bob.leave_network(n.net).await.unwrap();
+    assert!(n.bob.networks().await.is_empty());
+    poll(&[&n.alice]).await;
+    poll(&[&n.alice]).await;
+    let nicks = |ms: Vec<rainshadow_core::Member>| ms.into_iter().map(|m| m.nick).collect::<Vec<_>>();
+    let names = nicks(n.alice.names(&BufferId::Network(n.net)).await.unwrap());
+    assert_eq!(names, vec!["alice"], "bob's removal never reached alice: {names:?}");
+    // (carol stays in #general until the ranked cascade delay runs out; bob's own part
+    // went straight through.)
+    let names = nicks(n.alice.names(&general).await.unwrap());
+    assert!(!names.iter().any(|x| x == "bob"), "{names:?}");
 }
 
 #[tokio::test]
