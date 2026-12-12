@@ -6,6 +6,14 @@ You can use it from a terminal client, a macOS app, an iOS app, or an Android ap
 
 **Note:** rainshadow is a prototype. It hasn't had an external security audit.
 
+<!-- downloads:start -->
+## Download the apps
+
+Download the macOS and Android apps from the
+[releases page](https://github.com/vfilby/rainshadow/releases). For other clients, see
+[Getting started](Getting-started#install-a-client).
+<!-- downloads:end -->
+
 ## Use rainshadow
 
 - [Getting started](Getting-started): install a client and join or create your first network.

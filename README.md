@@ -16,8 +16,8 @@ the server. It uses IRC-style concepts: networks, `#channels`, direct messages, 
 
 | Client | How to get it |
 |---|---|
-| macOS app | Download the `.dmg` from the [latest release](https://github.com/vfilby/rainshadow/releases/latest). |
-| Android app | Download the `.apk` from the [latest release](https://github.com/vfilby/rainshadow/releases/latest). |
+| macOS app | Download the `.dmg` from [Download the apps](https://github.com/vfilby/rainshadow/wiki#download-the-apps). |
+| Android app | Download the `.apk` from [Download the apps](https://github.com/vfilby/rainshadow/wiki#download-the-apps), or scan its QR code there. |
 | Terminal client and server | `brew tap vfilby/rainshadow https://github.com/vfilby/rainshadow.git && brew install rainshadow` |
 | Server (Docker) | `ghcr.io/vfilby/rainshadow-server`. See [Run a server](https://github.com/vfilby/rainshadow/wiki/Run-a-server). |
 | iOS app | Build from source. See [Build from source](https://github.com/vfilby/rainshadow/wiki/Build-from-source). |

@@ -4,6 +4,10 @@
 # are overwritten by the next run. Pushing uses the workflow's GITHUB_TOKEN; no secrets needed.
 # GitHub creates a wiki's git repository only when its first page is saved in the web UI (done
 # for this repository on 2026-12-11); if the wiki is ever deleted, save a page there first.
+#
+# The home page's "Download the apps" table and the Android QR code are generated here
+# (scripts/wiki-downloads.py) from the newest release that has each app, so this also runs
+# after every desktop and android workflow run on main.
 name: wiki
 
 on:
@@ -12,6 +16,10 @@ on:
     paths:
       - "wiki/**"
       - ".github/workflows/wiki.yml"
+  workflow_run:
+    workflows: [desktop, android]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -24,6 +32,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     steps:
       - uses: actions/checkout@v4
 
@@ -40,6 +49,17 @@ jobs:
 
       - name: Copy the pages
         run: rsync -a --delete --exclude .git wiki/ wiki-repo/
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Write the download links
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pip install --quiet 'segno>=1.6,<2'
+          python3 scripts/wiki-downloads.py wiki-repo
 
       - name: Commit and push
         working-directory: wiki-repo

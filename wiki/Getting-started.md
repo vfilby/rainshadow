@@ -24,8 +24,8 @@ can use the same identity on several of them. See [Multiple devices](Multiple-de
 
 The desktop app runs on macOS 13 or later, on Apple silicon and Intel Macs.
 
-1. Download `rainshadow-X.Y.Z-macos-universal.dmg` from the
-   [latest release](https://github.com/vfilby/rainshadow/releases/latest).
+1. Download `rainshadow-X.Y.Z-macos-universal.dmg` from
+   [Download the apps](Home#download-the-apps).
 2. Open the `.dmg` file and drag **rainshadow** to your Applications folder.
 3. Open rainshadow.
 
@@ -63,8 +63,9 @@ these ways:
 The Android app runs on Android 7.0 or later, on phones and tablets. It doesn't need Google
 Play services.
 
-1. On your device, download `rainshadow-X.Y.Z-android.apk` from the
-   [latest release](https://github.com/vfilby/rainshadow/releases/latest).
+1. On your device, download `rainshadow-X.Y.Z-android.apk` from
+   [Download the apps](Home#download-the-apps). From a computer, scan the QR code there with
+   the device's camera.
 2. Open the downloaded file.
 3. If Android asks, allow installs from your browser or file manager.
 4. Tap **Install**.
