@@ -184,6 +184,7 @@ impl Engine {
         }
         for net in std::mem::take(&mut self.names_owed) {
             self.send_device_name(net).await;
+            self.send_device_id(net).await;
         }
         for (net, id, since, _) in std::mem::take(&mut self.history_asks) {
             if let Err(e) = self.answer_history(net, id, since).await {
@@ -199,6 +200,7 @@ impl Engine {
         for net in nets {
             self.maybe_request_history(net).await;
         }
+        self.account_upkeep().await;
     }
 
     // ===================================================================================

@@ -476,9 +476,28 @@ pub(crate) struct Engine {
     /// Read positions and thread marks to tell my other devices, by buffer (SPEC §8.10).
     pub(crate) read_out: HashMap<BufferId, rainshadow_proto::app::ReadMark>,
     pub(crate) thread_out: HashMap<(BufferId, MsgId), rainshadow_proto::app::ThreadSync>,
+    /// Account-wide devices (SPEC §3.2): offers, KeyPackages and Welcomes from my other
+    /// devices, acted on after the pass: (the devices group they came in, sender key, body).
+    pub(crate) account_in: Vec<(NetworkId, Vec<u8>, AppBody)>,
+    /// (network group ID, device ID) → when I last offered that network to that device.
+    pub(crate) offered: HashMap<([u8; 16], [u8; 16]), u64>,
     /// Test hook (adversarial tests): skip the StateSnapshot after the next network add.
     #[cfg(test)]
     pub(crate) t_skip_snapshot: bool,
+}
+
+/// What a Welcome into a network group comes with (`adopt_network_welcome`).
+struct NetworkJoin {
+    server_url: String,
+    server_net: ServerNetId,
+    member: MemberId,
+    sig_pub: B64,
+    nick: String,
+    name: String,
+    /// The member whose `StateSnapshot` I take.
+    inviter: MemberId,
+    /// Another device of mine added this one (SPEC §3.2): its fingerprint.
+    device: Option<Fingerprint>,
 }
 
 impl Engine {
@@ -500,6 +519,14 @@ impl Engine {
         let mut state = paths.load_state()?;
         check_protocol(&mut state)?;
         check_layout(&paths, &mut state)?;
+        let mut dirty = false;
+        if state.device_id.is_none() {
+            // SPEC §3.2: who this device is to my other devices, across networks.
+            let mut id = [0u8; 16];
+            id.copy_from_slice(&MemberId::random().0);
+            state.device_id = Some(id);
+            dirty = true;
+        }
         let (local, local_err) = local::load(&paths);
         // An unreadable local.json (corrupt, or plaintext inside an encrypted dir) is
         // replaced by the empty state it was read as at the next save, so it doesn't stay
@@ -524,7 +551,7 @@ impl Engine {
             cascade_seen: HashMap::new(),
             prefetch_window: (0, 0),
             events,
-            dirty: false,
+            dirty,
             prev_errors: HashSet::new(),
             cur_errors: HashSet::new(),
             net_synced: HashMap::new(),
@@ -545,6 +572,8 @@ impl Engine {
             history_gets: Vec::new(),
             read_out: HashMap::new(),
             thread_out: HashMap::new(),
+            account_in: Vec::new(),
+            offered: HashMap::new(),
             #[cfg(test)]
             t_skip_snapshot: false,
         })
@@ -2988,6 +3017,23 @@ impl Engine {
             .pending_joins
             .retain(|p| p.invite_secret != pj.invite_secret);
         self.dirty = true;
+        let joined = NetworkJoin {
+            server_url: pj.server_url.clone(),
+            server_net: network,
+            member: pj.member,
+            sig_pub: pj.sig_pub.clone(),
+            nick: pj.nick.clone(),
+            name: "(joining)".into(),
+            inviter: inviter.expect("checked above"),
+            device: pj.device.then_some(pj.inviter_fp),
+        };
+        self.adopt_network_welcome(staged, joined).await?;
+        Ok(true)
+    }
+
+    /// Become a member of the network a staged Welcome lets me into: record it and
+    /// bootstrap (SPEC §7.2; §3.2 when it's another device of mine adding this one).
+    async fn adopt_network_welcome(&mut self, staged: StagedWelcome, j: NetworkJoin) -> Result<()> {
         let group = self.keep_if_tree_ok(staged.into_group(&self.provider).map_err(mls)?)?;
         let gid = group.group_id().as_slice().to_vec();
         let id = NetworkId(
@@ -2996,17 +3042,17 @@ impl Engine {
                 .map_err(|_| ClientError::Mls("network group id must be 16 bytes".into()))?,
         );
         if self.net_idx(id).is_ok() {
-            return Ok(true);
+            return Ok(());
         }
         let keys = epoch_keys(&group, &self.provider)?;
         self.state.networks.push(NetworkRec {
             id: id.into(),
-            name: "(joining)".into(),
-            server_url: pj.server_url.clone(),
-            my_member: pj.member,
-            sig_pub: pj.sig_pub.clone(),
-            my_nick: pj.nick.clone(),
-            server_net: Some(network),
+            name: j.name,
+            server_url: j.server_url,
+            my_member: j.member,
+            sig_pub: j.sig_pub,
+            my_nick: j.nick,
+            server_net: Some(j.server_net),
             generation: 0,
             network_secret: None,
             write_key: None,
@@ -3035,23 +3081,25 @@ impl Engine {
             bootstrapped: false,
             joined_via_invite: true,
             last_kp_check_ms: 0,
-            snapshot_from: inviter,
+            snapshot_from: Some(j.inviter),
             dir_meta: Vec::new(),
             meta_snapshot_open: false,
             devices: None,
             multi_device: vec![],
             md_announced: false,
             device_names: vec![],
-            linked_device: pj.device,
-            history_wanted: pj.device.then(|| now_ms().saturating_sub(devsync::HISTORY_DEFAULT_MS)),
-            linked_by: pj.device.then_some(pj.inviter_fp),
+            linked_device: j.device.is_some(),
+            history_wanted: j.device.map(|_| now_ms().saturating_sub(devsync::HISTORY_DEFAULT_MS)),
+            linked_by: j.device,
             history_requests: vec![],
             parted: vec![],
+            device_ids: vec![],
+            id_announced: false,
         });
         self.dirty = true;
         self.sync_group(&GroupRef::Network(id)).await?;
         self.maintain_network(id).await?;
-        Ok(true)
+        Ok(())
     }
 
     async fn poll_welcomes(&mut self, net: NetworkId) -> Result<()> {
@@ -3492,6 +3540,8 @@ impl Engine {
             linked_by: None,
             history_requests: vec![],
             parted: vec![],
+            device_ids: vec![],
+            id_announced: false,
         });
         self.dirty = true;
         let g = GroupRef::Network(id);
@@ -4759,6 +4809,8 @@ pub(crate) mod wake;
 #[path = "devices.rs"]
 pub(crate) mod devices;
 
+#[path = "account.rs"]
+mod account;
 #[path = "devsync.rs"]
 pub(crate) mod devsync;
 

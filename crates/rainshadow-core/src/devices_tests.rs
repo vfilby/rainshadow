@@ -332,3 +332,165 @@ async fn devices_have_made_up_names_until_they_are_named() {
     settle(&[&n.alice, &n.bob]).await;
     assert_eq!(names(n.alice.devices(n.net).await.unwrap()), [("desk".to_string(), true)]);
 }
+
+// ---------------------------------------------------------------------------------------
+// one account on every network (SPEC §3.2 "Account-wide devices", account.rs)
+// ---------------------------------------------------------------------------------------
+
+/// Poll everyone until the account has settled: like `settle`, and offers aren't held back.
+async fn settle_account(cs: &[&crate::Client]) {
+    for _ in 0..3 {
+        for c in cs {
+            c.inner.engine.lock().await.offered.clear();
+        }
+        settle(cs).await;
+    }
+}
+
+async fn network_named(c: &crate::Client, name: &str) -> Option<crate::api::NetworkInfo> {
+    c.networks().await.into_iter().find(|n| n.name == name)
+}
+
+/// A network I create on one device shows up on my other devices, as me, with my channels
+/// following; nobody else is dragged along.
+#[tokio::test]
+async fn a_network_made_on_one_device_reaches_my_others() {
+    let n = setup().await;
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    let all = [&n.alice, &phone, &n.bob, &n.carol];
+    settle(&all).await;
+    assert_eq!(phone.networks().await.len(), 1);
+
+    let pod = n
+        .alice
+        .create_network(&n.t.creation_link("http://mem.test:7878"), "pod", "alicenick")
+        .await
+        .unwrap();
+    settle_account(&all).await;
+
+    let on_phone = network_named(&phone, "pod").await.expect("the phone is on pod");
+    assert_eq!(on_phone.id, pod);
+    let a = network_named(&n.alice, "pod").await.unwrap();
+    assert_eq!(on_phone.my_member, a.my_member, "same identity");
+    assert_eq!(on_phone.my_nick, "alicenick");
+    assert_eq!(n.alice.devices(pod).await.unwrap().len(), 2, "{:?}", n.alice.devices(pod).await.unwrap());
+    assert!(network_named(&n.bob, "pod").await.is_none(), "bob isn't me");
+    // Offers stop once the phone is seen there.
+    let before = n.alice.inner.engine.lock().await.offered.clone();
+    settle(&all).await;
+    assert_eq!(n.alice.inner.engine.lock().await.offered, before, "no more offers for pod");
+
+    // The new network behaves like any linked one: a channel the phone makes there is on
+    // the laptop too, and what's said reaches both.
+    let orcas = phone.create_channel(pod, "#orcas", false).await.unwrap();
+    phone.send(&orcas, "breach", None).await.unwrap();
+    settle_account(&all).await;
+    assert!(n.alice.buffers().await.iter().any(|b| b.id == orcas), "laptop is in #orcas");
+    assert!(texts(&n.alice, &orcas).await.contains(&"breach".to_string()));
+}
+
+/// Linking a device on one network links it on all of them, and a third device learns of
+/// a network through either of the others.
+#[tokio::test]
+async fn a_device_link_replicates_the_whole_account() {
+    let n = setup().await;
+    let pod = n
+        .alice
+        .create_network(&n.t.creation_link("http://mem.test:7878"), "pod", "alicenick")
+        .await
+        .unwrap();
+    poll_all(&[&n.alice]).await;
+
+    // Linked on fnet only; pod follows.
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    let all = [&n.alice, &phone, &n.bob, &n.carol];
+    settle_account(&all).await;
+    assert!(network_named(&phone, "pod").await.is_some(), "{:?}", phone.networks().await);
+    assert_eq!(network_named(&phone, "pod").await.unwrap().id, pod);
+    assert_eq!(network_named(&phone, "fnet-network").await.unwrap().id, n.net);
+
+    // A third device, linked from the phone on pod, gets fnet (where bob and carol are)
+    // from whichever device answers first.
+    let tablet_dir = tempfile::tempdir().unwrap();
+    let tablet = client(&n.t, tablet_dir.path()).await;
+    let link = phone.create_device_link(pod).await.unwrap();
+    tablet.add_device(&link).await.unwrap();
+    phone.poll_once().await.unwrap();
+    tablet.poll_once().await.unwrap();
+    let all = [&n.alice, &phone, &tablet, &n.bob, &n.carol];
+    settle_account(&all).await;
+    assert_eq!(tablet.networks().await.len(), 2, "{:?}", tablet.networks().await);
+    assert_eq!(n.alice.devices(n.net).await.unwrap().len(), 3);
+    assert_eq!(n.alice.devices(pod).await.unwrap().len(), 3);
+    // Bob sees one alice with three devices.
+    let names = n.bob.names(&BufferId::Network(n.net)).await.unwrap();
+    let alice = names.iter().find(|m| m.nick == "alicenick").unwrap();
+    assert_eq!(alice.devices.len(), 3);
+
+    // Removing the tablet on one network removes it everywhere.
+    let tablet_fp = tablet.devices(n.net).await.unwrap()[0].fingerprint.to_hex();
+    n.alice.remove_device(n.net, &tablet_fp).await.unwrap();
+    settle_account(&all).await;
+    assert!(tablet.networks().await.is_empty(), "{:?}", tablet.networks().await);
+    assert_eq!(n.alice.devices(n.net).await.unwrap().len(), 2);
+    assert_eq!(n.alice.devices(pod).await.unwrap().len(), 2);
+    // ...and it isn't offered the networks again: it's no longer one of mine.
+    settle_account(&all).await;
+    assert!(tablet.networks().await.is_empty());
+}
+
+/// Someone else's device can't ride an offer: an offer addressed to another device is
+/// ignored, and a KeyPackage with another member ID is refused.
+#[tokio::test]
+async fn offers_only_add_my_own_identity() {
+    let n = setup().await;
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    let all = [&n.alice, &phone, &n.bob, &n.carol];
+    settle(&all).await;
+    let pod = n
+        .alice
+        .create_network(&n.t.creation_link("http://mem.test:7878"), "pod", "alicenick")
+        .await
+        .unwrap();
+    // An offer meant for another device is left alone. (Alice's real offer is held back.)
+    let phone_id = phone.inner.engine.lock().await.device_id();
+    {
+        let mut e = n.alice.inner.engine.lock().await;
+        let me = e.my_member(pod).unwrap();
+        e.send_devices(
+            n.net,
+            AppBody::NetworkOffer {
+                net: pod.0,
+                server_url: "http://mem.test:7878".into(),
+                name: "pod".into(),
+                member: me,
+                to: [9; 16],
+            },
+        )
+        .await
+        .unwrap();
+        e.offered.insert((pod.0, phone_id), now_ms());
+    }
+    phone.poll_once().await.unwrap();
+    assert!(phone.inner.engine.lock().await.state.pending_net_joins.is_empty(), "not for me");
+
+    // The phone, taken over by someone who wants bob's seat, answers with a KeyPackage
+    // claiming bob's member ID: no leaf is added.
+    {
+        let mut e = phone.inner.engine.lock().await;
+        let bob = e.t_member(n.net, "bobnick");
+        let (_, kp) = e.make_member_kp(bob).unwrap();
+        e.send_devices(n.net, AppBody::NetworkKeyPackage { net: pod.0, key_package: kp, replaces: None })
+            .await
+            .unwrap();
+    }
+    n.alice.poll_once().await.unwrap();
+    let leaves = {
+        let e = n.alice.inner.engine.lock().await;
+        e.load_gref(&GroupRef::Network(pod)).unwrap().members().count()
+    };
+    assert_eq!(leaves, 1, "no leaf for a foreign member ID");
+}

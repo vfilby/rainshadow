@@ -208,7 +208,7 @@ struct JoinNetworkView: View {
                 Text(isDeviceLink ? "Device link" : "Invite link")
             } footer: {
                 if isDeviceLink {
-                    Text("From /device link on your other device. This phone joins as you, with your nick, channels and the last week of history, once that device is online.")
+                    Text("From /device link on your other device. This phone joins as you, with your nick, channels and the last week of history, once that device is online; your other networks follow.")
                 } else {
                     Text("Single-use. Your inviter's app admits you when it's online; you'll see their fingerprint while you wait. Compare it with them.")
                 }
@@ -376,7 +376,7 @@ struct DeviceLinkView: View {
                     }
                     .accessibilityIdentifier("copy-device-link")
                 } footer: {
-                    Text("Single use, 30 minutes. On another phone: Join a network, then Scan QR. On a computer: /device add <link>. Whoever scans or pastes it becomes you here, so keep it between your own devices. Keep rainshadow open (in front) until the new device is in.")
+                    Text("Single use, 30 minutes. On another phone: Join a network, then Scan QR. On a computer: /device add <link>. Whoever scans or pastes it becomes you, on every network you're on, so keep it between your own devices. Keep rainshadow open (in front) until the new device is in.")
                 }
                 if let n = model.network(networkId) {
                     Section("The new device should show this fingerprint") {

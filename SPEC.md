@@ -232,7 +232,8 @@ lines it already has are skipped).
 at linking time; a device with siblings but no group makes one after 60 s if it is the first
 of my devices by key. If two exist (two made at once), the one with the lower group ID wins
 on every device; the other is left. It carries `DeviceName`, `ReadMark`, `ThreadMark`,
-`Parted`, `HistoryRequest` and `HistoryBundle` (§8.10).
+`Parted`, `HistoryRequest` and `HistoryBundle` (§8.10), and the account-wide messages
+below: `DeviceId`, `NetworkOffer`, `NetworkKeyPackage`, `NetworkWelcome`.
 
 **Device names** tell devices apart without comparing fingerprints. Every device has a
 **made-up name**, `Fingerprint::moniker`: `<adjective>-<noun>` (`amber-heron`), from two
@@ -263,9 +264,54 @@ matched leaves by member ID).
 of that leaf in the network group (§8.4a: a member may remove its own leaves). That starts a
 generation (§7.4), so the device loses the network secret and write key, and the cascade
 removes its leaf from every channel, query and devices group: a leaf is cascaded when its
-key is no longer bound, not only when its member left. Removing this device leaves the
-network on this device only. A removed device is told "this device was removed by your
-other device".
+key is no longer bound, not only when its member left. The same device is then removed from
+every other network where its device ID is known (below), one commit per network. Removing
+this device leaves the network on this device only. A removed device is told "this device
+was removed by your other device".
+
+**Account-wide devices** (`engine/account.rs`). Linked devices are one person, so the set of
+networks belongs to the person: whatever network one of my devices is on, the others end up
+on too, whether it was there before the link or is created or joined later. A device link
+only ever puts the new device on one network; this is how the rest follow. There is no
+account-wide mailbox or key: my devices talk through the devices groups they already share
+(in steady state they share every network, so any one group reaches them all).
+
+* **Device ID**: 16 random bytes a device makes on first open and keeps for life
+  (`State::device_id`). It is sent only inside devices groups (`DeviceId`, on joining one and
+  in answer to a newcomer's `DeviceName`/`DeviceId`, like names). Keys differ per network, so
+  the ID is the only way to say "the laptop is on this network but not that one". Each
+  network record keeps `device_ids`: key → ID, pruned to keys still bound to me.
+* **Offer.** After every pass, for each network N I'm on (bootstrapped, server reachable,
+  every member announced `MultiDevice`), for each sibling ID S known from any devices group
+  and absent from N's `device_ids`: send `NetworkOffer{N's group ID, server URL, name, my
+  member ID on N, to: S}` through a devices group S is in. At most once per 15 minutes per
+  (N, S); it repeats while S stays missing, so a message that fell off the server (TTL) is
+  made up for.
+* **Answer.** S, if the offer is addressed to it and it isn't on N, answers
+  `NetworkKeyPackage{N, kp, replaces}` the same way: a last-resort KeyPackage (like a join,
+  review L1) with N's member ID and a fresh key, kept in `State::pending_net_joins` so a
+  repeated offer gets the same key back. If the pending answer is older than an hour when the
+  next offer comes, its Welcome is presumed lost: S makes a fresh key and names the old one in
+  `replaces`.
+* **Add.** The offerer checks the KeyPackage's member ID is its own on N and the key is new
+  (a key already in the group is ignored: its Welcome is on the way or S will re-key),
+  removes the `replaces` leaf if it is one of mine there (a rotation, §7.4), commits the Add
+  (§8.4a: a member may add a leaf with its own member ID), sends `StateSnapshot` and
+  `ChannelMetaSnapshot` first in the new epoch like any adder, carries the Welcome back as
+  `NetworkWelcome{N, welcome, server network ID}` (only S's KeyPackage opens it), and makes
+  N's devices group if it had none.
+* **Join.** S keeps the Welcome with its pending answer until N's server answers
+  (`ensure_server`), checks the Welcome's sender is my member ID on N and the ciphersuite,
+  and joins as a linked device (nick from the snapshot, `linked_by` = the sender's
+  fingerprint, first week of history asked for, §8.10). The sweep brings it into my channels,
+  queries and N's devices group, where it says its ID, which stops the offers.
+
+Neither device needs the other online at the same time: all of it waits in the devices
+group's mailbox. The server learns nothing new: devices group contents are sealed, and the
+Add on N looks like any device link's (§13). Two of my devices may offer the same network to
+a third; the second Add finds the key present and does nothing. A device that is not in any
+devices group with its siblings (all its networks removed) can't be reached; that is what
+`/device remove` means.
 
 **Notices.** A network commit that adds or removes a leaf of an existing member puts "*nick*
 added a device: amber-heron (fingerprint …)" / "removed a device" in the network buffer for everyone, and
@@ -1311,6 +1357,7 @@ opened and unlocked. Nothing is fetched in the background.
 | Network invites need the op online; auto-accept | Offline invites via an external commit to the network, plus op approval UI |
 | Encryption at rest is on by default for new data dirs but can be declined on desktop and in the TUI (§9.1); plaintext dirs are owner-only files. File sizes, counts and mtimes show; no rollback protection; whole-file rewrites | Touch ID by default; per-record encryption (e.g. SQLCipher) instead of rewriting whole files; a monotonic counter against rollback |
 | Device links are accepted automatically by the linking device while online, like invites (§3.2); a 30-minute link is the only check | A confirmation code compared on both screens before the Add |
+| Networks spread between my devices by offers over the devices groups they share, repeated every 15 minutes while a device is missing; a Welcome lost to the server TTL costs a re-key and a rotation (§3.2 "Account-wide devices") | An account key that cross-signs device keys, so any device can add a sibling to any network without the other being asked |
 | Read positions between my devices: newest wins by each device's clock (§8.10) | A per-buffer counter |
 | History for a new device comes from one sibling that must be online; it is whatever that device has | Encrypted history bundles kept by the server for a while; resync from any device |
 | A query I close on one device stays open on my others (closing a query is local) | A query-level `Parted` |

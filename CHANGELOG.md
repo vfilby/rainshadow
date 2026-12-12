@@ -78,6 +78,13 @@ No protocol change; details in SPEC.md §14 and the wiki's Security deep dive.
   device a name of your own; that one stays between your devices.
 - `/device remove` takes a device's name as well as its fingerprint.
 - Fixed: a newly linked device never learned the names of the devices already there.
+- Your devices are one account on every network. A device you link gets every network you're
+  on, not only the one you linked it on, and a network you create or join on one device shows
+  up on the others, with your channels and history following as usual. Neither device has to
+  be online at the same time. `/device remove` takes a device off every network at once. Your
+  devices arrange this between themselves through the groups they already share; the server
+  isn't told anything new (SPEC §3.2 "Account-wide devices"). Fixes: a network created on the
+  desktop never appeared on a linked laptop.
 
 ### Moved to GitHub
 

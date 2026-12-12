@@ -103,11 +103,11 @@ To see help for one command in the client, enter `/help <command>`.
 
 | Command | Description |
 |---|---|
-| `/device link` | Make a single-use link, valid for 30 minutes, to add another of your devices to this network. The desktop and phone apps show it as a QR code. |
+| `/device link` | Make a single-use link, valid for 30 minutes, to add another of your devices to you. It joins this network first, then every other network you're on. The desktop and phone apps show it as a QR code. |
 | `/device add [<device link>]` | On the new device, use a device link. Without a link, the client reads it from the clipboard. |
 | `/device list` | List your devices on this network. Alias: `/devices`. |
 | `/device name <name>` | Name this device, 1 to 40 characters. Only your devices see the name. |
-| `/device remove <name or fingerprint>` | Remove one of your devices from the network. A fingerprint needs 8 or more hexadecimal characters. |
+| `/device remove <name or fingerprint>` | Remove one of your devices from every network you're on. A fingerprint needs 8 or more hexadecimal characters. |
 | `/device history [days]` | Fetch older history from your other device, 30 days by default, up to 3650. |
 
 ## Client

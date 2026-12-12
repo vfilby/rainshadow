@@ -10,8 +10,10 @@ secrets.
 
 ## How devices work together
 
-After you link a device to a network, your devices stay in step:
+After you link a device, your devices stay in step:
 
+- When you join or create a network on one device, your other devices join it too. A device
+  you link gets every network you're on.
 - When you join or create a channel or open a direct message on one device, your other
   devices are brought in too.
 - When someone invites you to a channel, all your devices get it.
@@ -19,16 +21,19 @@ After you link a device to a network, your devices stay in step:
 - Reading on one device marks messages read on the others, including threads you follow.
 - When you leave a channel or the network on one device, your other devices leave too.
 
-A device doesn't need to be online for this. It catches up the next time it runs.
+A device doesn't need to be online for this. It catches up the next time it runs. Joining a
+network can take a few minutes longer than the rest, because your devices exchange keys for
+it first; neither device needs to be online at the same time as the other.
 
-Linking is per network. To use a device on several networks, link it on each one.
+You link a device once. On a network where someone hasn't updated rainshadow yet, your other
+devices wait until they have.
 
 ## Before you begin
 
 - One of your devices must already be on the network.
-- Everyone on the network must run a rainshadow release that supports several devices.
-  If someone hasn't updated yet, linking is refused and the error names them. This
-  prevents older clients from dropping off the network.
+- Everyone on the network where you make the link must run a rainshadow release that
+  supports several devices. If someone hasn't updated yet, linking is refused and the error
+  names them. This prevents older clients from dropping off the network.
 
 ## Link a new device
 
@@ -57,7 +62,8 @@ To link a device, do the following:
    fingerprint shown on your existing device.
 
 The new device joins with your nick, your channels and direct messages, and the last 7 days
-of history from the linking device.
+of history from the linking device. Your other networks follow, each with its own channels
+and history.
 
 ## Get more history on a new device
 
@@ -100,8 +106,9 @@ other devices:
 You can use the device's name, in any case, or 8 or more hexadecimal characters of its
 fingerprint.
 
-The network's keys change when a device is removed. The removed device can't read anything
-new or write to the network, and it's taken out of every channel and direct message.
+The device is removed from every network you're on. Each network's keys change, so the
+removed device can't read anything new or write to any of them, and it's taken out of every
+channel and direct message.
 
 If you run `/device remove` for the device you're using, only that device leaves the
 network.

@@ -364,6 +364,31 @@ pub struct NetworkRec {
     /// into them are refused while they catch up with the `Parted`.
     #[serde(default)]
     pub parted: Vec<(B64, u64)>,
+    /// My devices' IDs by signature key on this network (from `DeviceId`): what lets me
+    /// tell which sibling is missing from which network (SPEC §3.2).
+    #[serde(default)]
+    pub device_ids: Vec<(B64, [u8; 16])>,
+    /// I said my device ID in this network's devices group.
+    #[serde(default)]
+    pub id_announced: bool,
+}
+
+/// A network one of my devices offered me (SPEC §3.2 "Account-wide devices"): the
+/// KeyPackage I answered with, kept until its Welcome arrives so a repeated offer gets the
+/// same key back, and the Welcome itself until the network's server can be reached.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PendingNetJoin {
+    /// The network's group ID.
+    pub net: [u8; 16],
+    pub server_url: String,
+    pub name: String,
+    pub member: MemberId,
+    pub sig_pub: B64,
+    pub key_package: Vec<u8>,
+    pub created_ms: u64,
+    /// The Welcome (and the network's server ID), once it arrived.
+    #[serde(default)]
+    pub welcome: Option<(Vec<u8>, ServerNetId)>,
 }
 
 /// Serde-friendly NetworkId.
@@ -410,6 +435,13 @@ pub struct State {
     pub servers: Vec<ServerRec>,
     pub networks: Vec<NetworkRec>,
     pub pending_joins: Vec<PendingJoin>,
+    /// This device's ID (SPEC §3.2): random, for life, told only to my other devices.
+    /// Made on first open.
+    #[serde(default)]
+    pub device_id: Option<[u8; 16]>,
+    /// Networks my other devices offered me that I'm not on yet.
+    #[serde(default)]
+    pub pending_net_joins: Vec<PendingNetJoin>,
     /// Messages queued while their server was unreachable, oldest first. Plaintext
     /// intents (encrypted at send time, so epoch changes while offline are fine); this
     /// file is 0600 like the rest of local state.

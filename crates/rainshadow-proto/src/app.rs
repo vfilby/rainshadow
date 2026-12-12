@@ -94,6 +94,36 @@ pub enum AppBody {
         size: u64,
         sha256: [u8; 32],
     },
+
+    // ---- one account on every network (SPEC §3.2 "Account-wide devices") ----
+    // Devices group only. A device's ID is a random 16 bytes it keeps for life and tells
+    // only its siblings, so they can tell "the laptop" apart across networks (its keys
+    // differ on each). Nothing outside a devices group ever carries it.
+    /// Who this device is, said on joining my devices group and in answer to a newcomer.
+    DeviceId { id: [u8; 16] },
+    /// I'm on a network that the sibling `to` isn't: send me a KeyPackage for it (with
+    /// credential `member`, a fresh key) and I'll add you. `net` is the network group ID.
+    NetworkOffer {
+        net: [u8; 16],
+        server_url: String,
+        name: String,
+        member: MemberId,
+        to: [u8; 16],
+    },
+    /// The answer to an offer. `replaces`: the key of an earlier answer of mine that never
+    /// got its Welcome (remove that leaf in the same commit).
+    NetworkKeyPackage {
+        net: [u8; 16],
+        key_package: Vec<u8>,
+        replaces: Option<Vec<u8>>,
+    },
+    /// The Welcome into `net` for a `NetworkKeyPackage`, carried back the same way (only
+    /// the device that made the KeyPackage can open it).
+    NetworkWelcome {
+        net: [u8; 16],
+        welcome: Vec<u8>,
+        server_net: ServerNetId,
+    },
 }
 
 /// A buffer named the same way on all of a member's devices: a channel is its group, a

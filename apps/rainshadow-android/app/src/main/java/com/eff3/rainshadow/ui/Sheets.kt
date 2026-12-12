@@ -238,7 +238,7 @@ fun JoinNetworkSheet(initial: String) {
     SheetScaffold("Join a network") {
         FormSection(
             if (isDevice) "Device link" else "Invite link",
-            if (isDevice) "From /device link on your other device. This device joins as you, with your nick, channels and the last week of history, once that device is online."
+            if (isDevice) "From /device link on your other device. This device joins as you, with your nick, channels and the last week of history, once that device is online; your other networks follow."
             else "Single-use. Your inviter's app admits you when it's online; you'll see their fingerprint while you wait. Compare it with them.",
         ) {
             LinkField(link, { link = it }, "rainshadow://…")
@@ -359,7 +359,7 @@ fun DeviceLinkSheet(network: String) {
     SheetScaffold("Add another device") {
         val l = link
         if (l != null) {
-            FormSection(footer = "Single use, 30 minutes. On another phone: Join a network, then Scan QR. On a computer: /device add <link>. Whoever scans or pastes it becomes you here, so keep it between your own devices. Keep rainshadow open (in front) until the new device is in.") {
+            FormSection(footer = "Single use, 30 minutes. On another phone: Join a network, then Scan QR. On a computer: /device add <link>. Whoever scans or pastes it becomes you, on every network you're on, so keep it between your own devices. Keep rainshadow open (in front) until the new device is in.") {
                 QrBlock(l, "Device link QR code")
                 ActionRow(if (copied) "Copied (clears in 2 minutes)" else "Copy device link", if (copied) Icons.Filled.Check else Icons.Outlined.ContentCopy, tag = "copy-device-link") {
                     Platform.copySecret(l); copied = true

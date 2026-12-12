@@ -180,7 +180,7 @@ impl Engine {
             .collect())
     }
 
-    fn require_multi_device(&self, net: NetworkId) -> Result<()> {
+    pub(super) fn require_multi_device(&self, net: NetworkId) -> Result<()> {
         let old = self.without_multi_device(net)?;
         if old.is_empty() {
             return Ok(());
@@ -252,19 +252,8 @@ impl Engine {
         }
         self.ensure_server(&url).await?;
         let me = link.member;
-        let signer = SignatureKeyPair::new(SignatureScheme::ED25519).map_err(mls)?;
-        signer.store(self.provider.storage()).map_err(mls)?;
-        let cred = CredentialWithKey {
-            credential: BasicCredential::new(me.0.to_vec()).into(),
-            signature_key: signer.public().into(),
-        };
         // Last-resort, like a network join (review L1).
-        let kp = KeyPackage::builder()
-            .mark_as_last_resort()
-            .leaf_node_capabilities(capabilities(&[ExtensionType::LastResort]))
-            .build(CS, &self.provider, &signer, cred)
-            .map_err(mls)?;
-        let kp_bytes = to_bytes(&MlsMessageOut::from(kp.key_package().clone()))?;
+        let (sig_pub, kp_bytes) = self.make_member_kp(me)?;
         let k = kdf::invite_keys(&link.secret);
         let p = Payload::JoinRequest {
             key_package: kp_bytes,
@@ -283,7 +272,7 @@ impl Engine {
             invite_secret: link.secret,
             inviter_fp: link.device_fp,
             member: me,
-            sig_pub: B64(signer.to_public_vec()),
+            sig_pub,
             nick: String::new(),
             cursor,
             device: true,
@@ -677,6 +666,7 @@ impl Engine {
         if let Err(e) = self.send_devices(net, AppBody::DeviceName { name }).await {
             self.report(Some(BufferId::Network(net)), &e);
         }
+        self.send_device_id(net).await;
     }
 
     pub(super) async fn send_device_name(&mut self, net: NetworkId) {
@@ -748,6 +738,17 @@ impl Engine {
                 if self.net(net).is_ok_and(|n| n.history_requests.contains(&request)) {
                     self.history_gets.push(super::devsync::HistoryGet { net, request, secret, size, sha256 });
                 }
+            }
+            // Account-wide devices (account.rs): who the sender is across networks, and
+            // the offer / key package / Welcome exchange, acted on after the pass.
+            AppBody::DeviceId { id } => {
+                self.note_device_id(net, sender_key, id);
+                if self.named_to.insert(sender_key.to_vec()) && !self.names_owed.contains(&net) {
+                    self.names_owed.push(net);
+                }
+            }
+            body @ (AppBody::NetworkOffer { .. } | AppBody::NetworkKeyPackage { .. } | AppBody::NetworkWelcome { .. }) => {
+                self.account_in.push((net, sender_key.to_vec(), body));
             }
             _ => {}
         }
@@ -836,29 +837,22 @@ impl Engine {
                 .leave_network_here(net, &format!("this device left {name}; your other devices are still on it"))
                 .await;
         }
-        let g = GroupRef::Network(net);
-        let target = key.clone();
-        let r = self
-            .commit_with(&g, move |grp, p, s| {
-                let idx: Vec<LeafNodeIndex> = grp
-                    .members()
-                    .filter(|m| m.signature_key == target)
-                    .map(|m| m.index)
-                    .collect();
-                if idx.is_empty() {
-                    return Ok(None);
-                }
-                let (c, w, _) = grp.remove_members(p, s, &idx).map_err(mls)?;
-                Ok(Some((c, w)))
-            })
-            .await?;
-        if r.is_none() {
+        if !self.remove_leaf(net, &key).await? {
             return Err(ClientError::Invalid("that device is already gone".into()));
         }
         if let Ok(n) = self.net_mut(net) {
             n.device_names.retain(|(k, _)| k.0 != key);
         }
         self.dirty = true;
+        // One account: the device goes from every network I know it on (account.rs).
+        let elsewhere = self.remove_device_elsewhere(net, &key).await;
+        if !elsewhere.is_empty() {
+            self.notice(
+                &BufferId::Network(net),
+                "--",
+                format!("that device was also removed from {}", elsewhere.join(", ")),
+            );
+        }
         Ok(())
     }
 }

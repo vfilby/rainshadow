@@ -151,7 +151,9 @@ Older clients would reject a second leaf with the same member ID and fork off th
    [days]` fetches more from another of my devices.
 3. **Read state:** synced across my devices from the start (read positions and thread marks,
    through the devices group).
-4. **Link scope:** per network for now; revisit later.
+4. **Link scope:** per network at first; reversed on 2026-12-11. A device link replicates the
+   whole account: every network the linking device is on, and any network either device
+   joins or creates later. Invites to *people* stay per network.
 
 ## As built, where it differs from the proposal above
 
@@ -164,6 +166,13 @@ Older clients would reject a second leaf with the same member ID and fork off th
 * **Welcome inboxes stay per member**; only KeyPackage stores became per device.
 * **Membership follows the person** through the sweep plus `Parted`: there is no special
   "join on all devices" path; whichever device joins, the others are brought in.
+* **Networks follow the person too** (added 2026-12-11, SPEC §3.2 "Account-wide devices").
+  There is still no account key and no server-side account. Each device has a lifelong ID it
+  tells only its siblings; a device that is on a network a sibling isn't offers it through a
+  devices group they share, the sibling answers with a KeyPackage, the offerer adds it and
+  carries the Welcome back the same way. Offers repeat while the sibling is missing, so
+  neither device has to be online at the same time as the other. `/device remove` uses the
+  same IDs to take a device off every network at once.
 
 ## Work (done)
 

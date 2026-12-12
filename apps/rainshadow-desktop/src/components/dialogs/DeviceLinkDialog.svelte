@@ -121,22 +121,22 @@
   }
 </script>
 
-<Dialog title="Add another device to {net?.name ?? 'network'}" onclose={() => app.close()} testid="device-link-dialog" width={680} command="/device link">
+<Dialog title="Add another device" onclose={() => app.close()} testid="device-link-dialog" width={680} command="/device link">
   {#if arrived}
     <div class="in" data-testid="device-arrived" role="status">
       <span class="tick" aria-hidden="true"><Icon name="check" /></span>
       <div>
         <h3>{arrived.name} is in</h3>
         <p class="small">
-          It joined as you. Your channels, direct messages and the last 7 days of history are on their way to it; keep rainshadow open here for
-          a minute.
+          It joined as you. Your channels, direct messages and the last 7 days of history are on their way to it, and then your other
+          networks; keep rainshadow open here for a few minutes.
         </p>
       </div>
     </div>
   {:else if showing && link}
     <p class="lead">
-      A phone or another computer joins as you{net?.my_nick ? ` (${net.my_nick})` : ""}: the same nick, your channels and direct messages, and
-      the last 7 days of history.
+      A phone or another computer joins as you{net?.my_nick ? ` (${net.my_nick})` : ""}: the same nick, your channels and direct messages, the
+      last 7 days of history, and then every other network you're on.
     </p>
     <div class="pair">
       <div class="code" data-testid="device-qr">
@@ -179,7 +179,7 @@
     </div>
     <p class="warn" data-testid="device-link-warning">
       <Icon name="link" size={14} />
-      <span>Whoever scans or pastes this becomes you here. Keep it between your own devices: no screenshots, no screen sharing while it's up.</span>
+      <span>Whoever scans or pastes this becomes you, on every network you're on. Keep it between your own devices: no screenshots, no screen sharing while it's up.</span>
     </p>
     <p class="keep">
       <Icon name="moon" size={14} />

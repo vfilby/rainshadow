@@ -156,7 +156,7 @@ test.describe("device link (SPEC §3.2)", () => {
     expect((await svg.locator("path").getAttribute("d"))!.length).toBeGreaterThan(500);
     await expect(svg.locator("rect")).toHaveAttribute("fill", "#fff");
     await expect(page.getByTestId("device-link-fp")).toHaveText(/^\s*([0-9a-f]{4}\s+){7}[0-9a-f]{4}\s*$/);
-    await expect(page.getByTestId("device-link-warning")).toContainText("becomes you here");
+    await expect(page.getByTestId("device-link-warning")).toContainText("becomes you, on every network");
     // the link is a secret: on the clipboard only when asked, never in the buffer
     const link = await page.getByTestId("device-link").inputValue();
     expect(link).toMatch(/^rainshadow:\/\/127\.0\.0\.1:7878\/device\?/);
