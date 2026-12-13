@@ -1,6 +1,6 @@
 <!-- Settings (⌘,; GUI.md §4.9) with the About box. Stored by the backend (set_settings). -->
 <script lang="ts">
-  import { fileManager, here, keys, osName } from "../../lib/platform";
+  import { fileManager, here, keys, notifier } from "../../lib/platform";
   import { tick } from "svelte";
   import { copyText, type CatchUpOnLaunch, type Density, type NotificationDetail, type ThemeDto } from "../../lib/api";
   import { errText } from "../../lib/state/app.svelte";
@@ -188,7 +188,7 @@
         </label>
       {/each}
       <small class="note">Each buffer can be set to all, for you or quiet from its ⋯ menu (<code>/notify</code>).</small>
-      <small class="note">Notifications are shown by {osName()} outside rainshadow's encryption: they can appear on the lock screen and in the system's notification history.</small>
+      <small class="note">Notifications are shown by {notifier()} outside rainshadow's encryption: they can appear on the lock screen and in the system's notification history.</small>
     </fieldset>
   </section>
 

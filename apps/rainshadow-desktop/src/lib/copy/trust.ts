@@ -6,7 +6,7 @@
 // Rules for editing: names and plain sentences, never crypto words; never "verified",
 // "trusted", "online", "delivered" or "read"; admit the leaks.
 
-import { Here, backupExamples, here, isMac, osName } from "../platform";
+import { Here, backupExamples, here, isMac, notifier } from "../platform";
 
 /** Client-to-client protocol (`rainshadow_proto::CLIENT_PROTOCOL`) this copy describes. */
 export const COPY_CLIENT_PROTOCOL = 3;
@@ -123,7 +123,7 @@ export function thisMac(encrypted: boolean): Claim[] {
         },
     {
       lead: "Notification previews",
-      rest: ` are kept by ${osName()} in its own database. Settings → Notifications decides how much they show.`,
+      rest: ` are kept by ${notifier()} in its own database. Settings → Notifications decides how much they show.`,
     },
     {
       lead: "Backups and snapshots",

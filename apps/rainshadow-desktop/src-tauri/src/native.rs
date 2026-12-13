@@ -7,8 +7,10 @@
 //! the keydown may also reach the webview; App.svelte drops the duplicate.
 //!
 //! Platform: the menu has a macOS layout (app menu with Services, Hide, …) and a File-menu
-//! layout for the others, where muda leaves those predefined items disabled. The badge is
-//! the macOS dock badge; Windows and Linux have no equivalent here (`refresh_badge`).
+//! layout for the others, where muda leaves those predefined items disabled. On Linux the
+//! menu is a GTK 3 menubar, which supports only the edit items and About among muda's
+//! predefined items, so Minimize and Maximize are left out there. The badge is the macOS
+//! dock badge; Windows and Linux have no equivalent here (`refresh_badge`).
 
 use std::time::Instant;
 
@@ -134,16 +136,18 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         view = view.separator().fullscreen();
     }
     let view = view.build()?;
-    let window = SubmenuBuilder::new(app, "Window")
+    let mut window = SubmenuBuilder::new(app, "Window")
         .item(&item(MenuAction::QuickSwitcher)?)
         .item(&item(MenuAction::CatchUp)?)
         .item(&item(MenuAction::NextUnread)?)
         .item(&item(MenuAction::PrevBuffer)?)
-        .item(&item(MenuAction::NextBuffer)?)
-        .separator()
-        .minimize()
-        .maximize()
-        .build()?;
+        .item(&item(MenuAction::NextBuffer)?);
+    if !cfg!(target_os = "linux") {
+        // muda's GTK 3 menus can't minimize or maximize: they would be dead, greyed-out items
+        // (Minimize still claiming Ctrl+M). The title bar has both.
+        window = window.separator().minimize().maximize();
+    }
+    let window = window.build()?;
     let mut help = SubmenuBuilder::new(app, "Help").item(&item(MenuAction::KeysSheet)?);
     if !mac {
         help = help.separator().item(&item(MenuAction::CheckForUpdates)?).about(Some(about));
@@ -210,6 +214,11 @@ pub fn maybe_notify(app: &AppHandle, line: &rainshadow_core::ChatLine) {
     if let Some(body) = &n.body {
         b = b.body(body);
     }
+    if cfg!(target_os = "linux") {
+        // The click comes back with this id (`on_notification_action`).
+        let id = state.attention.lock().expect("attention lock").notification_id(line.buffer.clone());
+        b = b.id(id);
+    }
     let shown = b.show();
     // Never log names or text, even in debug: only which kind of buffer it was.
     let kind = match &line.buffer {
@@ -233,6 +242,29 @@ fn line_network(b: &rainshadow_core::BufferId) -> Option<rainshadow_core::Networ
     match b {
         Status => None,
         Network(n) | Channel { network: n, .. } | Query { network: n, .. } => Some(*n),
+    }
+}
+
+/// Linux: the notification server reported an action on one of our notifications. A click on
+/// the notification itself (`tap`) brings the window forward and opens its buffer, since the
+/// server activates nothing on its own. Registered on Linux only (lib.rs): on macOS a click
+/// activates the app and `on_focus_changed` does the rest.
+pub fn on_notification_action(app: &AppHandle, action: &str, id: Option<i32>) {
+    if action != "tap" {
+        return;
+    }
+    let Some(state) = app.try_state::<AppState>() else { return };
+    // Before the focus below, whose click-through approximation `clicked` turns off.
+    let buffer = id.and_then(|id| state.attention.lock().expect("attention lock").clicked(id));
+    debug(|| format!("notification clicked -> {}", if buffer.is_some() { "buffer" } else { "unknown" }));
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        // A Wayland compositor may only flag the window ("is ready") instead of raising it.
+        let _ = w.set_focus();
+    }
+    if let Some(b) = buffer {
+        let _ = app.emit(APP_CHANNEL, AppEventDto::OpenBuffer { buffer: (&b).into() });
     }
 }
 

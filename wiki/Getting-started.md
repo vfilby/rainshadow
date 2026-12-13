@@ -55,6 +55,44 @@ On Windows, keyboard shortcuts use <kbd>Ctrl</kbd> where the documentation says
 <kbd>Command</kbd>, and <kbd>Alt</kbd> where it says <kbd>Option</kbd>. Your data is kept in
 `%APPDATA%\rainshadow`. For more, see [Desktop app](Desktop-app#windows).
 
+### Linux desktop app
+
+The desktop app runs on 64-bit x86 Linux with glibc 2.35 or later, for example Ubuntu 22.04,
+Debian 12, Fedora 36, or newer. Each release has it as an AppImage, which runs without
+installing, and as a `.deb` package for Debian and Ubuntu.
+
+1. From [Download the apps](Home#download-the-apps), download
+   `rainshadow-X.Y.Z-linux-x86_64.AppImage` or `rainshadow-X.Y.Z-linux-amd64.deb`. To check
+   the download, also get `SHA256SUMS-linux-desktop` from the same release and run:
+
+   ```sh
+   sha256sum --check --ignore-missing SHA256SUMS-linux-desktop
+   ```
+
+2. Install or run it:
+
+   - **AppImage**: make it executable and run it.
+
+     ```sh
+     chmod +x rainshadow-X.Y.Z-linux-x86_64.AppImage
+     ./rainshadow-X.Y.Z-linux-x86_64.AppImage
+     ```
+
+     If it says that FUSE is missing, install `libfuse2` (`sudo apt install libfuse2t64` on
+     Ubuntu 24.04 and later), or run it with `--appimage-extract-and-run`.
+
+   - **.deb**: install it with apt, which also installs the libraries it needs, then open
+     rainshadow from your applications menu.
+
+     ```sh
+     sudo apt install ./rainshadow-X.Y.Z-linux-amd64.deb
+     ```
+
+The builds aren't signed. On Linux, keyboard shortcuts use <kbd>Ctrl</kbd> where the
+documentation says <kbd>Command</kbd>, and <kbd>Alt</kbd> where it says <kbd>Option</kbd>.
+Your data is kept in `~/.local/share/rainshadow`. For more, see
+[Desktop app](Desktop-app#linux).
+
 ### Terminal client
 
 The terminal client, `rainshadow`, runs on macOS and Linux.

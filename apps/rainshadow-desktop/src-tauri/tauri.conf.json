@@ -45,6 +45,15 @@
       "nsis": {
         "installMode": "currentUser"
       }
+    },
+    "linux": {
+      "deb": {
+        "section": "net",
+        "desktopTemplate": "linux/rainshadow.desktop"
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
     }
   }
 }

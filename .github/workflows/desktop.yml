@@ -1,4 +1,4 @@
-# The desktop app (apps/rainshadow-desktop) for macOS and Windows, two jobs in parallel.
+# The desktop app (apps/rainshadow-desktop) for macOS, Windows and Linux, three jobs in parallel.
 # Every build on main is a release (main is production): its version is scripts/version.sh
 # (MAJOR.MINOR from VERSION, PATCH = commits since VERSION changed), and a GitHub release
 # vX.Y.Z at that commit (shared with linux.yml and android.yml through
@@ -9,6 +9,9 @@
 #   rainshadow-X.Y.Z-windows-x86_64-setup.exe     NSIS installer, per-user, no admin rights
 #   rainshadow-X.Y.Z-windows-x86_64.msi           the same app as a Windows Installer package
 #   SHA256SUMS-windows
+#   rainshadow-X.Y.Z-linux-x86_64.AppImage        runs on most distributions without installing
+#   rainshadow-X.Y.Z-linux-amd64.deb              Debian and Ubuntu package (Debian's arch name)
+#   SHA256SUMS-linux-desktop                      (SHA256SUMS-linux is linux.yml's, for the TUI and server)
 # with the commits since the previous release as notes. The app checks for newer releases
 # (src-tauri/src/update.rs), so this is also what tells users there's an update.
 #
@@ -17,6 +20,9 @@
 #
 # Windows builds are unsigned (no certificate), so SmartScreen warns on first run; the release
 # notes say how to get past it. The job needs NASM for aws-lc-sys (the TLS library) on MSVC.
+#
+# Linux builds on Ubuntu 22.04, the oldest runner with WebKitGTK 4.1: the binary needs at least
+# the glibc it was built against, so the oldest base runs on the most distributions. Unsigned.
 #
 # Signing: without secrets the app is ad-hoc signed, so other Macs quarantine the download
 # (the release notes say how to open it). With these repository secrets it is signed with a
@@ -271,5 +277,115 @@ jobs:
             echo "The installer is per-user (no administrator rights) and a later version installs over it."
             # shellcheck disable=SC2016 # literal backticks and %APPDATA% for the Markdown
             printf '%s\n' 'The app keeps its data in `%APPDATA%\rainshadow`.'
+          } > "$RUNNER_TEMP/section.md"
+          scripts/github-release.sh "$VERSION" "$RUNNER_TEMP/section.md" out/*
+
+  linux:
+    name: linux
+    # 22.04, not 24.04: an older glibc, so the AppImage and .deb run on more distributions
+    # (see the header).
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      LINUX_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0 # the patch number counts commits; the notes need earlier tags
+
+      # Tauri on Linux: WebKitGTK 4.1 and GTK 3 to build against, librsvg for the icons,
+      # libayatana-appindicator for the tray support tauri links, libxdo for the menus,
+      # patchelf and file for the AppImage. aws-lc-sys (TLS) builds with cmake and perl.
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev patchelf build-essential cmake perl pkg-config file curl
+      - name: Toolchain versions
+        run: |
+          rustup show active-toolchain # installs the version rust-toolchain.toml pins
+          cargo --version
+          ldd --version | head -1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ${{ env.LINUX_TARGET }}
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ${{ env.APP_DIR }}/pnpm-lock.yaml
+      - name: pnpm install
+        working-directory: ${{ env.APP_DIR }}
+        run: pnpm install --frozen-lockfile
+
+      # RAINSHADOW_VERSION / _GIT_HASH stamp the binaries (crates/rainshadow-version).
+      - name: Version
+        id: v
+        run: |
+          read -r VERSION HASH < <(scripts/version.sh --hash)
+          {
+            echo "RAINSHADOW_VERSION=$VERSION"
+            echo "RAINSHADOW_GIT_HASH=$HASH"
+          } >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "name=rainshadow-$VERSION-linux" >> "$GITHUB_OUTPUT"
+          echo "rainshadow $VERSION ($HASH)"
+
+      # --config stamps the bundles with the computed version (a file, as on Windows). The
+      # tauri CLI fetches linuxdeploy for the AppImage.
+      - name: Build AppImage and .deb
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          printf '{"version":"%s"}\n' "$RAINSHADOW_VERSION" > "$RUNNER_TEMP/version.json"
+          pnpm tauri build --bundles appimage,deb --config "$RUNNER_TEMP/version.json" -- --locked
+
+      - name: Package
+        env:
+          NAME: ${{ steps.v.outputs.name }}
+        run: |
+          shopt -s nullglob
+          appimage=(target/release/bundle/appimage/*.AppImage)
+          deb=(target/release/bundle/deb/*.deb)
+          [ ${#appimage[@]} -eq 1 ] || { echo "::error::expected one AppImage, got: ${appimage[*]}"; ls -R target/release/bundle; exit 1; }
+          [ ${#deb[@]} -eq 1 ] || { echo "::error::expected one .deb, got: ${deb[*]}"; ls -R target/release/bundle; exit 1; }
+          dpkg-deb --info "${deb[0]}"
+          dpkg-deb --contents "${deb[0]}"
+          mkdir -p out
+          cp "${appimage[0]}" "out/$NAME-x86_64.AppImage"
+          cp "${deb[0]}" "out/$NAME-amd64.deb"
+          chmod +x "out/$NAME-x86_64.AppImage"
+          (cd out && sha256sum -- *.AppImage *.deb > SHA256SUMS-linux-desktop && cat SHA256SUMS-linux-desktop)
+          ls -l out
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rainshadow-${{ steps.v.outputs.version }}-linux-desktop
+          path: out/*
+          if-no-files-found: error
+
+      # The same release as the other jobs (and linux.yml, android.yml); the script merges
+      # sections and uploads without clobbering the others' files.
+      - name: Release
+        if: env.RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          {
+            echo "### Linux desktop"
+            echo
+            echo "The desktop app for 64-bit x86 Linux, built on Ubuntu 22.04 (glibc 2.35 or later). Check either file against \`SHA256SUMS-linux-desktop\`."
+            echo
+            echo "- \`rainshadow-$VERSION-linux-x86_64.AppImage\` runs without installing: \`chmod +x\` it and run it. It needs FUSE 2"
+            echo "  (\`libfuse2\`; \`libfuse2t64\` on Ubuntu 24.04 and later), or run it with \`--appimage-extract-and-run\`."
+            echo "- \`rainshadow-$VERSION-linux-amd64.deb\` is for Debian and Ubuntu: \`sudo apt install ./rainshadow-$VERSION-linux-amd64.deb\`."
+            echo "  It pulls in WebKitGTK and the other libraries the app needs."
+            echo
+            echo "The builds aren't signed. The app keeps its data in \`~/.local/share/rainshadow\`."
           } > "$RUNNER_TEMP/section.md"
           scripts/github-release.sh "$VERSION" "$RUNNER_TEMP/section.md" out/*

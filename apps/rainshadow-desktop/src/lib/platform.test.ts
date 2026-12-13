@@ -1,7 +1,7 @@
 // The platform module: Mac glyphs stay as written on a Mac; Windows and Linux get Ctrl+Shift+L.
 
 import { afterEach, describe, expect, it } from "vitest";
-import { Here, backupExamples, diskEncryption, fileManager, fromUserAgent, here, isMac, keys, mod, os, osName, setOs } from "./platform";
+import { Here, backupExamples, diskEncryption, fileManager, fromUserAgent, here, isMac, keys, mod, notifier, os, osName, setOs } from "./platform";
 
 describe("platform", () => {
   afterEach(() => setOs("macos"));
@@ -17,6 +17,7 @@ describe("platform", () => {
     expect(Here()).toBe("This Mac");
     expect(fileManager()).toBe("Finder");
     expect(diskEncryption()).toBe("FileVault");
+    expect(notifier()).toBe("macOS");
   });
 
   it("spells shortcuts with Ctrl, Alt and Shift on Windows", () => {
@@ -42,6 +43,7 @@ describe("platform", () => {
     expect(Here()).toBe("This computer");
     expect(diskEncryption()).toBe("BitLocker");
     expect(backupExamples()).toContain("File History");
+    expect(notifier()).toBe("Windows");
   });
 
   it("gives Linux its own words, not Windows' ones", () => {
@@ -51,6 +53,8 @@ describe("platform", () => {
     expect(fileManager()).toBe("Files");
     expect(diskEncryption()).toBeNull();
     expect(here()).toBe("this computer");
+    // The desktop environment's notification service shows them, not "Linux".
+    expect(notifier()).toBe("your desktop");
   });
 
   // Only with a DOM (vitest runs in node by default; `applyPlatformClass` is a no-op without one).

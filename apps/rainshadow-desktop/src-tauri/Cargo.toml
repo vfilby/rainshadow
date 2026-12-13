@@ -45,5 +45,10 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # biometric access control (keychain.rs). Needs a signed build with a keychain access group.
 security-framework = { version = "3", features = ["OSX_10_15"] }
 
+# The same for Linux: arboard (already under the clipboard plugin) can mark a secret for
+# clipboard managers, which the plugin can't (secret_clip.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
+
 [dev-dependencies]
 tempfile = "3"
