@@ -668,12 +668,9 @@ async fn expired_commits_do_not_count() {
 
 #[tokio::test]
 async fn state_persists_across_restart() {
-    let path = std::env::temp_dir().join(format!(
-        "rainshadow-server-test-{}-{}.db",
-        std::process::id(),
-        rand_suffix()
-    ));
-    let p = path.to_str().unwrap().to_string();
+    // A unique dir, removed on drop with the database and its -wal/-shm files.
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("s.db").to_str().unwrap().to_string();
     let id = mid(40);
     {
         let s = server_with_db(Db::open(&p).unwrap());
@@ -694,9 +691,6 @@ async fn state_persists_across_restart() {
         assert_eq!(append(&s.app, &id, b"d", false).await.json::<AppendResponse>().seq, 4);
         assert_eq!(slot_get(&s.app, &id).await.json::<SlotBody>().payload.0, b"slot");
         assert_eq!(kp_count(&s.app, &id).await, 1);
-    }
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{p}{suffix}"));
     }
 }
 
@@ -750,13 +744,6 @@ async fn real_tcp_listener() {
     sock.read_to_string(&mut out).await.unwrap();
     assert!(out.starts_with("HTTP/1.1 200"), "{out}");
     assert!(out.ends_with(r#"{"seq":1}"#), "{out}");
-}
-
-fn rand_suffix() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos() as u64
 }
 
 // ---------------------------------------------------------------------------------------

@@ -8,25 +8,27 @@ use rainshadow_server::db::SCHEMA_VERSION;
 use rainshadow_server::{AppState, Db, ServerConfig, SystemClock, router};
 use tower::ServiceExt;
 
-/// A fresh path in a fresh temp dir; the dir is removed on drop.
+/// A fresh path in a fresh temp dir; the dir is removed on drop. `tempfile` creates the
+/// dir with a unique random name, so tests running in parallel never share one (#51).
 struct TempDb {
+    _tmp: tempfile::TempDir,
     dir: std::path::PathBuf,
     path: String,
 }
 
 impl TempDb {
     fn new() -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "rainshadow-ops-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::Builder::new()
+            .prefix("rainshadow-ops-")
+            .tempdir()
+            .unwrap();
+        let dir = tmp.path().to_path_buf();
         let path = dir.join("s.db").to_str().unwrap().to_string();
-        Self { dir, path }
+        Self {
+            _tmp: tmp,
+            dir,
+            path,
+        }
     }
 
     fn backups(&self) -> Vec<String> {
@@ -48,12 +50,6 @@ impl TempDb {
         let c = rusqlite::Connection::open(&self.path).unwrap();
         c.execute_batch("ALTER TABLE mailboxes DROP COLUMN kind").unwrap();
         c.pragma_update(None, "user_version", 0u32).unwrap();
-    }
-}
-
-impl Drop for TempDb {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
