@@ -215,8 +215,50 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
             ok(st.client().await?.devices(net(&a.network)?).await?.iter().map(DeviceDto::from).collect::<Vec<_>>())
         }
         "remove_device" => {
-            let a = args!(args, { network: String, fingerprint: String });
-            st.client().await?.remove_device(net(&a.network)?, &a.fingerprint).await?;
+            let a = args!(args, { network: String, fingerprint: String, recovery_key: Option<String> });
+            let key = a.recovery_key.map(Zeroizing::new);
+            st.client()
+                .await?
+                .remove_device(net(&a.network)?, &a.fingerprint, key.as_deref().map(|k| k.as_str()))
+                .await?;
+            ok(())
+        }
+        // ----- account recovery (SPEC §3.3) -----
+        "recovery_status" => ok(RecoveryStatusDto::from(&st.client().await?.recovery_status().await)),
+        // The key is returned as bytes, not JSON (see `enable_biometric_key`): the app shows
+        // it once and wipes its copy.
+        "recovery_setup" => {
+            let key = Zeroizing::new(st.client().await?.recovery_setup().await?);
+            Ok(Out::Secret(Zeroizing::new(key.as_bytes().to_vec())))
+        }
+        "recovery_rotate" => {
+            let a = args!(args, { old_key: String });
+            let old = Zeroizing::new(a.old_key);
+            let key = Zeroizing::new(st.client().await?.recovery_rotate(&old).await?);
+            Ok(Out::Secret(Zeroizing::new(key.as_bytes().to_vec())))
+        }
+        "set_recovery_gating" => {
+            let a = args!(args, { on: bool, recovery_key: Option<String> });
+            let key = a.recovery_key.map(Zeroizing::new);
+            st.client().await?.set_recovery_gating(a.on, key.as_deref().map(|k| k.as_str())).await?;
+            ok(())
+        }
+        "create_recovery_link" => {
+            let a = args!(args, { network: String, nick: String });
+            ok(st.client().await?.create_recovery_link(net(&a.network)?, a.nick.trim()).await?)
+        }
+        "recover_network" => {
+            let a = args!(args, { link: String, nick: String, recovery_key: Option<String> });
+            let link = rainshadow_commands::clean_link(&a.link);
+            let key = a.recovery_key.map(Zeroizing::new);
+            st.client()
+                .await?
+                .recover_network(&link, key.as_deref().map(|k| k.as_str()), a.nick.trim())
+                .await?;
+            ok(())
+        }
+        "forget_recovery_key" => {
+            st.client().await?.forget_recovery_key().await;
             ok(())
         }
         "set_device_name" => {
@@ -239,8 +281,12 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
             ok(())
         }
         "leave_network" => {
-            let a = args!(args, { network: String });
-            st.client().await?.leave_network(net(&a.network)?).await?;
+            let a = args!(args, { network: String, recovery_key: Option<String> });
+            let key = a.recovery_key.map(Zeroizing::new);
+            st.client()
+                .await?
+                .leave_network(net(&a.network)?, key.as_deref().map(|k| k.as_str()))
+                .await?;
             ok(())
         }
         "pending_joins" => ok(st.client().await?.pending_joins().await.iter().map(PendingJoinDto::from).collect::<Vec<_>>()),

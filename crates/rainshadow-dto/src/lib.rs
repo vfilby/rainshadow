@@ -943,6 +943,54 @@ impl From<&rainshadow_core::DeviceInfo> for DeviceDto {
     }
 }
 
+/// Account recovery (SPEC §3.3): `/recovery status`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct RecoveryStatusDto {
+    /// A recovery key exists for this account.
+    pub set_up: bool,
+    /// When it was set up (ms since the epoch), if known.
+    pub set_up_ms: Option<u64>,
+    /// New bindings ask for the key to remove a device.
+    pub gating: bool,
+    /// The key is held in memory for a few minutes after being typed.
+    pub key_cached: bool,
+    pub networks: Vec<NetworkRecoveryDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct NetworkRecoveryDto {
+    pub network: String,
+    pub name: String,
+    /// My recovery key protects my identity here.
+    pub bound: bool,
+    /// Removing one of my devices here takes the key.
+    pub gating: bool,
+    /// Members whose client doesn't know recovery yet (no binding until they update).
+    pub waiting_on: Vec<String>,
+}
+
+impl From<&rainshadow_core::RecoveryStatus> for RecoveryStatusDto {
+    fn from(s: &rainshadow_core::RecoveryStatus) -> Self {
+        RecoveryStatusDto {
+            set_up: s.set_up,
+            set_up_ms: s.set_up_ms,
+            gating: s.gating,
+            key_cached: s.key_cached,
+            networks: s
+                .networks
+                .iter()
+                .map(|n| NetworkRecoveryDto {
+                    network: network_to_str(&n.network),
+                    name: clean(&n.name),
+                    bound: n.bound,
+                    gating: n.gating,
+                    waiting_on: n.waiting_on.iter().map(|w| clean(w)).collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
 /// History one of my other devices gets from this one (SPEC §8.10), per network and device:
 /// `history_transfers`, updated by the `history_transfer` event. While any entry is
 /// `expected`, `pending` or `uploading`, the device link sheet isn't done and quitting
@@ -1366,6 +1414,7 @@ impl From<ClientError> for ErrorDto {
             ClientError::Offline(_) => "offline",
             ClientError::Encrypted(_) => "encrypted",
             ClientError::WrongPasscode => "wrong_passcode",
+            ClientError::RecoveryKeyRequired(_) => "recovery_key_required",
         };
         ErrorDto { kind: kind.into(), message: e.to_string() }
     }

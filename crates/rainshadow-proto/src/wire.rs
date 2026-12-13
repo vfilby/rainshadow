@@ -7,6 +7,7 @@
 //! | epoch message mailbox (append)        | `Mls` (PrivateMessage, or external-commit PublicMessage) |
 //! | channel join slot (slot)              | `JoinInfo`                                 |
 //! | invite mailbox (append)               | `JoinRequest` (joiner), `JoinAccept` (inviter) |
+//! | recovery link mailbox (append)        | `RecoveryOffer` (issuer), `RecoveryRequest` (recovering device), `JoinAccept` (issuer) |
 //! | member KeyPackage store (kp deposit)  | `KeyPackage`                               |
 //! | member Welcome inbox (append)         | `GroupWelcome`                             |
 //! | file chunk slot (slot)                | `FileChunk`                                |
@@ -68,4 +69,19 @@ pub enum Payload {
     // ---- appended later: new variants must only ever be appended ----
     /// One chunk of a shared file, in the slot [`crate::files::chunk_keys`] names (SPEC §8.8).
     FileChunk(Vec<u8>),
+
+    /// Issuer -> recovering device, in a recovery link's mailbox, posted when the link is
+    /// made (SPEC §3.3): the member's current binding, whose sealed network key the
+    /// recovery key opens. Not secret: only the matching account key can use it.
+    RecoveryOffer {
+        binding: crate::recovery::RecoveryBinding,
+    },
+    /// Recovering device -> issuer, in a recovery link's mailbox: a KeyPackage under the
+    /// member's ID plus the recovery-signed permission to admit it and drop every other
+    /// device of theirs.
+    RecoveryRequest {
+        key_package: Vec<u8>,
+        auth: crate::recovery::RecoveryAuth,
+        nick: String,
+    },
 }

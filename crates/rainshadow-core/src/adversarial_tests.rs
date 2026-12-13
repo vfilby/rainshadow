@@ -1175,7 +1175,7 @@ async fn m1_welcome_inboxes_reveal_no_group_label() {
         (e.t_secret(n.net), e.network_members(n.net).unwrap())
     };
     assert_eq!(members.len(), 4);
-    dave.leave_network(n.net).await.unwrap();
+    dave.leave_network(n.net, None).await.unwrap();
     poll_all(&[&n.alice, &n.bob, &n.carol]).await;
     assert_eq!(n.alice.networks().await[0].member_count, 3, "dave is out");
 
@@ -1619,3 +1619,6 @@ mod devices_tests;
 
 #[path = "hardening_tests.rs"]
 mod hardening_tests;
+
+#[path = "recovery_tests.rs"]
+mod recovery_tests;

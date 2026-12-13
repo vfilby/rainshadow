@@ -9,7 +9,7 @@
   import { comparedOf } from "../../lib/flows";
   import { nickColorVar } from "../../lib/format";
   import { here, keys } from "../../lib/platform";
-  import { errText } from "../../lib/state/app.svelte";
+  import { errKind, errText } from "../../lib/state/app.svelte";
   import { useApp } from "../../lib/state/context";
   import Dialog from "../Dialog.svelte";
   import GetIn from "./GetIn.svelte";
@@ -25,6 +25,14 @@
   // leave
   let leaving = $state(false);
   let leaveErr = $state<string | null>(null);
+  /** SPEC §3.3: recovery gating is on and my other devices are on the network, so leaving
+   *  takes the recovery key (which removes them by commit). */
+  let leaveKey = $state("");
+  let leaveNeedsKey = $state(false);
+  // device remove (where gating is on)
+  let removing = $state(false);
+  let removeErr = $state<string | null>(null);
+  let removeKey = $state("");
 
   onMount(async () => {
     if (d.kind === "whois" && d.network && d.nick) {
@@ -52,12 +60,32 @@
     leaving = true;
     leaveErr = null;
     try {
-      await app.backend.leaveNetwork(d.network);
+      const key = leaveKey.trim() || d.value?.trim() || null;
+      await app.backend.leaveNetwork(d.network, key);
       app.close();
     } catch (e) {
+      if (errKind(e) === "recovery_key_required") leaveNeedsKey = true;
       leaveErr = errText(e);
     } finally {
       leaving = false;
+      leaveKey = "";
+    }
+  }
+
+  async function removeDevice(e: SubmitEvent) {
+    e.preventDefault();
+    if (!d.network || !d.value || !removeKey.trim()) return;
+    removing = true;
+    removeErr = null;
+    try {
+      await app.backend.removeDevice(d.network, d.value, removeKey.trim());
+      app.info("device removed; members' apps take it out of your channels within seconds");
+      app.close();
+    } catch (err) {
+      removeErr = errText(err);
+    } finally {
+      removing = false;
+      removeKey = "";
     }
   }
 
@@ -137,10 +165,35 @@
   <Dialog title="Leave {net?.name ?? 'network'}?" onclose={() => app.close()} command="/network leave" testid="leave-dialog">
     <p>You'll be removed from <b>{net?.name}</b> and all its channels and queries. Local history for it is deleted.</p>
     <p class="dim">To come back you need a new invite from an op.</p>
+    {#if leaveNeedsKey}
+      <label class="field">
+        <span>Recovery key <small class="dim">(your other devices are on this network; removing them takes it)</small></span>
+        <input class="input mono" type="password" autocomplete="off" spellcheck="false" bind:value={leaveKey} placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" data-testid="leave-recovery-key" />
+      </label>
+    {/if}
     {#if leaveErr}<p class="error-text">{leaveErr}</p>{/if}
     {#snippet actions()}
       <button class="btn" onclick={() => app.close()}>Cancel</button>
-      <button class="btn danger" onclick={leave} disabled={leaving} data-testid="confirm-leave">{leaving ? "Leaving…" : "Leave network"}</button>
+      <button class="btn danger" onclick={leave} disabled={leaving || (leaveNeedsKey && !leaveKey.trim())} data-testid="confirm-leave">{leaving ? "Leaving…" : "Leave network"}</button>
+    {/snippet}
+  </Dialog>
+{:else if d.kind === "device_remove"}
+  {@const net = app.net(d.network)}
+  <Dialog title="Remove a device" onclose={() => app.close()} command="/device remove {d.value}" testid="device-remove-dialog">
+    <form onsubmit={removeDevice} data-testid="device-remove-form">
+      <p>
+        Taking <b>{d.value}</b> off <b>{net?.name ?? "this network"}</b> (and every other network it's on) needs your recovery key: you turned on
+        asking for it, so a stolen device can't remove the others.
+      </p>
+      <label class="field">
+        <span>Recovery key</span>
+        <input class="input mono" type="password" autocomplete="off" spellcheck="false" bind:value={removeKey} placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" data-autofocus data-testid="remove-recovery-key" />
+      </label>
+      {#if removeErr}<p class="error-text">{removeErr}</p>{/if}
+    </form>
+    {#snippet actions()}
+      <button class="btn" onclick={() => app.close()}>Cancel</button>
+      <button class="btn danger" onclick={(e) => removeDevice(e as unknown as SubmitEvent)} disabled={removing || !removeKey.trim()} data-testid="confirm-remove-device">{removing ? "Removing…" : "Remove device"}</button>
     {/snippet}
   </Dialog>
 {:else if d.kind === "quit"}

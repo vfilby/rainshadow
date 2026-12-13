@@ -19,6 +19,10 @@
 //! made by one of my devices to add another device to my identity on one network
 //! (SPEC §3.2). Like an invite, but `fp` is the linking device and `m` the member ID the new
 //! device takes. Single use, short-lived.
+//!
+//! Recover: `rainshadow://<host>[:<port>]/recover?v=3&tls=<0|1>&s=<secret>&fp=<issuer-fp>&m=<member>`,
+//! made by any member for a member who lost every device (SPEC §3.3). Like an invite, but
+//! the joiner takes the existing member ID `m` and must prove it holds `m`'s recovery key.
 
 use crate::ids::{Fingerprint, MemberId, Secret32};
 use crate::{ProtoError, Result};
@@ -43,6 +47,18 @@ pub struct DeviceLink {
     /// The linking device's fingerprint: the new device checks the Welcome's sender.
     pub device_fp: Fingerprint,
     /// The identity the new device joins as.
+    pub member: MemberId,
+}
+
+/// A recovery link (SPEC §3.3): issued by any member for a member who lost every device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoverLink {
+    pub authority: String,
+    pub tls: bool,
+    pub secret: Secret32,
+    /// The issuing member's device: the recovering device checks the Welcome's sender.
+    pub issuer_fp: Fingerprint,
+    /// The identity being recovered.
     pub member: MemberId,
 }
 
@@ -199,6 +215,11 @@ impl InviteLink {
                 "that is a device link: add this device with /device add <link> instead",
             ));
         }
+        if RecoverLink::is_recover_link(s) {
+            return Err(bad(
+                "that is a recovery link: use it with /network recover <link> <nick> instead",
+            ));
+        }
         let (authority, kvs) = parse_link(s, "join")?;
         Ok(Self {
             authority: authority.to_string(),
@@ -259,6 +280,61 @@ impl DeviceLink {
             secret: Secret32::from_b64(get(&kvs, "s").ok_or_else(|| bad("missing s"))?)
                 .map_err(|_| bad("bad s"))?,
             device_fp: Fingerprint::from_b64(get(&kvs, "fp").ok_or_else(|| bad("missing fp"))?)
+                .map_err(|_| bad("bad fp"))?,
+            member: MemberId::from_b64(get(&kvs, "m").ok_or_else(|| bad("missing m"))?)
+                .map_err(|_| bad("bad m"))?,
+        })
+    }
+}
+
+impl RecoverLink {
+    pub fn server_url(&self) -> String {
+        server_url(self.tls, &self.authority)
+    }
+
+    pub fn new(server_url: &str, secret: Secret32, issuer_fp: Fingerprint, member: MemberId) -> Result<Self> {
+        let (tls, authority) = split_server_url(server_url)?;
+        Ok(Self {
+            authority,
+            tls,
+            secret,
+            issuer_fp,
+            member,
+        })
+    }
+
+    pub fn to_url(&self) -> String {
+        format!(
+            "{SCHEME}{}/recover?v={}&tls={}&s={}&fp={}&m={}",
+            self.authority,
+            crate::CLIENT_PROTOCOL,
+            if self.tls { 1 } else { 0 },
+            self.secret.to_b64(),
+            self.issuer_fp.to_b64(),
+            self.member.to_b64()
+        )
+    }
+
+    /// True if `s` looks like a recovery link (so UIs can route a pasted link).
+    pub fn is_recover_link(s: &str) -> bool {
+        s.trim().strip_prefix(SCHEME).is_some_and(|r| r.contains("/recover?"))
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        let bad = |m: &str| ProtoError::Invite(m.to_string());
+        if !Self::is_recover_link(s) {
+            return Err(bad(
+                "that is not a recovery link (ask someone on the network for one with \
+                 /recovery link <your nick>)",
+            ));
+        }
+        let (authority, kvs) = parse_link(s, "recover")?;
+        Ok(Self {
+            authority: authority.to_string(),
+            tls: tls_flag(&kvs)?,
+            secret: Secret32::from_b64(get(&kvs, "s").ok_or_else(|| bad("missing s"))?)
+                .map_err(|_| bad("bad s"))?,
+            issuer_fp: Fingerprint::from_b64(get(&kvs, "fp").ok_or_else(|| bad("missing fp"))?)
                 .map_err(|_| bad("bad fp"))?,
             member: MemberId::from_b64(get(&kvs, "m").ok_or_else(|| bad("missing m"))?)
                 .map_err(|_| bad("bad m"))?,

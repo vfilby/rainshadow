@@ -219,9 +219,17 @@ Two gaps remain:
 
 Each device has its own MLS leaf and signature key. Devices never share keys or MLS state.
 
-- **Any device is you.** Each of your devices can send as you, invite, link another device, and
-  remove your other devices. A stolen, unlocked device, or a device link someone intercepts
-  within its 30 minutes, is a stolen identity until you remove that device from another one.
+- **Any device is you.** Each of your devices can send as you, invite, link another device, and,
+  without a recovery key, remove your other devices. A stolen, unlocked device, or a device
+  link someone intercepts within its 30 minutes, is a stolen identity until you remove that
+  device from another one.
+- **The recovery key outranks your devices.** It is 32 characters shown once and stored nowhere.
+  From it comes an X-Wing account key whose public half your devices share; on each network a
+  fresh Ed25519 recovery key is sealed to it and published in the network's log as your
+  binding. With gating on, a device removing another needs a permission signed by that key, so
+  a thief can't lock you out. Typed on a new device with a recovery link from any member, it
+  readmits your identity and removes every other device you had, in one change. Networks can't
+  be matched to each other through bindings. See [Recovery key](Recovery-key).
 - **Everyone sees device changes.** Adding or removing a device shows a notice with its
   fingerprint to the whole network, and changes your identity fingerprint, which resets other
   people's compared marks for you.
@@ -363,7 +371,7 @@ with the proposed fix in it.
 | L7 | Size buckets and the commit flag let the server tell control traffic from chat. | One bucket for control traffic, and server-verifiable commits. |
 | Invite-only race | A member whose client hasn't yet seen a channel switch to invite-only can reopen it to self-joins until the next commit. | Order the mode with the channel's own commits. |
 | Ghost member | A joiner who backed off from a junk commit may still hold a leaf that other members accepted, until their next join. | Same fix as H2-residual. |
-| Any device is you | A stolen unlocked device or intercepted device link is a stolen identity until you remove it. | A confirmation code at link time, and a per-member key that cross-signs devices. |
+| Any device is you | A stolen unlocked device or intercepted device link is a stolen identity until you remove it. With a recovery key and gating on it can't remove your other devices, and the key takes the identity back; until then it reads and sends as you. Someone who never set up recovery is as before. | A confirmation code at link time; recovery set up by default at first use. |
 | Old client joins later | Inviting a client that predates devices into a multi-device network forks it. Clients now advertise device support; the refusal is built but switched off until every client advertises it. | Turn the refusal on in a release everyone runs. |
 | Preview spoofing | Notification previews aren't signed. | Sign previews with the sender's MLS key. |
 | Wake spam | Any member of a group can wake the other members' devices at the relay's rate limit until muted; a removed member's copy of my cap works only until my device's retraction lands. | Per-sender limits inside the cap. |

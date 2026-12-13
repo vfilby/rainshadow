@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use rainshadow_proto::ids::MemberId;
+use rainshadow_proto::recovery::RecoveryAuth;
 
 /// A leaf as rainshadow sees it: the member ID from its BasicCredential plus its signature key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +72,40 @@ pub(crate) struct Ctx<'a> {
     /// Network only: member IDs that left or were removed (SPEC §7.3). From the network
     /// log, or the inviter's `FormerMembersSnapshot` for members who joined later.
     pub former_members: &'a [MemberId],
+    /// Network only: account recovery (SPEC §3.3). Members whose binding has gating on,
+    /// and the verified, unused permissions from the log.
+    pub recovery: Recovery<'a>,
+}
+
+/// Recovery state at this log position (SPEC §3.3), from the network log.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Recovery<'a> {
+    /// Members whose binding has gating on: their devices can't remove each other without a
+    /// signed `Unlink`.
+    pub gated: &'a [MemberId],
+    /// Permissions signed by members' recovery keys, verified when read, not yet used.
+    pub auths: &'a [RecoveryAuth],
+}
+
+impl Recovery<'_> {
+    fn gated(&self, m: &MemberId) -> bool {
+        self.gated.contains(m)
+    }
+
+    fn unlinks(&self, m: &MemberId, key: &[u8]) -> bool {
+        self.auths.iter().any(|a| a.member == *m && a.unlinks(key))
+    }
+
+    fn rejoins(&self, m: &MemberId, key: &[u8]) -> bool {
+        self.auths.iter().any(|a| a.member == *m && a.rejoins(key))
+    }
+
+    /// Is there a rejoin permission for any key of `m`?
+    fn has_rejoin(&self, m: &MemberId) -> bool {
+        self.auths
+            .iter()
+            .any(|a| a.member == *m && matches!(a.action, rainshadow_proto::recovery::RecoveryAction::Rejoin { .. }))
+    }
 }
 
 /// member ID → signature keys of that member's devices, from the network group's leaves
@@ -147,6 +182,10 @@ fn left_network(ctx: &Ctx, l: &LeafId) -> bool {
 pub(crate) fn check_commit(ctx: &Ctx, s: &CommitSummary) -> Result<(), Reject> {
     let mut removed: Vec<&LeafId> = Vec::new();
     let mut added: Vec<&LeafId> = Vec::new();
+    // Members readmitted by a recovery permission in this commit, and members whose
+    // leaves were removed on the strength of one (SPEC §3.3).
+    let mut rejoins: Vec<MemberId> = Vec::new();
+    let mut rejoin_removes: Vec<MemberId> = Vec::new();
     match &s.committer {
         Committer::External(j) => {
             if ctx.kind != Kind::Channel {
@@ -197,9 +236,23 @@ pub(crate) fn check_commit(ctx: &Ctx, s: &CommitSummary) -> Result<(), Reject> {
                                 }
                                 require_bound(ctx, l, "query peer")?;
                             }
-                            // Ops add new members; a member adds devices of its own.
+                            // Ops add new members; a member adds devices of its own; anyone
+                            // readmits a member whose recovery key signed for this very leaf
+                            // (SPEC §3.3), which the end of this function holds to removing
+                            // every other leaf of theirs.
                             Kind::Network => {
                                 let sibling = l.member == c.member;
+                                if ctx.recovery.rejoins(&l.member, &l.sig) {
+                                    if sibling {
+                                        return no("a member can't recover its own identity from a device that still has it");
+                                    }
+                                    if rejoins.contains(&l.member) {
+                                        return no("member ID would appear twice");
+                                    }
+                                    rejoins.push(l.member);
+                                    added.push(l);
+                                    continue;
+                                }
                                 if !ctx.ops.contains(&c.member) && !sibling {
                                     return no("only ops may add members to the network");
                                 }
@@ -233,7 +286,18 @@ pub(crate) fn check_commit(ctx: &Ctx, s: &CommitSummary) -> Result<(), Reject> {
                         let by = proposer.as_ref().unwrap_or(c);
                         // Removing yourself, or another device of your own (SPEC §3.2).
                         let own = by.member == r.member;
-                        if !own && !may_remove_others(ctx, &by.member) && !left_network(ctx, r) {
+                        // Recovery (SPEC §3.3): a member's recovery key signed for a new
+                        // leaf of theirs; the committer takes every other leaf out with it.
+                        let recovering = ctx.kind == Kind::Network && ctx.recovery.has_rejoin(&r.member);
+                        if recovering && by != r {
+                            rejoin_removes.push(r.member);
+                        } else if own && by != r && ctx.kind == Kind::Network && ctx.recovery.gated(&r.member) {
+                            // One of the member's devices removing another while gating is
+                            // on: only with the recovery key's say-so.
+                            if !ctx.recovery.unlinks(&r.member, &r.sig) {
+                                return no("removing one of this member's devices needs their recovery key");
+                            }
+                        } else if !own && !may_remove_others(ctx, &by.member) && !left_network(ctx, r) {
                             return no("not allowed to remove other members");
                         }
                         removed.push(r);
@@ -243,6 +307,23 @@ pub(crate) fn check_commit(ctx: &Ctx, s: &CommitSummary) -> Result<(), Reject> {
                     Prop::Forbidden(k) => return no(format!("commit carries {k}")),
                 }
             }
+        }
+    }
+    // A recovery (SPEC §3.3) is all or nothing: the readmitted leaf comes in and every
+    // other leaf of that member goes, in the one commit, so whoever held the identity
+    // loses it the moment its owner gets it back.
+    for m in &rejoin_removes {
+        if !rejoins.contains(m) {
+            return no("a recovery permission only removes devices alongside the recovering leaf");
+        }
+    }
+    for m in &rejoins {
+        let left_behind = s
+            .members_before
+            .iter()
+            .any(|l| l.member == *m && !removed.contains(&l));
+        if left_behind {
+            return no("a recovery must remove every other device of the member");
         }
     }
     // No signature key may end up on two leaves (a device is one leaf).
@@ -301,6 +382,8 @@ mod tests {
         ops: Vec<MemberId>,
         binding: Binding,
         former: Vec<MemberId>,
+        gated: Vec<MemberId>,
+        auths: Vec<RecoveryAuth>,
     }
 
     fn t() -> T {
@@ -308,6 +391,8 @@ mod tests {
             ops: vec![leaf(1).member],
             binding: binding_from(&[leaf(1), leaf(2), leaf(3), leaf(4)]),
             former: vec![],
+            gated: vec![],
+            auths: vec![],
         }
     }
 
@@ -319,7 +404,18 @@ mod tests {
                 channel_creator: creator.map(|c| leaf(c).member),
                 binding: (kind != Kind::Network).then_some(&self.binding),
                 former_members: &self.former,
+                recovery: Recovery {
+                    gated: &self.gated,
+                    auths: &self.auths,
+                },
             }
+        }
+
+        /// A recovery permission for member `n`, signed by a throwaway key (the policy
+        /// trusts the engine to have verified it).
+        fn auth(&mut self, n: u8, action: rainshadow_proto::recovery::RecoveryAction) {
+            let k = rainshadow_proto::recovery::NetworkKey::generate();
+            self.auths.push(k.authorize(leaf(n).member, action));
         }
     }
 
@@ -616,6 +712,113 @@ mod tests {
         assert!(!proposal_ok(&foreign, &leaf(2)));
         assert!(!proposal_ok(&Prop::Add(leaf(5)), &leaf(2)));
         assert!(!proposal_ok(&Prop::Forbidden("GroupContextExtensions"), &leaf(2)));
+    }
+
+    /// SPEC §3.3: with gating on, a member's device can't remove another without an
+    /// `Unlink` signed by the recovery key; removing itself stays free; ops gain nothing.
+    #[test]
+    fn gated_members_need_the_recovery_key_to_unlink() {
+        use rainshadow_proto::recovery::RecoveryAction;
+        let mut t = t();
+        t.gated = vec![leaf(2).member, leaf(1).member];
+        let before = vec![leaf(1), evil(1, 10), leaf(2), evil(2, 20), leaf(3)];
+        let rm = |by: LeafId, who: LeafId| {
+            member_commit(by, vec![Prop::Remove { removed: who, proposer: None }], before.clone())
+        };
+        let net = t.ctx(Kind::Network, None);
+        assert_eq!(
+            check_commit(&net, &rm(leaf(2), evil(2, 20))),
+            Err(Reject("removing one of this member's devices needs their recovery key".into()))
+        );
+        // The op's own other device is just as protected: op rights don't bypass gating.
+        assert!(check_commit(&net, &rm(leaf(1), evil(1, 10))).is_err());
+        // Ungated members remove their devices as before; ops still kick others.
+        assert_eq!(check_commit(&net, &rm(leaf(3), leaf(3))), Ok(()));
+        assert_eq!(check_commit(&net, &rm(leaf(1), leaf(3))), Ok(()));
+        assert_eq!(check_commit(&net, &rm(leaf(1), leaf(2))), Ok(()), "an op kicks a gated member whole");
+        // Leaving on this device (removing one's own leaf) needs no key.
+        let own = member_commit(evil(2, 20), vec![Prop::Remove { removed: evil(2, 20), proposer: None }], before.clone());
+        assert_eq!(check_commit(&net, &own), Ok(()));
+        // With an Unlink for that key, fine; an Unlink for another key, no.
+        t.auth(2, RecoveryAction::Unlink { keys: vec![vec![20; 32]] });
+        let net = t.ctx(Kind::Network, None);
+        assert_eq!(check_commit(&net, &rm(leaf(2), evil(2, 20))), Ok(()));
+        assert!(check_commit(&net, &rm(evil(2, 20), leaf(2))).is_err());
+        // Someone else's Unlink doesn't help, and a key signed for another member neither.
+        t.auths.clear();
+        t.auth(3, RecoveryAction::Unlink { keys: vec![vec![20; 32]] });
+        let net = t.ctx(Kind::Network, None);
+        assert!(check_commit(&net, &rm(leaf(2), evil(2, 20))).is_err());
+        // Gating is a network rule: in the devices group, siblings still remove each other.
+        let d = t.ctx(Kind::Devices, None);
+        let s = member_commit(leaf(2), vec![Prop::Remove { removed: evil(2, 20), proposer: None }], vec![leaf(2), evil(2, 20)]);
+        assert_eq!(check_commit(&d, &s), Ok(()));
+    }
+
+    /// SPEC §3.3: a `Rejoin` lets anyone readmit the member under a new key, provided
+    /// every other leaf of theirs goes in the same commit; a former member comes back.
+    #[test]
+    fn a_recovery_readmits_and_boots_every_other_device() {
+        use rainshadow_proto::recovery::RecoveryAction;
+        let mut t = t();
+        t.gated = vec![leaf(2).member];
+        let before = vec![leaf(1), leaf(2), evil(2, 20), leaf(3)];
+        let rejoin = |by: u8, removes: Vec<LeafId>| {
+            let mut props = vec![Prop::Add(evil(2, 50))];
+            props.extend(removes.into_iter().map(|r| Prop::Remove { removed: r, proposer: None }));
+            member_commit(leaf(by), props, before.clone())
+        };
+        // Without a permission: an existing member's ID by someone else, never.
+        let net = t.ctx(Kind::Network, None);
+        assert!(check_commit(&net, &rejoin(3, vec![leaf(2), evil(2, 20)])).is_err());
+        t.auth(2, RecoveryAction::Rejoin { key: vec![50; 32] });
+        let net = t.ctx(Kind::Network, None);
+        // A plain member (not an op) commits it, removing both old leaves.
+        assert_eq!(check_commit(&net, &rejoin(3, vec![leaf(2), evil(2, 20)])), Ok(()));
+        assert_eq!(check_commit(&net, &rejoin(1, vec![leaf(2), evil(2, 20)])), Ok(()));
+        // Leaving one of the old leaves behind is refused.
+        assert_eq!(
+            check_commit(&net, &rejoin(3, vec![leaf(2)])),
+            Err(Reject("a recovery must remove every other device of the member".into()))
+        );
+        assert!(check_commit(&net, &rejoin(3, vec![])).is_err());
+        // The permission names one key: another key under that ID is still an impostor.
+        let other = member_commit(
+            leaf(3),
+            vec![
+                Prop::Add(evil(2, 51)),
+                Prop::Remove { removed: leaf(2), proposer: None },
+                Prop::Remove { removed: evil(2, 20), proposer: None },
+            ],
+            before.clone(),
+        );
+        assert!(check_commit(&net, &other).is_err());
+        // Removing the member's leaves on the strength of a Rejoin without adding it: no.
+        let only_removes = member_commit(
+            leaf(3),
+            vec![
+                Prop::Remove { removed: leaf(2), proposer: None },
+                Prop::Remove { removed: evil(2, 20), proposer: None },
+            ],
+            before.clone(),
+        );
+        assert!(check_commit(&net, &only_removes).is_err());
+        // The member's own surviving device can't be the one to "recover" (it would be a
+        // device link in disguise, and a stolen one could use it to shed its siblings).
+        let by_self = member_commit(
+            leaf(2),
+            vec![Prop::Add(evil(2, 50)), Prop::Remove { removed: evil(2, 20), proposer: None }],
+            before.clone(),
+        );
+        assert!(check_commit(&net, &by_self).is_err());
+        // A former member recovers too: the ID comes back under the signed key only.
+        t.former = vec![leaf(2).member];
+        let net = t.ctx(Kind::Network, None);
+        let gone = vec![leaf(1), leaf(3)];
+        let back = member_commit(leaf(3), vec![Prop::Add(evil(2, 50))], gone.clone());
+        assert_eq!(check_commit(&net, &back), Ok(()));
+        let impostor = member_commit(leaf(1), vec![Prop::Add(evil(2, 51))], gone);
+        assert!(check_commit(&net, &impostor).is_err());
     }
 
     #[test]

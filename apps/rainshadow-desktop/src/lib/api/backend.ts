@@ -35,6 +35,7 @@ import type {
   NotifyLevelDto,
   PendingDto,
   PendingJoinDto,
+  RecoveryStatusDto,
   ServerDto,
   SettingsDto,
   ThreadSummaryDto,
@@ -127,7 +128,9 @@ export interface Backend {
   /** Talks to the server (registers the invite key): can fail "offline". */
   createInvite(network: string): Promise<string>;
   joinNetwork(link: string, nick: string): Promise<void>;
-  leaveNetwork(network: string): Promise<void>;
+  /** With recovery gating on and other devices of mine on it (SPEC §3.3), rejects with kind
+   *  `recovery_key_required` until the recovery key is given. */
+  leaveNetwork(network: string, recoveryKey?: string | null): Promise<void>;
   pendingJoins(): Promise<PendingJoinDto[]>;
   cancelJoin(id: string): Promise<void>;
   invites(network: string): Promise<InviteDto[]>;
@@ -136,8 +139,25 @@ export interface Backend {
   /** On the new device: ask my other device to add this one (as `joinNetwork`, then pending). */
   addDevice(link: string): Promise<void>;
   devices(network: string): Promise<DeviceDto[]>;
-  removeDevice(network: string, fingerprint: string): Promise<void>;
+  /** Where my recovery binding has gating on (SPEC §3.3), rejects with kind
+   *  `recovery_key_required` until the recovery key is given. */
+  removeDevice(network: string, fingerprint: string, recoveryKey?: string | null): Promise<void>;
   setDeviceName(name: string): Promise<void>;
+  // ----- account recovery (SPEC §3.3) -----
+  recoveryStatus(): Promise<RecoveryStatusDto>;
+  /** Makes the account's recovery key and returns it, to show once. Nothing stores it. */
+  recoverySetup(): Promise<string>;
+  /** Replaces the recovery key (needs the old one); returns the new one, to show once. */
+  recoveryRotate(oldKey: string): Promise<string>;
+  /** Whether removing a device takes the key; re-signs existing bindings, which takes the key
+   *  (`recovery_key_required` until given). */
+  setRecoveryGating(on: boolean, recoveryKey?: string | null): Promise<void>;
+  /** A single-use link (7 days) for a member who lost every device. Any member may make one. */
+  createRecoveryLink(network: string, nick: string): Promise<string>;
+  /** On the new device: take back the identity in a recovery link (as `joinNetwork`, then pending). */
+  recoverNetwork(link: string, recoveryKey: string | null, nick: string): Promise<void>;
+  /** Drop the recovery key held in memory since it was typed. */
+  forgetRecoveryKey(): Promise<void>;
   /** Ask another of my devices for `days` of history; it arrives as `history_changed`. */
   requestHistory(network: string, days: number): Promise<void>;
   /** History owed to, or sent to, my other devices from this one (this run); `history_transfer`

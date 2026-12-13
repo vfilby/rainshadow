@@ -186,6 +186,25 @@ data class PendingJoinDTO(val id: String, val serverUrl: String, val inviterFing
 @Serializable
 data class DeviceDTO(val name: String, val fingerprint: String, val thisDevice: Boolean = false)
 
+/** Account recovery (SPEC §3.3): `recovery_status`. */
+@Serializable
+data class RecoveryStatusDTO(
+    val setUp: Boolean,
+    val setUpMs: Long? = null,
+    val gating: Boolean,
+    val keyCached: Boolean = false,
+    val networks: List<NetworkRecoveryDTO> = emptyList(),
+)
+
+@Serializable
+data class NetworkRecoveryDTO(
+    val network: String,
+    val name: String,
+    val bound: Boolean,
+    val gating: Boolean,
+    val waitingOn: List<String> = emptyList(),
+)
+
 /**
  * History one of my other devices gets from this one (SPEC §8.10), per network and device:
  * `history_transfers`, kept current by the `history_transfer` event. While one is [open], the

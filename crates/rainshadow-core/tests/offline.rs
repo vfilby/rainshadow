@@ -396,7 +396,7 @@ async fn offline_commands_fail_fast_with_offline() {
         n.alice.kick(&general, "bob", None).await,
         n.alice.part(&general, None).await,
         n.alice.set_nick(n.net, "alicia").await,
-        n.alice.leave_network(n.net).await,
+        n.alice.leave_network(n.net, None).await,
         n.alice.create_network(&n.mem.creation_link(URL), "other", "a").await.map(|_| ()),
     ] {
         let e = r.unwrap_err();

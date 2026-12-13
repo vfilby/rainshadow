@@ -9,6 +9,7 @@
   import Icon from "../Icon.svelte";
   import Mountains from "../Mountains.svelte";
   import EncryptionSettings from "./EncryptionSettings.svelte";
+  import RecoverySettings from "./RecoverySettings.svelte";
 
   let { section = null }: { section?: string | null } = $props();
   const app = useApp();
@@ -232,6 +233,8 @@
   </section>
 
   <EncryptionSettings />
+
+  <RecoverySettings />
 
   <section>
     <h3>developer</h3>

@@ -267,7 +267,7 @@ impl std::fmt::Debug for KeyPair {
     }
 }
 
-fn hpke() -> Hpke<HpkeLibcrux> {
+pub(crate) fn hpke() -> Hpke<HpkeLibcrux> {
     Hpke::new(
         Mode::Base,
         KemAlgorithm::XWingDraft06,

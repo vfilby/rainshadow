@@ -688,10 +688,87 @@ pub async fn devices(state: State<'_, AppState>, network: String) -> R<Vec<Devic
     Ok(state.client().await?.devices(network_from_str(&network)?).await?.iter().map(Into::into).collect())
 }
 
-/// `/device remove <name or fingerprint>`.
+/// `/device remove <name or fingerprint> [--key <recovery key>]`. Where my recovery binding
+/// has gating on (SPEC §3.3) the key is needed: without it the call rejects with kind
+/// `recovery_key_required` and the UI asks for it.
 #[tauri::command]
-pub async fn remove_device(state: State<'_, AppState>, network: String, fingerprint: String) -> R<()> {
-    state.client().await?.remove_device(network_from_str(&network)?, &fingerprint).await?;
+pub async fn remove_device(
+    state: State<'_, AppState>,
+    network: String,
+    fingerprint: String,
+    recovery_key: Option<String>,
+) -> R<()> {
+    let key = recovery_key.map(Zeroizing::new);
+    state
+        .client()
+        .await?
+        .remove_device(network_from_str(&network)?, &fingerprint, key.as_deref().map(|k| k.as_str()))
+        .await?;
+    Ok(())
+}
+
+// ----- account recovery (SPEC §3.3) -----
+
+/// `/recovery status`.
+#[tauri::command]
+pub async fn recovery_status(state: State<'_, AppState>) -> R<RecoveryStatusDto> {
+    Ok((&state.client().await?.recovery_status().await).into())
+}
+
+/// `/recovery setup`: make the account's recovery key and return it, to show once. The
+/// webview shows it and drops it; nothing stores it.
+#[tauri::command]
+pub async fn recovery_setup(state: State<'_, AppState>) -> R<String> {
+    Ok(state.client().await?.recovery_setup().await?)
+}
+
+/// `/recovery rotate`: replace the recovery key (needs the old one); returns the new one.
+#[tauri::command]
+pub async fn recovery_rotate(state: State<'_, AppState>, old_key: String) -> R<String> {
+    let old = Zeroizing::new(old_key);
+    Ok(state.client().await?.recovery_rotate(&old).await?)
+}
+
+/// `/recovery gating on|off [--key]`.
+#[tauri::command]
+pub async fn set_recovery_gating(state: State<'_, AppState>, on: bool, recovery_key: Option<String>) -> R<()> {
+    let key = recovery_key.map(Zeroizing::new);
+    state
+        .client()
+        .await?
+        .set_recovery_gating(on, key.as_deref().map(|k| k.as_str()))
+        .await?;
+    Ok(())
+}
+
+/// `/recovery link <nick>`: a recovery link for a member who lost every device.
+#[tauri::command]
+pub async fn create_recovery_link(state: State<'_, AppState>, network: String, nick: String) -> R<String> {
+    Ok(state.client().await?.create_recovery_link(network_from_str(&network)?, nick.trim()).await?)
+}
+
+/// `/network recover <link> <nick> [--key]`, on the new device.
+#[tauri::command]
+pub async fn recover_network(
+    state: State<'_, AppState>,
+    link: String,
+    nick: String,
+    recovery_key: Option<String>,
+) -> R<()> {
+    let link = rainshadow_commands::clean_link(&link);
+    let key = recovery_key.map(Zeroizing::new);
+    state
+        .client()
+        .await?
+        .recover_network(&link, key.as_deref().map(|k| k.as_str()), nick.trim())
+        .await?;
+    Ok(())
+}
+
+/// `/recovery forget`: drop the key held in memory since it was typed.
+#[tauri::command]
+pub async fn forget_recovery_key(state: State<'_, AppState>) -> R<()> {
+    state.client().await?.forget_recovery_key().await;
     Ok(())
 }
 
@@ -724,11 +801,17 @@ pub async fn quit(app: AppHandle) -> R<()> {
     Ok(())
 }
 
-/// `/network leave`: leave a network and every channel/query in it. Expect
-/// `buffer_closed` events, then `network_left`.
+/// `/network leave [--key]`: leave a network and every channel/query in it. Expect
+/// `buffer_closed` events, then `network_left`. With recovery gating on and other devices of
+/// mine on it (SPEC §3.3), rejects with kind `recovery_key_required` until the key is given.
 #[tauri::command]
-pub async fn leave_network(state: State<'_, AppState>, network: String) -> R<()> {
-    state.client().await?.leave_network(network_from_str(&network)?).await?;
+pub async fn leave_network(state: State<'_, AppState>, network: String, recovery_key: Option<String>) -> R<()> {
+    let key = recovery_key.map(Zeroizing::new);
+    state
+        .client()
+        .await?
+        .leave_network(network_from_str(&network)?, key.as_deref().map(|k| k.as_str()))
+        .await?;
     Ok(())
 }
 
@@ -1485,6 +1568,13 @@ macro_rules! bridge_handlers {
             $crate::bridge::add_device,
             $crate::bridge::devices,
             $crate::bridge::remove_device,
+            $crate::bridge::recovery_status,
+            $crate::bridge::recovery_setup,
+            $crate::bridge::recovery_rotate,
+            $crate::bridge::set_recovery_gating,
+            $crate::bridge::create_recovery_link,
+            $crate::bridge::recover_network,
+            $crate::bridge::forget_recovery_key,
             $crate::bridge::set_device_name,
             $crate::bridge::request_history,
             $crate::bridge::history_transfers,

@@ -124,7 +124,8 @@ Older clients would reject a second leaf with the same member ID and fork off th
 * **Any device is the identity.** A stolen, unlocked device can link further devices.
   Mitigations: the confirm code at link time, visible "linked a new device" notices, `/whois`
   device lists, `/device remove` from any other device, and at-rest encryption (§9.1) on by
-  default.
+  default. Since 2026-12-12 the recovery key (SPEC §3.3) outranks the devices: with gating on
+  a device can't remove another without it, and it takes the identity back on a new device.
 * **Metadata (§13, M6):** the server sees the same mailboxes polled from several IPs, so it
   can link a person's devices to each other. Push (§13.2): the relay sees several tokens woken
   together.
@@ -142,7 +143,10 @@ Older clients would reject a second leaf with the same member ID and fork off th
 * **Account key that cross-signs device keys** (Matrix/Signal style): stronger verification
   (one fingerprint per person), but it adds a key hierarchy and a second root of trust next
   to the network group. It could be layered onto this design later without changing the
-  membership model.
+  membership model. **Done in part on 2026-12-12** as the recovery key (SPEC §3.3): not a
+  cross-signing root for every device key, but a user-held key, bound per network in the
+  network log, that device removals and recoveries are checked against. The membership model
+  is unchanged; the network group's leaves are still the root of identity.
 
 ## Decisions (owner, 2026-12-10)
 
@@ -173,6 +177,11 @@ Older clients would reject a second leaf with the same member ID and fork off th
   carries the Welcome back the same way. Offers repeat while the sibling is missing, so
   neither device has to be online at the same time as the other. `/device remove` uses the
   same IDs to take a device off every network at once.
+* **A recovery key** (added 2026-12-12, SPEC §3.3; owner's decisions: per member, gating on by
+  default, recovery always turns gating on, every other device removed in the recovery
+  commit). The account key's public half is the one thing devices share that isn't per
+  network; bindings and permissions travel as ordinary network app messages rather than
+  MLS group-context extensions, which OpenMLS 0.9 makes awkward and the policy forbids.
 
 ## Work (done)
 

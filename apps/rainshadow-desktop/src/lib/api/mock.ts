@@ -68,6 +68,7 @@ import type {
   NotifyLevelDto,
   PendingDto,
   PendingJoinDto,
+  RecoveryStatusDto,
   ServerDto,
   SettingsDto,
   ThreadSummaryDto,
@@ -1157,7 +1158,7 @@ export class MockBackend implements Backend {
     }, this.joinDelay);
   }
 
-  async leaveNetwork(network: string): Promise<void> {
+  async leaveNetwork(network: string, _recoveryKey: string | null = null): Promise<void> {
     this.needOnline("leaving");
     const n = this.net(network);
     for (const [k, b] of [...this.bufs.entries()]) {
@@ -1234,9 +1235,75 @@ export class MockBackend implements Backend {
 
   async quit(): Promise<void> {}
 
-  async removeDevice(_network: string, _fingerprint: string): Promise<void> {
+  async removeDevice(_network: string, _fingerprint: string, _recoveryKey: string | null = null): Promise<void> {
     throw err("invalid", "invalid input: none of your other devices has that fingerprint");
   }
+
+  // ----- account recovery (SPEC §3.3): the mock has a key once you make one -----
+  private recoverySetUpMs: number | null = null;
+  private recoveryGating = true;
+
+  /** 32 Crockford base32 characters in groups of four, like the real key (no checksum). */
+  private static fakeKey(): string {
+    const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    const groups: string[] = [];
+    for (let g = 0; g < 8; g++) {
+      let s = "";
+      for (let i = 0; i < 4; i++) s += alphabet[Math.floor(Math.random() * 32)];
+      groups.push(s);
+    }
+    return groups.join("-");
+  }
+
+  async recoveryStatus(): Promise<RecoveryStatusDto> {
+    return {
+      set_up: this.recoverySetUpMs !== null,
+      set_up_ms: this.recoverySetUpMs,
+      gating: this.recoveryGating,
+      key_cached: false,
+      networks: [...this.nets.values()].map((n) => ({
+        network: n.dto.id,
+        name: n.dto.name,
+        bound: this.recoverySetUpMs !== null,
+        gating: this.recoverySetUpMs !== null && this.recoveryGating,
+        waiting_on: [],
+      })),
+    };
+  }
+
+  async recoverySetup(): Promise<string> {
+    if (this.recoverySetUpMs !== null) throw err("invalid", "invalid input: this account already has a recovery key");
+    this.recoverySetUpMs = Date.now();
+    return MockBackend.fakeKey();
+  }
+
+  async recoveryRotate(oldKey: string): Promise<string> {
+    if (this.recoverySetUpMs === null) throw err("invalid", "invalid input: no recovery key to replace");
+    if (!/^[0-9A-Za-z-\s]{32,}$/.test(oldKey)) throw err("invalid", "invalid input: that isn't a recovery key");
+    this.recoverySetUpMs = Date.now();
+    return MockBackend.fakeKey();
+  }
+
+  async setRecoveryGating(on: boolean, recoveryKey: string | null = null): Promise<void> {
+    if (this.recoverySetUpMs !== null && this.recoveryGating !== on && !recoveryKey) {
+      throw err("recovery_key_required", "changing whether unlinking a device takes the key needs your recovery key");
+    }
+    this.recoveryGating = on;
+  }
+
+  async createRecoveryLink(network: string, nick: string): Promise<string> {
+    this.needOnline("making a recovery link");
+    const n = this.net(network);
+    if (!(await this.names({ kind: "network", network })).some((m) => m.nick === nick)) throw err("no_such_nick", `no such nick ${nick}`);
+    return `rainshadow://${n.dto.server_url.replace(/^https?:\/\//, "")}/recover?v=3&tls=${n.dto.server_url.startsWith("https") ? 1 : 0}&s=${b64(43)}&fp=${fpToB64(n.dto.my_fingerprint)}&m=${b64(22)}`;
+  }
+
+  async recoverNetwork(_link: string, recoveryKey: string | null, _nick: string): Promise<void> {
+    if (!recoveryKey) throw err("recovery_key_required", "recovering your identity needs your recovery key");
+    throw err("invalid", "invalid input: the demo can't recover an identity");
+  }
+
+  async forgetRecoveryKey(): Promise<void> {}
 
   async setDeviceName(name: string): Promise<void> {
     this.deviceName = name.trim();
@@ -2118,7 +2185,8 @@ export class MockBackend implements Backend {
 
 const MOCK_HELP: Array<[string, string]> = [
   ["server", "/server list   (servers come with creation and invite links)"],
-  ["network", "/network create [<creation link>] <name> [nick] | invite | join [<link>] <nick> | kick <nick> [reason] | list | leave | pending | cancel <id> | invites | revoke <id>"],
+  ["network", "/network create [<creation link>] <name> [nick] | invite [note] | join [<link>] <nick> | recover [<link>] <nick> [--key <recovery key>] | kick <nick> [reason] | list | leave [--key <key>] | pending | cancel <id> | invites | revoke <id>"],
+  ["recovery", "/recovery setup | status | gating on|off [--key <key>] | link <nick> | rotate [--key <old key>] | forget   (a key shown once that takes your identity back if every device is lost or one is stolen)"],
   ["nick", "/nick <nick>"],
   ["join", "/join #chan [secret]   (secret: not listed; members invite others; shown as #chan~tag; +s works too)"],
   ["invite", "/invite <nick> [#chan]"],
@@ -2179,6 +2247,15 @@ function pathWord(s: string): [string, string] | null {
     else out += c;
   }
   return [out, ""];
+}
+
+/** `--key <recovery key>` at the end of a command's arguments (rainshadow-commands `split_key`):
+ *  [the rest, the key]; the key is `null` when absent and `""` when `--key` has nothing after it. */
+function splitKey(args: string): [string, string | null] {
+  const a = args.trim();
+  const i = a.lastIndexOf("--key");
+  if (i < 0) return [a, null];
+  return [a.slice(0, i).trim(), a.slice(i + 5).trim()];
 }
 
 export function parseMock(input: string): Command {
@@ -2371,7 +2448,21 @@ export function parseMock(input: string): Command {
       if (sub === "invite" && r.length === 0) return { kind: "network_invite" };
       if (sub === "invite") return { kind: "network_invite_note", args: args.slice(args.indexOf("invite") + 6).trim() };
       if ((sub === "list" || sub === "") && r.length === 0) return { kind: "network_list" };
-      if ((sub === "leave" || sub === "part") && r.length === 0) return { kind: "network_leave" };
+      if (sub === "leave" || sub === "part") {
+        const [rest, key] = splitKey(args.slice(sub.length));
+        if (rest !== "" || key === "") throw usage();
+        return { kind: "network_leave", args: { key } };
+      }
+      if (sub === "recover") {
+        const [rest, key] = splitKey(args.slice(sub.length));
+        if (key === "") throw usage();
+        const words = rest.split(/\s+/).filter(Boolean);
+        const nick = words.pop() ?? "";
+        const link = words.join(" ");
+        if (!nick || nick.includes("rainshadow://")) throw usage();
+        if (link && !link.includes("rainshadow://")) throw usage();
+        return { kind: "network_recover", args: { link: link || null, nick, key } };
+      }
       if (sub === "pending" && r.length === 0) return { kind: "network_pending" };
       if (sub === "invites" && r.length === 0) return { kind: "network_invites" };
       if (sub === "cancel" && r.length === 1) return { kind: "network_cancel", args: r[0]! };
@@ -2402,10 +2493,33 @@ export function parseMock(input: string): Command {
       if ((sub === "list" || sub === "") && !rest) return { kind: "device_list" };
       if (sub === "add" && !rest) return { kind: "device_add", args: null };
       if (sub === "add" && rest.includes("rainshadow://")) return { kind: "device_add", args: rest };
-      if (sub === "remove" && rest) return { kind: "device_remove", args: rest };
+      if (sub === "remove") {
+        const [target, key] = splitKey(rest);
+        if (!target || key === "") throw usage();
+        return { kind: "device_remove", args: { target, key } };
+      }
       if (sub === "name" && rest) return { kind: "device_name", args: rest };
       if (sub === "history" && !rest) return { kind: "device_history", args: 30 };
       if (sub === "history" && /^\d+$/.test(rest) && +rest >= 1 && +rest <= 3650) return { kind: "device_history", args: +rest };
+      throw usage();
+    }
+    case "recovery": {
+      const [sub = ""] = args.split(/\s+/);
+      const rest = args.slice(sub.length).trim();
+      if (sub === "setup" && !rest) return { kind: "recovery_setup" };
+      if ((sub === "status" || sub === "") && !rest) return { kind: "recovery_status" };
+      if (sub === "forget" && !rest) return { kind: "recovery_forget" };
+      if (sub === "link" && rest && !/\s/.test(rest)) return { kind: "recovery_link", args: rest };
+      if (sub === "gating") {
+        const [on, key] = splitKey(rest);
+        if (key === "" || !["on", "yes", "off", "no"].includes(on)) throw usage();
+        return { kind: "recovery_gating", args: { on: on === "on" || on === "yes", key } };
+      }
+      if (sub === "rotate") {
+        const [r, key] = splitKey(rest);
+        if (r !== "" || key === "") throw usage();
+        return { kind: "recovery_rotate", args: { key } };
+      }
       throw usage();
     }
     case "server": {

@@ -320,8 +320,10 @@ impl Engine {
         Ok(())
     }
 
-    /// Leave the network on every device of mine (SPEC §3.2).
-    pub async fn leave_network(&mut self, net: NetworkId) -> Result<()> {
+    /// Leave the network on every device of mine (SPEC §3.2). With gating on (SPEC §3.3)
+    /// my other devices are removed by commit, which takes the recovery key, instead of
+    /// being told to leave (a stolen device could tell them that).
+    pub async fn leave_network(&mut self, net: NetworkId, recovery_key: Option<&str>) -> Result<()> {
         self.require_online_net(net, "/network leave")?;
         // Like `/deop` of the last op: a network with no op could never again invite, kick
         // or manage listed channels.
@@ -336,9 +338,18 @@ impl Engine {
                     .into(),
             ));
         }
-        let body = AppBody::Parted(rainshadow_proto::app::SyncBuffer::Network);
-        if let Err(e) = self.send_devices(net, body).await {
-            self.report(Some(BufferId::Network(net)), &e);
+        let my_key = self.net(net)?.sig_pub.0.clone();
+        let siblings: Vec<Vec<u8>> = self.my_device_keys(net).into_iter().filter(|k| *k != my_key).collect();
+        if self.my_gating(net) && !siblings.is_empty() {
+            let account = self.account_key(recovery_key, "leaving a network with your other devices on it")?;
+            self.sync_group(&GroupRef::Network(net)).await?;
+            self.authorize_unlink(net, siblings.clone(), &account).await?;
+            self.remove_leaves(net, &siblings).await?;
+        } else {
+            let body = AppBody::Parted(rainshadow_proto::app::SyncBuffer::Network);
+            if let Err(e) = self.send_devices(net, body).await {
+                self.report(Some(BufferId::Network(net)), &e);
+            }
         }
         let name = self.net(net)?.name.clone();
         self.leave_network_here(net, &format!("you left {name}"), true).await

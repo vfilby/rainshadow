@@ -83,7 +83,13 @@ export type DialogKind =
   /** Add another of my devices (`/device link`): `network`, `link` is the link just made. */
   | "device_link"
   /** ⌘Q / close while history for a newly linked device is still going out: confirm first. */
-  | "quit";
+  | "quit"
+  /** The recovery key, shown once (SPEC §3.3): `value` is the key, `flag` = it replaced an old one. */
+  | "recovery_key"
+  /** A recovery link for a member who lost every device: `network`, `nick`, `link`. */
+  | "recovery_link"
+  /** `/device remove` where gating is on: `network`, `value` = the device; asks for the key. */
+  | "device_remove";
 
 export interface DialogState {
   kind: DialogKind;
@@ -98,6 +104,8 @@ export interface DialogState {
   link?: string;
   /** search: this buffer (⌘F) or everything on this Mac (⌘⇧F). */
   scope?: "buffer" | "all";
+  /** A yes/no the dialog needs (recovery_key: the key replaced an old one). */
+  flag?: boolean;
 }
 
 export interface ServerStatus {

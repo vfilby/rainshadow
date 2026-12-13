@@ -12,6 +12,8 @@
   import NewChannelDialog from "./dialogs/NewChannelDialog.svelte";
   import PrivacySheet from "./dialogs/PrivacySheet.svelte";
   import QuickSwitcher from "./dialogs/QuickSwitcher.svelte";
+  import RecoveryKeyDialog from "./dialogs/RecoveryKeyDialog.svelte";
+  import RecoveryLinkDialog from "./dialogs/RecoveryLinkDialog.svelte";
   import SearchDialog from "./dialogs/SearchDialog.svelte";
   import SettingsDialog from "./dialogs/SettingsDialog.svelte";
 
@@ -43,6 +45,10 @@
       <DevDialog network={d.network} />
     {:else if d.kind === "device_link" && d.network && d.link}
       <DeviceLinkDialog network={d.network} initial={d.link} />
+    {:else if d.kind === "recovery_key" && d.value}
+      <RecoveryKeyDialog key={d.value} rotated={d.flag ?? false} />
+    {:else if d.kind === "recovery_link" && d.network && d.nick && d.link}
+      <RecoveryLinkDialog network={d.network} nick={d.nick} link={d.link} />
     {:else if d.kind === "settings"}
       <SettingsDialog section={d.value ?? null} />
     {:else if d.kind === "switcher"}

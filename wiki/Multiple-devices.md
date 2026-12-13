@@ -130,9 +130,11 @@ If you run `/device remove` for the device you're using, only that device leaves
 network.
 
 **Caution:** Until you remove it, a lost device that's unlocked can act as you in full:
-send messages, invite people, link more devices, or remove your other devices. Remove a
-lost device as soon as you can. Encryption at rest protects a locked device; see
-[Protect your data](Protect-your-data).
+send messages, invite people, link more devices, and, unless you have a
+[recovery key](Recovery-key) with gating on, remove your other devices. Remove a lost device
+as soon as you can; with gating on, `/device remove` asks for the key. Encryption at rest
+protects a locked device; see [Protect your data](Protect-your-data). If you lose every
+device, the recovery key brings your identity back.
 
 ## What other members see
 

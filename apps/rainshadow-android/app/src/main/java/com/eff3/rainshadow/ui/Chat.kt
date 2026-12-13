@@ -530,8 +530,34 @@ private suspend fun runCommand(text: String, buffer: BufferRef, state: ComposerS
             state.notice = ds.joinToString("\n") { "${it.name}  ${it.fingerprint}${if (it.thisDevice) "  (this device)" else ""}" }
         }
         "device_remove" -> {
-            Core.run("remove_device", args("network" to net, "fingerprint" to (c.string ?: "")))
-            state.notice = "Device removed. Members' apps take it out of your channels within seconds."
+            val target = c.field("target") ?: ""
+            try {
+                Core.run("remove_device", args("network" to net, "fingerprint" to target, "recoveryKey" to c.field("key")))
+                state.notice = "Device removed. Members' apps take it out of your channels within seconds."
+            } catch (e: CoreError) {
+                // SPEC §3.3: gating is on here, so the removal wants the recovery key.
+                if (e.kind == "recovery_key_required" && net != null) AppModel.present(Sheet.RemoveDevice(net, target)) else throw e
+            }
+        }
+        // Account recovery (SPEC §3.3).
+        "network_recover" -> AppModel.present(Sheet.Join(c.field("link") ?: ""))
+        "recovery_setup" -> {
+            val key = Core.raw("recovery_setup").decodeToString()
+            AppModel.present(Sheet.RecoveryKey(key))
+        }
+        "recovery_status", "recovery_rotate" -> AppModel.present(Sheet.Recovery)
+        "recovery_gating" -> {
+            try {
+                Core.run("set_recovery_gating", args("on" to (c.flag("on") ?: true), "recoveryKey" to c.field("key")))
+                state.notice = if (c.flag("on") != false) "Removing one of your devices now takes your recovery key." else "Your devices can remove each other again without the key."
+            } catch (e: CoreError) {
+                if (e.kind == "recovery_key_required") AppModel.present(Sheet.Recovery) else throw e
+            }
+        }
+        "recovery_link" -> net?.let { AppModel.present(Sheet.RecoveryLink(it, c.string ?: "")) }
+        "recovery_forget" -> {
+            Core.run("forget_recovery_key")
+            state.notice = "Forgot the recovery key held in memory."
         }
         "device_name" -> {
             Core.run("set_device_name", args("name" to (c.string ?: "")))

@@ -12,6 +12,7 @@
 //! * [`files`]: shared files: chunking, chunk slots and keys (SPEC.md §8.8).
 //! * [`names`]: nick / channel name validation.
 //! * [`wake`]: notifications: wake capabilities, sealed previews, push relay API (SPEC.md §8.9).
+//! * [`recovery`]: the recovery key, per-network recovery bindings and signed permissions (SPEC.md §3.3).
 
 pub mod api;
 pub mod app;
@@ -23,6 +24,7 @@ pub mod invite;
 pub mod kdf;
 pub mod label;
 pub mod names;
+pub mod recovery;
 pub mod seal;
 pub mod wake;
 pub mod wire;
@@ -62,6 +64,9 @@ pub enum ProtoError {
     Invite(String),
     #[error("invalid name: {0}")]
     Name(String),
+    /// A recovery key that doesn't parse, or doesn't fit the identity it was typed for.
+    #[error("{0}")]
+    Recovery(String),
 }
 
 pub type Result<T> = std::result::Result<T, ProtoError>;

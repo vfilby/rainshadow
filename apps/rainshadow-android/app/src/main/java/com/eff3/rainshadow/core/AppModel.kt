@@ -574,4 +574,9 @@ sealed interface Sheet {
     data object ChangePasscode : Sheet
     data object Erase : Sheet
     data class Scan(val found: (String) -> Unit) : Sheet
+    // Account recovery (SPEC §3.3).
+    data object Recovery : Sheet
+    data class RecoveryKey(val key: String, val rotated: Boolean = false) : Sheet
+    data class RecoveryLink(val network: String, val nick: String) : Sheet
+    data class RemoveDevice(val network: String, val target: String) : Sheet
 }

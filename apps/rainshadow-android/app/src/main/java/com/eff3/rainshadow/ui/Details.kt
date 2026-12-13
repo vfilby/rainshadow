@@ -52,6 +52,7 @@ import com.eff3.rainshadow.core.ChatLine
 import com.eff3.rainshadow.core.Core
 import com.eff3.rainshadow.core.CoreError
 import com.eff3.rainshadow.core.Fmt
+import com.eff3.rainshadow.core.RecoveryStatusDTO
 import com.eff3.rainshadow.core.ImageCache
 import com.eff3.rainshadow.core.MemberDTO
 import com.eff3.rainshadow.core.MessagePathDTO
@@ -301,6 +302,9 @@ fun SettingsSheet(activity: FragmentActivity) {
             ActionRow("Change passcode") { AppModel.present(Sheet.ChangePasscode) }
             ActionRow("Lock now") { AppModel.lock() }
         }
+        FormSection("Recovery", "A key shown once that takes your identity back if every device is lost, and keeps a stolen device from removing the others.") {
+            ActionRow("Recovery key…") { AppModel.present(Sheet.Recovery) }
+        }
         FormSection("Privacy", "With this on, Android doesn't allow screenshots or screen recordings of rainshadow, and the app switcher shows a blank card.") {
             SwitchRow("Block screenshots", AppModel.blockScreenshots) { AppModel.changeBlockScreenshots(it) }
         }
@@ -343,6 +347,109 @@ private fun SecretField(value: String, onChange: (String) -> Unit, label: String
         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
         modifier = Modifier.fillMaxWidth(),
     )
+}
+
+/** Settings → Recovery (SPEC §3.3): status, set up, gating, replace, forget. */
+@Composable
+fun RecoverySheet() {
+    var status by remember { mutableStateOf<RecoveryStatusDTO?>(null) }
+    var mode by remember { mutableStateOf("idle") } // idle | gating | rotate
+    var gatingTo by remember { mutableStateOf(true) }
+    var key by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    suspend fun refresh() {
+        try { status = Core.call("recovery_status") } catch (e: Exception) { error = e.message }
+    }
+    LaunchedEffect(Unit) {
+        while (true) { refresh(); kotlinx.coroutines.delay(5_000) }
+    }
+    suspend fun gating(on: Boolean, typed: String?) {
+        try {
+            Core.run("set_recovery_gating", args("on" to on, "recoveryKey" to typed))
+            mode = "idle"; key = ""; error = null
+            refresh()
+        } catch (e: CoreError) {
+            if (e.kind == "recovery_key_required" && typed == null) { gatingTo = on; mode = "gating"; error = null } else error = e.message
+        } catch (e: Exception) { error = e.message }
+    }
+    SheetScaffold("Recovery") {
+        val st = status
+        if (st == null) {
+            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        } else if (mode == "idle") {
+            if (st.setUp) {
+                FormSection(
+                    "Recovery key set up",
+                    "If every device is lost, it brings your identity back with a recovery link from anyone on a network. If one is stolen, it is what lets the rest of your devices remove it without being removed first.",
+                ) {
+                    for (n in st.networks) LabeledValue(
+                        n.name,
+                        when {
+                            n.bound -> "protected" + (if (n.gating) ", removing a device takes the key" else "")
+                            n.waitingOn.isNotEmpty() -> "not yet: ${n.waitingOn.joinToString(", ")} ${if (n.waitingOn.size == 1) "runs" else "run"} an older rainshadow"
+                            else -> "binding shortly"
+                        },
+                    )
+                }
+                FormSection(footer = "Off: any of your devices can remove another, so a stolen unlocked device can lock you out. Recovering always turns it back on.") {
+                    SwitchRow("Removing a device asks for the key", st.gating, enabled = !busy) { on ->
+                        scope.launch { busy = true; gating(on, null); busy = false }
+                    }
+                }
+                FormSection {
+                    ActionRow("Replace the key…") { mode = "rotate"; key = ""; error = null }
+                    if (st.keyCached) ActionRow("Forget the key held in memory") {
+                        scope.launch { try { Core.run("forget_recovery_key"); refresh() } catch (e: Exception) { error = e.message } }
+                    }
+                }
+            } else {
+                FormSection(
+                    "No recovery key yet",
+                    "Without one, a lost or stolen device is handled only by your other devices, and losing them all loses the identity. The key is 32 characters shown once; you write it down.",
+                ) {}
+                Box(Modifier.padding(16.dp)) {
+                    PrimaryButton("Set up a recovery key", busy = busy, onClick = {
+                        scope.launch {
+                            busy = true
+                            try {
+                                val k = Core.raw("recovery_setup").decodeToString()
+                                AppModel.present(Sheet.RecoveryKey(k))
+                            } catch (e: Exception) { error = e.message } finally { busy = false }
+                        }
+                    })
+                }
+            }
+        } else {
+            FormSection(
+                if (mode == "gating") "Recovery key" else "Current recovery key",
+                if (mode == "gating") "Turning that ${if (gatingTo) "on" else "off"} where your identity is already bound re-signs the bindings, which takes your recovery key."
+                else "A new key replaces the old one on every network where your identity is bound. The old key is needed once more.",
+            ) {
+                SecretField(key, { key = it }, "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX")
+            }
+            ErrorText(error)
+            Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                PrimaryButton(if (mode == "gating") (if (gatingTo) "Turn on" else "Turn off") else "Replace the key", busy = busy, enabled = key.isNotBlank(), onClick = {
+                    scope.launch {
+                        busy = true
+                        if (mode == "gating") gating(gatingTo, key.trim())
+                        else try {
+                            val k = Core.raw("recovery_rotate", args("oldKey" to key.trim())).decodeToString()
+                            mode = "idle"; key = ""; error = null
+                            refresh()
+                            AppModel.present(Sheet.RecoveryKey(k, rotated = true))
+                        } catch (e: Exception) { error = e.message }
+                        busy = false
+                    }
+                })
+                TextButton(onClick = { mode = "idle"; key = ""; error = null }) { Text("Cancel") }
+            }
+        }
+        if (mode == "idle") ErrorText(error)
+        Text(hint("/recovery"), color = T.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 20.dp))
+    }
 }
 
 @Composable

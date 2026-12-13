@@ -8,6 +8,15 @@ release lists its commits.
 
 ## Unreleased
 
+### Recovery key (SPEC §3.3)
+
+- A recovery key, shown once and stored nowhere, that outranks your devices: `/recovery setup`. From it comes an X-Wing account key; each network gets a fresh Ed25519 recovery key sealed to it and published in the network log as your binding, once every member's client knows recovery (`RecoveryCapable`).
+- Gating (on by default, `/recovery gating on|off`): removing one of your devices, or leaving a network with other devices of yours on it, needs a permission signed by the key, so a stolen unlocked device can't lock you out. A gated device ignores a sibling's "I left the network".
+- Recovery: any member makes a link with `/recovery link <nick>` (or from the member's card); on a new device `/network recover <link> <nick> --key <key>` readmits the identity, removes every other device it had in the same commit, and turns gating on. Former members come back the same way.
+- `/recovery rotate --key <old>` replaces the key; `/recovery status` shows which networks are protected; `/recovery forget` drops the key held in memory (10 minutes after typing it).
+- All clients: Settings → Recovery, a recovery-link sheet with a QR code, key prompts where removal or leaving needs it, and recovery links in Join a network. `/device remove` and `/network leave` take `--key`.
+- Closes the "any device is you" takeover in #24; a stolen device can still read and send until it is removed.
+
 ### The open list, worked by a team
 
 - A kicked or departed member's ID can't be added to the network again; joiners learn former members from the adder (#32).

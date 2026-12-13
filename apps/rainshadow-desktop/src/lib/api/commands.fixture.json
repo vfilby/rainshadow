@@ -169,12 +169,18 @@
   {
     "input": "/network leave",
     "ok": {
+      "args": {
+        "key": null
+      },
       "kind": "network_leave"
     }
   },
   {
     "input": "/network part",
     "ok": {
+      "args": {
+        "key": null
+      },
       "kind": "network_leave"
     }
   },
@@ -243,7 +249,10 @@
   {
     "input": "/device remove 1a2b 3c4d",
     "ok": {
-      "args": "1a2b 3c4d",
+      "args": {
+        "key": null,
+        "target": "1a2b 3c4d"
+      },
       "kind": "device_remove"
     }
   },
@@ -279,6 +288,151 @@
   {
     "error": "usage",
     "input": "/device bogus"
+  },
+  {
+    "input": "/device remove work laptop --key ABCD-EFGH-1234-5678-ABCD-EFGH-1234-5678",
+    "ok": {
+      "args": {
+        "key": "ABCD-EFGH-1234-5678-ABCD-EFGH-1234-5678",
+        "target": "work laptop"
+      },
+      "kind": "device_remove"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/device remove laptop --key"
+  },
+  {
+    "input": "/network leave --key ABCD-EFGH-1234-5678-ABCD-EFGH-1234-5678",
+    "ok": {
+      "args": {
+        "key": "ABCD-EFGH-1234-5678-ABCD-EFGH-1234-5678"
+      },
+      "kind": "network_leave"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/network leave now"
+  },
+  {
+    "input": "/network recover rainshadow://h/recover?v=3&tls=0&s=x&fp=y&m=z alice",
+    "ok": {
+      "args": {
+        "key": null,
+        "link": "rainshadow://h/recover?v=3&tls=0&s=x&fp=y&m=z",
+        "nick": "alice"
+      },
+      "kind": "network_recover"
+    }
+  },
+  {
+    "input": "/network recover rainshadow://h/recover?v=3&tls=0&s=x&fp=y&m=z alice --key ABCD-EFGH",
+    "ok": {
+      "args": {
+        "key": "ABCD-EFGH",
+        "link": "rainshadow://h/recover?v=3&tls=0&s=x&fp=y&m=z",
+        "nick": "alice"
+      },
+      "kind": "network_recover"
+    }
+  },
+  {
+    "input": "/network recover alice",
+    "ok": {
+      "args": {
+        "key": null,
+        "link": null,
+        "nick": "alice"
+      },
+      "kind": "network_recover"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/network recover"
+  },
+  {
+    "input": "/recovery",
+    "ok": {
+      "kind": "recovery_status"
+    }
+  },
+  {
+    "input": "/recovery status",
+    "ok": {
+      "kind": "recovery_status"
+    }
+  },
+  {
+    "input": "/recovery setup",
+    "ok": {
+      "kind": "recovery_setup"
+    }
+  },
+  {
+    "input": "/recovery forget",
+    "ok": {
+      "kind": "recovery_forget"
+    }
+  },
+  {
+    "input": "/recovery link alice",
+    "ok": {
+      "args": "alice",
+      "kind": "recovery_link"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/recovery link"
+  },
+  {
+    "input": "/recovery gating on",
+    "ok": {
+      "args": {
+        "key": null,
+        "on": true
+      },
+      "kind": "recovery_gating"
+    }
+  },
+  {
+    "input": "/recovery gating off --key ABCD-EFGH",
+    "ok": {
+      "args": {
+        "key": "ABCD-EFGH",
+        "on": false
+      },
+      "kind": "recovery_gating"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/recovery gating maybe"
+  },
+  {
+    "input": "/recovery rotate",
+    "ok": {
+      "args": {
+        "key": null
+      },
+      "kind": "recovery_rotate"
+    }
+  },
+  {
+    "input": "/recovery rotate --key ABCD-EFGH",
+    "ok": {
+      "args": {
+        "key": "ABCD-EFGH"
+      },
+      "kind": "recovery_rotate"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/recovery bogus"
   },
   {
     "error": "usage",

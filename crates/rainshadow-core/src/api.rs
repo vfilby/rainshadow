@@ -237,6 +237,34 @@ pub struct DeviceInfo {
     pub this_device: bool,
 }
 
+/// Account recovery (SPEC §3.3), as a UI shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryStatus {
+    /// A recovery key exists for this account (this device knows its public half).
+    pub set_up: bool,
+    /// When it was set up (ms since the epoch), if known.
+    pub set_up_ms: Option<u64>,
+    /// New bindings ask for the key to remove a device.
+    pub gating: bool,
+    /// The key is held in memory for a while after being typed; nothing to type again.
+    pub key_cached: bool,
+    pub networks: Vec<NetworkRecovery>,
+}
+
+/// Recovery on one network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkRecovery {
+    pub network: NetworkId,
+    pub name: String,
+    /// My recovery key protects my identity here (a binding is in the network log).
+    pub bound: bool,
+    /// Removing one of my devices here takes the key.
+    pub gating: bool,
+    /// Members whose client doesn't know about recovery yet: until they update, no binding
+    /// can be published here.
+    pub waiting_on: Vec<String>,
+}
+
 /// History one of my other devices gets from this one (SPEC §8.10), per network and device:
 /// from admitting it there (it will ask) to the end of the upload. Kept for this run only.
 /// A UI that just linked a device shows these, so nobody quits before the history is out.
@@ -844,6 +872,10 @@ pub enum ClientError {
     /// The passcode doesn't unlock the data dir.
     #[error("wrong passcode")]
     WrongPasscode,
+    /// This needs the account's recovery key (SPEC §3.3), and none was given or cached.
+    /// Display-ready; UIs prompt for the key and call again with it.
+    #[error("{0}")]
+    RecoveryKeyRequired(String),
 }
 
 pub type Result<T> = std::result::Result<T, ClientError>;
@@ -1137,10 +1169,56 @@ impl Client {
         self.inner.engine.lock().await.history_transfers()
     }
 
-    /// `/device remove <name or fingerprint>`: take one of my devices off the network (a lost or
-    /// retired one). This device: leaves the network here only.
-    pub async fn remove_device(&self, network: NetworkId, fingerprint: &str) -> Result<()> {
-        with_engine_net!(self, |e| e.remove_device(network, fingerprint).await)
+    /// `/device remove <name or fingerprint> [recovery key]`: take one of my devices off the
+    /// network (a lost or retired one). This device: leaves the network here only. Where my
+    /// recovery binding has gating on (SPEC §3.3) the recovery key is needed, on this call
+    /// or cached from a recent one; else [`ClientError::RecoveryKeyRequired`].
+    pub async fn remove_device(&self, network: NetworkId, fingerprint: &str, recovery_key: Option<&str>) -> Result<()> {
+        with_engine_net!(self, |e| e.remove_device(network, fingerprint, recovery_key).await)
+    }
+
+    // ----- account recovery (SPEC §3.3) -----
+
+    /// Where recovery stands: set up or not, and per network whether my identity is bound.
+    pub async fn recovery_status(&self) -> RecoveryStatus {
+        self.inner.engine.lock().await.recovery_status()
+    }
+
+    /// `/recovery setup`: make this account's recovery key and return it, written out, to
+    /// show once. It is not stored anywhere; the user writes it down. Each network I'm on
+    /// gets a binding over the next passes (once every member's client knows recovery).
+    pub async fn recovery_setup(&self) -> Result<String> {
+        with_engine_net!(self, |e| e.recovery_setup().await)
+    }
+
+    /// `/recovery rotate <old key>`: replace the recovery key. Every bound network gets a
+    /// new binding signed by the old key. Returns the new key, to show once.
+    pub async fn recovery_rotate(&self, old_key: &str) -> Result<String> {
+        with_engine_net!(self, |e| e.recovery_rotate(old_key).await)
+    }
+
+    /// `/recovery gating on|off [key]`: whether removing one of my devices takes the key.
+    /// Changing it where bindings already exist re-signs them, which takes the key.
+    pub async fn set_recovery_gating(&self, on: bool, recovery_key: Option<&str>) -> Result<()> {
+        with_engine_net!(self, |e| e.set_recovery_gating(on, recovery_key).await)
+    }
+
+    /// `/recovery link <nick>`: a single-use link (7 days) for a member who lost every
+    /// device, to come back as themselves with their recovery key. Any member may issue one.
+    pub async fn create_recovery_link(&self, network: NetworkId, nick: &str) -> Result<String> {
+        with_engine_net!(self, |e| e.create_recovery_link(network, nick).await)
+    }
+
+    /// `/network recover <link> <nick> [key]`, on the new device: take back the identity
+    /// in the link. Completes asynchronously like a join ([`Event::NetworkJoined`]); the
+    /// commit that admits this device removes every other device of that identity.
+    pub async fn recover_network(&self, link: &str, recovery_key: Option<&str>, nick: &str) -> Result<()> {
+        with_engine_net!(self, |e| e.recover_network(link, recovery_key, nick).await)
+    }
+
+    /// Forget the recovery key held in memory since it was last typed.
+    pub async fn forget_recovery_key(&self) {
+        self.inner.engine.lock().await.recovery_cache = None;
     }
 
     /// `/device name <name>`: what my other devices call this one.
@@ -1558,8 +1636,10 @@ impl Client {
     /// C4 `/network leave`: leave a network (and every channel/query in it). Sends a
     /// self-remove for each group, then drops all local state for the network and emits
     /// `BufferClosed` for its buffers and finally [`Event::NetworkLeft`].
-    pub async fn leave_network(&self, network: NetworkId) -> Result<()> {
-        with_engine_net!(self, |e| e.leave_network(network).await)
+    /// With recovery gating on and other devices of mine on the network (SPEC §3.3), the
+    /// recovery key is needed to take them off; else [`ClientError::RecoveryKeyRequired`].
+    pub async fn leave_network(&self, network: NetworkId, recovery_key: Option<&str>) -> Result<()> {
+        with_engine_net!(self, |e| e.leave_network(network, recovery_key).await)
     }
 
     /// C8 `/kick <nick> [#chan] [reason]`: remove a member from a channel. Network ops or

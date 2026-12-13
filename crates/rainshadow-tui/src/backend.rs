@@ -3,7 +3,7 @@
 
 use async_trait::async_trait;
 use rainshadow_core::{
-    BufferId, BufferInfo, CatchUp, ChannelInfo, ChatLine, Client, DevNetworkInfo, DeviceInfo, Event, HistoryPage,
+    BufferId, BufferInfo, CatchUp, ChannelInfo, ChatLine, Client, DevNetworkInfo, DeviceInfo, RecoveryStatus, Event, HistoryPage,
     InviteInfo, KeyStatus, Member, MessagePath, MsgId, NetworkId, NetworkInfo, NotifyLevel, PendingInfo,
     PendingJoinInfo, Result, ServerConnectivity, ServerEntry, ThreadSummary,
 };
@@ -77,7 +77,7 @@ pub trait Backend: Send + Sync {
     -> Result<HistoryPage>;
     /// Case-insensitive search of local history; newest match first.
     async fn search(&self, query: &str, buffer: Option<&BufferId>, limit: usize) -> Result<Vec<ChatLine>>;
-    async fn leave_network(&self, network: NetworkId) -> Result<()>;
+    async fn leave_network(&self, network: NetworkId, recovery_key: Option<&str>) -> Result<()>;
     async fn kick(&self, channel: &BufferId, nick: &str, reason: Option<&str>) -> Result<()>;
     async fn pending_joins(&self) -> Vec<PendingJoinInfo>;
     async fn cancel_join(&self, id: &str) -> Result<()>;
@@ -141,12 +141,33 @@ pub trait Backend: Send + Sync {
     async fn devices(&self, _network: NetworkId) -> Result<Vec<DeviceInfo>> {
         Err(no_devices())
     }
-    async fn remove_device(&self, _network: NetworkId, _fingerprint: &str) -> Result<()> {
+    async fn remove_device(&self, _network: NetworkId, _fingerprint: &str, _recovery_key: Option<&str>) -> Result<()> {
         Err(no_devices())
     }
     async fn set_device_name(&self, _name: &str) -> Result<()> {
         Err(no_devices())
     }
+
+    // ----- account recovery (SPEC §3.3); the fake backend has none -----
+    async fn recovery_status(&self) -> Result<RecoveryStatus> {
+        Err(no_devices())
+    }
+    async fn recovery_setup(&self) -> Result<String> {
+        Err(no_devices())
+    }
+    async fn recovery_rotate(&self, _old_key: &str) -> Result<String> {
+        Err(no_devices())
+    }
+    async fn set_recovery_gating(&self, _on: bool, _recovery_key: Option<&str>) -> Result<()> {
+        Err(no_devices())
+    }
+    async fn create_recovery_link(&self, _network: NetworkId, _nick: &str) -> Result<String> {
+        Err(no_devices())
+    }
+    async fn recover_network(&self, _link: &str, _recovery_key: Option<&str>, _nick: &str) -> Result<()> {
+        Err(no_devices())
+    }
+    async fn forget_recovery_key(&self) {}
     async fn request_history(&self, _network: NetworkId, _days: u64) -> Result<()> {
         Err(no_devices())
     }
@@ -305,8 +326,8 @@ impl Backend for Client {
     async fn search(&self, query: &str, buffer: Option<&BufferId>, limit: usize) -> Result<Vec<ChatLine>> {
         Client::search(self, query, buffer, limit).await
     }
-    async fn leave_network(&self, network: NetworkId) -> Result<()> {
-        Client::leave_network(self, network).await
+    async fn leave_network(&self, network: NetworkId, recovery_key: Option<&str>) -> Result<()> {
+        Client::leave_network(self, network, recovery_key).await
     }
     async fn kick(&self, channel: &BufferId, nick: &str, reason: Option<&str>) -> Result<()> {
         Client::kick(self, channel, nick, reason).await
@@ -397,11 +418,32 @@ impl Backend for Client {
     async fn devices(&self, network: NetworkId) -> Result<Vec<DeviceInfo>> {
         Client::devices(self, network).await
     }
-    async fn remove_device(&self, network: NetworkId, fingerprint: &str) -> Result<()> {
-        Client::remove_device(self, network, fingerprint).await
+    async fn remove_device(&self, network: NetworkId, fingerprint: &str, recovery_key: Option<&str>) -> Result<()> {
+        Client::remove_device(self, network, fingerprint, recovery_key).await
     }
     async fn set_device_name(&self, name: &str) -> Result<()> {
         Client::set_device_name(self, name).await
+    }
+    async fn recovery_status(&self) -> Result<RecoveryStatus> {
+        Ok(Client::recovery_status(self).await)
+    }
+    async fn recovery_setup(&self) -> Result<String> {
+        Client::recovery_setup(self).await
+    }
+    async fn recovery_rotate(&self, old_key: &str) -> Result<String> {
+        Client::recovery_rotate(self, old_key).await
+    }
+    async fn set_recovery_gating(&self, on: bool, recovery_key: Option<&str>) -> Result<()> {
+        Client::set_recovery_gating(self, on, recovery_key).await
+    }
+    async fn create_recovery_link(&self, network: NetworkId, nick: &str) -> Result<String> {
+        Client::create_recovery_link(self, network, nick).await
+    }
+    async fn recover_network(&self, link: &str, recovery_key: Option<&str>, nick: &str) -> Result<()> {
+        Client::recover_network(self, link, recovery_key, nick).await
+    }
+    async fn forget_recovery_key(&self) {
+        Client::forget_recovery_key(self).await
     }
     async fn request_history(&self, network: NetworkId, days: u64) -> Result<()> {
         Client::request_history(self, network, days).await

@@ -1359,6 +1359,23 @@ impl App {
     }
 
     /// Informational line in the current buffer.
+    /// Show a freshly made recovery key (SPEC §3.3): once, as a block, with what it is for.
+    fn show_recovery_key(&mut self, key: &str, rotated: bool) {
+        self.push_local(None, "==", if rotated { "your new recovery key" } else { "your recovery key" }, false);
+        self.info("");
+        self.info(&format!("        {key}"));
+        self.info("");
+        self.info("write it down and keep it somewhere safe. It is shown only now and stored nowhere.");
+        self.info("it takes your identity back on a new device if every device is lost or one is stolen,");
+        self.info("and (gating on) is asked for before one of your devices can remove another.");
+        if rotated {
+            self.info("the old key stops working on every network as the new bindings land.");
+        } else {
+            self.info("each network you're on is bound to it over the next minute (/recovery status).");
+        }
+        self.info("typos are caught on entry; O, I and L are read as 0 and 1.");
+    }
+
     pub fn info(&mut self, text: &str) {
         self.push_local(None, "--", text, false);
     }
@@ -3145,14 +3162,19 @@ impl App {
                     ));
                 }
             }
-            Command::NetworkLeave => {
+            Command::NetworkLeave { key } => {
                 let net = self.need_net()?;
                 let name = self.net_info(net).map(|n| n.name.clone()).unwrap_or_else(|| net.to_string());
                 let now = now_ms();
                 match self.leave_armed {
                     Some((n, t)) if n == net && now.saturating_sub(t) < LEAVE_CONFIRM_MS => {
                         self.leave_armed = None;
-                        be.leave_network(net).await?;
+                        be.leave_network(net, key.as_deref()).await.map_err(|e| match e {
+                            ClientError::RecoveryKeyRequired(t) => ClientError::Invalid(format!(
+                                "{t}: /network leave --key <your recovery key>"
+                            )),
+                            e => e,
+                        })?;
                     }
                     _ => {
                         self.leave_armed = Some((net, now));
@@ -3252,10 +3274,106 @@ impl App {
                 }
                 self.info("add one with /device link; take one off with /device remove <name or fingerprint>");
             }
-            Command::DeviceRemove(fp) => {
+            Command::DeviceRemove { target, key } => {
                 let net = self.need_net()?;
-                be.remove_device(net, &fp).await?;
+                be.remove_device(net, &target, key.as_deref()).await.map_err(|e| match e {
+                    ClientError::RecoveryKeyRequired(t) => ClientError::Invalid(format!(
+                        "{t}: /device remove {target} --key <your recovery key>"
+                    )),
+                    e => e,
+                })?;
                 self.info("device removed; members' apps take it out of your channels within seconds");
+            }
+            Command::NetworkRecover { link, nick, key } => {
+                let link = match link {
+                    Some(l) => l,
+                    None => match read_clipboard().filter(|c| c.contains("rainshadow://")) {
+                        Some(c) => command::clean_link(&c),
+                        None => {
+                            return Err(ClientError::Invalid(
+                                "no rainshadow:// link on the clipboard; use /network recover <link> <nick> --key <recovery key>".into(),
+                            ));
+                        }
+                    },
+                };
+                be.recover_network(&link, key.as_deref(), &nick).await.map_err(|e| match e {
+                    ClientError::RecoveryKeyRequired(t) => ClientError::Invalid(format!(
+                        "{t}: /network recover <link> {nick} --key <your recovery key>"
+                    )),
+                    e => e,
+                })?;
+                self.awaiting_join = true;
+                self.info("recovery request left on the server; waiting for the device that made the link to admit you… (/network pending)");
+                self.info("every other device of yours on that network is removed when it does.");
+            }
+            Command::RecoverySetup => {
+                let key = be.recovery_setup().await?;
+                self.show_recovery_key(&key, false);
+            }
+            Command::RecoveryRotate { key } => {
+                let Some(old) = key else {
+                    return Err(ClientError::Invalid(
+                        "rotating takes the current key: /recovery rotate --key <your current recovery key>".into(),
+                    ));
+                };
+                let key = be.recovery_rotate(&old).await?;
+                self.show_recovery_key(&key, true);
+            }
+            Command::RecoveryStatus => {
+                let s = be.recovery_status().await?;
+                if !s.set_up {
+                    self.info("no recovery key yet: /recovery setup makes one (shown once; write it down).");
+                    self.info("it takes your identity back if every device is lost, and, with gating on, keeps a stolen device from removing the others.");
+                } else {
+                    self.info(&format!(
+                        "recovery key set up{}; new networks: removing a device {} the key{}",
+                        s.set_up_ms.map(|ms| format!(" {} ago", ago(ms, now_ms()))).unwrap_or_default(),
+                        if s.gating { "takes" } else { "doesn't take" },
+                        if s.key_cached { "; the key is held in memory for a few minutes (/recovery forget)" } else { "" },
+                    ));
+                }
+                for n in s.networks {
+                    let state = if n.bound {
+                        format!("protected{}", if n.gating { ", removing a device takes the key" } else { "" })
+                    } else if !n.waiting_on.is_empty() {
+                        format!("not yet: {} run{} an older rainshadow", n.waiting_on.join(", "), if n.waiting_on.len() == 1 { "s" } else { "" })
+                    } else if s.set_up {
+                        "binding on the next pass".into()
+                    } else {
+                        "no key".into()
+                    };
+                    self.info(&format!("  {:<24} {state}", one_line(&n.name)));
+                }
+            }
+            Command::RecoveryGating { on, key } => {
+                be.set_recovery_gating(on, key.as_deref()).await.map_err(|e| match e {
+                    ClientError::RecoveryKeyRequired(t) => ClientError::Invalid(format!(
+                        "{t}: /recovery gating {} --key <your recovery key>",
+                        if on { "on" } else { "off" }
+                    )),
+                    e => e,
+                })?;
+                self.info(if on {
+                    "removing one of your devices now takes your recovery key (where your identity is bound)"
+                } else {
+                    "your devices can remove each other again without the key"
+                });
+            }
+            Command::RecoveryLink(nick) => {
+                let net = self.need_net()?;
+                let link = be.create_recovery_link(net, &nick).await?;
+                let copied = copy_to_clipboard(&link);
+                self.push_local(None, "==", &format!("recovery link for {nick}"), false);
+                self.info("give it to them; on their new device they run:  /network recover <link> <nick> --key <their recovery key>");
+                self.info("only their recovery key can use it. When they do, every device they had here is removed.");
+                if copied {
+                    self.info("the link is on your clipboard.");
+                }
+                self.info(&link);
+            }
+            Command::RecoveryForget => {
+                be.forget_recovery_key().await;
+                self.info("forgot the recovery key held in memory");
             }
             Command::DeviceName(name) => {
                 be.set_device_name(&name).await?;

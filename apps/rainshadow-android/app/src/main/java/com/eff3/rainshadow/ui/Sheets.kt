@@ -235,30 +235,45 @@ fun CreateNetworkSheet(initial: String) {
 fun JoinNetworkSheet(initial: String) {
     var link by remember { mutableStateOf(initial) }
     var nick by remember { mutableStateOf("") }
+    var recoveryKey by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     // A device link (SPEC §3.2): this device becomes another device of someone already on the
     // network, so there's no nick to pick.
     val isDevice = "/device?" in link
-    SheetScaffold("Join a network") {
+    // A recovery link (SPEC §3.3): this device takes an identity back with its recovery key.
+    val isRecover = "/recover?" in link
+    SheetScaffold(if (isRecover) "Take your identity back" else "Join a network") {
         FormSection(
-            if (isDevice) "Device link" else "Invite link",
+            if (isDevice) "Device link" else if (isRecover) "Recovery link" else "Invite link",
             if (isDevice) "From /device link on your other device. This device joins as you, with your nick, channels and the last week of history, once that device is online; your other networks follow."
+            else if (isRecover) "Someone on the network made this for you. Only your recovery key can use it. When their device admits you, every other device you had there is removed."
             else "Single-use. Your inviter's app admits you when it's online; you'll see their fingerprint while you wait. Compare it with them.",
         ) {
             LinkField(link, { link = it }, "rainshadow://…")
         }
-        if (!isDevice) FormSection("You") { Field(nick, { nick = it }, "Your nick", Modifier.testTag("nick"), plain = true) }
+        if (!isDevice) FormSection("You", if (isRecover) "Use the nick you had; it is still yours." else null) {
+            Field(nick, { nick = it }, if (isRecover) "The nick you had" else "Your nick", Modifier.testTag("nick"), plain = true)
+        }
+        if (isRecover) FormSection("Recovery key", "The 32 characters you wrote down when you set it up. Typos are caught; O, I and L read as 0 and 1.") {
+            androidx.compose.material3.OutlinedTextField(
+                value = recoveryKey, onValueChange = { recoveryKey = it }, label = { Text("XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX") }, singleLine = true,
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrectEnabled = false),
+                modifier = Modifier.fillMaxWidth().testTag("recovery-key"),
+            )
+        }
         ErrorText(error)
         Box(Modifier.padding(16.dp)) {
-            PrimaryButton(if (isDevice) "Add this device" else "Join", busy = busy,
-                enabled = link.isNotBlank() && (isDevice || nick.isNotBlank()),
+            PrimaryButton(if (isDevice) "Add this device" else if (isRecover) "Take it back" else "Join", busy = busy,
+                enabled = link.isNotBlank() && (isDevice || nick.isNotBlank()) && (!isRecover || recoveryKey.isNotBlank()),
                 modifier = Modifier.testTag("join-network"), onClick = {
                     scope.launch {
                         busy = true
                         try {
                             if (isDevice) Core.run("add_device", args("link" to link.trim()))
+                            else if (isRecover) Core.run("recover_network", args("link" to link.trim(), "nick" to nick, "recoveryKey" to recoveryKey.trim()))
                             else Core.run("join_network", args("link" to link.trim(), "nick" to nick))
                             AppModel.refreshPendingJoins()
                             AppModel.dismiss()
@@ -266,11 +281,105 @@ fun JoinNetworkSheet(initial: String) {
                             error = e.message
                         } finally {
                             busy = false
+                            recoveryKey = ""
                         }
                     }
                 })
         }
-        Text(hint("/network join <link> <nick>"), color = T.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 20.dp))
+        Text(hint(if (isRecover) "/network recover <link> <nick> --key <recovery key>" else "/network join <link> <nick>"), color = T.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 20.dp))
+    }
+}
+
+// ----- account recovery (SPEC §3.3) -----
+
+/** The recovery key, shown once. Nothing stores it; the owner writes it down. */
+@Composable
+fun RecoveryKeySheet(key: String, rotated: Boolean) {
+    var copied by remember { mutableStateOf(false) }
+    var confirmClose by remember { mutableStateOf(false) }
+    val close = { confirmClose = true }
+    BackHandler { confirmClose = true }
+    SheetScaffold(if (rotated) "Your new recovery key" else "Your recovery key", onClose = close) {
+        FormSection(footer = "Write these 32 characters down and keep them somewhere safe, or put them in a password manager that isn't only on this phone. They are shown only now and stored nowhere.") {
+            Text(key, fontFamily = FontFamily.Monospace, fontSize = 20.sp, color = T.fg, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("recovery-key"))
+            ActionRow(if (copied) "Copied (clears in 2 minutes)" else "Copy key", if (copied) Icons.Filled.Check else Icons.Outlined.ContentCopy, tag = "copy-recovery-key") {
+                Platform.copySecret(key); copied = true
+            }
+        }
+        FormSection("What it does") {
+            Text("If every device is lost, this key and a recovery link from anyone on a network bring your identity back there: same nick, same channels.", color = T.dim, fontSize = 14.sp)
+            Text("If a device is stolen, your other devices need this key before one of them can remove another, so the thief can't lock you out.", color = T.dim, fontSize = 14.sp)
+            Text(
+                if (rotated) "The old key stops working on each network as the new binding lands."
+                else "Each network you're on is bound to it over the next minute; Settings → Recovery shows which.",
+                color = T.dim, fontSize = 14.sp,
+            )
+        }
+        Box(Modifier.padding(16.dp)) { PrimaryButton("I wrote it down", onClick = { AppModel.dismiss() }) }
+    }
+    if (confirmClose) AlertDialog(
+        onDismissRequest = { confirmClose = false },
+        title = { Text("Have you written it down?") },
+        text = { Text("This is the only time the key is shown. Without it, a lost or stolen device can't be recovered from.") },
+        confirmButton = { TextButton(onClick = { confirmClose = false }) { Text("Show it again") } },
+        dismissButton = { TextButton(onClick = { confirmClose = false; AppModel.dismiss() }) { Text("I have it, close", color = T.danger) } },
+    )
+}
+
+/** A recovery link for a member who lost every device: QR for a phone, copy for a computer. */
+@Composable
+fun RecoveryLinkSheet(network: String, nick: String) {
+    var link by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        try { link = Core.call<String>("create_recovery_link", args("network" to network, "nick" to nick)) } catch (e: Exception) { error = e.message }
+    }
+    SheetScaffold("Recovery link for $nick") {
+        val l = link
+        if (l != null) {
+            FormSection(footer = "Give it to $nick. On their new device they type their recovery key with it and are themselves again: same nick, same channels. Every device they had here is removed the moment this device admits them. Works once, for 7 days, and only with their recovery key. Keep rainshadow open until they're in: this device is the one that admits them.") {
+                QrBlock(l, "Recovery link QR code")
+                ActionRow(if (copied) "Copied" else "Copy recovery link", if (copied) Icons.Filled.Check else Icons.Outlined.ContentCopy, tag = "copy-recovery-link") {
+                    Platform.copy(l); copied = true
+                }
+            }
+        } else if (error == null) {
+            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        }
+        ErrorText(error)
+        Text(hint("/recovery link $nick"), color = T.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 20.dp))
+    }
+}
+
+/** `/device remove` where recovery gating is on: the key is needed. */
+@Composable
+fun RemoveDeviceSheet(network: String, target: String) {
+    var key by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    SheetScaffold("Remove a device") {
+        FormSection(footer = "Taking $target off ${AppModel.network(network)?.name ?: "this network"} (and every other network it's on) needs your recovery key: you turned on asking for it, so a stolen device can't remove the others.") {
+            androidx.compose.material3.OutlinedTextField(
+                value = key, onValueChange = { key = it }, label = { Text("Recovery key") }, singleLine = true,
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrectEnabled = false),
+                modifier = Modifier.fillMaxWidth().testTag("recovery-key"),
+            )
+        }
+        ErrorText(error)
+        Box(Modifier.padding(16.dp)) {
+            PrimaryButton("Remove device", busy = busy, enabled = key.isNotBlank(), onClick = {
+                scope.launch {
+                    busy = true
+                    try {
+                        Core.run("remove_device", args("network" to network, "fingerprint" to target, "recoveryKey" to key.trim()))
+                        AppModel.dismiss()
+                    } catch (e: Exception) { error = e.message } finally { busy = false; key = "" }
+                }
+            })
+        }
     }
 }
 
@@ -587,6 +696,8 @@ fun NetworkSheet(network: String) {
     var members by remember { mutableStateOf<List<MemberDTO>>(emptyList()) }
     var nick by remember(n?.myNick) { mutableStateOf(n?.myNick ?: "") }
     var confirmLeave by remember { mutableStateOf(false) }
+    var leaveNeedsKey by remember { mutableStateOf(false) }
+    var leaveKey by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var dev by remember { mutableStateOf<DevNetworkDTO?>(null) }
     val scope = rememberCoroutineScope()
@@ -644,12 +755,30 @@ fun NetworkSheet(network: String) {
     if (confirmLeave) AlertDialog(
         onDismissRequest = { confirmLeave = false },
         title = { Text("Leave ${n.name}?") },
-        text = { Text("You leave every channel and conversation in it. Getting back in needs a new invite.") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("You leave every channel and conversation in it. Getting back in needs a new invite.")
+                if (leaveNeedsKey) {
+                    Text("Your other devices are on this network and removing them takes your recovery key (SPEC §3.3).", color = T.muted, fontSize = 13.sp)
+                    androidx.compose.material3.OutlinedTextField(
+                        value = leaveKey, onValueChange = { leaveKey = it }, label = { Text("Recovery key") }, singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
         confirmButton = {
-            TextButton(onClick = {
-                confirmLeave = false
+            TextButton(enabled = !leaveNeedsKey || leaveKey.isNotBlank(), onClick = {
                 scope.launch {
-                    try { Core.run("leave_network", args("network" to network)); AppModel.dismiss() } catch (e: Exception) { error = e.message }
+                    try {
+                        Core.run("leave_network", args("network" to network, "recoveryKey" to leaveKey.trim().ifEmpty { null }))
+                        confirmLeave = false
+                        AppModel.dismiss()
+                    } catch (e: CoreError) {
+                        if (e.kind == "recovery_key_required") leaveNeedsKey = true else { confirmLeave = false; error = e.message }
+                    } catch (e: Exception) { confirmLeave = false; error = e.message }
+                    leaveKey = ""
                 }
             }) { Text("Leave network", color = T.danger) }
         },
@@ -724,6 +853,9 @@ fun MemberSheet(network: String, nick: String) {
                             try { AppModel.select(Core.call("open_query", args("network" to network, "nick" to nick))) } catch (e: Exception) { error = e.message }
                         }
                     }
+                }
+                FormSection(footer = "For when ${m.nick} lost every device or had one stolen: only their recovery key can use the link.") {
+                    ActionRow("Make a recovery link for ${m.nick}", Icons.Outlined.QrCode2) { AppModel.present(Sheet.RecoveryLink(network, nick)) }
                 }
                 if (AppModel.network(network)?.iAmOp == true) FormSection("Op") {
                     ActionRow(if (m.op) "Remove op" else "Make op") {

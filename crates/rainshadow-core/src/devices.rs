@@ -121,6 +121,16 @@ impl Engine {
             };
             self.notice(&b, "--", text);
             changed.push(l.member);
+            // The new device can't read what was said before its Welcome: say again, on the
+            // next pass, that this client handles several devices and recovery (SPEC §3.2,
+            // §3.3), so it can link, offer and bind without waiting for someone to join.
+            if l.member != me
+                && let Ok(n) = self.net_mut(net)
+            {
+                n.md_announced = false;
+                n.rc_announced = false;
+                self.dirty = true;
+            }
         }
         for l in before.iter().filter(|l| !after.iter().any(|x| x.sig == l.sig)) {
             if !after.iter().any(|x| x.member == l.member) {
@@ -232,6 +242,7 @@ impl Engine {
             used: false,
             expires_ms: now_ms() + DEVICE_LINK_TTL_SECS * 1000,
             device: true,
+            recovery: None,
         });
         self.dirty = true;
         Ok(link.to_url())
@@ -276,6 +287,7 @@ impl Engine {
             nick: String::new(),
             cursor,
             device: true,
+            recover: false,
         });
         self.dirty = true;
         self.emit(Event::Status {
@@ -326,6 +338,7 @@ impl Engine {
             self.send_app(&GroupRef::Network(net), AppBody::ChannelMetaSnapshot(meta)).await?;
         }
         self.send_former_members(net).await?;
+        self.send_recovery_snapshot(net).await?;
         let k = kdf::invite_keys(secret);
         let n = self.net(net)?;
         let (url, server_net) = (n.server_url.clone(), n.server_net);
@@ -723,11 +736,27 @@ impl Engine {
                 }
             }
             AppBody::Parted(b) => {
+                // SPEC §3.3: with gating on, my devices don't leave the network on another
+                // device's word (a stolen one could shed its siblings that way); leaving
+                // takes the recovery key and removes them by commit instead.
+                if b == SyncBuffer::Network && self.my_gating(net) {
+                    self.notice(
+                        &BufferId::Network(net),
+                        "--",
+                        "your other device says it left this network; this one stays (unlinking \
+                         devices here takes your recovery key)"
+                            .into(),
+                    );
+                    return;
+                }
                 // Right away, so this pass's sweep doesn't bring my other device back in.
                 if let SyncBuffer::Channel(gid) = &b {
                     self.note_parted(net, gid);
                 }
                 self.pending_parts.push((net, b));
+            }
+            AppBody::RecoveryAccount { public_key, proof, gating } => {
+                self.note_recovery_account(net, public_key, proof, gating);
             }
             AppBody::ReadMark(m) => self.apply_read_mark(net, m),
             AppBody::ThreadMark(m) => self.apply_thread_mark(net, m),
@@ -806,7 +835,7 @@ impl Engine {
     /// cascade takes it out of every channel and query. `fp` is the device's name as
     /// `/device list` shows it (any case), or its fingerprint (or a prefix of at least 8
     /// hex characters). This device: leave the network here only.
-    pub async fn remove_device(&mut self, net: NetworkId, fp: &str) -> Result<()> {
+    pub async fn remove_device(&mut self, net: NetworkId, fp: &str, recovery_key: Option<&str>) -> Result<()> {
         let fp = fp.trim();
         let mine = self.my_device_keys(net);
         let named = |e: &Self, keys: &[Vec<u8>]| -> Vec<Vec<u8>> {
@@ -851,6 +880,20 @@ impl Engine {
                 .leave_network_here(net, &format!("this device left {name}; your other devices are still on it"), false)
                 .await;
         }
+        // SPEC §3.3: wherever gating is on for me, the removal needs the recovery key's
+        // signed permission. Ask for the key once, for every network the device is on.
+        let elsewhere_nets = self.device_networks_elsewhere(net, &key);
+        let gated = self.my_gating(net) || elsewhere_nets.iter().any(|o| self.my_gating(*o));
+        let account = if gated {
+            Some(self.account_key(recovery_key, "removing one of your devices")?)
+        } else {
+            None
+        };
+        if let Some(a) = &account
+            && self.my_gating(net)
+        {
+            self.authorize_unlink(net, vec![key.clone()], a).await?;
+        }
         if !self.remove_leaf(net, &key).await? {
             return Err(ClientError::Invalid("that device is already gone".into()));
         }
@@ -859,7 +902,7 @@ impl Engine {
         }
         self.dirty = true;
         // One account: the device goes from every network I know it on (account.rs).
-        let elsewhere = self.remove_device_elsewhere(net, &key).await;
+        let elsewhere = self.remove_device_elsewhere(net, &key, account.as_ref()).await;
         if !elsewhere.is_empty() {
             self.notice(
                 &BufferId::Network(net),
