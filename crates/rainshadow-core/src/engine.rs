@@ -1137,6 +1137,9 @@ impl Engine {
         {
             return;
         }
+        if line.kind != Kind::Notice {
+            self.show_query(b);
+        }
         let mut line = line;
         let reply_to = line.reply_to;
         let id = line.id;
@@ -1190,6 +1193,21 @@ impl Engine {
             && let Ok(s) = self.thread_summary(b, root)
         {
             self.emit(Event::ThreadUpdated(s));
+        }
+    }
+
+    /// Show a query closed on this device again (a new message in it, or `/query`).
+    /// Anything else, or a query that's open, is left alone.
+    fn show_query(&mut self, b: &BufferId) {
+        let BufferId::Query { network, peer } = b else { return };
+        let Ok(n) = self.net_mut(*network) else { return };
+        let Some(q) = n.queries.iter_mut().find(|q| q.peer == *peer && q.hidden) else {
+            return;
+        };
+        q.hidden = false;
+        self.dirty = true;
+        if let Some(bi) = self.buffer_info(b) {
+            self.emit(Event::BufferOpened(bi));
         }
     }
 
@@ -3650,6 +3668,8 @@ impl Engine {
                     },
                     topic: String::new(),
                     created_by_me: false,
+                    // A replacement keeps the buffer closed if I had closed it.
+                    hidden: existing.as_ref().is_some_and(|q| q.hidden),
                 });
                 self.dirty = true;
                 let b = BufferId::Query {
@@ -4551,6 +4571,8 @@ impl Engine {
             peer: target,
         };
         if self.net(net)?.queries.iter().any(|q| q.peer == target) {
+            // Closed here earlier: reopen the group we still share (#52), never a new one.
+            self.show_query(&b);
             return Ok(b);
         }
         self.require_online_net(net, "opening a new query")?;
@@ -4579,6 +4601,7 @@ impl Engine {
             group: grec,
             topic: String::new(),
             created_by_me: true,
+            hidden: false,
         });
         self.dirty = true;
         let g = GroupRef::Query(net, target);
@@ -4625,8 +4648,8 @@ impl Engine {
     /// Leave a channel on every device of mine (SPEC §3.2), or close a query here.
     pub async fn part(&mut self, buffer: &BufferId, reason: Option<&str>) -> Result<()> {
         let g = GroupRef::from_buffer(buffer)?;
-        self.require_online_net(g.net(), "/part")?;
         if let GroupRef::Channel(net, _) = &g {
+            self.require_online_net(*net, "/part")?;
             let gid = self.grec(&g)?.group_id.0.clone();
             self.note_parted(*net, &gid);
             // First, so my other devices don't bring this one back in meanwhile.
@@ -4648,9 +4671,27 @@ impl Engine {
             GroupRef::Network(_) | GroupRef::Devices(_) => Err(ClientError::Invalid(
                 "leaving a whole network is not supported in the POC".into(),
             )),
-            GroupRef::Query(..) => {
-                self.grec(&g)?;
-                self.drop_group_quiet(&g)?;
+            GroupRef::Query(n, p) => {
+                // Closing a query only hides it here (SPEC §8.3, #52). The group stays, and
+                // with it my place in the conversation: the peer's next message reaches me
+                // and shows the buffer again, and my next /query reuses it. Dropping the
+                // group instead left the peer writing into a group I no longer held.
+                let (n, p) = (*n, *p);
+                let q = self
+                    .net(n)?
+                    .queries
+                    .iter()
+                    .find(|q| q.peer == p)
+                    .ok_or(ClientError::NoSuchBuffer)?;
+                if q.hidden {
+                    return Err(ClientError::NoSuchBuffer);
+                }
+                // What's there now counts as seen, so a reopen shows only what's new.
+                self.mark_read(buffer);
+                if let Some(q) = self.net_mut(n)?.queries.iter_mut().find(|q| q.peer == p) {
+                    q.hidden = true;
+                }
+                self.dirty = true;
                 self.emit(Event::BufferClosed(buffer.clone()));
                 Ok(())
             }
@@ -4971,7 +5012,12 @@ impl Engine {
                 )
             }
             BufferId::Query { network, peer } => {
-                let q = self.net(*network).ok()?.queries.iter().find(|q| q.peer == *peer)?;
+                let q = self
+                    .net(*network)
+                    .ok()?
+                    .queries
+                    .iter()
+                    .find(|q| q.peer == *peer && !q.hidden)?;
                 (
                     self.display_nick(*network, peer),
                     Some(q.topic.clone()).filter(|t| !t.is_empty()),
