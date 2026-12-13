@@ -16,8 +16,9 @@
 //!   on macOS, `%APPDATA%\com.eff3.rainshadow` on Windows, `~/.config/com.eff3.rainshadow` on Linux).
 //!
 //! Platform: the shell builds for macOS, Windows and Linux. macOS-only pieces (Touch ID in
-//! keychain.rs, the concealed pasteboard in secret_clip.rs, the dock badge) degrade to
-//! "not available" elsewhere; the webview learns the platform from `app_info.os`.
+//! keychain.rs, the dock badge) degrade to "not available" elsewhere; secret_clip.rs marks
+//! invite links for clipboard managers on macOS and Linux. The webview learns the platform
+//! from `app_info.os`. On Linux the webview is WebKitGTK; see [`run`] for its DMA-BUF switch.
 
 pub mod attention;
 pub mod bridge;
@@ -35,6 +36,15 @@ use rainshadow_core::ClientConfig;
 use tauri::{Manager, WindowEvent};
 
 pub fn run() {
+    // WebKitGTK's DMA-BUF renderer shows a blank or white window on some GPU drivers (NVIDIA's
+    // proprietary driver above all, often under Wayland), a known Tauri-on-Linux problem.
+    // Turning it off costs little for a chat window, so do that unless the user chose.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        // SAFETY: first thing in `run`, before Tauri or any of our code starts a thread, so
+        // nothing else can be reading the environment.
+        unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
+    }
     let env_data_dir = std::env::var_os("RAINSHADOW_DATA_DIR").map(PathBuf::from);
     let poll_override: Option<u64> = std::env::var("RAINSHADOW_POLL_MS").ok().and_then(|s| s.parse().ok());
 
@@ -68,6 +78,15 @@ pub fn run() {
             app.manage(bridge::AppState::new(env_data_dir.clone(), config_dir, poll_override));
             app.manage(update::Updates::default());
             let handle = app.handle().clone();
+            // Linux notification servers report clicks (native::on_notification_action).
+            #[cfg(target_os = "linux")]
+            {
+                use tauri_plugin_notification::NotificationExt;
+                let h = handle.clone();
+                let _ = app.notification().on_action(move |a| {
+                    native::on_notification_action(&h, a.action_id(), a.notification().map(|n| n.id()))
+                });
+            }
             e2e::maybe_spawn_stdin_driver(&handle);
             update::spawn_periodic(&handle);
             let state = app.state::<bridge::AppState>();

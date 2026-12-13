@@ -4,7 +4,7 @@
     scripts/wiki-downloads.py <published wiki dir>
 
 Each app workflow releases only when its own code changed, so GitHub's "latest release" may
-hold the Android APK but no macOS or Windows app, or the other way round. This finds, per app, the newest
+hold the Android APK but no desktop app, or the other way round. This finds, per app, the newest
 published release that has its file, replaces the block between the markers in Home.md with a
 table of direct links, and writes a QR code for the APK to images/. Needs `segno`
 (pip install segno), GITHUB_REPOSITORY and, for API rate limits, GH_TOKEN.
@@ -27,6 +27,10 @@ APPS = {
     "windows-exe": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-windows-x86_64-setup\.exe$"),
     "windows-msi": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-windows-x86_64\.msi$"),
     "android": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-android\.apk$"),
+    # The desktop app (desktop.yml); the tarballs below are the terminal client and server
+    # (linux.yml). Anchored at both ends, so the two never match each other's files.
+    "linux-appimage": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-linux-x86_64\.AppImage$"),
+    "linux-deb": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-linux-amd64\.deb$"),
     "linux-x86_64": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-linux-x86_64\.tar\.gz$"),
     "linux-aarch64": re.compile(r"^rainshadow-(\d+\.\d+\.\d+)-linux-aarch64\.tar\.gz$"),
 }
@@ -77,6 +81,12 @@ def section(found: dict) -> str:
         v, _url, _name, day = win[0][1]
         links = ", ".join(f"[{label}]({url})" for label, (_v, url, _name, _day) in win)
         rows.append(f"| Windows 10 or later, 64-bit | {v}, released {when(day)} | {links} |")
+    # One row for the Linux desktop app with both packages, as for Windows.
+    lin = [(label, found[key]) for key, label in (("linux-appimage", "AppImage"), ("linux-deb", ".deb")) if key in found]
+    if lin:
+        v, _url, _name, day = lin[0][1]
+        links = ", ".join(f"[{label}]({url})" for label, (_v, url, _name, _day) in lin)
+        rows.append(f"| Linux desktop, x86_64 | {v}, released {when(day)} | {links} |")
     android = found.get("android")
     if android:
         v, url, name, day = android

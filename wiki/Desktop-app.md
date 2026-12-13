@@ -1,14 +1,15 @@
 # Desktop app
 
-This page describes the rainshadow desktop app for macOS and Windows: its layout, keyboard
-shortcuts, settings, and where it keeps your data. To install the app, see
-[Getting started](Getting-started#macos-desktop-app) for macOS or
-[Getting started](Getting-started#windows-desktop-app) for Windows.
+This page describes the rainshadow desktop app for macOS, Windows, and Linux: its layout,
+keyboard shortcuts, settings, and where it keeps your data. To install the app, see
+Getting started for [macOS](Getting-started#macos-desktop-app),
+[Windows](Getting-started#windows-desktop-app), or
+[Linux](Getting-started#linux-desktop-app).
 
-Shortcuts on this page are written for macOS. On Windows, press <kbd>Ctrl</kbd> where this
-page says <kbd>Command</kbd> and <kbd>Alt</kbd> where it says <kbd>Option</kbd>. The app
-itself shows the shortcuts for the system it runs on. For other differences, see
-[Windows](#windows).
+Shortcuts on this page are written for macOS. On Windows and Linux, press <kbd>Ctrl</kbd>
+where this page says <kbd>Command</kbd> and <kbd>Alt</kbd> where it says <kbd>Option</kbd>.
+The app itself shows the shortcuts for the system it runs on. For other differences, see
+[Windows](#windows) and [Linux](#linux).
 
 The desktop app and the [terminal client](Terminal-client) have the same features. Every
 action in the app also has a slash command that you can type in the composer. See the
@@ -112,7 +113,7 @@ In **Jump to or run…**, type a number to open that conversation, `#` to search
 
 | Menu | Items |
 |---|---|
-| **rainshadow** (macOS only) | About, **Check for Updates…**, Settings (<kbd>Command</kbd>+<kbd>,</kbd>). On Windows, Settings and **Exit** are in **File**, and About and **Check for Updates…** in **Help**. |
+| **rainshadow** (macOS only) | About, **Check for Updates…**, Settings (<kbd>Command</kbd>+<kbd>,</kbd>). On Windows and Linux, Settings and **Quit rainshadow** are in **File**, and About and **Check for Updates…** in **Help**. |
 | **File** | **New Network** (<kbd>Command</kbd>+<kbd>N</kbd>), **Join** (<kbd>Command</kbd>+<kbd>J</kbd>), **Invite** (<kbd>Command</kbd>+<kbd>I</kbd>), **New Channel** (<kbd>Command</kbd>+<kbd>T</kbd>) |
 | **Edit** | Standard editing, Find (<kbd>Command</kbd>+<kbd>F</kbd>) |
 | **View** | Nicklist (<kbd>Command</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>), Msgids (<kbd>Command</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>), Theme |
@@ -139,8 +140,8 @@ To open Settings, choose **rainshadow** > **Settings** or press
 | **messages** | Message layout; **When rainshadow opens**: Catch-up when something is for you, always Catch-up, or the conversation you left open |
 | **notifications** | Turn notifications on or off and choose **What notifications show**. See [Notifications](Notifications). |
 | **highlight words** | Words that count as mentions of you, per network |
-| **network** | **Poll interval (ms)**: how often the app checks for messages, 2000 by default, at least 250. **Data directory**, with **Copy** and **Show in Finder** (**Show in Explorer** on Windows). |
-| **Encryption on this Mac** (**on this computer** on Windows) | Encrypt, change the passcode, Touch ID (macOS only), decrypt. See [Protect your data](Protect-your-data). |
+| **network** | **Poll interval (ms)**: how often the app checks for messages, 2000 by default, at least 250. **Data directory**, with **Copy** and **Show in Finder** (**Show in Explorer** on Windows, **Show in Files** on Linux). |
+| **Encryption on this Mac** (**on this computer** on Windows and Linux) | Encrypt, change the passcode, Touch ID (macOS only), decrypt. See [Protect your data](Protect-your-data). |
 | **developer** | **Developer mode**: shows network IDs, epochs, mailboxes, and fingerprints. It never shows secrets. |
 | About | Version, **Check for updates**, **Check now** |
 
@@ -173,9 +174,11 @@ open is noticed within the hour.
 ## Data directory
 
 The app keeps your keys, networks, and history in
-`~/Library/Application Support/rainshadow` on macOS and in `%APPDATA%\rainshadow` on
-Windows (usually `C:\Users\<you>\AppData\Roaming\rainshadow`). The terminal client uses
-the same directory by default, so the two share one identity and one passcode.
+`~/Library/Application Support/rainshadow` on macOS, in `%APPDATA%\rainshadow` on
+Windows (usually `C:\Users\<you>\AppData\Roaming\rainshadow`), and in
+`~/.local/share/rainshadow` on Linux (`$XDG_DATA_HOME/rainshadow` if you set
+`XDG_DATA_HOME`). The terminal client uses the same directory by default, so the two share
+one identity and one passcode.
 
 Only one client can open the data directory at a time. If the terminal client has it open,
 the app says so. Quit the other client and click **Retry**, or click
@@ -192,9 +195,16 @@ On Windows, in PowerShell:
 $env:RAINSHADOW_DATA_DIR = "$HOME\rainshadow-lpod"; & "$env:LOCALAPPDATA\rainshadow\rainshadow-desktop.exe"
 ```
 
+On Linux, with the AppImage:
+
+```sh
+RAINSHADOW_DATA_DIR=~/rainshadow-lpod ./rainshadow-X.Y.Z-linux-x86_64.AppImage
+```
+
 App settings such as the theme and window position are kept separately, in
-`~/Library/Application Support/com.eff3.rainshadow/` on macOS and
-`%APPDATA%\com.eff3.rainshadow\` on Windows. They contain nothing private.
+`~/Library/Application Support/com.eff3.rainshadow/` on macOS,
+`%APPDATA%\com.eff3.rainshadow\` on Windows, and `~/.config/com.eff3.rainshadow/` on Linux.
+They contain nothing private.
 
 ## Windows
 
@@ -214,6 +224,41 @@ The Windows app is the same app with a few differences:
   (<kbd>Win</kbd>+<kbd>V</kbd>), delete the link there too.
 - **Badge**: the taskbar icon shows no unread count. The sidebar does.
 - **Data** lives in `%APPDATA%\rainshadow` (see [Data directory](#data-directory)).
+
+## Linux
+
+The Linux app is the same app for 64-bit x86 Linux, with a few differences:
+
+- **Install**: choose one of the two downloads. Both need glibc 2.35 or later (Ubuntu 22.04,
+  Debian 12, Fedora 36, or newer). See
+  [Getting started](Getting-started#linux-desktop-app).
+  - The **AppImage** runs on most distributions without installing anything. Make it
+    executable and run it. It needs FUSE 2: install `libfuse2` (`libfuse2t64` on Ubuntu 24.04
+    and later), or run it with `--appimage-extract-and-run`. To update, download the new
+    AppImage and delete the old one.
+  - The **.deb** package is for Debian, Ubuntu, and their derivatives. It installs the app
+    in your applications menu and pulls in the libraries it needs, such as WebKitGTK. A newer
+    version installs over the old one.
+- **Signing**: the builds aren't signed. Check a download against `SHA256SUMS-linux-desktop`
+  from the same release.
+- **Shortcuts** use <kbd>Ctrl</kbd> instead of <kbd>Command</kbd> and <kbd>Alt</kbd> instead
+  of <kbd>Option</kbd>. The menu bar is inside the window. Some desktops use
+  <kbd>Alt</kbd>+<kbd>Tab</kbd> to switch windows, so it may not reach the app.
+- **Unlock** is by passcode only.
+- **Notifications** are shown by your desktop's notification service. Click one to open its
+  conversation. On Wayland, the desktop may only say that rainshadow is ready instead of
+  bringing the window to the front.
+- **Clipboard**: a copied invite link is marked as a secret, so clipboard managers that
+  honor the convention, such as KDE's Klipper, don't keep it in their history. It's cleared
+  after two minutes if it's still on the clipboard, and is gone when you quit the app. The
+  app needs no clipboard tools such as `xclip` or `wl-clipboard`; the terminal client does.
+- **Badge**: the app shows no unread count on its icon. The sidebar does.
+- **Blank window**: on some graphics drivers, mostly NVIDIA's under Wayland, WebKitGTK shows
+  an empty window. The app turns off the WebKitGTK renderer that causes this by setting
+  `WEBKIT_DISABLE_DMABUF_RENDERER=1`, unless you set that variable yourself. If the window
+  is still blank, start the app with `WEBKIT_DISABLE_COMPOSITING_MODE=1`.
+- **Data** lives in `~/.local/share/rainshadow`, and app settings in
+  `~/.config/com.eff3.rainshadow` (see [Data directory](#data-directory)).
 
 ## Related pages
 

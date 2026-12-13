@@ -1,10 +1,15 @@
-//! Copying secrets (invite links) to the macOS clipboard.
+//! Copying secrets (invite links) to the macOS and Linux clipboards.
 //!
 //! An invite link is a bearer secret: anyone holding it can ask to join. So it is written
 //! with the nspasteboard.org `org.nspasteboard.ConcealedType` marker (clipboard managers
 //! and history tools skip such items), and cleared after [`CLEAR_AFTER`] if the clipboard
 //! still holds it. "Still holds it" is decided by the pasteboard's change count, so we never
 //! need to read the clipboard (and never clear something the user copied since).
+//!
+//! Linux has the same convention as a MIME type, `x-kde-passwordManagerHint: secret` (Klipper
+//! and most clipboard-history tools honour it), which the clipboard plugin can't set, so the
+//! `linux` module writes through arboard directly. There is no change count: the clear reads
+//! the clipboard back and compares the text.
 
 use std::time::Duration;
 
@@ -78,3 +83,41 @@ mod mac {
 
 #[cfg(target_os = "macos")]
 pub use mac::{clear_if_unchanged, copy_concealed, general};
+
+/// Linux (X11 and Wayland, through arboard). On both the clipboard is served by the process
+/// that owns it, so the link is gone when rainshadow exits; marked as a secret, it is also
+/// never handed over to an X11 clipboard manager on exit.
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::sync::Mutex;
+
+    use arboard::{Clipboard, SetExtLinux};
+
+    /// One handle for the life of the app: on X11 the last handle's drop stops serving.
+    static CLIPBOARD: Mutex<Option<Clipboard>> = Mutex::new(None);
+
+    fn with<T>(f: impl FnOnce(&mut Clipboard) -> Result<T, arboard::Error>) -> Result<T, arboard::Error> {
+        let mut slot = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(Clipboard::new()?);
+        }
+        f(slot.as_mut().expect("just set"))
+    }
+
+    /// Write `text` marked as a secret for clipboard managers.
+    pub fn copy_excluded(text: &str) -> Result<(), arboard::Error> {
+        with(|c| c.set().exclude_from_history().text(text))
+    }
+
+    /// Clear the clipboard if it still holds exactly `text`. True if it cleared.
+    pub fn clear_if_still(text: &str) -> bool {
+        with(|c| match c.get_text() {
+            Ok(now) if now == text => c.clear().map(|()| true),
+            _ => Ok(false),
+        })
+        .unwrap_or(false)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use linux::{clear_if_still, copy_excluded};

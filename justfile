@@ -4,6 +4,8 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 desktop := justfile_directory() / "apps/rainshadow-desktop"
+# the desktop bundles for this OS: `just app` builds the first, `just release` all of them
+bundles := if os() == "macos" { "app,dmg" } else if os() == "windows" { "nsis,msi" } else { "deb,appimage" }
 
 # list the recipes
 default:
@@ -38,15 +40,15 @@ deps:
 build:
     cargo build --workspace
 
-# debug rainshadow.app -> target/debug/bundle/macos/
+# debug desktop app (rainshadow.app on macOS, NSIS installer on Windows, .deb on Linux) -> target/debug/bundle/
 [group('build')]
 app: deps
-    cd "{{ desktop }}" && pnpm tauri build --debug --bundles app
+    cd "{{ desktop }}" && pnpm tauri build --debug --bundles {{ replace_regex(bundles, ',.*', '') }}
 
-# release rainshadow.app + .dmg -> target/release/bundle/
+# release desktop bundles (.app + .dmg, NSIS + .msi, or .deb + AppImage) -> target/release/bundle/
 [group('build')]
 release: deps
-    cd "{{ desktop }}" && pnpm tauri build --bundles app,dmg
+    cd "{{ desktop }}" && pnpm tauri build --bundles {{ bundles }}
 
 # regenerate the app icons from assets/rainshadow.svg (needs rsvg-convert)
 [group('build')]

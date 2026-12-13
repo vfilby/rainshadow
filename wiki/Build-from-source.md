@@ -15,6 +15,16 @@ Install these yourself:
   or Ubuntu.
 - [just](https://github.com/casey/just), for the build recipes: `brew install just`.
 - Node.js 20.19 or later (or 22.12 or later) and [pnpm](https://pnpm.io), for the desktop app.
+- For the desktop app on Linux: the WebKitGTK and GTK development packages. On Debian or
+  Ubuntu (22.04 or later):
+
+  ```sh
+  sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+    librsvg2-dev libxdo-dev libssl-dev patchelf file curl
+  ```
+
+  Other distributions need the same libraries; see the
+  [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#linux).
 - For the iOS app: Xcode 16 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 - For the Android app: JDK 17 or later and the Android SDK with an NDK.
 
@@ -45,8 +55,8 @@ browsers for the interface tests.
 | `just tui` | Runs the terminal client. Arguments pass through, for example `just tui --fake`. |
 | `just dev` | Runs the desktop app with the interface hot-reloading. |
 | `just ui` | Runs the desktop interface in a browser against a mock backend, with no Rust and no cryptography. |
-| `just app` | Builds a debug `rainshadow.app` in `target/debug/bundle/macos/`. |
-| `just release` | Builds a release `rainshadow.app` and `.dmg` in `target/release/bundle/`. |
+| `just app` | Builds a debug desktop app in `target/debug/bundle/`: `rainshadow.app` on macOS, an NSIS installer on Windows, a `.deb` on Linux. |
+| `just release` | Builds the release desktop bundles in `target/release/bundle/`: the `.app` and `.dmg` on macOS, the NSIS installer and `.msi` on Windows, the AppImage and `.deb` on Linux. |
 | `just android` | Builds a debug Android APK for `arm64-v8a`. |
 | `just android-run` | Builds the debug Android app and installs it on the connected device or emulator. |
 | `just android-release` | Builds a release APK for every ABI, signed with the debug key. |
@@ -61,6 +71,14 @@ cargo build --workspace
 cargo test --workspace
 cd apps/rainshadow-desktop && pnpm install && pnpm tauri build --bundles app
 ```
+
+On Linux, build the AppImage and `.deb` instead:
+
+```sh
+cd apps/rainshadow-desktop && pnpm install && pnpm tauri build --bundles appimage,deb
+```
+
+To run the Linux build without packaging it, run `target/release/rainshadow-desktop`.
 
 ### Run the iOS app
 
@@ -127,7 +145,7 @@ server over HTTP with real clients, then scan the server's database for plaintex
 | `crates/rainshadow-ffi` | C ABI for iOS and JNI for Android over the core. Keys stay in Rust. |
 | `crates/rainshadow-version` | Version and commit stamping for every binary. |
 | `crates/rainshadow-e2e` | End-to-end tests. |
-| `apps/rainshadow-desktop` | The macOS app (Tauri 2 and Svelte 5). |
+| `apps/rainshadow-desktop` | The desktop app for macOS, Windows, and Linux (Tauri 2 and Svelte 5). |
 | `apps/rainshadow-ios` | The iOS app (SwiftUI). |
 | `apps/rainshadow-android` | The Android app (Kotlin and Jetpack Compose). |
 | `docker/` | Container images and Compose files for the server and push relay. |
@@ -153,7 +171,7 @@ Every push to `main` is a release. GitHub Actions does the following:
 | Workflow | Output |
 |---|---|
 | `images.yml` | Runs the server-side tests, then publishes the server and push relay images to GHCR, tagged `X.Y.Z`, `X.Y`, and `latest`. |
-| `desktop.yml` | Builds a universal macOS app and publishes GitHub release `vX.Y.Z` with the `.dmg`, a `.zip`, and `SHA256SUMS`. |
+| `desktop.yml` | Builds the desktop app and publishes GitHub release `vX.Y.Z` with a universal macOS `.dmg` and `.zip` (`SHA256SUMS`), a Windows installer and `.msi` (`SHA256SUMS-windows`), and a Linux AppImage and `.deb` (`SHA256SUMS-linux-desktop`). |
 | `android.yml` | Builds the APK and attaches it to the same release, once a release key exists. |
 | `linux.yml` | Builds static `rainshadow` and `rainshadow-server` binaries for x86_64 and aarch64 Linux and attaches the tarballs and `SHA256SUMS-linux` to the same release. |
 | `ios-testflight.yml` | Tests the iOS bridge, then uploads a build to TestFlight, once signing secrets exist. |

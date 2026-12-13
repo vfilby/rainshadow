@@ -5244,6 +5244,7 @@ dependencies = [
 name = "rainshadow-desktop"
 version = "0.2.0"
 dependencies = [
+ "arboard",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

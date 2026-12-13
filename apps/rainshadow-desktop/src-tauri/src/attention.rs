@@ -6,6 +6,7 @@
 //! module only decides what the *desktop* does with them. Everything is pure or plain state
 //! behind a `std::sync::Mutex` (never held across an await).
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use rainshadow_core::{BufferId, ChatLine, LineKind};
@@ -15,7 +16,10 @@ use crate::settings::{NotificationDetail, SettingsDto};
 
 /// How long after a notification a window activation counts as "clicked the notification"
 /// and jumps to its buffer. The notification plugin gives no click callback on macOS
-/// (clicking just activates the app), so this is the closest honest approximation.
+/// (clicking just activates the app), so this is the closest honest approximation. On Linux
+/// the notification server does report the click but activates nothing itself, so there
+/// [`Attention::clicked`] is used instead (native.rs) and this only covers focusing the window
+/// by hand soon after.
 pub const CLICK_THROUGH_WINDOW: Duration = Duration::from_secs(30);
 
 /// What the user is looking at.
@@ -103,16 +107,39 @@ pub fn badge_count(buffers: &[BufferDto]) -> Option<i64> {
     (n > 0).then_some(n as i64)
 }
 
+/// How many shown notifications a reported click can still be matched to.
+const CLICKABLE: usize = 32;
+
 /// Mutable attention state, one per app.
 #[derive(Debug, Default)]
 pub struct Attention {
     pub view: ViewState,
     pending_open: Option<(BufferId, Instant)>,
+    /// The latest notifications by id, for a click the platform reports (Linux).
+    shown: VecDeque<(i32, BufferId)>,
+    next_id: i32,
 }
 
 impl Attention {
     pub fn remember_notified(&mut self, b: BufferId, now: Instant) {
         self.pending_open = Some((b, now));
+    }
+
+    /// An id for a notification about `b`, remembered so [`Self::clicked`] can find `b` again.
+    pub fn notification_id(&mut self, b: BufferId) -> i32 {
+        self.next_id = self.next_id.wrapping_add(1);
+        if self.shown.len() == CLICKABLE {
+            self.shown.pop_front();
+        }
+        self.shown.push_back((self.next_id, b));
+        self.next_id
+    }
+
+    /// The notification with `id` was clicked: its buffer, if it is still remembered. The
+    /// window activation that follows must not open the latest notification's buffer as well.
+    pub fn clicked(&mut self, id: i32) -> Option<BufferId> {
+        self.pending_open = None;
+        self.shown.iter().find(|(n, _)| *n == id).map(|(_, b)| b.clone())
     }
 
     /// The window was activated: if that happened shortly after a notification, return
@@ -302,6 +329,22 @@ mod tests {
         assert_eq!(a.take_click_through(t0 + Duration::from_secs(6)), None);
         a.remember_notified(query(), t0);
         assert_eq!(a.take_click_through(t0 + CLICK_THROUGH_WINDOW + Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn a_reported_click_opens_that_notifications_buffer() {
+        let mut a = Attention::default();
+        let t0 = Instant::now();
+        let first = a.notification_id(query());
+        let second = a.notification_id(chan());
+        a.remember_notified(chan(), t0);
+        assert_eq!(a.clicked(first), Some(query()));
+        assert_eq!(a.take_click_through(t0), None, "the click replaces the approximation");
+        assert_eq!(a.clicked(second), Some(chan()));
+        for _ in 0..CLICKABLE {
+            a.notification_id(chan());
+        }
+        assert_eq!(a.clicked(first), None, "forgotten");
     }
 
     #[test]

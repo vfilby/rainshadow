@@ -68,6 +68,14 @@ export function osName(): string {
   }
 }
 
+/**
+ * Who shows notifications: the OS on macOS and Windows; on Linux the desktop environment's
+ * notification service, which "Linux" would misname.
+ */
+export function notifier(): string {
+  return current === "linux" ? "your desktop" : osName();
+}
+
 /** The platform modifier: ⌘ on a Mac, Ctrl elsewhere. */
 export function mod(): string {
   return isMac() ? "⌘" : "Ctrl";

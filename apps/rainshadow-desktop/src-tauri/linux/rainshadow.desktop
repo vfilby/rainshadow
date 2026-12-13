@@ -1,0 +1,12 @@
+[Desktop Entry]
+Categories=Network;Chat;InstantMessaging;
+{{#if comment}}
+Comment={{comment}}
+{{/if}}
+Exec={{exec}}{{exec_arg}}
+StartupWMClass={{exec}}
+Icon={{icon}}
+Name={{name}}
+Keywords=chat;irc;e2ee;encrypted;messaging;
+Terminal=false
+Type=Application

@@ -440,10 +440,10 @@ pub async fn retry_startup(app: AppHandle, state: State<'_, AppState>) -> R<AppI
 }
 
 /// Copy a secret (an invite link) and clear it after two minutes unless something else was
-/// copied since (see `secret_clip`). On macOS it is also marked concealed, so clipboard
-/// managers and history tools skip it; Windows and Linux have no such convention, so there
-/// the link goes to the plain clipboard (clipboard history, if on, may keep it) and the
-/// clear only happens if the clipboard still reads back as exactly that text.
+/// copied since (see `secret_clip`). On macOS it is also marked concealed and on Linux marked
+/// as a password-manager secret, so clipboard managers and history tools skip it; Windows gets
+/// the plain clipboard (clipboard history, if on, may keep it). Off macOS the clear only
+/// happens if the clipboard still reads back as exactly that text.
 #[tauri::command]
 pub async fn copy_secret(app: AppHandle, text: String) -> R<()> {
     #[cfg(target_os = "macos")]
@@ -465,7 +465,19 @@ pub async fn copy_secret(app: AppHandle, text: String) -> R<()> {
         });
         Ok(())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        use crate::secret_clip;
+        secret_clip::copy_excluded(&text)
+            .map_err(|e| ErrorDto { kind: "io".into(), message: format!("couldn't write the clipboard: {e}") })?;
+        let _ = app;
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(secret_clip::CLEAR_AFTER).await;
+            let _ = tauri::async_runtime::spawn_blocking(move || secret_clip::clear_if_still(&text)).await;
+        });
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         use tauri_plugin_clipboard_manager::ClipboardExt;
         app.clipboard()
