@@ -5325,6 +5325,7 @@ version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
+ "ed25519-dalek",
  "hkdf 0.12.4",
  "hpke-rs",
  "hpke-rs-libcrux",

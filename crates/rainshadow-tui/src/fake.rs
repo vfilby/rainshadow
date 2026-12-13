@@ -1954,7 +1954,7 @@ impl Backend for FakeBackend {
         Ok(hits)
     }
 
-    async fn leave_network(&self, network: NetworkId) -> Result<()> {
+    async fn leave_network(&self, network: NetworkId, _recovery_key: Option<&str>) -> Result<()> {
         self.need_server("/network leave")?;
         let closed = {
             let mut st = self.lock();

@@ -132,6 +132,34 @@ pub enum AppBody {
     /// kicked member's ID would inherit their messages). Accepted once, only from the
     /// snapshot's sender; merged with what the joiner saw itself. Older clients skip it.
     FormerMembersSnapshot(Vec<MemberId>),
+
+    // ---- account recovery (SPEC §3.3, §8.4a) ----
+    /// Network group: the sender's client enforces the recovery rules. Bindings are only
+    /// published once every member has sent this (an older client would merge a device
+    /// removal that this one rejects, or reject a recovery that this one merges: a fork).
+    RecoveryCapable,
+    /// Network group: the sender's recovery key on this network. The first one for a
+    /// member is accepted from any of their leaves; a replacement must carry the previous
+    /// key's signature (`prev_sig`). Older clients skip it.
+    RecoveryBinding(crate::recovery::RecoveryBinding),
+    /// Network group: a permission signed by a member's recovery key, sent right before
+    /// the commit it authorizes. The sender doesn't matter; the signature does.
+    RecoveryAuth(crate::recovery::RecoveryAuth),
+    /// Network group. Sent by the adder right after `FormerMembersSnapshot`: every current
+    /// member's binding. Accepted once, only from the snapshot's sender.
+    RecoverySnapshot(Vec<(MemberId, crate::recovery::RecoveryBinding)>),
+    /// Devices group only: my account recovery public key (X-Wing), so every device of
+    /// mine binds new networks to the same key. Said when a device sets the key up, when
+    /// it joins a devices group, and in answer to a newcomer. The first one a device hears
+    /// wins; a replacement (the key was rotated) must carry `proof`: this network's
+    /// current recovery key's signature over the new public key, which only someone who
+    /// typed the old recovery key can make. `gating`: whether new bindings ask for the key
+    /// to remove a device (the account's setting, so every device binds alike).
+    RecoveryAccount {
+        public_key: Vec<u8>,
+        proof: Option<Vec<u8>>,
+        gating: Option<bool>,
+    },
 }
 
 /// A buffer named the same way on all of a member's devices: a channel is its group, a
@@ -344,8 +372,14 @@ mod tests {
         assert_eq!(AppMessage::decode(&b).unwrap(), f);
         let fm = AppMessage::new(AppBody::FormerMembersSnapshot(vec![MemberId::random()]));
         let b = fm.encode();
-        assert_eq!(b[idx_at], 26, "appended last");
+        assert_eq!(b[idx_at], 26);
         assert_eq!(AppMessage::decode(&b).unwrap(), fm);
+        let rc = AppMessage::new(AppBody::RecoveryCapable);
+        assert_eq!(rc.encode()[idx_at], 27, "recovery messages come after former members");
+        let ra = AppMessage::new(AppBody::RecoveryAccount { public_key: vec![1; 8], proof: None, gating: Some(true) });
+        let b = ra.encode();
+        assert_eq!(b[idx_at], 31, "appended last");
+        assert_eq!(AppMessage::decode(&b).unwrap(), ra);
     }
 
     #[test]

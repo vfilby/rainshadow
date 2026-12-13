@@ -37,6 +37,8 @@
 //! `/device remove` uses the same IDs the other way: a device removed on one network is
 //! removed on every network where its ID is known.
 
+use rainshadow_proto::recovery::{RecoveryAction, RecoveryAuth};
+
 use super::*;
 use crate::store::PendingDeviceRemoval;
 use crate::store::PendingNetJoin;
@@ -79,6 +81,8 @@ impl Engine {
             }
             Err(e) => self.report(Some(BufferId::Network(net)), &e),
         }
+        // SPEC §3.3: my siblings bind new networks to the same recovery key.
+        self.send_recovery_account(net, None).await;
     }
 
     /// One of my devices said its ID in `net`'s devices group.
@@ -333,6 +337,7 @@ impl Engine {
                 .await?;
         }
         self.send_former_members(net).await?;
+        self.send_recovery_snapshot(net).await?;
         let server_net = self
             .net(net)?
             .server_net
@@ -546,6 +551,7 @@ impl Engine {
             name: name.clone(),
             inviter: p.member,
             device: Some(fp),
+            recover: false,
         };
         self.adopt_network_welcome(staged, j).await?;
         self.emit(Event::Status {
@@ -565,6 +571,7 @@ impl Engine {
         &mut self,
         net: NetworkId,
         key: &[u8],
+        account: Option<&rainshadow_proto::recovery::AccountKey>,
     ) -> Vec<String> {
         let Some(id) = self.net(net).ok().and_then(|n| {
             n.device_ids
@@ -590,8 +597,39 @@ impl Engine {
             .collect();
         let mut left = Vec::new();
         for (o, k, name) in targets {
+            // SPEC §3.3: sign the permission now, while the recovery key is at hand, even
+            // for a network whose server can't be reached: the retry sends it first.
+            let auth = match (self.my_gating(o), account) {
+                (true, Some(a)) => match self.network_key(o, a) {
+                    Ok(nk) => Some(nk.authorize(
+                        self.my_member(o).unwrap_or(MemberId([0; 16])),
+                        RecoveryAction::Unlink { keys: vec![k.clone()] },
+                    )),
+                    Err(e) => {
+                        self.report(Some(BufferId::Network(o)), &e);
+                        continue;
+                    }
+                },
+                (true, None) => {
+                    self.report(
+                        Some(BufferId::Network(o)),
+                        &ClientError::NotPermitted(format!(
+                            "the device stays on {name}: removing it there needs your recovery key"
+                        )),
+                    );
+                    continue;
+                }
+                (false, _) => None,
+            };
             if self.net(o).is_ok_and(|n| self.is_offline(&n.server_url)) {
-                self.defer_device_removal(id, o, &name);
+                self.defer_device_removal(id, o, &name, auth);
+                continue;
+            }
+            if let Some(a) = &auth
+                && let Err(e) = self.send_auth(o, a.clone()).await
+            {
+                self.report(Some(BufferId::Network(o)), &e);
+                self.defer_device_removal(id, o, &name, auth);
                 continue;
             }
             match self.remove_leaf(o, &k).await {
@@ -605,23 +643,52 @@ impl Engine {
                 }
                 Err(e) => {
                     self.report(Some(BufferId::Network(o)), &e);
-                    self.defer_device_removal(id, o, &name);
+                    self.defer_device_removal(id, o, &name, auth);
                 }
             }
         }
         left
     }
 
+    /// The other networks `key` (one of my devices on `net`) is known to be on, by its ID.
+    pub(super) fn device_networks_elsewhere(&self, net: NetworkId, key: &[u8]) -> Vec<NetworkId> {
+        let Some(id) = self
+            .net(net)
+            .ok()
+            .and_then(|n| n.device_ids.iter().find(|(k, _)| k.0 == key).map(|(_, id)| *id))
+        else {
+            return vec![];
+        };
+        self.state
+            .networks
+            .iter()
+            .filter(|n| NetworkId::from(n.id) != net && n.device_ids.iter().any(|(_, x)| *x == id))
+            .map(|n| n.id.into())
+            .collect()
+    }
+
     /// Remember that device `id` still has to go from `net`, and say so: a removed device
     /// that keeps a network because its server blinked would be a stolen device that still
     /// reads (SPEC §3.2). Retried by [`Self::retry_device_removals`].
-    fn defer_device_removal(&mut self, id: [u8; 16], net: NetworkId, name: &str) {
+    fn defer_device_removal(
+        &mut self,
+        id: [u8; 16],
+        net: NetworkId,
+        name: &str,
+        auth: Option<RecoveryAuth>,
+    ) {
         let rec = PendingDeviceRemoval {
             device_id: id,
             net: net.0,
             name: name.to_string(),
+            auth,
         };
-        if self.state.pending_device_removals.contains(&rec) {
+        if self
+            .state
+            .pending_device_removals
+            .iter()
+            .any(|q| q.device_id == rec.device_id && q.net == rec.net)
+        {
             return;
         }
         self.state.pending_device_removals.push(rec);
@@ -655,6 +722,13 @@ impl Engine {
                 forget(self);
                 continue;
             };
+            // SPEC §3.3: the permission signed when the key was typed goes first.
+            if let Some(a) = &p.auth
+                && let Err(e) = self.send_auth(net, a.clone()).await
+            {
+                self.report(Some(BufferId::Network(net)), &e);
+                continue;
+            }
             match self.remove_leaf(net, &k.0).await {
                 Ok(_) => {
                     if let Ok(n) = self.net_mut(net) {

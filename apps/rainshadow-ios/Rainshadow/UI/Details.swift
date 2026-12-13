@@ -457,6 +457,11 @@ struct SettingsView: View {
             } header: { Text("Security") } footer: {
                 Text("Everything on this iPhone is encrypted with your passcode. rainshadow locks whenever you leave it.")
             }
+            Section {
+                NavigationLink("Recovery key…") { RecoveryView() }
+            } header: { Text("Recovery") } footer: {
+                Text("A key shown once that takes your identity back if every device is lost, and keeps a stolen device from removing the others.")
+            }
             NotificationsSection()
             Section {
                 Picker("Check for messages", selection: Binding(get: { model.pollMs }, set: { v in Task { await model.setPollMs(v) } })) {

@@ -8,6 +8,7 @@
 - [Messages, threads, and files](Messages-threads-and-files)
 - [Offline and message delivery](Offline-and-message-delivery)
 - [Multiple devices](Multiple-devices)
+- [Recovery key](Recovery-key)
 - [Notifications](Notifications)
 - [Protect your data](Protect-your-data)
 - [Verify identities](Verify-identities)

@@ -411,6 +411,10 @@ private fun SheetContent(s: Sheet, activity: FragmentActivity) {
         Sheet.ChangePasscode -> ChangePasscodeSheet()
         Sheet.Erase -> EraseSheet()
         is Sheet.Scan -> ScannerSheet(s.found)
+        Sheet.Recovery -> RecoverySheet()
+        is Sheet.RecoveryKey -> RecoveryKeySheet(s.key, s.rotated)
+        is Sheet.RecoveryLink -> RecoveryLinkSheet(s.network, s.nick)
+        is Sheet.RemoveDevice -> RemoveDeviceSheet(s.network, s.target)
     }
 }
 

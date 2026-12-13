@@ -94,7 +94,8 @@ To see help for one command in the client, enter `/help <command>`.
 | `/network cancel <id>` | Stop waiting for a join. |
 | `/network invites` | List invite links you made. |
 | `/network revoke <id>` | Stop an unused invite link from working. |
-| `/network leave` | Leave the current network on all your devices and delete its local history. In the terminal client, enter it twice within 30 seconds to confirm. |
+| `/network leave [--key <recovery key>]` | Leave the current network on all your devices and delete its local history. In the terminal client, enter it twice within 30 seconds to confirm. With recovery gating on and other devices of yours on the network, the key is needed. |
+| `/network recover [<link>] <nick> [--key <recovery key>]` | On a new device, take your identity back with a recovery link and your recovery key. Every other device you had on that network is removed. See [Recovery key](Recovery-key). |
 | `/network list` | List the networks you're on. Alias: `/net` for `/network`. |
 | `/server list` | List the servers your networks use, with each one's retention and the release it runs. |
 | `/server move <old url> <new url> [--force]` | Point your networks at a server's new address, after checking that it's the same server. The check sends a hash of each network's key, never the key. `--force` lets it send the keys to a server too old to answer the hash. |
@@ -107,8 +108,19 @@ To see help for one command in the client, enter `/help <command>`.
 | `/device add [<device link>]` | On the new device, use a device link. Without a link, the client reads it from the clipboard. |
 | `/device list` | List your devices on this network. Alias: `/devices`. |
 | `/device name <name>` | Name this device, 1 to 40 characters. Only your devices see the name. |
-| `/device remove <name or fingerprint>` | Remove one of your devices from every network you're on. A fingerprint needs 8 or more hexadecimal characters. |
+| `/device remove <name or fingerprint> [--key <recovery key>]` | Remove one of your devices from every network you're on. A fingerprint needs 8 or more hexadecimal characters. With recovery gating on, the key is needed. |
 | `/device history [days]` | Fetch older history from your other device, 30 days by default, up to 3650. |
+
+## Recovery key
+
+| Command | Description |
+|---|---|
+| `/recovery setup` | Make your recovery key and show it once. Write it down; it's stored nowhere. |
+| `/recovery status` | Show whether recovery is set up and which networks it protects. Alias: `/recovery`. |
+| `/recovery gating on\|off [--key <key>]` | Whether removing one of your devices asks for the key. Changing it where networks are bound needs the key. |
+| `/recovery link <nick>` | Make a recovery link, valid for 7 days, for a member who lost every device. Any member can. |
+| `/recovery rotate --key <old key>` | Replace the recovery key; shows the new one once. |
+| `/recovery forget` | Drop the key held in memory since you typed it (it's kept 10 minutes). |
 
 ## Client
 

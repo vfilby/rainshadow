@@ -521,7 +521,7 @@ async fn compared_marks_reset_loudly_on_a_new_key() {
     assert!(a.mark_compared(n.net, "alice").await.is_err(), "not myself");
 
     // bob leaves; someone joins as "bob" with another key.
-    b.leave_network(n.net).await.unwrap();
+    b.leave_network(n.net, None).await.unwrap();
     poll(&[a, &n.carol]).await;
     let dave = client(n.t.clone(), n.dirs[3].path()).await;
     let link = a.create_invite(n.net).await.unwrap();

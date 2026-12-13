@@ -444,6 +444,38 @@ export type DeviceDto = { name: string,
  */
 fingerprint: string, this_device: boolean, };
 
+export type RecoveryStatusDto = { 
+/**
+ * A recovery key exists for this account.
+ */
+set_up: boolean, 
+/**
+ * When it was set up (ms since the epoch), if known.
+ */
+set_up_ms: number | null, 
+/**
+ * New bindings ask for the key to remove a device.
+ */
+gating: boolean, 
+/**
+ * The key is held in memory for a few minutes after being typed.
+ */
+key_cached: boolean, networks: Array<NetworkRecoveryDto>, };
+
+export type NetworkRecoveryDto = { network: string, name: string, 
+/**
+ * My recovery key protects my identity here.
+ */
+bound: boolean, 
+/**
+ * Removing one of my devices here takes the key.
+ */
+gating: boolean, 
+/**
+ * Members whose client doesn't know recovery yet (no binding until they update).
+ */
+waiting_on: Array<string>, };
+
 export type HistoryTransferDto = { network: string, 
 /**
  * What this device calls the other one.
@@ -687,4 +719,4 @@ export type NotifyChoice = "all" | "you" | "quiet";
 
 export type PrivacyTopic = "server" | "network" | "here";
 
-export type Command = { "kind": "say", "args": string } | { "kind": "server_list" } | { "kind": "server_move", "args": { from: string, to: string, force: boolean, } } | { "kind": "network_create", "args": { link: string | null, name: string, nick: string | null, } } | { "kind": "network_invite" } | { "kind": "network_join", "args": { link: string | null, nick: string, } } | { "kind": "network_list" } | { "kind": "network_leave" } | { "kind": "network_pending" } | { "kind": "network_cancel", "args": string } | { "kind": "network_invites" } | { "kind": "network_revoke", "args": string } | { "kind": "network_kick", "args": { nick: string, reason: string | null, } } | { "kind": "nick", "args": string } | { "kind": "join", "args": { channel: string, closed: boolean, } } | { "kind": "invite", "args": { nick: string, channel: string | null, } } | { "kind": "part", "args": string | null } | { "kind": "topic", "args": string | null } | { "kind": "rename", "args": string } | { "kind": "mode", "args": boolean | null } | { "kind": "group", "args": string | null } | { "kind": "ungroup" } | { "kind": "list" } | { "kind": "names" } | { "kind": "whois", "args": string } | { "kind": "query", "args": string } | { "kind": "msg", "args": { target: string, text: string, } } | { "kind": "me", "args": string } | { "kind": "reply", "args": { prefix: string, text: string, } } | { "kind": "thread", "args": string } | { "kind": "edit", "args": { prefix: string, text: string, } } | { "kind": "react", "args": { prefix: string, emoji: string, } } | { "kind": "attach", "args": { path: string, caption: string | null, } } | { "kind": "save", "args": { prefix: string | null, path: string | null, } } | { "kind": "open", "args": string | null } | { "kind": "op", "args": string } | { "kind": "deop", "args": string } | { "kind": "kick", "args": { nick: string, channel: string | null, reason: string | null, } } | { "kind": "search", "args": string } | { "kind": "mark_unread", "args": string } | { "kind": "buffer", "args": number } | { "kind": "close" } | { "kind": "poll" } | { "kind": "ids" } | { "kind": "dev", "args": boolean | null } | { "kind": "help", "args": string | null } | { "kind": "quit" } | { "kind": "network_invite_note", "args": string } | { "kind": "catch_up" } | { "kind": "done", "args": string | null } | { "kind": "follow", "args": string | null } | { "kind": "unfollow", "args": string | null } | { "kind": "notify", "args": NotifyChoice | null } | { "kind": "highlight_add", "args": string } | { "kind": "highlight_del", "args": string } | { "kind": "highlight_list" } | { "kind": "verify", "args": string } | { "kind": "unverify", "args": string } | { "kind": "why", "args": string } | { "kind": "privacy", "args": PrivacyTopic | null } | { "kind": "next" } | { "kind": "back" } | { "kind": "device_link" } | { "kind": "device_add", "args": string | null } | { "kind": "device_list" } | { "kind": "device_remove", "args": string } | { "kind": "device_name", "args": string } | { "kind": "device_history", "args": number };
+export type Command = { "kind": "say", "args": string } | { "kind": "server_list" } | { "kind": "server_move", "args": { from: string, to: string, force: boolean, } } | { "kind": "network_create", "args": { link: string | null, name: string, nick: string | null, } } | { "kind": "network_invite" } | { "kind": "network_join", "args": { link: string | null, nick: string, } } | { "kind": "network_list" } | { "kind": "network_leave", "args": { key: string | null, } } | { "kind": "network_recover", "args": { link: string | null, nick: string, key: string | null, } } | { "kind": "network_pending" } | { "kind": "network_cancel", "args": string } | { "kind": "network_invites" } | { "kind": "network_revoke", "args": string } | { "kind": "network_kick", "args": { nick: string, reason: string | null, } } | { "kind": "nick", "args": string } | { "kind": "join", "args": { channel: string, closed: boolean, } } | { "kind": "invite", "args": { nick: string, channel: string | null, } } | { "kind": "part", "args": string | null } | { "kind": "topic", "args": string | null } | { "kind": "rename", "args": string } | { "kind": "mode", "args": boolean | null } | { "kind": "group", "args": string | null } | { "kind": "ungroup" } | { "kind": "list" } | { "kind": "names" } | { "kind": "whois", "args": string } | { "kind": "query", "args": string } | { "kind": "msg", "args": { target: string, text: string, } } | { "kind": "me", "args": string } | { "kind": "reply", "args": { prefix: string, text: string, } } | { "kind": "thread", "args": string } | { "kind": "edit", "args": { prefix: string, text: string, } } | { "kind": "react", "args": { prefix: string, emoji: string, } } | { "kind": "attach", "args": { path: string, caption: string | null, } } | { "kind": "save", "args": { prefix: string | null, path: string | null, } } | { "kind": "open", "args": string | null } | { "kind": "op", "args": string } | { "kind": "deop", "args": string } | { "kind": "kick", "args": { nick: string, channel: string | null, reason: string | null, } } | { "kind": "search", "args": string } | { "kind": "mark_unread", "args": string } | { "kind": "buffer", "args": number } | { "kind": "close" } | { "kind": "poll" } | { "kind": "ids" } | { "kind": "dev", "args": boolean | null } | { "kind": "help", "args": string | null } | { "kind": "quit" } | { "kind": "network_invite_note", "args": string } | { "kind": "catch_up" } | { "kind": "done", "args": string | null } | { "kind": "follow", "args": string | null } | { "kind": "unfollow", "args": string | null } | { "kind": "notify", "args": NotifyChoice | null } | { "kind": "highlight_add", "args": string } | { "kind": "highlight_del", "args": string } | { "kind": "highlight_list" } | { "kind": "verify", "args": string } | { "kind": "unverify", "args": string } | { "kind": "why", "args": string } | { "kind": "privacy", "args": PrivacyTopic | null } | { "kind": "next" } | { "kind": "back" } | { "kind": "device_link" } | { "kind": "device_add", "args": string | null } | { "kind": "device_list" } | { "kind": "device_remove", "args": { target: string, key: string | null, } } | { "kind": "device_name", "args": string } | { "kind": "device_history", "args": number } | { "kind": "recovery_setup" } | { "kind": "recovery_status" } | { "kind": "recovery_gating", "args": { on: boolean, key: string | null, } } | { "kind": "recovery_link", "args": string } | { "kind": "recovery_rotate", "args": { key: string | null, } } | { "kind": "recovery_forget" };

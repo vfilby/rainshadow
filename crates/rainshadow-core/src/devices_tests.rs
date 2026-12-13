@@ -118,7 +118,7 @@ async fn a_linked_device_is_the_same_person() {
     // A lost phone: the laptop removes it. It loses the network; the cascade takes its
     // leaf out of #inner and the query; bob and the laptop carry on.
     let phone_fp = devs.iter().find(|d| !d.this_device).unwrap().fingerprint.to_hex();
-    n.alice.remove_device(n.net, &phone_fp).await.unwrap();
+    n.alice.remove_device(n.net, &phone_fp, None).await.unwrap();
     settle(&all).await;
     assert!(phone.networks().await.is_empty(), "the removed device is off the network");
     assert_eq!(n.alice.devices(n.net).await.unwrap().len(), 1);
@@ -220,7 +220,7 @@ async fn joins_threads_history_and_leaving_follow_me() {
     // the only op can't leave while others remain: bob takes over first.)
     n.alice.set_op(n.net, "bobnick", true).await.unwrap();
     settle(&all).await;
-    phone.leave_network(n.net).await.unwrap();
+    phone.leave_network(n.net, None).await.unwrap();
     settle(&all).await;
     assert!(phone.networks().await.is_empty());
     assert!(n.alice.networks().await.is_empty(), "the laptop left too");
@@ -327,11 +327,11 @@ async fn devices_have_made_up_names_until_they_are_named() {
     assert_eq!(names(n.alice.devices(n.net).await.unwrap())[1].0, "Pocket");
 
     // removing by name: the given one (any case); the made-up one stops matching once renamed
-    let e = n.alice.remove_device(n.net, &made_up).await.unwrap_err().to_string();
+    let e = n.alice.remove_device(n.net, &made_up, None).await.unwrap_err().to_string();
     assert!(e.contains("none of your devices is called"), "{e}");
-    let e = n.alice.remove_device(n.net, "abc").await.unwrap_err().to_string();
+    let e = n.alice.remove_device(n.net, "abc", None).await.unwrap_err().to_string();
     assert!(e.contains("at least 8 hex characters"), "{e}");
-    n.alice.remove_device(n.net, "pocket").await.unwrap();
+    n.alice.remove_device(n.net, "pocket", None).await.unwrap();
     settle(&[&n.alice, &n.bob]).await;
     assert_eq!(names(n.alice.devices(n.net).await.unwrap()), [("desk".to_string(), true)]);
 }
@@ -434,7 +434,7 @@ async fn a_device_link_replicates_the_whole_account() {
 
     // Removing the tablet on one network removes it everywhere.
     let tablet_fp = tablet.devices(n.net).await.unwrap()[0].fingerprint.to_hex();
-    n.alice.remove_device(n.net, &tablet_fp).await.unwrap();
+    n.alice.remove_device(n.net, &tablet_fp, None).await.unwrap();
     settle_account(&all).await;
     assert!(tablet.networks().await.is_empty(), "{:?}", tablet.networks().await);
     assert_eq!(n.alice.devices(n.net).await.unwrap().len(), 2);
@@ -481,7 +481,7 @@ async fn a_removed_device_can_be_linked_again() {
         .unwrap()
         .fingerprint
         .to_hex();
-    n.alice.remove_device(n.net, &phone_fp).await.unwrap();
+    n.alice.remove_device(n.net, &phone_fp, None).await.unwrap();
     settle_account(&all).await;
     assert!(phone.networks().await.is_empty(), "{:?}", phone.networks().await);
     n.bob.send(&chatter, "while the phone was out", None).await.unwrap();
@@ -551,7 +551,7 @@ async fn removing_a_device_reaches_offline_networks_later() {
         .unwrap()
         .fingerprint
         .to_hex();
-    n.alice.remove_device(n.net, &phone_fp).await.unwrap();
+    n.alice.remove_device(n.net, &phone_fp, None).await.unwrap();
     {
         let e = n.alice.inner.engine.lock().await;
         assert_eq!(e.state.pending_device_removals.len(), 1, "pod's removal is kept");
@@ -885,7 +885,7 @@ async fn a_device_removing_itself_is_not_me_leaving() {
     assert_eq!(n.bob.names(&general).await.unwrap().iter().find(|m| m.id == a_id).unwrap().devices.len(), 2);
 
     let me = phone.devices(n.net).await.unwrap().into_iter().find(|d| d.this_device).unwrap();
-    phone.remove_device(n.net, &me.fingerprint.to_hex()).await.unwrap();
+    phone.remove_device(n.net, &me.fingerprint.to_hex(), None).await.unwrap();
     settle(&all).await;
 
     assert!(phone.networks().await.is_empty(), "the device is off the network");
@@ -899,7 +899,7 @@ async fn a_device_removing_itself_is_not_me_leaving() {
     assert_eq!(alice.devices.len(), 1, "{names:?}");
 
     // Leaving the network for real still tells every channel.
-    n.bob.leave_network(n.net).await.unwrap();
+    n.bob.leave_network(n.net, None).await.unwrap();
     settle(&[&n.alice, &n.bob, &n.carol]).await;
     let left: Vec<String> = texts(&n.alice, &general).await.into_iter().filter(|t| t.contains("has left")).collect();
     assert_eq!(left.len(), 1, "{left:?}");

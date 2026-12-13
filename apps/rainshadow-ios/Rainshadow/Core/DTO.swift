@@ -277,6 +277,24 @@ struct DeviceDTO: Codable, Hashable {
     let thisDevice: Bool
 }
 
+/// Account recovery (SPEC §3.3): `recovery_status`.
+struct RecoveryStatusDTO: Codable, Hashable {
+    let setUp: Bool
+    let setUpMs: Int?
+    let gating: Bool
+    let keyCached: Bool
+    let networks: [NetworkRecoveryDTO]
+}
+
+struct NetworkRecoveryDTO: Codable, Hashable, Identifiable {
+    let network: String
+    let name: String
+    let bound: Bool
+    let gating: Bool
+    let waitingOn: [String]
+    var id: String { network }
+}
+
 /// History one of my other devices gets from this one (SPEC §8.10), per network and device:
 /// `history_transfers`, kept current by the `history_transfer` event. While one is `open`,
 /// the other device is waiting on this one.

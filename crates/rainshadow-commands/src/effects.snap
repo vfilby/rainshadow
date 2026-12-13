@@ -44,7 +44,7 @@
   what the server sees: A sealed membership change in the network's mailbox and a new key for writing to it; the old key stops working after 300 seconds. It never learns who was removed.
   undo: can't be undone: Only a new invite brings this person back, as a new member with a new key; what was said meanwhile stays out of reach.
 /network leave
-  what happens: Leaves this network on all your devices: each asks to be removed from every channel, direct message and the network itself, then forgets all of it, history included. To take only one device off, use /device remove.
+  what happens: Leaves this network on all your devices: each asks to be removed from every channel, direct message and the network itself, then forgets all of it, history included. If your recovery key gates device removal here, it takes the key and removes your other devices by commit (a stolen device can't make the others leave). To take only one device off, use /device remove.
   who sees what: Everyone sees you leave. Once your removal is applied the network's keys change, so you can't read or write anything new.
   what the server sees: Removal requests in each of your groups' mailboxes, then you stop polling them.
   undo: can't be undone: Joining again takes a new invite link from an op, as a new member with a new key.
@@ -60,11 +60,42 @@
   what the server sees: A request in the link's mailbox, then this device polling the network's mailboxes like any member's.
   undo: undo: /device remove <name or fingerprint>, from any of your devices.
 /device remove
-  what happens: Takes one of your devices off this network and every other network you're on. Each network's keys change, and members' apps take that device out of every channel and direct message within seconds. This device: leaves this network here only.
+  what happens: Takes one of your devices off this network and every other network you're on. Each network's keys change, and members' apps take that device out of every channel and direct message within seconds. Where your recovery key gates device removal it is asked for once, and a signed permission goes before the removal. This device: leaves this network here only.
   who sees what: Everyone on each network sees that you removed a device, with its fingerprint.
   the person affected: The removed device drops your networks. It keeps what it saw before, and can't read or write anything after.
   what the server sees: A sealed membership change in the network's mailbox and a new key for writing to it; the old key stops working after 300 seconds.
   undo: can't be undone: A new /device link adds it back, as a new device with a new key.
+/recovery setup
+  what happens: Makes your recovery key, 32 characters shown once and kept nowhere, and derives from it an account key whose public half your devices share. On every network you're on, a device of yours publishes a binding: a fresh per-network key, sealed to the account key, that outranks your devices there. From then on only someone typing the recovery key can remove your devices (if gating is on) or bring your identity back after every device is lost.
+  who sees what: Everyone on each network sees that you set up recovery (the binding is in the network's log); nothing about the key itself. Bindings on different networks can't be matched to each other.
+  what the server sees: A sealed message in each network's mailbox, like any other.
+  undo: can't be undone: The key can't be unmade, only replaced with /recovery rotate, which needs it. Keep it safe: without it, a lost or stolen device is handled as before (any other device of yours removes it).
+/recovery status
+  what happens: Shows whether this account has a recovery key, and on which networks it protects your identity (a binding exists) or can't yet (a member runs an older client).
+  who sees what: Only you.
+  what the server sees: Nothing.
+  undo: only on this device; undo: Nothing changes.
+/recovery gating
+  what happens: On: removing one of your devices on this network (and leaving it with other devices on) asks for your recovery key, so a stolen device can't lock you out. Off: your devices remove each other as before. Changing it where bindings exist re-signs them, which takes the key.
+  who sees what: Everyone on each network sees the new binding; the setting itself is readable by members' apps (it is a rule they enforce).
+  what the server sees: A sealed message in each network's mailbox.
+  undo: undo: /recovery gating with the other value (with your key).
+/recovery link
+  what happens: Makes a single-use link, valid 7 days, for this person, who lost every device or had one stolen. Only their recovery key can use it: your device checks the signed permission, admits the new device as them and removes every other device they had on this network, all in one change. Any member can make one.
+  who sees what: Everyone sees this person come back on a new device and their old devices go. Whoever holds the link learns nothing without the key: it opens only with this person's recovery key.
+  the person affected: This person types their recovery key on the new device and is themselves again: same nick, same place in every channel. Message history isn't recovered.
+  what the server sees: An invite key registered for the network (7 days), an offer and a request in its mailbox, then a sealed membership change.
+  undo: can't be undone: Nothing to take back until it is used; then the old devices are gone. The link can be revoked like an invite.
+/recovery rotate
+  what happens: Replaces your recovery key with a new one, shown once. Every network where your identity is bound gets a new binding signed by the old key; your other devices learn the new account key with proof only the old key could make. Needs the old key.
+  who sees what: Everyone on each network sees the new bindings.
+  what the server sees: A sealed message in each network's mailbox and in your devices' groups.
+  undo: can't be undone: The old key stops working everywhere the new bindings landed. Rotate again (with the new key) if the new one leaks.
+/network recover
+  what happens: On a new device: takes back the identity in a recovery link with your recovery key. The device that made the link admits this one as you and removes every other device you had on the network, in one change; gating turns on for you there. Then you're yourself again: same nick, same channels. Other networks you were on each take their own recovery link; the key you typed is kept in memory for a few minutes so you type it once.
+  who sees what: Everyone on the network sees you come back on a new device and your old devices go.
+  what the server sees: A request in the link's mailbox, then this device polling the network's mailboxes like any member's.
+  undo: can't be undone: Your old devices are off the network for good; link them again as new devices if you still have them.
 /device history
   what happens: Asks one of your other devices on this network for the history it has from the last few days, sealed for your devices only, and merges it into this device's.
   who sees what: Only your devices.

@@ -588,8 +588,33 @@ struct Composer: View {
             let ds: [DeviceDTO] = try await Core.shared.call("devices", ["network": net])
             state.notice = ds.map { "\($0.name)  \($0.fingerprint)\($0.thisDevice ? "  (this device)" : "")" }.joined(separator: "\n")
         case "device_remove":
-            try await Core.shared.run("remove_device", ["network": net, "fingerprint": .s(a?.string ?? "")])
-            state.notice = "Device removed. Members' apps take it out of your channels within seconds."
+            let target = a?["target"]?.string ?? ""
+            do {
+                try await Core.shared.run("remove_device", ["network": net, "fingerprint": .s(target), "recoveryKey": .opt(a?["key"]?.string)])
+                state.notice = "Device removed. Members' apps take it out of your channels within seconds."
+            } catch let e as CoreError where e.kind == "recovery_key_required" {
+                // SPEC §3.3: gating is on here, so the removal wants the recovery key.
+                if let n = buffer.network { homeSheet = .removeDevice(n, target: target) }
+            }
+        // Account recovery (SPEC §3.3).
+        case "network_recover": homeSheet = .join(link: a?["link"]?.string ?? "")
+        case "recovery_setup":
+            let data = try await Core.shared.raw("recovery_setup", [:], body: nil)
+            homeSheet = .recoveryKey(String(decoding: data, as: UTF8.self), rotated: false)
+        case "recovery_status", "recovery_rotate": homeSheet = .recovery
+        case "recovery_gating":
+            let on = a?["on"]?.bool ?? true
+            do {
+                try await Core.shared.run("set_recovery_gating", ["on": .b(on), "recoveryKey": .opt(a?["key"]?.string)])
+                state.notice = on ? "Removing one of your devices now takes your recovery key." : "Your devices can remove each other again without the key."
+            } catch let e as CoreError where e.kind == "recovery_key_required" {
+                homeSheet = .recovery
+            }
+        case "recovery_link":
+            if let n = buffer.network { homeSheet = .recoveryLink(n, nick: a?.string ?? "") }
+        case "recovery_forget":
+            try await Core.shared.run("forget_recovery_key")
+            state.notice = "Forgot the recovery key held in memory."
         case "device_name":
             try await Core.shared.run("set_device_name", ["name": .s(a?.string ?? "")])
             state.notice = "Your other devices will call this one \(a?.string ?? "")."

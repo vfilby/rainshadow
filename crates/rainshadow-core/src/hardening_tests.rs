@@ -713,7 +713,7 @@ async fn channels_announced_before_the_snapshot_survive_it() {
 #[tokio::test]
 async fn the_last_op_cannot_leave_a_populated_network() {
     let n = setup().await;
-    let r = n.alice.leave_network(n.net).await;
+    let r = n.alice.leave_network(n.net, None).await;
     assert!(
         matches!(&r, Err(ClientError::NotPermitted(m)) if m.contains("only op")),
         "{r:?}"
@@ -722,7 +722,7 @@ async fn the_last_op_cannot_leave_a_populated_network() {
     // Make bob an op: now alice may go.
     n.alice.set_op(n.net, "bobnick", true).await.unwrap();
     poll_all(&[&n.alice, &n.bob, &n.carol]).await;
-    n.alice.leave_network(n.net).await.unwrap();
+    n.alice.leave_network(n.net, None).await.unwrap();
     assert!(n.alice.networks().await.is_empty());
 }
 

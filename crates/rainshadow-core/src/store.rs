@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use rainshadow_proto::app::{ChannelAnnouncement, ChannelMeta};
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::ids::{Fingerprint, MailboxId, MemberId, MsgId, SealKey, Secret32, ServerNetId};
+use rainshadow_proto::recovery::{RecoveryAuth, RecoveryBinding};
 use rainshadow_proto::kdf::MailboxKeys;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -269,6 +270,10 @@ pub struct InviteRec {
     /// A device link (SPEC §3.2), not a network invite: accepted only for my own member ID.
     #[serde(default)]
     pub device: bool,
+    /// A recovery link (SPEC §3.3) for this member: accepts a `RecoveryRequest` for their
+    /// ID that their recovery key signed.
+    #[serde(default)]
+    pub recovery: Option<MemberId>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -400,6 +405,26 @@ pub struct NetworkRec {
     /// used up, which a server handing one KeyPackage to two claimers would cause.
     #[serde(default)]
     pub unmatched_welcomes: u32,
+    /// Account recovery (SPEC §3.3): each member's recovery binding on this network, from
+    /// the network log (and the adder's `RecoverySnapshot` for joiners).
+    #[serde(default)]
+    pub recovery: Vec<(MemberId, RecoveryBinding)>,
+    /// Permissions signed by members' recovery keys, verified when read and dropped once a
+    /// commit has used them (SPEC §8.4a).
+    #[serde(default)]
+    pub recovery_auths: Vec<RecoveryAuth>,
+    /// Members whose client announced `RecoveryCapable`. Bindings are published once all have.
+    #[serde(default)]
+    pub recovery_capable: Vec<MemberId>,
+    /// I announced `RecoveryCapable` here.
+    #[serde(default)]
+    pub rc_announced: bool,
+    /// Joiners: the inviter's `RecoverySnapshot` is still expected.
+    #[serde(default)]
+    pub recovery_snapshot_open: bool,
+    /// When this device last tried to publish my binding here (ms).
+    #[serde(default)]
+    pub recovery_bind_ms: u64,
 }
 
 /// A network one of my devices offered me (SPEC §3.2 "Account-wide devices"): the
@@ -429,6 +454,10 @@ pub struct PendingDeviceRemoval {
     /// The network's group ID.
     pub net: [u8; 16],
     pub name: String,
+    /// The `Unlink` the recovery key signed for that network when it was typed, if gating
+    /// is on there (SPEC §3.3): sent before the removal commit, so the user isn't asked again.
+    #[serde(default)]
+    pub auth: Option<RecoveryAuth>,
 }
 
 /// Serde-friendly NetworkId.
@@ -461,6 +490,10 @@ pub struct PendingJoin {
     /// A device link (SPEC §3.2): `member` is my existing identity.
     #[serde(default)]
     pub device: bool,
+    /// A recovery (SPEC §3.3): `member` is the identity being recovered; the issuer's
+    /// Welcome brings this device in as its only leaf.
+    #[serde(default)]
+    pub recover: bool,
 }
 
 /// A server in use (added implicitly by creation and invite links).
@@ -520,6 +553,17 @@ pub struct State {
     /// What this device calls itself in `/device list` on my other devices.
     #[serde(default)]
     pub device_name: Option<String>,
+    /// Account recovery (SPEC §3.3): the account key's public half (X-Wing), from this
+    /// device's own setup or a sibling's `RecoveryAccount`. Network bindings are sealed to
+    /// it. The key itself is never stored.
+    #[serde(default)]
+    pub recovery_account_pk: Option<B64>,
+    /// When the recovery key was set up (ms), on whichever device did it.
+    #[serde(default)]
+    pub recovery_setup_ms: Option<u64>,
+    /// Whether new bindings ask for the recovery key to remove a device (`None` = yes).
+    #[serde(default)]
+    pub recovery_gating: Option<bool>,
 }
 
 /// Current local layout: 1 = channels (buffers, history files, outbox) keyed by group ID.

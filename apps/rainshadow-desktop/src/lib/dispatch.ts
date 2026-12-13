@@ -150,8 +150,21 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       return;
     }
     case "network_leave":
-      app.open({ kind: "leave_network", network: needNet(t) });
+      app.open({ kind: "leave_network", network: needNet(t), value: cmd.args.key ?? undefined });
       return;
+    case "network_recover": {
+      // The sheet asks for the recovery key (and shows who made the link); with the key typed
+      // on the command line it goes straight through.
+      if (!cmd.args.link || !cmd.args.key) {
+        app.open({ kind: "join_network", value: cmd.args.link ?? "", nick: cmd.args.nick });
+        return;
+      }
+      await be.recoverNetwork(cleanLink(cmd.args.link), cmd.args.key, cmd.args.nick);
+      app.awaitingJoin = true;
+      await app.refreshPending();
+      app.info("recovery request left on the server; waiting for the device that made the link to admit you… your other devices there are removed when it does");
+      return;
+    }
     case "network_pending": {
       const ps = await be.pendingJoins();
       app.pending = ps;
@@ -194,9 +207,71 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       app.info("add one with /device link; take one off with /device remove <name or fingerprint>");
       return;
     }
-    case "device_remove":
-      await be.removeDevice(needNet(t), cmd.args);
+    case "device_remove": {
+      const net = needNet(t);
+      try {
+        await be.removeDevice(net, cmd.args.target, cmd.args.key);
+      } catch (e) {
+        // SPEC §3.3: gating is on here, so the removal wants the recovery key: ask for it.
+        if (errKind(e) !== "recovery_key_required") throw e;
+        app.open({ kind: "device_remove", network: net, value: cmd.args.target });
+        return;
+      }
       app.info("device removed; members' apps take it out of your channels within seconds");
+      return;
+    }
+    // ----- account recovery (SPEC §3.3) -----
+    case "recovery_setup": {
+      const key = await be.recoverySetup();
+      app.open({ kind: "recovery_key", value: key });
+      return;
+    }
+    case "recovery_rotate": {
+      if (!cmd.args.key) return fail(`replacing the key needs the current one: /recovery rotate --key <current key>, or Settings (${keys("⌘,")}) → Recovery`);
+      const key = await be.recoveryRotate(cmd.args.key);
+      app.open({ kind: "recovery_key", value: key, flag: true });
+      return;
+    }
+    case "recovery_status": {
+      const s = await be.recoveryStatus();
+      if (!s.set_up) {
+        app.info(`no recovery key yet: /recovery setup makes one (shown once; write it down), or Settings (${keys("⌘,")}) → Recovery`);
+      } else {
+        app.info(
+          `recovery key set up${s.set_up_ms ? ` on ${new Date(s.set_up_ms).toLocaleDateString()}` : ""}; new networks: removing a device ${s.gating ? "takes" : "doesn't take"} the key${s.key_cached ? "; the key is held in memory for a few minutes (/recovery forget)" : ""}`,
+        );
+      }
+      for (const n of s.networks) {
+        const state = n.bound
+          ? `protected${n.gating ? ", removing a device takes the key" : ""}`
+          : n.waiting_on.length > 0
+            ? `not yet: ${n.waiting_on.join(", ")} ${n.waiting_on.length === 1 ? "runs" : "run"} an older rainshadow`
+            : s.set_up
+              ? "binding shortly"
+              : "no key";
+        app.info(`  ${n.name}  ${state}`);
+      }
+      return;
+    }
+    case "recovery_gating": {
+      try {
+        await be.setRecoveryGating(cmd.args.on, cmd.args.key);
+      } catch (e) {
+        if (errKind(e) !== "recovery_key_required") throw e;
+        return fail(`${errText(e)}: /recovery gating ${cmd.args.on ? "on" : "off"} --key <your recovery key>, or Settings (${keys("⌘,")}) → Recovery`);
+      }
+      app.info(cmd.args.on ? "removing one of your devices now takes your recovery key (where your identity is bound)" : "your devices can remove each other again without the key");
+      return;
+    }
+    case "recovery_link": {
+      const net = needNet(t);
+      const link = await be.createRecoveryLink(net, cmd.args);
+      app.open({ kind: "recovery_link", network: net, nick: cmd.args, link });
+      return;
+    }
+    case "recovery_forget":
+      await be.forgetRecoveryKey();
+      app.info("forgot the recovery key held in memory");
       return;
     case "device_name":
       await be.setDeviceName(cmd.args);

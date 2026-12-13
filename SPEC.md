@@ -334,6 +334,76 @@ client from before devices.
 added a device: amber-heron (fingerprint …)" / "removed a device" in the network buffer for everyone, and
 rechecks compared marks (the identity fingerprint changed).
 
+### 3.3 Account recovery (`engine/recovery.rs`, `rainshadow_proto::recovery`)
+
+Every device is the identity (§3.2), so a stolen unlocked device can remove the others, and
+losing every device loses the identity. The **recovery key** is a key the person holds that
+outranks their devices: typed on a new device it takes the identity back, and (gating) it is
+asked for before one device may remove another.
+
+* **The key** is 16 random bytes, shown once as 32 Crockford base32 characters in groups of
+  four (`XXXX-XXXX-…`, with a 4-byte checksum; `O`/`I`/`L` are read as `0`/`1`), made by
+  `/recovery setup` on any device and stored nowhere. From it HKDF derives the **account
+  key**, an X-Wing HPKE key pair. Devices keep only its public half
+  (`State::recovery_account_pk`); after the key is typed it stays in memory 10 minutes
+  (`/recovery forget` drops it), so a removal spanning several networks asks once.
+* **Bindings.** Per network a device makes a fresh Ed25519 **network recovery key**, seals its
+  secret to the account public key (HPKE, X-Wing) and sends
+  `RecoveryBinding{public_key, sealed_key, gating, prev_sig}` in the network group. Readers
+  keep one binding per member (`NetworkRec::recovery`): the first from any leaf of that
+  member is taken as is; a later one only if `prev_sig` is the previous key's signature over
+  it (a rotation or a gating change), so a stolen device can't rebind to its own key. A device
+  binds without the key (it needs only the public half), so a joined or created network is
+  bound within a minute; among my devices the one with the lowest key does it. Networks
+  stay unlinkable: keys differ per network and an HPKE ciphertext says nothing about its
+  recipient. The adder sends `RecoverySnapshot` (every current member's binding) right after
+  `FormerMembersSnapshot`, accepted once from `snapshot_from`.
+* **Capability.** Clients announce `RecoveryCapable` once per network (and again when a
+  member or device joins, like `MultiDevice`); a binding is published only once every member
+  has, since an older client would merge a device removal we reject, or reject a recovery we
+  merge. `/recovery status` names who hasn't.
+* **Permissions.** `RecoveryAuth{member, action, nonce, signature}` is signed by the member's
+  network recovery key and sent in the network group right before the commit it authorizes,
+  by whoever commits (the signature is what counts). Readers verify it against the member's
+  binding and keep it (at most 8 per member) until a commit uses it (§8.4a):
+  `Unlink{keys}` lets one of the member's devices remove those leaves while gating is on;
+  `Rejoin{key}` lets **anyone** add a leaf with that key under the member's ID (a former
+  member's too), provided the same commit removes every other leaf of theirs. A used `Rejoin`
+  also sets the member's gating on and takes them off the former-members list.
+* **Gating** (`/recovery gating on|off`, the account's setting, on by default; each binding
+  carries it and my devices share it through `RecoveryAccount`): with it on, removing one of
+  my devices (`/device remove`) needs an `Unlink`, so a stolen device can't lock me out;
+  removing the device I'm on (leaving here) never does. `/network leave` with other devices
+  of mine on the network removes them by commit with an `Unlink` instead of telling them to
+  leave, and a gated device ignores a sibling's `Parted(Network)`. Op rights don't bypass it.
+  Deferred removals (a network whose server was unreachable) carry the `Unlink` signed when
+  the key was typed. Changing the setting where bindings exist re-signs them with the key.
+* **Recovery.** Any member runs `/recovery link <nick>` (current or former nick): it registers
+  an invite key (7 days) and posts `RecoveryOffer{binding}` into the link's mailbox:
+
+  ```
+  rainshadow://<host[:port]>/recover?v=3&tls=<0|1>&s=<secret b64>&fp=<issuer fp b64>&m=<member ID b64>
+  ```
+
+  On the new device `/network recover <link> <nick> --key <key>` reads the offer, unseals the
+  network key with the account key (a wrong key fails here, and a forged offer can't be sealed
+  to an account key nobody has), makes a last-resort KeyPackage under `m` with a fresh key,
+  signs `Rejoin{key}` and posts `RecoveryRequest{key_package, auth, nick}`. The issuer checks
+  the permission, sends the `RecoveryAuth`, and commits Add + Remove of every leaf of `m` in
+  one commit (any member may: the signature authorizes it), then the snapshots and
+  `JoinAccept` as for an invite. The recovering device accepts the Welcome only from `fp`. A
+  removed device is told its identity was recovered elsewhere. History isn't recovered; each
+  network takes its own link.
+* **Rotation.** `/recovery rotate --key <old>` makes a new key and, on every bound network, a
+  new binding signed by the old network key; siblings learn the new account key with
+  `RecoveryAccount{proof}`, the network key's signature over it, which only the old key could
+  make (a first `RecoveryAccount` is taken on trust from a sibling; a replacement is not). A
+  lost recovery key can't be replaced.
+* **What a stolen unlocked device still can do:** read and send as me, link a device (which
+  the recovery removes), de-op me or kick others if I'm an op, and, if I never set up
+  recovery, everything §3.2 says. A device that binds first for a member who hasn't yet is
+  the same risk as before recovery existed.
+
 ## 4. Mailbox derivation
 
 Every server object is addressed by a `MailboxId` (32 bytes) and sealed with a `SealKey`
@@ -664,7 +734,8 @@ nicks, ops, channels}`:
   it would inherit the nick, the right to `Edit` their lines, and their reactions and read
   marks. The nick claim of a member who left is dropped at the same time, so a later claimant
   of that nick gets it plain (the name they were shown under is kept locally for the seams
-  that still mention them). Clients from before this message don't know these IDs and would
+  that still mention them). The one way back is the member's own recovery key (§3.3): a
+  `Rejoin` it signed readmits the ID, and the member leaves this list. Clients from before this message don't know these IDs and would
   merge such an Add; the group then forks along release lines, as any new rule does.
 
 Members are the leaves of the network MLS group.
@@ -1004,9 +1075,9 @@ come from the shared logs, so honest clients agree.
 
 | | Network | Channel | Query |
 |---|---|---|---|
-| Add | ops add a new member ID (one leaf); any member adds a leaf with **its own** member ID (a device, §3.2); an existing member's ID by anyone else: never; a former member's ID (§7.3): never | added leaf must be bound (§3.1) | the creating commit (lone creator adds the peer's bound devices), then only the committer's own devices |
-| Remove someone else | ops only | network ops or, in an open channel, its creator (from the directory entry with this group ID; secret channels have no creator here); **anyone, if the removed leaf is no longer bound** (its member left the network or that device was removed: cascade, §7.4) | anyone, if the leaf is no longer bound |
-| Remove yourself, or another device of yours (`/part`, `/device remove`) | anyone may commit a self-remove; a member may remove its own leaves | same | same |
+| Add | ops add a new member ID (one leaf); any member adds a leaf with **its own** member ID (a device, §3.2); an existing member's ID by anyone else: never; a former member's ID (§7.3): never; **except** a leaf whose key a `Rejoin` permission signed by that member's recovery key names (§3.3): anyone but the member's own devices may add it, and the same commit must remove every other leaf of that member | added leaf must be bound (§3.1) | the creating commit (lone creator adds the peer's bound devices), then only the committer's own devices |
+| Remove someone else | ops only; **or** a leaf of a member being readmitted by `Rejoin` in the same commit (§3.3) | network ops or, in an open channel, its creator (from the directory entry with this group ID; secret channels have no creator here); **anyone, if the removed leaf is no longer bound** (its member left the network or that device was removed: cascade, §7.4) | anyone, if the leaf is no longer bound |
+| Remove yourself, or another device of yours (`/part`, `/device remove`) | anyone may commit a self-remove; a member may remove its own leaves, but while its binding has gating on (§3.3) another of its leaves only with an `Unlink` permission naming that key (ops included) | same | same |
 | External commit | never | joiner bound; only ExternalInit + its own resync Remove | never |
 | Update path | must keep the committer's credential **and** signature key | same | same |
 | Update / PSK / ReInit / GroupContextExtensions / custom proposals | rejected | rejected | rejected |
@@ -1071,7 +1142,8 @@ appended after the network removal it follows, so every validator has seen that 
 * `WakeCap(WakeCap)`: any group; wake me for this group, or stop (§8.9). Appended after v2.
 * Network-only: `Nick`, `ChannelAnnounce`, `ChannelRetire`, `Op`, `StateSnapshot`,
   `ChannelUpdate`, `ChannelMetaSnapshot` (§8.1a), `FormerMembersSnapshot` (§7.3; appended
-  after v3).
+  after v3), and for recovery (§3.3) `RecoveryCapable`, `RecoveryBinding`, `RecoveryAuth`,
+  `RecoverySnapshot`; devices-group only: `RecoveryAccount`.
 
 Sender = the member ID from the authenticated MLS credential of the message, accepted in
 channels and queries only if the sender's leaf is bound (§3.1). Message ID per §4.
@@ -1546,6 +1618,10 @@ opened and unlocked. Nothing is fetched in the background.
   (invites get 7 days), so the server can tell a device being linked from a person being
   invited, but not whose. History for a new device is a burst of file-chunk slots (size and
   timing visible, like a shared file).
+* **Recovery** (§3.3): a recovery link is an invite key with the 7-day lifetime of an invite,
+  so the server can't tell the two apart; the offer, request and accept in its mailbox are
+  sealed like any other. Bindings and permissions are ordinary sealed app messages. The
+  server never sees the recovery key, the account key or who recovered.
 * It **never** sees member IDs, nicks, group IDs, epochs, network or channel names, topics,
   member lists or message content.
 
@@ -1947,7 +2023,7 @@ Still open, by design or because the fix is a redesign. Each row is a GitHub iss
 | Wake spam | Any member of a group can make the relay wake the other members' devices, rate-limited per cap (30 s) and device (10 s), until muted (`/notify quiet` withdraws the cap). A removed member's copy of my cap works only until my device's retraction lands (at most the cap's 7 days if I'm offline). | Per-sender limits inside the cap (needs sender-bound tokens). |
 | Secrets in app runtimes | The iOS and Android apps hold the passcode in their runtimes while unlocking, and the iOS extension holds the notify seeds; on Android `unlock_biometric` still takes the wrapping key as a base64 argument (the key now crosses to Kotlin as bytes on enable). Rust-side copies are wiped, except what serde and the webview make (§9.1). | Pass the key back as bytes too; keep the review of app-side copies per release. |
 | IDs in error text | `reqwest` error strings carry the request URL, so a transport error shown in a buffer ("… /v2/mailbox/<id> …") names a stored mailbox ID or network scope. Not a secret the server lacks, but a client log written to disk would hold them. | Strip URLs from `TransportError::Network` messages. |
-| Any device is you | Each of my devices can act as me in full: speak, invite, link a further device, or remove my other devices. A stolen, unlocked device (or a leaked device link, for its 30 minutes) is a stolen identity until one of my other devices removes it, which every member sees. | A confirmation code at link time; a per-member device key that cross-signs device keys, with removals needing it; encryption at rest on by default (it is). |
+| Any device is you | Each of my devices can act as me in full: speak, invite, link a further device (or, without recovery set up, remove my other devices). A stolen, unlocked device (or a leaked device link, for its 30 minutes) is a stolen identity until one of my other devices removes it, which every member sees. With a recovery key (§3.3) and gating on, it can't remove the others, and the key takes the identity back on a new device, removing every device it had. Still open: the device can read and send as me until then; a member who never set up recovery is as before; a first binding is taken from any of the member's devices. | A confirmation code at link time; recovery set up by default at first use; encryption at rest on by default (it is). |
 | Old client joins later | Linking waits for every current member's `MultiDevice` (§3.2), but an op can later invite someone whose client predates devices into a network where people already use several; that client treats those members as unbound and forks off. KeyPackages now advertise device support (`label::DEVICES_EXTENSION_TYPE`); the JoinRequest refusal and Add check exist behind `REQUIRE_DEVICE_CAPABLE_JOINERS` (engine.rs, off). | Flip the gate in a release every client runs. |
 | Pinned crypto deps | openmls 0.9 pins `libcrux-kem 0.0.9` and `libcrux-hmac-drbg 0.0.1` (panics on malformed or odd-length input, RUSTSEC-2026-0329/0330/0331) and, through its optional sqlite storage's `links = sqlite3`, `rusqlite 0.37` (bundled SQLite with CVE-2026-119375). The client never hands libcrux an unchecked key length (treecheck) and the server only binds client bytes as blobs. `.cargo/audit.toml` lists each ignored advisory with its reason; CI runs `cargo audit`. | Move to openmls 0.10 / `openmls_libcrux_crypto` 0.5 when released, then drop the ignores. |
 | At rest | Encryption at rest (§9.1) is on by default for new data dirs (but can be declined, and older dirs stay as they were); when on, an attacker who can *write* the data dir can roll a file back to an older encrypted version, or remove the vault and plant a plaintext dir; plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. | Remember "this dir is encrypted" outside the dir (Keychain) and refuse plaintext; a monotonic counter in the vault, bound into each file's AAD. |

@@ -115,7 +115,8 @@ Android, after three wrong passcodes each try waits longer, up to a minute.
 If you forgot the passcode and can't unlock with Touch ID, Face ID, or a fingerprint, the
 data on that device can't be recovered. If you have rainshadow on another device, remove
 the locked device from your networks with `/device remove`, then start over on it and link
-it again. See [Multiple devices](Multiple-devices).
+it again. See [Multiple devices](Multiple-devices). If it was your only device and you have a
+recovery key, ask anyone on the network for a recovery link; see [Recovery key](Recovery-key).
 
 ## Touch ID isn't available in the desktop app
 

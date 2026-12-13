@@ -224,8 +224,14 @@
   {
     "name": "network leave",
     "usage": "/network leave",
-    "what": "leave this network on all your devices (asks to confirm)",
+    "what": "leave this network on all your devices (asks to confirm; your recovery key if gating is on)",
     "args": "none"
+  },
+  {
+    "name": "network recover",
+    "usage": "/network recover [<link>] <nick>",
+    "what": "on a new device: take your identity back with a recovery link and your recovery key",
+    "args": "required"
   },
   {
     "name": "device link",
@@ -248,7 +254,7 @@
   {
     "name": "device remove",
     "usage": "/device remove <name or fingerprint>",
-    "what": "take a lost or old device off this network",
+    "what": "take a lost or old device off this network (your recovery key if gating is on)",
     "args": "required"
   },
   {
@@ -262,6 +268,42 @@
     "usage": "/device history [days]",
     "what": "fetch older history from your other device",
     "args": "optional"
+  },
+  {
+    "name": "recovery setup",
+    "usage": "/recovery setup",
+    "what": "make your recovery key: shown once, write it down; it takes your identity back if your devices are lost or stolen",
+    "args": "none"
+  },
+  {
+    "name": "recovery status",
+    "usage": "/recovery status",
+    "what": "is recovery set up, and on which networks it protects you",
+    "args": "none"
+  },
+  {
+    "name": "recovery gating",
+    "usage": "/recovery gating on|off",
+    "what": "whether removing one of your devices asks for the recovery key",
+    "args": "required"
+  },
+  {
+    "name": "recovery link",
+    "usage": "/recovery link <nick>",
+    "what": "a link for someone who lost every device, to come back as themselves",
+    "args": "required"
+  },
+  {
+    "name": "recovery rotate",
+    "usage": "/recovery rotate",
+    "what": "replace your recovery key (needs the old one)",
+    "args": "none"
+  },
+  {
+    "name": "recovery forget",
+    "usage": "/recovery forget",
+    "what": "forget the recovery key this app kept in memory since you typed it",
+    "args": "none"
   },
   {
     "name": "server list",

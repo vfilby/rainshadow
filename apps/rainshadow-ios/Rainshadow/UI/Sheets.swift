@@ -21,6 +21,10 @@ struct HomeSheetView: View {
                 case .newQuery(let n): NewQueryView(networkId: n, select: select)
                 case .directory(let n): DirectoryView(networkId: n, select: select)
                 case .forYou: ForYouView(select: select)
+                case .recovery: RecoveryView()
+                case .recoveryKey(let k, let rotated): RecoveryKeyView(key: k, rotated: rotated)
+                case .recoveryLink(let n, let nick): RecoveryLinkView(networkId: n, nick: nick)
+                case .removeDevice(let n, let target): RemoveDeviceView(networkId: n, target: target)
                 }
             }
             .toolbar {
@@ -193,30 +197,45 @@ struct JoinNetworkView: View {
     @Environment(\.dismiss) private var dismiss
     @State var link: String
     @State private var nick = ""
+    @State private var recoveryKey = ""
     @State private var error: String?
     @State private var busy = false
 
     /// A device link (SPEC §3.2): this phone becomes another device of someone already on
     /// the network, so there's no nick to pick.
     private var isDeviceLink: Bool { link.contains("/device?") }
+    /// A recovery link (SPEC §3.3): this phone takes an identity back with its recovery key.
+    private var isRecoverLink: Bool { link.contains("/recover?") }
 
     var body: some View {
         Form {
             Section {
                 LinkField(title: "rainshadow://…", link: $link)
             } header: {
-                Text(isDeviceLink ? "Device link" : "Invite link")
+                Text(isDeviceLink ? "Device link" : isRecoverLink ? "Recovery link" : "Invite link")
             } footer: {
                 if isDeviceLink {
                     Text("From /device link on your other device. This phone joins as you, with your nick, channels and the last week of history, once that device is online; your other networks follow.")
+                } else if isRecoverLink {
+                    Text("Someone on the network made this for you. Only your recovery key can use it. When their device admits you, every other device you had there is removed.")
                 } else {
                     Text("Single-use. Your inviter's app admits you when it's online; you'll see their fingerprint while you wait. Compare it with them.")
                 }
             }
             if !isDeviceLink {
-                Section("You") {
-                    TextField("Your nick", text: $nick)
+                Section {
+                    TextField(isRecoverLink ? "The nick you had" : "Your nick", text: $nick)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("nick")
+                } header: { Text("You") } footer: {
+                    if isRecoverLink { Text("Use the nick you had; it is still yours.") }
+                }
+            }
+            if isRecoverLink {
+                Section {
+                    SecureField("XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", text: $recoveryKey)
+                        .textInputAutocapitalization(.characters).autocorrectionDisabled().accessibilityIdentifier("recovery-key")
+                } header: { Text("Recovery key") } footer: {
+                    Text("The 32 characters you wrote down when you set it up. Typos are caught; O, I and L read as 0 and 1.")
                 }
             }
             if let error { Section { Text(error).foregroundStyle(Theme.danger) } }
@@ -224,30 +243,286 @@ struct JoinNetworkView: View {
                 Button {
                     Task { await join() }
                 } label: {
-                    if busy { ProgressView() } else { Text(isDeviceLink ? "Add this device" : "Join") }
+                    if busy { ProgressView() } else { Text(isDeviceLink ? "Add this device" : isRecoverLink ? "Take it back" : "Join") }
                 }
-                .disabled(link.isEmpty || (nick.isEmpty && !isDeviceLink) || busy)
+                .disabled(link.isEmpty || (nick.isEmpty && !isDeviceLink) || (isRecoverLink && recoveryKey.isEmpty) || busy)
                 .accessibilityIdentifier("join-network")
             } footer: {
-                CommandHint(command: "/network join <link> <nick>")
+                CommandHint(command: isRecoverLink ? "/network recover <link> <nick> --key <recovery key>" : "/network join <link> <nick>")
             }
         }
-        .navigationTitle("Join a network")
+        .navigationTitle(isRecoverLink ? "Take your identity back" : "Join a network")
         .navigationBarTitleDisplayMode(.inline)
     }
 
     private func join() async {
         busy = true
-        defer { busy = false }
+        defer { busy = false; recoveryKey = "" }
         do {
             if isDeviceLink {
                 try await Core.shared.run("add_device", ["link": .s(link)])
+            } else if isRecoverLink {
+                try await Core.shared.run("recover_network", ["link": .s(link), "nick": .s(nick), "recoveryKey": .s(recoveryKey)])
             } else {
                 try await Core.shared.run("join_network", ["link": .s(link), "nick": .s(nick)])
             }
             await model.refreshPendingJoins()
             dismiss()
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+// MARK: - Account recovery (SPEC §3.3)
+
+/// Settings → Recovery: status, set up (shows the key once), gating, replace, forget.
+struct RecoveryView: View {
+    @Environment(AppModel.self) private var model
+    @State private var status: RecoveryStatusDTO?
+    /// A freshly made key, shown once in its own sheet.
+    @State private var shownKey: ShownKey?
+    @State private var mode: Mode = .idle
+    @State private var gatingTo = true
+    @State private var key = ""
+    @State private var error: String?
+    @State private var busy = false
+
+    enum Mode { case idle, gating, rotate }
+    struct ShownKey: Identifiable {
+        let key: String
+        let rotated: Bool
+        var id: String { key }
+    }
+
+    var body: some View {
+        Form {
+            if let st = status {
+                if mode == .idle {
+                    if st.setUp {
+                        Section {
+                            ForEach(st.networks) { n in
+                                LabeledContent(n.name, value: stateText(n))
+                            }
+                        } header: { Text("Recovery key set up") } footer: {
+                            Text("If every device is lost, it brings your identity back with a recovery link from anyone on a network. If one is stolen, it is what lets the rest of your devices remove it without being removed first.")
+                        }
+                        Section {
+                            Toggle("Removing a device asks for the key", isOn: Binding(
+                                get: { st.gating },
+                                set: { on in Task { await gating(on, typed: nil) } }))
+                                .disabled(busy)
+                        } footer: {
+                            Text("Off: any of your devices can remove another, so a stolen unlocked device can lock you out. Recovering always turns it back on.")
+                        }
+                        Section {
+                            Button("Replace the key…") { mode = .rotate; key = ""; error = nil }
+                            if st.keyCached {
+                                Button("Forget the key held in memory") {
+                                    Task { do { try await Core.shared.run("forget_recovery_key"); await refresh() } catch { self.error = error.localizedDescription } }
+                                }
+                            }
+                        }
+                    } else {
+                        Section {
+                            Button {
+                                Task { await setup() }
+                            } label: { if busy { ProgressView() } else { Text("Set up a recovery key") } }
+                            .disabled(busy)
+                        } header: { Text("No recovery key yet") } footer: {
+                            Text("Without one, a lost or stolen device is handled only by your other devices, and losing them all loses the identity. The key is 32 characters shown once; you write it down.")
+                        }
+                    }
+                } else {
+                    Section {
+                        SecureField("XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", text: $key)
+                            .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                    } header: { Text(mode == .gating ? "Recovery key" : "Current recovery key") } footer: {
+                        Text(mode == .gating
+                            ? "Turning that \(gatingTo ? "on" : "off") where your identity is already bound re-signs the bindings, which takes your recovery key."
+                            : "A new key replaces the old one on every network where your identity is bound. The old key is needed once more.")
+                    }
+                    Section {
+                        Button {
+                            Task {
+                                if mode == .gating { await gating(gatingTo, typed: key) } else { await rotate() }
+                            }
+                        } label: { if busy { ProgressView() } else { Text(mode == .gating ? (gatingTo ? "Turn on" : "Turn off") : "Replace the key") } }
+                        .disabled(busy || key.isEmpty)
+                        Button("Cancel", role: .cancel) { mode = .idle; key = ""; error = nil }
+                    }
+                }
+            } else {
+                ProgressView()
+            }
+            if let error { Section { Text(error).foregroundStyle(Theme.danger) } }
+            Section { } footer: { CommandHint(command: "/recovery") }
+        }
+        .navigationTitle("Recovery")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $shownKey) { k in
+            NavigationStack { RecoveryKeyView(key: k.key, rotated: k.rotated) }
+        }
+        .task {
+            while !Task.isCancelled {
+                await refresh()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+
+    private func stateText(_ n: NetworkRecoveryDTO) -> String {
+        if n.bound { return n.gating ? "protected, removing a device takes the key" : "protected" }
+        if !n.waitingOn.isEmpty { return "not yet: \(n.waitingOn.joined(separator: ", ")) \(n.waitingOn.count == 1 ? "runs" : "run") an older rainshadow" }
+        return "binding shortly"
+    }
+
+    private func refresh() async {
+        do { status = try await Core.shared.call("recovery_status") } catch { self.error = error.localizedDescription }
+    }
+
+    private func setup() async {
+        busy = true
+        defer { busy = false }
+        do {
+            let data = try await Core.shared.raw("recovery_setup", [:], body: nil)
+            let k = String(decoding: data, as: UTF8.self)
+            shownKey = ShownKey(key: k, rotated: false)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func gating(_ on: Bool, typed: String?) async {
+        busy = true
+        defer { busy = false }
+        do {
+            try await Core.shared.run("set_recovery_gating", ["on": .b(on), "recoveryKey": .opt(typed)])
+            mode = .idle; key = ""; error = nil
+            await refresh()
+        } catch let e as CoreError {
+            if e.kind == "recovery_key_required" && typed == nil { gatingTo = on; mode = .gating; error = nil } else { error = e.message }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func rotate() async {
+        busy = true
+        defer { busy = false; key = "" }
+        do {
+            let data = try await Core.shared.raw("recovery_rotate", ["oldKey": .s(key)], body: nil)
+            let k = String(decoding: data, as: UTF8.self)
+            mode = .idle; error = nil
+            await refresh()
+            shownKey = ShownKey(key: k, rotated: true)
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// The recovery key, shown once. Nothing stores it; the owner writes it down.
+struct RecoveryKeyView: View {
+    @Environment(\.dismiss) private var dismiss
+    let key: String
+    let rotated: Bool
+    @State private var copied = false
+    @State private var confirmClose = false
+
+    var body: some View {
+        Form {
+            Section {
+                Text(key).font(.title3.monospaced()).textSelection(.enabled).accessibilityIdentifier("recovery-key")
+                Button {
+                    Platform.copySecret(key); copied = true
+                } label: { Label(copied ? "Copied (clears in 2 minutes)" : "Copy key", systemImage: copied ? "checkmark" : "doc.on.doc") }
+            } footer: {
+                Text("Write these 32 characters down and keep them somewhere safe, or put them in a password manager that isn't only on this iPhone. They are shown only now and stored nowhere.")
+            }
+            Section("What it does") {
+                Text("If every device is lost, this key and a recovery link from anyone on a network bring your identity back there: same nick, same channels.")
+                Text("If a device is stolen, your other devices need this key before one of them can remove another, so the thief can't lock you out.")
+                Text(rotated ? "The old key stops working on each network as the new binding lands." : "Each network you're on is bound to it over the next minute; Settings → Recovery shows which.")
+            }
+            Section {
+                Button("I wrote it down") { dismiss() }
+            }
+        }
+        .navigationTitle(rotated ? "Your new recovery key" : "Your recovery key")
+        .navigationBarTitleDisplayMode(.inline)
+        .interactiveDismissDisabled(true)
+    }
+}
+
+/// A recovery link for a member who lost every device: QR for a phone, copy for a computer.
+struct RecoveryLinkView: View {
+    @Environment(AppModel.self) private var model
+    let networkId: String
+    let nick: String
+    @State private var link: String?
+    @State private var error: String?
+    @State private var copied = false
+
+    var body: some View {
+        Form {
+            if let link {
+                Section {
+                    if let img = QR.image(link) {
+                        Image(uiImage: img).interpolation(.none).resizable().scaledToFit()
+                            .frame(maxWidth: 260).padding(12)
+                            .background(RoundedRectangle(cornerRadius: 12).fill(.white))
+                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("recovery-qr")
+                    }
+                    Button {
+                        Platform.copy(link); copied = true
+                    } label: { Label(copied ? "Copied" : "Copy recovery link", systemImage: copied ? "checkmark" : "doc.on.doc") }
+                    .accessibilityIdentifier("copy-recovery-link")
+                } footer: {
+                    Text("Give it to \(nick). On their new device they type their recovery key with it and are themselves again: same nick, same channels. Every device they had here is removed the moment this device admits them. Works once, for 7 days, and only with their recovery key. Keep rainshadow open until they're in: this device is the one that admits them.")
+                }
+            } else if error == nil {
+                ProgressView()
+            }
+            if let error { Section { Text(error).foregroundStyle(Theme.danger) } }
+            Section { } footer: { CommandHint(command: "/recovery link \(nick)") }
+        }
+        .navigationTitle("Recovery link for \(nick)")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            do { link = try await Core.shared.call("create_recovery_link", ["network": .s(networkId), "nick": .s(nick)]) }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+/// `/device remove` where recovery gating is on: the key is needed.
+struct RemoveDeviceView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let networkId: String
+    let target: String
+    @State private var key = ""
+    @State private var error: String?
+    @State private var busy = false
+
+    var body: some View {
+        Form {
+            Section {
+                SecureField("Recovery key", text: $key).textInputAutocapitalization(.characters).autocorrectionDisabled()
+            } footer: {
+                Text("Taking \(target) off \(model.network(networkId)?.name ?? "this network") (and every other network it's on) needs your recovery key: you turned on asking for it, so a stolen device can't remove the others.")
+            }
+            if let error { Section { Text(error).foregroundStyle(Theme.danger) } }
+            Section {
+                Button("Remove device", role: .destructive) {
+                    Task {
+                        busy = true
+                        defer { busy = false; key = "" }
+                        do {
+                            try await Core.shared.run("remove_device", ["network": .s(networkId), "fingerprint": .s(target), "recoveryKey": .s(key)])
+                            dismiss()
+                        } catch { self.error = error.localizedDescription }
+                    }
+                }
+                .disabled(key.isEmpty || busy)
+            }
+        }
+        .navigationTitle("Remove a device")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -660,6 +935,10 @@ struct NetworkView: View {
     @State private var members: [MemberDTO] = []
     @State private var nick = ""
     @State private var confirmLeave = false
+    /// SPEC §3.3: recovery gating is on and my other devices are on the network, so leaving
+    /// takes the recovery key (which removes them by commit).
+    @State private var leaveKey = ""
+    @State private var leaveNeedsKey = false
     @State private var error: String?
     @State private var dev: DevNetworkDTO?
 
@@ -729,20 +1008,30 @@ struct NetworkView: View {
                 if model.devMode { dev = try? await Core.shared.call("dev_info", ["network": .s(networkId)]) }
             }
             .confirmationDialog("Leave \(n.name)?", isPresented: $confirmLeave, titleVisibility: .visible) {
-                Button("Leave network", role: .destructive) {
-                    Task {
-                        do {
-                            try await Core.shared.run("leave_network", ["network": .s(networkId)])
-                            dismiss()
-                        } catch { self.error = error.localizedDescription }
-                    }
-                }
+                Button("Leave network", role: .destructive) { Task { await leave(key: nil) } }
             } message: {
                 Text("You leave every channel and conversation in it. Getting back in needs a new invite.")
+            }
+            .alert("Your recovery key", isPresented: $leaveNeedsKey) {
+                SecureField("XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", text: $leaveKey)
+                Button("Leave network", role: .destructive) { Task { await leave(key: leaveKey) } }
+                Button("Cancel", role: .cancel) { leaveKey = "" }
+            } message: {
+                Text("Your other devices are on this network, and removing them takes your recovery key.")
             }
         } else {
             Text("You're no longer on this network.").foregroundStyle(Theme.muted)
         }
+    }
+
+    private func leave(key: String?) async {
+        defer { leaveKey = "" }
+        do {
+            try await Core.shared.run("leave_network", ["network": .s(networkId), "recoveryKey": .opt(key?.isEmpty == false ? key : nil)])
+            dismiss()
+        } catch let e as CoreError {
+            if e.kind == "recovery_key_required" { leaveNeedsKey = true } else { error = e.message }
+        } catch { self.error = error.localizedDescription }
     }
 }
 
@@ -809,6 +1098,13 @@ struct MemberView: View {
                 if !m.isMe {
                     Section {
                         Button { Task { await openQuery() } } label: { Label("Message \(m.nick)", systemImage: "bubble.left") }
+                    }
+                    Section {
+                        NavigationLink { RecoveryLinkView(networkId: networkId, nick: m.nick) } label: {
+                            Label("Make a recovery link for \(m.nick)", systemImage: "qrcode")
+                        }
+                    } footer: {
+                        Text("For when \(m.nick) lost every device or had one stolen: only their recovery key can use the link.")
                     }
                     if model.network(networkId)?.iAmOp == true {
                         Section("Op") {

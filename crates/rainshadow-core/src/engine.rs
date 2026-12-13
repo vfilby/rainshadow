@@ -25,6 +25,7 @@ use rainshadow_proto::chantag;
 use rainshadow_proto::ids::{Fingerprint, MailboxId, MemberId, MsgId, Secret32, ServerNetId};
 use rainshadow_proto::api::ServerInfo;
 use rainshadow_proto::invite::{CreateLink, InviteLink};
+use rainshadow_proto::recovery::{RecoveryAction, RecoverySeed};
 use rainshadow_proto::kdf::{self, MailboxKeys};
 use rainshadow_proto::label::{self, GroupLabel};
 use rainshadow_proto::names;
@@ -516,6 +517,9 @@ pub(crate) struct Engine {
     pub(crate) offered: HashMap<([u8; 16], [u8; 16]), u64>,
     /// [`REQUIRE_DEVICE_CAPABLE_JOINERS`], as a field so tests can try both sides.
     pub(crate) require_device_capable_joiners: bool,
+    /// Account recovery (SPEC §3.3): the recovery key, for a while after it was typed, so
+    /// a removal that spans several networks (or several recoveries) asks for it once.
+    pub(crate) recovery_cache: Option<(RecoverySeed, u64)>,
     /// Test hook (adversarial tests): skip the StateSnapshot after the next network add.
     #[cfg(test)]
     pub(crate) t_skip_snapshot: bool,
@@ -533,6 +537,8 @@ struct NetworkJoin {
     inviter: MemberId,
     /// Another device of mine added this one (SPEC §3.2): its fingerprint.
     device: Option<Fingerprint>,
+    /// A recovery (SPEC §3.3): I come back as `member` with every other device of mine gone.
+    recover: bool,
 }
 
 impl Engine {
@@ -614,6 +620,7 @@ impl Engine {
             require_device_capable_joiners: REQUIRE_DEVICE_CAPABLE_JOINERS,
             #[cfg(test)]
             t_skip_snapshot: false,
+            recovery_cache: None,
         })
     }
 
@@ -1445,6 +1452,7 @@ impl Engine {
                     self.device_notices(g, &before_leaves, &leaves(&group));
                     if matches!(g, GroupRef::Network(_)) {
                         self.note_departures(net, &before, &group);
+                        self.settle_recovery(net, &leaves(&group));
                     }
                     self.kick_reasons.clear();
                     if let GroupRef::Channel(..) = g
@@ -1787,12 +1795,17 @@ impl Engine {
                 .filter(|c| binding.as_ref().is_some_and(|b| b.contains_key(c))),
             _ => None,
         };
+        let gated = Self::gated_members(n);
         let ctx = policy::Ctx {
             kind,
             ops: &n.ops,
             channel_creator,
             binding: binding.as_ref(),
             former_members: &n.former_members,
+            recovery: policy::Recovery {
+                gated: &gated,
+                auths: &n.recovery_auths,
+            },
         };
         policy::check_commit(&ctx, &s).map_err(|r| ClientError::NotPermitted(r.0))?;
         // SPEC §7.2: a leaf from a client that predates devices would fork off a network
@@ -1927,13 +1940,27 @@ impl Engine {
                 let removed = sc.self_removed();
                 let new_gen =
                     matches!(g, GroupRef::Network(_)) && starts_generation(&group, &sc, &sender);
-                group.merge_staged_commit(&self.provider, *sc).map_err(mls)?;
-                self.dirty = true;
                 let net = g.net();
                 let me = self.my_member(net).ok();
+                // SPEC §3.3: a recovery permission for my own identity was in the log, so
+                // a commit that drops this leaf is the owner taking the identity back.
+                let recovered_me = matches!(g, GroupRef::Network(_))
+                    && me.is_some_and(|m| {
+                        self.net(net).is_ok_and(|n| {
+                            n.recovery_auths
+                                .iter()
+                                .any(|a| a.member == m && matches!(a.action, RecoveryAction::Rejoin { .. }))
+                        })
+                    });
+                group.merge_staged_commit(&self.provider, *sc).map_err(mls)?;
+                self.dirty = true;
                 if removed || !group.is_active() {
                     let by = kicks.iter().find(|(r, _)| Some(*r) == me).map(|(_, by)| *by);
                     let why = match by {
+                        _ if recovered_me => {
+                            "this device was removed: the identity was recovered with its recovery key on another device"
+                                .to_string()
+                        }
                         // My other device removed this one (SPEC §3.2).
                         Some(by) if Some(by) == me => "this device was removed by your other device".to_string(),
                         Some(by) => format!("you were removed by {}", self.display_nick(net, &by)),
@@ -1955,6 +1982,7 @@ impl Engine {
                 self.device_notices(g, &before_leaves, &leaves(&group));
                 if matches!(g, GroupRef::Network(_)) {
                     self.note_departures(net, &before, &group);
+                    self.settle_recovery(net, &leaves(&group));
                 }
                 Ok(Outcome::Advanced(epoch_keys(&group, &self.provider)?))
             }
@@ -2451,9 +2479,10 @@ impl Engine {
                     // this client knows about several devices (SPEC §3.2), on the next pass,
                     // so the joiner can link a device of its own.
                     if let Ok(n) = self.net_mut(net)
-                        && n.md_announced
+                        && (n.md_announced || n.rc_announced)
                     {
                         n.md_announced = false;
+                        n.rc_announced = false;
                         self.dirty = true;
                     }
                 } else if had && old != new {
@@ -2610,6 +2639,7 @@ impl Engine {
                 n.directory = dir;
                 n.meta_snapshot_open = true;
                 n.former_snapshot_open = true;
+                n.recovery_snapshot_open = true;
                 self.emit(Event::DirectoryChanged(net));
                 self.refresh_nicks(net, &before);
                 self.members_changed_all(net);
@@ -2638,6 +2668,10 @@ impl Engine {
                     n.multi_device.push(sender);
                 }
             }
+            body @ (AppBody::RecoveryCapable
+            | AppBody::RecoveryBinding(_)
+            | AppBody::RecoveryAuth(_)
+            | AppBody::RecoverySnapshot(_)) => self.apply_recovery_body(net, sender, body),
             AppBody::ChannelMetaSnapshot(metas) => {
                 // Only right after the inviter's snapshot, only from the inviter.
                 if !n.meta_snapshot_open || n.snapshot_from != Some(sender) {
@@ -2953,6 +2987,7 @@ impl Engine {
                 );
             }
             self.announce_multi_device(net).await?;
+            self.announce_recovery_capable(net).await?;
             self.deposit_device_kps(net, KP_TARGET, false).await?;
             if !linked {
                 self.deposit_device_kps(net, KP_TARGET, true).await?;
@@ -2985,6 +3020,7 @@ impl Engine {
             // Upgraded from before devices existed.
             self.announce_multi_device(net).await?;
         }
+        self.recovery_pass(net).await?;
         let n = self.net(net)?;
         if now_ms().saturating_sub(n.last_kp_check_ms) > KP_CHECK_MS {
             self.top_up_kps(net).await?;
@@ -3020,20 +3056,30 @@ impl Engine {
             let mut cur = inv.cursor.clone();
             let (page, _, _) = self.fetch_page(&t, &cur.mailbox, cur.cursor).await?;
             let mut request = None;
+            let mut recovery = None;
             for e in page.entries {
                 let mine = cur.my_seqs.contains(&e.seq);
                 cur.advance(e.seq);
                 if mine {
                     continue;
                 }
-                if let Ok(Payload::JoinRequest { key_package, nick }) =
-                    seal::open(&cur.seal, &cur.mailbox, &e.sealed)
-                {
-                    request = Some((key_package, nick));
-                    break;
+                match seal::open(&cur.seal, &cur.mailbox, &e.sealed) {
+                    Ok(Payload::JoinRequest { key_package, nick }) if inv.recovery.is_none() => {
+                        request = Some((key_package, nick));
+                        break;
+                    }
+                    Ok(Payload::RecoveryRequest { key_package, auth, nick }) if inv.recovery.is_some() => {
+                        recovery = Some((key_package, auth, nick));
+                        break;
+                    }
+                    _ => {}
                 }
             }
             self.set_invite_cursor(net, &inv.secret, cur)?;
+            if let Some((kp, auth, nick)) = recovery {
+                self.handle_recovery_request(net, &inv.secret, &kp, auth, &nick).await?;
+                continue;
+            }
             match request {
                 Some((kp, name)) if inv.device => {
                     self.handle_device_request(net, &inv.secret, &kp, &name).await?;
@@ -3092,6 +3138,7 @@ impl Engine {
                     .await?;
             }
             self.send_former_members(net).await?;
+            self.send_recovery_snapshot(net).await?;
         }
         let k = kdf::invite_keys(secret);
         let n = self.net(net)?;
@@ -3237,6 +3284,7 @@ impl Engine {
             name: "(joining)".into(),
             inviter: inviter.expect("checked above"),
             device: pj.device.then_some(pj.inviter_fp),
+            recover: pj.recover,
         };
         self.adopt_network_welcome(staged, joined).await?;
         Ok(true)
@@ -3311,8 +3359,21 @@ impl Engine {
             former_snapshot_open: false,
             former_nicks: vec![],
             unmatched_welcomes: 0,
+            recovery: vec![],
+            recovery_auths: vec![],
+            recovery_capable: vec![],
+            rc_announced: false,
+            recovery_snapshot_open: false,
+            recovery_bind_ms: 0,
         });
         self.dirty = true;
+        if j.recover {
+            self.notice(
+                &BufferId::Network(id),
+                "--",
+                "recovery accepted: this device is now the only one holding your identity here".into(),
+            );
+        }
         self.sync_group(&GroupRef::Network(id)).await?;
         self.maintain_network(id).await?;
         Ok(())
@@ -3840,6 +3901,12 @@ impl Engine {
             former_snapshot_open: false,
             former_nicks: vec![],
             unmatched_welcomes: 0,
+            recovery: vec![],
+            recovery_auths: vec![],
+            recovery_capable: vec![],
+            rc_announced: false,
+            recovery_snapshot_open: false,
+            recovery_bind_ms: 0,
         });
         self.dirty = true;
         let g = GroupRef::Network(id);
@@ -3848,6 +3915,7 @@ impl Engine {
         let snap = self.snapshot(id)?;
         self.send_app(&g, AppBody::StateSnapshot(snap)).await?;
         self.announce_multi_device(id).await?;
+        self.announce_recovery_capable(id).await?;
         self.deposit_device_kps(id, KP_TARGET, false).await?;
         self.deposit_device_kps(id, KP_TARGET, true).await?;
         {
@@ -3901,6 +3969,7 @@ impl Engine {
             used: false,
             expires_ms: now_ms() + INVITE_TTL_SECS * 1000,
             device: false,
+            recovery: None,
         });
         self.dirty = true;
         Ok(link.to_url())
@@ -3960,6 +4029,7 @@ impl Engine {
             nick: nick.to_string(),
             cursor,
             device: false,
+            recover: false,
         });
         self.dirty = true;
         self.emit(Event::Status {
@@ -5149,6 +5219,8 @@ pub(crate) mod devices;
 
 #[path = "account.rs"]
 mod account;
+#[path = "recovery.rs"]
+mod recovery;
 #[path = "devsync.rs"]
 pub(crate) mod devsync;
 

@@ -14,6 +14,11 @@ enum HomeSheet: Identifiable, Hashable {
     case newQuery(String)
     case directory(String)
     case forYou
+    /// Account recovery (SPEC §3.3).
+    case recovery
+    case recoveryKey(String, rotated: Bool)
+    case recoveryLink(String, nick: String)
+    case removeDevice(String, target: String)
 
     var id: String {
         switch self {
@@ -27,6 +32,10 @@ enum HomeSheet: Identifiable, Hashable {
         case .newQuery(let n): return "newQuery:\(n)"
         case .directory(let n): return "directory:\(n)"
         case .forYou: return "forYou"
+        case .recovery: return "recovery"
+        case .recoveryKey: return "recoveryKey"
+        case .recoveryLink(let n, let nick): return "recoveryLink:\(n):\(nick)"
+        case .removeDevice(let n, let t): return "removeDevice:\(n):\(t)"
         }
     }
 }

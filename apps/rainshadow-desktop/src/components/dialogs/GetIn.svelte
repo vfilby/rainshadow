@@ -7,7 +7,7 @@
   `network_joined` and ends with the comparison. Used by FirstRun and the ⌘N / ⌘J sheets.
 -->
 <script lang="ts" module>
-  export type GetInStep = "paste" | "join" | "create" | "device" | "waiting" | "joined";
+  export type GetInStep = "paste" | "join" | "create" | "device" | "recover" | "waiting" | "joined";
   export interface GetInInfo {
     host: string | null;
     nick: string;
@@ -74,6 +74,8 @@
   let mismatch = $state(false);
   let heading: HTMLElement | undefined = $state();
   let adding = $state(false);
+  /** Recovery (SPEC §3.3): the recovery key typed for a /recover? link; never kept. */
+  let recoveryKey = $state("");
 
   const read = $derived(readLink(text));
   const fp = $derived(pendingJoin?.inviter_fingerprint ?? read.fingerprint);
@@ -174,6 +176,34 @@
       errorDetail = errDetail(err);
     } finally {
       busy = false;
+    }
+  }
+
+  async function recover(e: SubmitEvent) {
+    e.preventDefault();
+    error = null;
+    errorDetail = null;
+    if (nickErr) return (error = nickErr);
+    if (!recoveryKey.trim()) return (error = "Type your recovery key: the 32 characters you wrote down when you set it up.");
+    busy = true;
+    try {
+      knownNets = new Set(app.networks.map((n) => n.id));
+      if (firstRun) app.firstRunHold = true;
+      await app.backend.recoverNetwork(read.link, recoveryKey.trim(), nick.trim());
+      app.awaitingJoin = !firstRun;
+      await app.refreshPending();
+      pendingJoin =
+        [...app.pending].reverse().find((p) => p.nick === nick.trim()) ??
+        ({ id: "", server_url: read.host ?? "", inviter_fingerprint: read.fingerprint ?? "", nick: nick.trim(), since_ms: Date.now() } as PendingJoinDto);
+      now = Date.now();
+      await go("waiting");
+    } catch (err) {
+      if (firstRun && app.networks.length === 0 && app.pending.length === 0) app.firstRunHold = false;
+      error = errText(err);
+      errorDetail = errDetail(err);
+    } finally {
+      busy = false;
+      recoveryKey = "";
     }
   }
 
@@ -341,6 +371,8 @@
           <span class="ok"><Icon name="check" size={14} /> A creation link for <b>{read.host}</b> · works once</span>
         {:else if read.kind === "device"}
           <span class="ok"><Icon name="check" size={14} /> A device link: adds {here()} to your identity on <b>{read.host}</b> · works once</span>
+        {:else if read.kind === "recover"}
+          <span class="ok"><Icon name="check" size={14} /> A recovery link: takes your identity on <b>{read.host}</b> back with your recovery key · works once</span>
         {:else}
           {copy.pasteHelp}
         {/if}
@@ -434,6 +466,40 @@
         <span class="btns">
           <button class="btn ghost" type="button" onclick={() => go("paste")}>Back</button>
           <button class="btn primary" type="submit" disabled={busy} data-step-focus data-testid="device-submit">{busy ? "Asking…" : "Add this device"}</button>
+        </span>
+      </div>
+    </form>
+  {:else if step === "recover"}
+    <p class="eyebrow">{firstRun ? "Step 2 of 3" : "Recovery link"}</p>
+    <h2 tabindex="-1" bind:this={heading}>Take your identity back</h2>
+    <form onsubmit={recover} data-testid="recover-network-form" novalidate>
+      <textarea class="linkbox mono" readonly rows="2" value={read.link} aria-label="Recovery link" data-testid="recover-link"></textarea>
+      <p class="banner ok"><Icon name="check" size={14} /> <span><b>Recovery link</b> for an identity on <b>{read.host}</b> · works once</span></p>
+      <div class="fpbox">
+        <div class="fphead"><span>Who made the link</span><span class="aside">their fingerprint</span></div>
+        <div class="fp mono" data-testid="recover-fp-preview">
+          {#each fpGroups(read.fingerprint) as g, i (i)}<span class="g">{g}</span>{" "}{/each}
+        </div>
+        <p class="fpnote">Someone on the network made this for you. Only your recovery key can use it; when their device admits you, every other device you had there is removed.</p>
+      </div>
+      <div class="nickrow">
+        <label class="field">
+          <span>Your nick on this network</span>
+          <input class="input" bind:value={nick} placeholder="the nick you had" autocomplete="off" spellcheck="false" aria-invalid={!!error && !!nickErr} data-step-focus data-testid="recover-nick" />
+          <small>Use the nick you had; it is still yours.</small>
+        </label>
+        <label class="field">
+          <span>Your recovery key</span>
+          <input class="input mono" type="password" bind:value={recoveryKey} placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" data-testid="recover-key" />
+          <small>The 32 characters you wrote down. Typos are caught; O, I and L read as 0 and 1.</small>
+        </label>
+      </div>
+      {#if error}<ErrorText text={error} detail={errorDetail} testid="recover-error" />{/if}
+      <div class="foot">
+        <span class="cmd">or type <code>/network recover &lt;link&gt; {nick.trim() || "<nick>"} --key &lt;recovery key&gt;</code></span>
+        <span class="btns">
+          <button class="btn ghost" type="button" onclick={() => go("paste")}>Back</button>
+          <button class="btn primary" type="submit" disabled={busy} data-testid="recover-submit">{busy ? "Asking…" : "Take it back"}</button>
         </span>
       </div>
     </form>

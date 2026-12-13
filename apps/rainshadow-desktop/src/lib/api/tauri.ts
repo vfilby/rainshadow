@@ -31,6 +31,7 @@ import type {
   NotifyLevelDto,
   PendingDto,
   PendingJoinDto,
+  RecoveryStatusDto,
   ServerDto,
   SettingsDto,
   ThreadSummaryDto,
@@ -91,12 +92,20 @@ export class TauriBackend implements Backend {
   createDeviceLink = (network: string) => invoke<string>("create_device_link", { network });
   addDevice = (link: string) => invoke<void>("add_device", { link });
   devices = (network: string) => invoke<DeviceDto[]>("devices", { network });
-  removeDevice = (network: string, fingerprint: string) => invoke<void>("remove_device", { network, fingerprint });
+  removeDevice = (network: string, fingerprint: string, recoveryKey: string | null = null) =>
+    invoke<void>("remove_device", { network, fingerprint, recoveryKey });
+  recoveryStatus = () => invoke<RecoveryStatusDto>("recovery_status");
+  recoverySetup = () => invoke<string>("recovery_setup");
+  recoveryRotate = (oldKey: string) => invoke<string>("recovery_rotate", { oldKey });
+  setRecoveryGating = (on: boolean, recoveryKey: string | null = null) => invoke<void>("set_recovery_gating", { on, recoveryKey });
+  createRecoveryLink = (network: string, nick: string) => invoke<string>("create_recovery_link", { network, nick });
+  recoverNetwork = (link: string, recoveryKey: string | null, nick: string) => invoke<void>("recover_network", { link, recoveryKey, nick });
+  forgetRecoveryKey = () => invoke<void>("forget_recovery_key");
   setDeviceName = (name: string) => invoke<void>("set_device_name", { name });
   requestHistory = (network: string, days: number) => invoke<void>("request_history", { network, days });
   historyTransfers = () => invoke<HistoryTransferDto[]>("history_transfers");
   quit = () => invoke<void>("quit");
-  leaveNetwork = (network: string) => invoke<void>("leave_network", { network });
+  leaveNetwork = (network: string, recoveryKey: string | null = null) => invoke<void>("leave_network", { network, recoveryKey });
   pendingJoins = () => invoke<PendingJoinDto[]>("pending_joins");
   cancelJoin = (id: string) => invoke<void>("cancel_join", { id });
   invites = (network: string) => invoke<InviteDto[]>("invites", { network });

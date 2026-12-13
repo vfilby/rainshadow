@@ -31,8 +31,13 @@ pub enum Command {
     /// `link: None` means "read it from the clipboard".
     NetworkJoin { link: Option<String>, nick: String },
     NetworkList,
-    /// `/network leave`: leave the current network.
-    NetworkLeave,
+    /// `/network leave [--key <recovery key>]`: leave the current network. The key is needed
+    /// when recovery gating is on and other devices of mine are on it (SPEC §3.3).
+    NetworkLeave { key: Option<String> },
+    /// `/network recover [<link>] <nick> [--key <recovery key>]`, on a new device: take back
+    /// the identity in a recovery link (SPEC §3.3). `link: None` means "read it from the
+    /// clipboard"; `key: None` means the client asks for it (or has it from a minute ago).
+    NetworkRecover { link: Option<String>, nick: String, key: Option<String> },
     /// `/network pending`: list joins waiting for an inviter.
     NetworkPending,
     /// `/network cancel <id>`: forget a pending join.
@@ -136,12 +141,43 @@ pub enum Command {
     DeviceAdd(Option<String>),
     /// `/device [list]`: my devices on this network.
     DeviceList,
-    /// `/device remove <name or fingerprint>`: take one of my devices off this network.
-    DeviceRemove(String),
+    /// `/device remove <name or fingerprint> [--key <recovery key>]`: take one of my devices
+    /// off this network. The key is needed where recovery gating is on (SPEC §3.3).
+    DeviceRemove { target: String, key: Option<String> },
     /// `/device name <name>`: what my other devices call this one.
     DeviceName(String),
     /// `/device history [days]`: ask another of my devices for more history (default 30).
     DeviceHistory(u32),
+    // ----- account recovery (SPEC §3.3) -----
+    /// `/recovery setup`: make the account's recovery key and show it once.
+    RecoverySetup,
+    /// `/recovery [status]`: whether recovery is set up, and bound on which networks.
+    RecoveryStatus,
+    /// `/recovery gating on|off [--key <recovery key>]`: whether removing a device takes the key.
+    RecoveryGating { on: bool, key: Option<String> },
+    /// `/recovery link <nick>`: a recovery link for a member who lost every device.
+    RecoveryLink(String),
+    /// `/recovery rotate [--key <old recovery key>]`: replace the recovery key.
+    RecoveryRotate { key: Option<String> },
+    /// `/recovery forget`: drop the recovery key held in memory since it was typed.
+    RecoveryForget,
+}
+
+/// Split a trailing `--key <recovery key>` off `args`. The key is 32 characters in groups
+/// of four (with or without hyphens); `--key` must be the last option.
+fn split_key(args: &str) -> (String, Option<String>) {
+    let a = args.trim();
+    match a.rsplit_once("--key") {
+        Some((before, key)) => {
+            let key = key.trim();
+            if key.is_empty() {
+                (before.trim().to_string(), Some(String::new()))
+            } else {
+                (before.trim().to_string(), Some(key.to_string()))
+            }
+        }
+        None => (a.to_string(), None),
+    }
 }
 
 /// `/notify` levels (core's `NotifyLevel`).
@@ -171,8 +207,9 @@ pub enum PrivacyTopic {
 /// Command name and usage, for `/help` and error messages.
 pub const HELP: &[(&str, &str)] = &[
     ("server", "/server list | move <old url> <new url> [--force]   (servers come with creation and invite links; move: the same server at a new address, e.g. now behind HTTPS; --force: also accept a server too old to check keys by hash, which then sees them)"),
-    ("device", "/device link | add [<link>] | list | remove <name or fingerprint> | name <name> | history [days]   (one identity on several devices: link a new device from one that's on the network)"),
-    ("network", "/network create [<creation link>] <name> [nick] | invite [note] | join [<link>] <nick> | kick <nick> [reason] | list | leave | pending | cancel <id> | invites | revoke <id>"),
+    ("device", "/device link | add [<link>] | list | remove <name or fingerprint> [--key <recovery key>] | name <name> | history [days]   (one identity on several devices: link a new device from one that's on the network; --key: where your recovery binding asks for it)"),
+    ("recovery", "/recovery setup | status | gating on|off [--key <key>] | link <nick> | rotate [--key <old key>] | forget   (a key shown once that takes your identity back if every device is lost or one is stolen)"),
+    ("network", "/network create [<creation link>] <name> [nick] | invite [note] | join [<link>] <nick> | recover [<link>] <nick> [--key <recovery key>] | kick <nick> [reason] | list | leave [--key <key>] | pending | cancel <id> | invites | revoke <id>"),
     ("nick", "/nick <nick>"),
     ("join", "/join #chan [secret]   (secret: not listed; members invite others; shown as #chan~tag; +s works too)"),
     ("invite", "/invite <nick> [#chan]"),
@@ -334,8 +371,30 @@ pub fn parse(input: &str) -> Result<Command, String> {
                 };
                 Command::NetworkJoin { link, nick: nick.into() }
             }
+            ("recover", a) => {
+                let (a, key) = split_key(a);
+                if key.as_deref() == Some("") {
+                    return bad();
+                }
+                let a = a.trim_end();
+                let (before, nick) = a.rsplit_once(char::is_whitespace).unwrap_or(("", a));
+                if nick.is_empty() || nick.contains("rainshadow://") {
+                    return bad();
+                }
+                let link = if before.trim().is_empty() {
+                    None
+                } else if before.contains("rainshadow://") {
+                    Some(clean_link(before))
+                } else {
+                    return bad();
+                };
+                Command::NetworkRecover { link, nick: nick.into(), key }
+            }
             ("list", "") | ("", "") => Command::NetworkList,
-            ("leave", "") | ("part", "") => Command::NetworkLeave,
+            ("leave", a) | ("part", a) => match split_key(a) {
+                (rest, key) if rest.is_empty() && key.as_deref() != Some("") => Command::NetworkLeave { key },
+                _ => return bad(),
+            },
             ("pending", "") => Command::NetworkPending,
             ("cancel", id) if !id.is_empty() && !id.contains(' ') => Command::NetworkCancel(id.into()),
             ("invites", "") => Command::NetworkInvites,
@@ -355,11 +414,39 @@ pub fn parse(input: &str) -> Result<Command, String> {
                 }
             }
             ("list", "") | ("", "") => Command::DeviceList,
-            ("remove", fp) if !fp.trim().is_empty() => Command::DeviceRemove(fp.trim().into()),
+            ("remove", a) => match split_key(a) {
+                (target, key) if !target.is_empty() && key.as_deref() != Some("") => {
+                    Command::DeviceRemove { target, key }
+                }
+                _ => return bad(),
+            },
             ("name", n) if !n.trim().is_empty() => Command::DeviceName(n.trim().into()),
             ("history", "") => Command::DeviceHistory(30),
             ("history", d) => match d.trim().parse::<u32>() {
                 Ok(days) if (1..=3650).contains(&days) => Command::DeviceHistory(days),
+                _ => return bad(),
+            },
+            _ => return bad(),
+        },
+        "recovery" => match word(args) {
+            ("setup", "") => Command::RecoverySetup,
+            ("status", "") | ("", "") => Command::RecoveryStatus,
+            ("forget", "") => Command::RecoveryForget,
+            ("link", n) if !n.trim().is_empty() && !n.trim().contains(' ') => Command::RecoveryLink(n.trim().into()),
+            ("gating", a) => {
+                let (on, key) = split_key(a);
+                let on = match on.as_str() {
+                    "on" | "yes" => true,
+                    "off" | "no" => false,
+                    _ => return bad(),
+                };
+                if key.as_deref() == Some("") {
+                    return bad();
+                }
+                Command::RecoveryGating { on, key }
+            }
+            ("rotate", a) => match split_key(a) {
+                (rest, key) if rest.is_empty() && key.as_deref() != Some("") => Command::RecoveryRotate { key },
                 _ => return bad(),
             },
             _ => return bad(),
@@ -847,7 +934,13 @@ mod tests {
 
     #[test]
     fn usability_commands() {
-        assert_eq!(parse("/network leave"), Ok(Command::NetworkLeave));
+        assert_eq!(parse("/network leave"), Ok(Command::NetworkLeave { key: None }));
+        assert_eq!(
+            parse("/network leave --key ABCD-EFGH"),
+            Ok(Command::NetworkLeave { key: Some("ABCD-EFGH".into()) })
+        );
+        assert!(parse("/network leave --key").is_err());
+        assert!(parse("/network leave now").is_err());
         assert_eq!(parse("/device link"), Ok(Command::DeviceLink));
         assert_eq!(parse("/device"), Ok(Command::DeviceList));
         assert_eq!(parse("/devices list"), Ok(Command::DeviceList));
@@ -857,12 +950,51 @@ mod tests {
             Ok(Command::DeviceAdd(Some("rainshadow://h/device?v=3&s=x".into())))
         );
         assert!(parse("/device add laptop").is_err());
-        assert_eq!(parse("/device remove 1a2b 3c4d"), Ok(Command::DeviceRemove("1a2b 3c4d".into())));
+        assert_eq!(
+            parse("/device remove 1a2b 3c4d"),
+            Ok(Command::DeviceRemove { target: "1a2b 3c4d".into(), key: None })
+        );
+        assert_eq!(
+            parse("/device remove work laptop --key abcd-efgh-1234"),
+            Ok(Command::DeviceRemove { target: "work laptop".into(), key: Some("abcd-efgh-1234".into()) })
+        );
+        assert!(parse("/device remove laptop --key").is_err());
         assert_eq!(parse("/device name work laptop"), Ok(Command::DeviceName("work laptop".into())));
         assert_eq!(parse("/device history"), Ok(Command::DeviceHistory(30)));
         assert_eq!(parse("/device history 90"), Ok(Command::DeviceHistory(90)));
         assert!(parse("/device history forever").is_err());
         assert!(parse("/device remove").is_err());
+        // Account recovery (SPEC §3.3).
+        assert_eq!(parse("/recovery setup"), Ok(Command::RecoverySetup));
+        assert_eq!(parse("/recovery"), Ok(Command::RecoveryStatus));
+        assert_eq!(parse("/recovery status"), Ok(Command::RecoveryStatus));
+        assert_eq!(parse("/recovery forget"), Ok(Command::RecoveryForget));
+        assert_eq!(parse("/recovery link alice"), Ok(Command::RecoveryLink("alice".into())));
+        assert!(parse("/recovery link").is_err());
+        assert_eq!(parse("/recovery gating on"), Ok(Command::RecoveryGating { on: true, key: None }));
+        assert_eq!(
+            parse("/recovery gating off --key ABCD-EFGH"),
+            Ok(Command::RecoveryGating { on: false, key: Some("ABCD-EFGH".into()) })
+        );
+        assert!(parse("/recovery gating maybe").is_err());
+        assert_eq!(parse("/recovery rotate"), Ok(Command::RecoveryRotate { key: None }));
+        assert_eq!(
+            parse("/recovery rotate --key ABCD"),
+            Ok(Command::RecoveryRotate { key: Some("ABCD".into()) })
+        );
+        assert_eq!(
+            parse("/network recover rainshadow://h/recover?v=3&s=x alice"),
+            Ok(Command::NetworkRecover {
+                link: Some("rainshadow://h/recover?v=3&s=x".into()),
+                nick: "alice".into(),
+                key: None
+            })
+        );
+        assert_eq!(
+            parse("/network recover alice --key ABCD-EFGH"),
+            Ok(Command::NetworkRecover { link: None, nick: "alice".into(), key: Some("ABCD-EFGH".into()) })
+        );
+        assert!(parse("/network recover").is_err());
         assert_eq!(parse("/network pending"), Ok(Command::NetworkPending));
         assert_eq!(parse("/network cancel 0a1b2c3d4e5f6a7b"), Ok(Command::NetworkCancel("0a1b2c3d4e5f6a7b".into())));
         assert!(parse("/network cancel").is_err());

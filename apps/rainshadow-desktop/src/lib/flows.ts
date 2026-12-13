@@ -2,7 +2,7 @@
 
 import { cleanLink, inviteFingerprint, inviteServer } from "./format";
 
-export type LinkKind = "join" | "create" | "device";
+export type LinkKind = "join" | "create" | "device" | "recover";
 
 export interface ReadLink {
   /** Empty field. */
@@ -45,12 +45,21 @@ export function readLink(text: string): ReadLink {
       return { ...base, host, kind: "device", problem: "This device link is cut short. Copy the whole link again." };
     return { ...base, host, kind: "device", fingerprint, problem: null };
   }
+  if (/^rainshadow:\/\/[^/?#]+\/recover\?/.test(link)) {
+    const fingerprint = inviteFingerprint(link);
+    const v = /[?&]v=(\d+)/.exec(link)?.[1];
+    if (v && v !== "3")
+      return { ...base, host, kind: "recover", problem: "This link is from a different version of rainshadow. Ask for a new one." };
+    if (!fingerprint || !/[?&]s=/.test(link) || !/[?&]m=[A-Za-z0-9_-]+/.test(link))
+      return { ...base, host, kind: "recover", problem: "This recovery link is cut short. Copy the whole link again." };
+    return { ...base, host, kind: "recover", fingerprint, problem: null };
+  }
   if (/^rainshadow:\/\/[^/?#]+\/create\?/.test(link)) {
     if (!/[?&]t=[A-Za-z0-9_-]+/.test(link))
       return { ...base, host, kind: "create", problem: "This creation link is cut short. Copy the whole link again." };
     return { ...base, host, kind: "create", problem: null };
   }
-  return { ...base, host, problem: "rainshadow can't tell what this link is for. Invites contain /join?, creation links /create?, device links /device?." };
+  return { ...base, host, problem: "rainshadow can't tell what this link is for. Invites contain /join?, creation links /create?, device links /device?, recovery links /recover?." };
 }
 
 /** Fingerprint as its groups of four, for large, unbreakable display. */

@@ -292,7 +292,7 @@ async fn leave_network_cleans_up_everywhere() {
     poll(&[&n.alice, &n.bob, &n.carol]).await;
 
     let mut rx = n.bob.subscribe();
-    n.bob.leave_network(n.net).await.unwrap();
+    n.bob.leave_network(n.net, None).await.unwrap();
     let mut closed = vec![];
     let mut left = false;
     while let Ok(e) = rx.try_recv() {
@@ -357,7 +357,7 @@ async fn leave_network_from_a_stale_client_still_removes_it() {
     poll(&[&n.alice]).await;
     assert_eq!(n.alice.names(&BufferId::Network(n.net)).await.unwrap().len(), 2);
 
-    n.bob.leave_network(n.net).await.unwrap();
+    n.bob.leave_network(n.net, None).await.unwrap();
     assert!(n.bob.networks().await.is_empty());
     poll(&[&n.alice]).await;
     poll(&[&n.alice]).await;
