@@ -254,6 +254,11 @@ pub struct QueryRec {
     /// lose a simultaneous-open tie-break (SPEC §8.3).
     #[serde(default)]
     pub created_by_me: bool,
+    /// Closed on this device (`/part`, `/close`): the buffer is hidden but the group is
+    /// kept, so the peer's next message and my next `/query` land in the group we share
+    /// (SPEC §8.3). A new line in it, or `/query`, shows it again.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

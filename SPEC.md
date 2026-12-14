@@ -1064,6 +1064,17 @@ it), and it still settles both members opening at once. A peer can make my clien
 a new group of theirs by choosing a lower ID: a nuisance within a conversation they are
 already party to, not a gain. A Welcome for a group ID I already hold is ignored.
 
+**Closing a query** (`/part`, `/close`) hides its buffer on this device and marks what's in
+it read. Nothing is sent and the group is kept: I stay a member, keep polling its mailbox
+and keep its history. A new message in it (from the peer, or from another device of mine)
+shows the buffer again with only the new lines unread, and `/query` with that peer reopens
+it into the same group. Clients used to delete the group on close (#52). That left the peer
+writing into a group I no longer held, and my next `/query` made a new group with a random
+ID that the peer's client could ignore under the lower-ID rule above, so the two sides
+could talk into different groups. Closing is per device: my other devices keep the query
+open. It works offline. A peer whose older client already deleted its group can't be
+reached through the old one until one side opens a new group with a lower ID.
+
 ### 8.4 The commit procedure (all groups)
 
 1. Sync, then build the commit at epoch *e* (pending). **Check it against §8.4a first**; a
@@ -1504,7 +1515,7 @@ thread root shows `[n replies]`.
 | `/join #chan` | join open channel, or create it (open) if it doesn't exist; `#chan~tag` switches to one of my secret channels |
 | `/join #chan secret` (or `+s`; `closed` and `+i` still work) | create a secret channel (always a new one, shown as `#chan~tag`) |
 | `/invite <nick> [#chan]` | add member to channel (`#chan` or `#chan~tag`, §8.2a) |
-| `/part [reason]` | leave current channel / close query |
+| `/part [reason]` | leave current channel / close query (hides it here, keeps the group, §8.3) |
 | `/topic [text]` | show/set topic |
 | `/rename #new` | rename a listed channel (creator or op, §8.1a) |
 | `/mode [invite\|open]` | show or set whether a listed channel is invite-only |
@@ -1577,7 +1588,7 @@ opened and unlocked. Nothing is fetched in the background.
 | Networks spread between my devices by offers over the devices groups they share, repeated every 15 minutes while a device is missing; a Welcome lost to the server TTL costs a re-key and a rotation (§3.2 "Account-wide devices") | An account key that cross-signs device keys, so any device can add a sibling to any network without the other being asked |
 | Read positions between my devices: newest wins by each device's clock (§8.10) | A per-buffer counter |
 | History for a new device comes from one sibling that must be online; it is whatever that device has | Encrypted history bundles kept by the server for a while; resync from any device |
-| A query I close on one device stays open on my others (closing a query is local) | A query-level `Parted` |
+| A query I close on one device stays open on my others (closing a query only hides it on that device, §8.3) | A query-level `Parted` that hides it on every device |
 | Topics settable by any channel member, any member may announce channels; only a listed channel's creator or a network op manages it (§8.1a) | Channel ops / modes (`+t`, `+o`) |
 | Query creation races (two members, or two of my devices, opening at once) resolved by group-ID order (§8.3); the peer can make me switch groups once per lower ID it picks | Deterministic query group ID derived from both member IDs, once group state is no longer keyed by group ID alone (two distinct groups with one ID would collide in the MLS store) |
 | Authorization uses the *current* network state (ops, binding) | Evaluate each channel commit against the network state as of its epoch (needs cross-group ordering) |

@@ -866,6 +866,60 @@ async fn two_devices_opening_the_same_query_converge() {
     }
 }
 
+/// #52, SPEC §8.3: closing a query only hides it on that device. The group stays, so bob's
+/// next message reaches alice (and shows the buffer again, with only the new line unread),
+/// and her next `/query` reuses the group instead of making one bob may never join. Her
+/// phone, where she didn't close it, keeps it open throughout.
+#[tokio::test]
+async fn a_closed_query_reopens_into_a_group_both_sides_share() {
+    let n = setup().await;
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    let all = [&n.alice, &phone, &n.bob, &n.carol];
+    settle(&all).await;
+    let (alice_id, bob_id) = {
+        let e = n.alice.inner.engine.lock().await;
+        (e.net(n.net).unwrap().my_member, e.t_member(n.net, "bobnick"))
+    };
+    let q = n.alice.open_query(n.net, "bobnick").await.unwrap();
+    let bob_q = BufferId::Query {
+        network: n.net,
+        peer: alice_id,
+    };
+    n.alice.send(&q, "hello bob", None).await.unwrap();
+    settle(&all).await;
+    let shared = query_gid(&n.alice, n.net, bob_id).await.unwrap();
+    assert_eq!(query_gid(&n.bob, n.net, alice_id).await.as_ref(), Some(&shared));
+    n.bob.send(&bob_q, "seen before closing", None).await.unwrap();
+    settle(&all).await;
+    assert_eq!(unread(&n.alice, &q).await, 1);
+
+    // Close: the buffer goes, here only; the group doesn't.
+    n.alice.part(&q, None).await.unwrap();
+    assert!(!n.alice.buffers().await.iter().any(|b| b.id == q), "still listed after closing");
+    assert_eq!(query_gid(&n.alice, n.net, bob_id).await.as_ref(), Some(&shared));
+    assert!(phone.buffers().await.iter().any(|b| b.id == q), "closing is per device");
+
+    // Bob writes into the group alice still holds: it shows again, with only that unread.
+    n.bob.send(&bob_q, "are you there", None).await.unwrap();
+    settle(&all).await;
+    assert!(n.alice.buffers().await.iter().any(|b| b.id == q), "bob's message didn't reopen it");
+    assert!(texts(&n.alice, &q).await.contains(&"are you there".to_string()));
+    assert_eq!(unread(&n.alice, &q).await, 1, "what was there at close counts as read");
+
+    // Close again and reopen with /query: the same group, which bob and the phone share.
+    n.alice.part(&q, None).await.unwrap();
+    assert_eq!(n.alice.open_query(n.net, "bobnick").await.unwrap(), q);
+    assert!(n.alice.buffers().await.iter().any(|b| b.id == q));
+    n.alice.send(&q, "back again", None).await.unwrap();
+    settle(&all).await;
+    for (who, c, peer) in [("alice", &n.alice, bob_id), ("phone", &phone, bob_id), ("bob", &n.bob, alice_id)] {
+        assert_eq!(query_gid(c, n.net, peer).await.as_ref(), Some(&shared), "{who} switched groups");
+    }
+    assert!(texts(&n.bob, &bob_q).await.contains(&"back again".to_string()));
+    assert!(texts(&phone, &q).await.contains(&"back again".to_string()));
+}
+
 /// Taking the device you're on off a network (`/device remove` naming itself) is not you
 /// leaving: you're still there on your other devices. No channel says "alicenick has left",
 /// not for bob and not on her other device; bob just sees one device fewer.
