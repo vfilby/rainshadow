@@ -7,6 +7,9 @@
 //!
 //! Every leaf of every rainshadow group advertises [`EXTENSION_TYPE`] in its capabilities:
 //! MLS requires each member to support every GroupContext extension.
+//!
+//! The one GroupContext extension that does change is the invite-only lock of a listed
+//! channel ([`INVITE_ONLY_EXTENSION_TYPE`], SPEC §8.1a); the label stays byte-identical.
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +24,15 @@ pub const EXTENSION_TYPE: u16 = 0xF2C5;
 /// KeyPackage, so an inviter can tell a joiner's client from before devices apart from a
 /// current one before it adds them (SPEC §7.2). Private-use range, next to the label.
 pub const DEVICES_EXTENSION_TYPE: u16 = 0xF2C6;
+
+/// The invite-only lock of a listed channel (SPEC §8.1a): a GroupContext extension with an
+/// empty body. While a channel group carries it, members reject every external commit, so
+/// a GroupInfo that reaches the join slot anyway can't be used to self-join. The channel's
+/// creator or a network op adds and removes it with GroupContextExtensions commits, so it
+/// is ordered with the channel's own commits. Every leaf a current client makes advertises
+/// the type; MLS lets a group carry it only while every leaf does, which keeps clients that
+/// don't know it out of locked channels instead of forking them.
+pub const INVITE_ONLY_EXTENSION_TYPE: u16 = 0xF2C7;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GroupLabel {
