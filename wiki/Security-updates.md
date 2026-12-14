@@ -15,6 +15,29 @@ Report security problems privately through the repository's
 [security advisories](https://github.com/vfilby/rainshadow/security/advisories/new), not in a
 public issue.
 
+## 0.2.77 (2026-12-14): old clients retired
+
+No protocol bump, but clients older than 0.2.73 can't use servers from this release and can't
+read the envelopes it writes. Tests live in the core's `hardening_tests.rs`, the server's
+`tests/api.rs`, the e2e crate's `tests/ids_out_of_paths.rs` and the proto crate's `seal.rs`.
+
+- **Pre-devices joiners (Low).** The refusal of joiners whose client predates several devices
+  per member is now always on. An op's client refuses their join request, and every member
+  rejects an Add of their leaf, so they can't fork off a network where members have several
+  devices. Closes the **Old client joins later** limitation (#25). Tests:
+  `a_pre_devices_client_cannot_join_a_multi_device_network`,
+  `a_pre_devices_client_is_refused_even_before_anyone_links_a_device`.
+- **Proxy edge (Low).** The server no longer answers the old routes that put IDs in the path,
+  and clients no longer fall back to them. A client tells you to update a server that lacks the
+  header routes. Reverse-proxy access logs now see no IDs from any client. Whatever terminates
+  TLS still sees the ID headers and bearer write keys; [Run a server](Run-a-server) covers what
+  not to log and why Tailscale Funnel is preferred over a Cloudflare tunnel (#55). Tests:
+  `legacy_id_paths_are_not_found`, `ids_never_appear_in_request_paths`,
+  `clients_refuse_servers_without_ids_in_headers`, `a_downgraded_server_gets_no_ids_in_paths`.
+- **Envelope version (Low).** Clients now write envelope version 1, whose authentication tag
+  covers the version byte. They still read version 0, so entries, slots and files stored before
+  this release stay readable (#29). Test: `envelope_version_is_bound`.
+
 ## 0.2.73 (2026-12-13): IDs out of URL paths, invite-only lock, envelope version
 
 No protocol bump: older clients and servers keep working with this release. Tests live in the

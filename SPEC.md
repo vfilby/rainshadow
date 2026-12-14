@@ -1725,7 +1725,7 @@ Since v2 they learn:
   (2 members) looks exactly like a small channel, open or secret;
 * the KeyPackageRef of the KP it was encrypted to (the MLS Welcome header) and the ciphersuite:
   this names *X*'s KP, which they knew from the inbox anyway;
-* via the unauthenticated `/kp/{id}/count`, that one of *X*'s KPs was just claimed (M2).
+* via the unauthenticated `/v2/kp/count`, that one of *X*'s KPs was just claimed (M2).
 
 The **inviter** learns nothing from my client about my other channels: a Welcome is accepted
 the same way whether or not I'm already in a channel of that name (§8.2a; test
@@ -2111,17 +2111,34 @@ Fixes in release 0.2.73 (2026-12-13; no protocol bump, older clients and servers
   direction. Writers stay on version 0 until every client reads version 1
   (`WRITE_BOUND_ENVELOPE`). Test: `envelope_version_is_bound`.
 
+Fixes in release 0.2.77 (2026-12-14; no protocol bump, but clients older than 0.2.73 can't use
+servers or read envelopes from this release):
+* **Pre-devices joiners (Low, #25).** The JoinRequest refusal and the network-Add check for
+  leaves without device support (§7.2) are always on; the `REQUIRE_DEVICE_CAPABLE_JOINERS` gate
+  is gone. An op's client refuses a joiner whose client predates devices, and every member
+  rejects an Add of such a leaf. Tests: `a_pre_devices_client_cannot_join_a_multi_device_network`,
+  `a_pre_devices_client_is_refused_even_before_anyone_links_a_device`.
+* **Proxy edge (Low, #55).** The legacy routes with IDs in the path are removed; those paths
+  answer 404. Clients no longer fall back to them: a server without `ids-in-headers` gets a "too
+  old, update it" error (§6.2). The TLS-terminating edge still sees the ID headers and bearer
+  keys; §6.6 and the wiki's Run a server page cover logging and tunnel choice. Tests:
+  `legacy_id_paths_are_not_found` (server), `ids_never_appear_in_request_paths`,
+  `clients_refuse_servers_without_ids_in_headers`, `a_downgraded_server_gets_no_ids_in_paths`
+  (e2e).
+* **Envelope version (Low, #29).** Writers produce version 1 envelopes, which bind the version
+  byte (§5). Readers still accept version 0 for entries, slots and files stored before. Test:
+  `envelope_version_is_bound`.
+
 Still open, by design or because the fix is a redesign. Each row is a GitHub issue labelled
 `known-limitation` (https://github.com/vfilby/rainshadow/issues?q=label%3Aknown-limitation):
 
 | ID | Limitation | Intended fix |
 |---|---|---|
 | M1-residual | Current members still see that a member received *an* invitation, when, how many, and its group-size bucket (§13.1). Ex-members no longer do (v3). | Per-network-epoch Welcome inbox and KP store IDs; pad Welcomes to one bucket per size class or a fixed size; decoy Welcomes. |
-| M2 | KP stores are addressed by `network_secret` + member ID. Any current member can **drain** a victim's KPs (they can't be invited or queried until they top up) or **plant junk** (claims skip up to 4 bad KPs, but enough junk still blocks), and the unauthenticated `/kp/{id}/count` lets them watch when the victim is invited. Ex-members can't since v3 (rotation). | Per-epoch store IDs, claim tokens handed out inside the network group. |
+| M2 | KP stores are addressed by `network_secret` + member ID. Any current member can **drain** a victim's KPs (they can't be invited or queried until they top up) or **plant junk** (claims skip up to 4 bad KPs, but enough junk still blocks), and the unauthenticated `/v2/kp/count` lets them watch when the victim is invited. Ex-members can't since v3 (rotation). | Per-epoch store IDs, claim tokens handed out inside the network group. |
 | Key squatting | Any holder of a still-valid network key may register a successor (§7.4), because the server can't verify MLS. A removed member running a modified client can do so during the 300 s grace and keep **write** access to the network's scope: storage abuse within that network. They can't compute any current object ID, so they read nothing and can't touch the network's real mailboxes. The same holds for 7 days after the grace (the rekey window), which exists so honest members can't be locked out. A current member can also register a successor at any time, which makes every member rekey (a network commit) within about a minute: a nuisance, like H2-residual, not a lockout. Only if every honest member stays offline for the whole 7-day window after such a registration does the network become unwritable. Write revocation therefore holds against stock clients, and is bounded (storage, 7 days to start) against modified ones. | Server-verifiable rotation (the server checks a signature by a key bound to the MLS epoch), per-network quotas; Privacy Pass-style tokens. |
 | M6 | Polling pattern reveals the group membership graph to the server (§13). Poll timing is jittered (§11), which only blurs timing. | One OHTTP request per mailbox fetch, random order and jitter, decoy fetches; batch-free PIR later. |
 | L5 | Members never compare epoch authenticators, so a server that forks a group or withholds messages goes unnoticed. | Gossip the epoch authenticator in app messages and alert on mismatch. |
-| Proxy edge | Current clients put no IDs in request paths (§6.2, 0.2.73), but older clients, and current clients talking to servers older than 0.2.73, still use the legacy path routes, which reverse-proxy access logs record next to client IPs. Whatever terminates TLS also sees the `X-Rainshadow-Net`/`X-Rainshadow-Id` headers and, on every write, the bearer network or invite key: a TLS-terminating service (a Cloudflare tunnel) holds a write capability for the network, not only a read one. | Retire the legacy path routes once every client in use has the header routes; document that proxies must not log paths or these headers (done, wiki Run a server); prefer a tunnel that passes TLS through (Tailscale Funnel) so the edge sees neither IDs nor keys. |
 | L7 | The `commit` flag plus size buckets let the server tell KPs, Welcomes, GroupInfo, commits and chat apart. | Uniform bucket for control traffic; drop the plaintext flag (needs server-verifiable commits). |
 | H2-residual | First-valid-commit-wins stops a *single* junk commit, but anyone holding the network key and an epoch mailbox ID (any member of the group; any network member for open channels) can fill the 16-commit cap with junk and block membership changes for that epoch. They can also block **external joins**: a joiner can't decrypt other commits, so a plausible-looking junk commit (right group ID and epoch in the clear header) makes it back off. Members can still invite via Welcome. | Server-verifiable commits: mailbox ID = H(epoch-derived verification key); the server accepts only commits signed by the matching key (insiders can still spam, but outsiders and ex-members can't), plus rate-limited anonymous tokens. |
 | Ghost member | If a joiner backs off because of a plausible junk commit but members accepted its join, members see a leaf the joiner doesn't have. The joiner's next join resyncs (replaces its old leaf), but until then the ghost holds a leaf. | Same as H2-residual; or peer confirmation of external joins. |
@@ -2131,6 +2148,5 @@ Still open, by design or because the fix is a redesign. Each row is a GitHub iss
 | Secrets in app runtimes | The iOS and Android apps hold the passcode in their runtimes while unlocking, and the iOS extension holds the notify seeds; on Android `unlock_biometric` still takes the wrapping key as a base64 argument (the key now crosses to Kotlin as bytes on enable). Rust-side copies are wiped, except what serde and the webview make (§9.1). | Pass the key back as bytes too; keep the review of app-side copies per release. |
 | IDs in error text | `reqwest` error strings carry the request URL, so a transport error shown in a buffer ("… /v2/mailbox/<id> …") names a stored mailbox ID or network scope. Not a secret the server lacks, but a client log written to disk would hold them. | Strip URLs from `TransportError::Network` messages. |
 | Any device is you | Each of my devices can act as me in full: speak, invite, link a further device (or, without recovery set up, remove my other devices). A stolen, unlocked device (or a leaked device link, for its 30 minutes) is a stolen identity until one of my other devices removes it, which every member sees. With a recovery key (§3.3) and gating on, it can't remove the others, and the key takes the identity back on a new device, removing every device it had. Still open: the device can read and send as me until then; a member who never set up recovery is as before; a first binding is taken from any of the member's devices. | A confirmation code at link time; recovery set up by default at first use; encryption at rest on by default (it is). |
-| Old client joins later | Linking waits for every current member's `MultiDevice` (§3.2), but an op can later invite someone whose client predates devices into a network where people already use several; that client treats those members as unbound and forks off. KeyPackages now advertise device support (`label::DEVICES_EXTENSION_TYPE`); the JoinRequest refusal and Add check exist behind `REQUIRE_DEVICE_CAPABLE_JOINERS` (engine.rs, off). | Flip the gate in a release every client runs. |
 | Pinned crypto deps | openmls 0.9 pins `libcrux-kem 0.0.9` and `libcrux-hmac-drbg 0.0.1` (panics on malformed or odd-length input, RUSTSEC-2026-0329/0330/0331) and, through its optional sqlite storage's `links = sqlite3`, `rusqlite 0.37` (bundled SQLite with CVE-2026-119375). The client never hands libcrux an unchecked key length (treecheck) and the server only binds client bytes as blobs. `.cargo/audit.toml` lists each ignored advisory with its reason; CI runs `cargo audit`. | Move to openmls 0.10 / `openmls_libcrux_crypto` 0.5 when released, then drop the ignores. |
 | At rest | Encryption at rest (§9.1) is on by default for new data dirs (but can be declined, and older dirs stay as they were); when on, an attacker who can *write* the data dir can roll a file back to an older encrypted version, or remove the vault and plant a plaintext dir; plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. | Remember "this dir is encrypted" outside the dir (Keychain) and refuse plaintext; a monotonic counter in the vault, bound into each file's AAD. |

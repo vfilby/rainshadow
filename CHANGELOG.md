@@ -8,6 +8,15 @@ release lists its commits.
 
 ## Unreleased
 
+### Old clients retired: device-capable joiners, header routes only, envelope version 1
+
+Clients older than 0.2.73 can't use servers from this release and can't read the envelopes it writes. Update every client and the server.
+
+- Joiners whose client predates several devices per member are always refused, and every member rejects an Add of such a leaf. The `REQUIRE_DEVICE_CAPABLE_JOINERS` gate is gone (#25).
+- The server no longer answers the old routes with IDs in the path; they return 404. Clients no longer fall back to them, and report that a server without `ids-in-headers` is too old and needs updating (#55).
+- Operator guide: request paths carry no IDs, so the proxy-log advice is now "don't log the `X-Rainshadow-Id`, `X-Rainshadow-Net` or `Authorization` headers" (#55).
+- Clients write envelope version 1, which binds the version byte. They still read version 0, so stored entries, slots and files stay readable (#29).
+
 ### Five issues: query close, invite-only lock, IDs out of paths, envelope version, test temp dirs
 
 - Closing a query (`/part` or `/close` in a DM) now hides it on that device instead of deleting its group. Before, the other person's later messages went to a group you no longer held, and reopening could start a group they never joined. A new message or `/query` brings the DM back in the same conversation, and closing works offline (#52).
