@@ -148,12 +148,13 @@ Every network member sees:
 About secret channels and direct messages, a network member who isn't in them can learn only
 this:
 
-- That member *X* was added to *some* channel or direct message, and when. Each invitation puts
-  one sealed Welcome in *X*'s inbox, which every network member can derive.
-- Roughly how big that group is. The Welcome carries the ratchet tree, so its size bucket grows
-  with the group: 2 to 3 members fit in 8 KiB, 4 to 7 in 16 KiB, and 8 to 15 in 32 KiB. A
-  direct message looks the same as a small channel.
-- That one of *X*'s KeyPackages was claimed recently, from the public KeyPackage count.
+- Usually nothing about *X*'s invitations. Each KeyPackage names the inbox its Welcome goes
+  to, and only whoever claims it learns that inbox. A member who claims one of *X*'s
+  KeyPackages, which uses it up, can see Welcomes to that inbox: that *X* was added to *some*
+  channel or direct message, and when, for KeyPackages *X*'s device deposited in the same 2
+  days (or as long as the last-resort KeyPackage they got stays in place).
+- Whether that group has more than a few dozen members. Welcomes are padded to at least
+  64 KiB, so smaller groups, and direct messages, all look alike.
 
 They can't learn the channel's name, whether it's a channel or a direct message, who sent the
 invitation, who else is in it, or anything said in it. Those are all inside MLS, and the
@@ -161,9 +162,10 @@ Welcome is readable only with *X*'s KeyPackage private key.
 
 ### What a malicious network member can do
 
-- **Drain or poison KeyPackages.** Any member can claim all of another member's KeyPackages, so
-  nobody can invite them until their client tops up, or plant junk KeyPackages that block
-  invitations (M2).
+- **Take KeyPackages.** Any member can take another member's one-time KeyPackages, up to 32 an
+  hour per device. Invitations then use the device's last-resort KeyPackage, which has weaker
+  forward secrecy until the device replaces it (M2). Only the device itself can put
+  KeyPackages in its store or read how many it holds.
 - **Stall external joins to an open channel.** Every network member can read a channel's join
   key, so one can fill an epoch's 16 slots for external commits with junk until a member's next
   commit moves the channel on, or make a joiner back off with a well-formed external commit
@@ -382,8 +384,8 @@ with the proposed fix in it.
 | ID | Limitation | Planned fix |
 |---|---|---|
 | L5 | Members compare epoch authenticators for the network group and open channels only. A server that forks or withholds a secret or invite-only channel or a query goes unnoticed, because comparing those in the network group would show everyone who shares them. | Compare authenticators of a shared secret group in each pair's private conversation, or out of band. |
-| M1-residual | Network members see that someone received an invitation, when, how many, and roughly how big the group is. | Rotate inbox addresses every epoch, pad Welcomes to fixed sizes, add decoys. |
-| M2 | Network members can drain or poison another member's KeyPackages and watch when they're invited. | Rotate store addresses every epoch, and hand out claim tokens inside the network group. |
+| M1-residual | A member who takes one of a device's KeyPackages learns the inbox it names, and so sees invitations to that device for the next couple of days. Welcomes to groups of more than a few dozen members are bigger. | Decoy Welcomes; a fresh inbox per KeyPackage. |
+| M2 | Every member can take another member's one-time KeyPackages, up to 32 an hour per device, which moves invitations onto the last-resort KeyPackage and its weaker forward secrecy. | Per-member claim credentials the server can rate-limit without learning who claims. |
 | H2-residual | Only holders of a group's current epoch keys can post to its mailbox, but every network member holds an open channel's join key. One can stall external joins to the channel until a member's next commit, or make a joiner back off with a well-formed bad commit, leaving the joiner's leaf behind until its next join. Members can spam their own group. | Members confirm external joins in the new epoch; rate-limited anonymous tokens. |
 | Key squatting | A removed member with a modified client can keep write access to the network's storage for up to about 7 days. They can't read anything or write to any group's mailbox. | Per-network quotas. The server can't check a rotation against epoch keys, because the removed member holds the keys of the epoch the removal is posted in. |
 | L7 | Size buckets let the server tell members' commits from chat, and it sees which entries are external commits. | Pad commits and chat to shared sizes, with decoy traffic. |

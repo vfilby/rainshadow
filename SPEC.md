@@ -88,6 +88,14 @@ the join key) are capped. Clients and the server update together: a client refus
 with another API version, and the server refuses the old commit flag. Existing data dirs load:
 each group's current mailbox moves to its new ID, and the old one is read once (§6.7).
 
+**Owner-bound KeyPackage stores** (server API v4, no client protocol bump; §4, §6.2, §13.1):
+a device's KeyPackage store is bound to its key in the network, so only it deposits and reads
+the count, and claims need a token derived from the network secret. A store keeps a
+last-resort KeyPackage, so draining it doesn't stop invitations. Each KeyPackage names the
+Welcome inbox its Welcome goes to, which only its claimer learns, and Welcomes are padded to
+at least 64 KiB. Clients and the server update together; existing data dirs fill their new
+store and read the old inbox for 30 more days (§6.7).
+
 ---
 
 ## 0. Properties (do not trade these away)
@@ -248,15 +256,16 @@ known, and a thief can't search for a key whose code matches the one the user's 
 shows. A forged `LinkChallenge` only makes the two codes differ. The code is never sent; the
 server sees one more sealed entry in the link's mailbox.
 
-**KeyPackage stores.** One per device: `kp_device_keys(network_secret, member, sig_pub)`
-(§4). Inviters claim one KP from each of the target's devices and add them all in one commit;
-a device whose store is empty is left out and brought in by the sweep. A member with a single
-device also keeps the member-wide store (`kp_keys`) filled, for clients that don't know about
-devices, and a claimer falls back to it for a member with one device. Welcome inboxes stay
-per member: all of a member's devices read it, and a Welcome for another device's KP
-(`NoMatchingKeyPackage`) is skipped quietly. A member with a single device expects every
-Welcome in its inbox to match: one that doesn't was to a KP of its own that an earlier
-Welcome used up (OpenMLS deletes the private key on staging, before any check of ours), which
+**KeyPackage stores.** One per device, bound to the device's key (§4, §6.2): only the device
+deposits there or reads its count. Inviters claim one KP from each of the target's devices and
+add them all in one commit. A store keeps a last-resort KP, so it is never empty while its
+device keeps it up; a device whose store has nothing at all is left out and brought in by the
+sweep. Each KP names the Welcome inbox its Welcome goes to (§4), so a Welcome reaches only
+the device whose KP it was for. A Welcome in my inbox that matches none of my KPs
+(`NoMatchingKeyPackage`) is skipped quietly while I have several devices (a sibling's sweep
+may deliver one Welcome for several devices to each of their inboxes). A member with a single
+device expects every Welcome in its inbox to match: one that doesn't was to a KP of its own
+that an earlier Welcome used up (OpenMLS deletes the private key on staging, before any check of ours), which
 is what a server handing one KP to two claimers causes. The client counts these per network
 (`unmatched_welcomes`), says so in the network buffer (once per pass) and tops up its stores;
 the inviter still believes the Welcome arrived, so the user has to ask to be invited again.
@@ -264,14 +273,14 @@ the inviter still believes the Welcome arrived, so the user has to ask to be inv
 **My devices come along.** Creating a channel, joining an open one, or opening a query
 brings my other devices in before the call returns, before I can say anything there: a
 channel gets one more commit Adding them (claimed like an invite), a query takes them in the
-same commit as the peer. They don't need to be online; the Welcome waits in my inbox, and
+same commit as the peer. They don't need to be online; the Welcome waits in their inboxes, and
 whatever I said meanwhile waits in the group's mailbox at an epoch they're in. Devices with
 an empty store are left to the sweep.
 
 **The sibling sweep.** After every pass, for each channel, query and the devices group I'm
 in: if one of my devices (a bound key of my member ID) has no leaf there, one of my devices
-that is there claims that device's KP and commits the Add, delivering the Welcome to my own
-inbox. Ranked like the cascade: my devices in the group sorted by key, the first waits 1 s,
+that is there claims that device's KP and commits the Add, delivering the Welcome to the inbox
+that KP names. Ranked like the cascade: my devices in the group sorted by key, the first waits 1 s,
 each next one 15 s more. Channels I left on purpose in the last 24 hours (`Parted`, below)
 are skipped, and a device refuses its own siblings' Welcomes back into them. A device that
 receives a Welcome from my own member ID says "added to this device (you're in it on your
@@ -468,9 +477,10 @@ Every server object is addressed by a `MailboxId` (32 bytes) and sealed with a `
 | Epoch message mailbox (any group) | `E` | bound to the epoch's signing keys (below) / `rainshadow/v1/seal/msg` | append log, signed |
 | Open-channel join slot | channel `join_secret` | `rainshadow/v1/mailbox/join` / `rainshadow/v1/seal/join` | slot |
 | Network invite mailbox | link `invite_secret` | `rainshadow/v1/mailbox/invite` / `rainshadow/v1/seal/invite` | append log |
-| Member KeyPackage store (one-device members, older clients) | `network_secret` | `rainshadow/v1/mailbox/kp`‖member / `rainshadow/v1/seal/kp`‖member | kp store |
-| Device KeyPackage store (§3.2) | `network_secret` | `rainshadow/v3/mailbox/kp-device`‖member‖fingerprint(device key) / `rainshadow/v3/seal/kp-device`‖… | kp store |
-| Member Welcome inbox | `network_secret` | `rainshadow/v1/mailbox/welcome`‖member / `rainshadow/v1/seal/welcome`‖member | append log |
+| Device KeyPackage store (§3.2) | device key, `network_secret` | bound to the device key (below) / `rainshadow/v3/seal/kp-device`‖member‖fingerprint(device key) | kp store, signed |
+| Welcome inbox | a device's inbox secret (random) | `rainshadow/v5/mailbox/inbox` / `rainshadow/v5/seal/inbox` | append log |
+| Member and device KeyPackage stores before 0.2.94 (claimed from until they expire) | `network_secret` | `rainshadow/v1/mailbox/kp`‖member, `rainshadow/v3/mailbox/kp-device`‖member‖fingerprint(device key) / the matching seal labels | kp store |
+| Member Welcome inbox before 0.2.94 (read for 30 days after upgrading) | `network_secret` | `rainshadow/v1/mailbox/welcome`‖member / `rainshadow/v1/seal/welcome`‖member | append log |
 
 **Epoch signing keys** (`rainshadow_proto::epoch`). Every epoch has two Ed25519 keys, whose
 32-byte seeds are HKDF-Expand(`E`, info):
@@ -488,6 +498,27 @@ signature covers `"rainshadow/v4/append" ‖ inner ID ‖ sealed payload`. Relea
 derived the inner ID as HKDF-Expand(`E`, `rainshadow/v1/mailbox/msg`); the seal key didn't
 change. Ed25519 is not post-quantum: a quantum attacker could forge appends (junk), not read
 anything (issue #34).
+
+**KeyPackage stores** (`rainshadow_proto::kpstore`, issue #4). A device's store has the inner ID
+`SHA-256("rainshadow/v5/mailbox/kp" ‖ device key ‖ tag)`, where the device key is the
+device's Ed25519 signature key in the network (its leaf's key, which every member knows) and
+the tag is the store's ID before 0.2.94 (`rainshadow/v3/mailbox/kp-device`‖…, from the network
+secret, so the store moves with every generation). The device signs every deposit and every
+count request with that key (`"rainshadow/v5/kp-deposit"` ‖ inner ID ‖ claim hash ‖
+u32be(count) ‖ SHA-256 of each KP ‖ 0, or 1 ‖ SHA-256 of the last resort; and
+`"rainshadow/v5/kp-count"` ‖ inner ID), and the server checks the signature against the key the
+ID names. Claims show the **claim token** HKDF-Expand(static PRK of `network_secret`,
+`"rainshadow/v5/kp-claim"` ‖ inner ID); deposits register
+`SHA-256("rainshadow/v5/claim-hash/kp" ‖ token)`.
+
+**Welcome inboxes** (issue #3). A device keeps a list of inbox secrets, each random. Every KP it
+deposits is `OwnedKeyPackage{key_package, inbox}` (§5), naming the newest inbox; it makes a new
+one when the newest is 2 days old or from an earlier generation. Whoever claims the KP posts
+the Welcome to `inbox_keys(inbox)`, the pair from the static PRK of the inbox secret and the
+labels above. The device reads each inbox until 30 days after the last KP naming it went out
+(or, for the one its last resort names, until 30 days after that is replaced), then forgets
+it; the newest is always kept. A Welcome to a KP from a store before 0.2.94, which names no
+inbox, goes to the member-wide inbox as before.
 
 These are **inner** IDs, which clients use everywhere (cursors, seal AAD, join info). Every
 object except invite mailboxes lives in its network's scope on the server, under the
@@ -524,6 +555,10 @@ inner  = postcard(Payload)
 buckets: 512, 2 KiB, 8 KiB, 16 KiB, 32 KiB, 64 KiB, 256 KiB, then multiples of 256 KiB; max sealed 1 MiB
 ```
 
+A `GroupWelcome` is padded to at least 64 KiB before the buckets apply (`seal_welcome`): a
+Welcome carries the ratchet tree, so its size grows with the group, and this way every group up
+to a few dozen members looks the same (64 KiB), then 256 KiB and its multiples.
+
 The AAD binds the blob to its mailbox, and from version 1 to its version byte. Every version
 after 0 must include its byte in the AAD. A server that relabels an envelope's version then
 makes the receiver check the tag against a different AAD than the sender used, so `open`
@@ -541,7 +576,8 @@ group-encrypted at all, and they contain credentials (member IDs) and signature 
 `EpochJoinInfo` (join slot; `JoinInfo` from releases before 0.2.84 is only recognized, §8.1),
 `JoinRequest`/`JoinAccept{welcome, network}` (invite mailbox;
 `network` is the server network ID, so the joiner can read its scope before the snapshot
-arrives), `KeyPackage` (kp store),
+arrives), `OwnedKeyPackage{key_package, inbox}` (kp store; `KeyPackage` in stores before
+0.2.94),
 `GroupWelcome{welcome}` (welcome inbox; v1 also had a plaintext `kind` here, see §8.2),
 `FileChunk` (file chunk slots, §8.8).
 
@@ -558,7 +594,9 @@ arrives), `KeyPackage` (kp store),
   can be there first (all three share one ID namespace). The server keeps, per signed entry,
   the SHA-256 of its payload (to refuse replays) and whether the join key signed it.
 * **Slot**: one overwritable payload.
-* **KP store**: an unordered multiset of payloads. Claiming one removes it.
+* **KP store**: an unordered multiset of one-time payloads, plus at most one last-resort
+  payload. Claiming a one-time payload removes it; a claim on a store without one (or past
+  its hourly cap, §6.2) gets the last resort, which stays.
 
 These are three separate namespaces, even when the same 32-byte ID appears in more than one.
 Unknown IDs behave as empty: a fetch returns `[]` and a slot or claim returns 404. Nothing is
@@ -575,7 +613,10 @@ Besides those, the server keeps only:
 * **network keys**: (network, key hash, expiry). A key may write until it has a successor
   and its grace period (300 s) has run out; it may still register a successor for 7 days
   after that (the rekey window, §7.4), then it is deleted;
-* **invite keys**: (invite mailbox, key hash, expiry ≤ 30 days).
+* **invite keys**: (invite mailbox, key hash, expiry ≤ 30 days);
+* **KP store owners** (schema 4): per owner-bound store, the claim-token hash, the last resort,
+  whether it was handed out, the one-time claims in the current hour, and when the owner last
+  deposited or read the count; deleted `ttl` after that.
 
 No IPs, no request logs (§6.5), no mapping from objects to networks, no member anything.
 
@@ -591,22 +632,22 @@ one is 400 `bad_network` or `bad_id`.
 
 | Method | Path | Headers | Auth | Request → Response |
 |---|---|---|---|---|
-| GET | `/v2/info` | – | – | → `ServerInfo{software:"rainshadow", version?, protocol:"v3", ttl_secs, max_payload, features?}`. `features` lists optional capabilities; `"ids-in-headers"` means the server answers the routes below |
+| GET | `/v2/info` | – | – | → `ServerInfo{software:"rainshadow", version?, protocol:"v4", ttl_secs, max_payload, features?}`. `features` lists optional capabilities; `"ids-in-headers"` means the server answers the routes below |
 | POST | `/v2/networks` | – | ticket in body | `CreateNetworkRequest{ticket, key_hash}` → `CreateNetworkResponse{network}` / 403 `bad_ticket` |
 | GET | `/v2/n/key` | net | network key (also in its rekey window) | → `KeyStatus{valid, expires_in?}` (§7.4) |
 | POST | `/v2/n/key` | net | network key (also in its rekey window) | `RotateKeyRequest{next_hash}` → 204 (§7.4) |
 | POST | `/v2/n/key/probe` | net | – | `KeyProbeRequest{probe}` → `KeyProbeResponse{known}`: whether the network has a key (writing or in its rekey window) whose `SHA-256("rainshadow/v3/key-probe" ‖ stored hash)` is `probe`. `false` alike for an unknown key or network. Read-only; `/server move` uses it (§6.7) |
 | POST | `/v2/n/mailbox` | net, id | network key | `AppendRequest{payload, signed?}` → 200 `AppendResponse{seq}` / **403** `bad_signature` / **409** `CommitConflict` / **507** `mailbox_full`. `signed` = `EpochSignature{member, join, by: "member"\|"join", sig}` is required for an epoch mailbox: `{id}` must be the inner ID the two keys name (§4) and `sig` must verify with the key `by` names (below) |
 | PUT | `/v2/n/slot` | net, id | network key | `SlotBody{payload}` → 204 |
-| POST | `/v2/n/kp` | net, id | network key | `KpDepositRequest{payloads}` (≤32) → `KpCountResponse{count}` |
-| POST | `/v2/n/kp/claim` | net, id | network key | → 200 `SlotBody` (removed atomically) / 404 |
+| POST | `/v2/n/kp` | net, id | network key + owner signature | `KpDepositRequest{payloads, last_resort?, claim_hash, owner}` (≤32 payloads; at least one payload or a last resort) → `KpCountResponse{count, last_resort, last_resort_used}` / **403** `bad_signature`. `owner` = `KpOwner{key, tag, sig}`: `{id}` must be the store ID of `key` and `tag` (§4), and `sig` must verify. Replaces the claim hash, and the last resort if one is given |
+| POST | `/v2/n/kp/claim` | net, id | network key + claim token | `KpClaimRequest{token?}` → 200 `SlotBody` (a one-time payload, removed atomically, or the last resort, kept) / 404 / **403** `bad_claim_token`. A store before 0.2.94 takes claims without a token |
+| POST | `/v2/n/kp/count` | net, id | network key + owner signature | `KpCountRequest{owner}` → `KpCountResponse` / **403** `bad_signature` |
 | PUT | `/v2/n/invite` | net, id | network key | `RegisterInviteRequest{key_hash, ttl_secs}` → 204: the invite key may append to mailbox `{id}` (raw) / **409** `invite_taken` if another key is registered there and hasn't expired (the same key may re-register) |
 | POST | `/v2/invite` | id | invite key | `AppendRequest` (unsigned) → 200 `AppendResponse` |
 | DELETE | `/v2/invite` | id | invite key | → 204 (the key stops working; entries stay until TTL) |
 | POST | `/v2/fetch` | – | – | `FetchBatchRequest{mailboxes:[{id, after, limit?}]}` (1–256 stored IDs) → `FetchBatchResponse{pages:[FetchResponse]}`: one page per mailbox, in order, for a **prefix** of the request. All pages share one 4 MiB payload budget; the server stops after the page that spends it (always answering the first mailbox) and the client asks again for the rest. The poller's normal read: one request per server per pass, with the IDs in the body (§14, L6) |
 | GET | `/v2/mailbox?after=N&limit=M` | id | – | → `FetchResponse{entries:[Entry{seq,payload}], more}` (seq > after, ascending, limit default 100, max 500, at most 4 MiB of payload but always ≥ 1 entry). For single reads |
 | GET | `/v2/slot` | id | – | → 200 `SlotBody` / 404 |
-| GET | `/v2/kp/count` | id | – | → `KpCountResponse` |
 
 Releases before 0.2.73 had routes with the IDs as path segments (`/v2/mailbox/{id}` and so
 on). Servers no longer answer them (404), and clients no longer send them. A client reads
@@ -620,6 +661,16 @@ body; `commit_flag_retired` for an `AppendRequest` with `"commit": true`, which 
 before 0.2.84 sent), 401 (no or wrong key, a key for another network, or an unsigned append to
 an epoch mailbox), 403 (bad ticket, or `bad_signature`), 413 (payload > 1 MiB, or a body over
 its route's cap), or 507 (the mailbox holds 16384 live entries).
+
+**Owner-bound KeyPackage stores.** Only a store's device deposits into it and reads its
+count, and only holders of the network secret claim from it (§4). So no other member can fill
+it with junk or watch its count, and someone with the network key who saw its ID (a
+TLS-terminating proxy, a squatted key) can't claim. A store hands out at most 32 one-time
+payloads an hour (`KP_CLAIMS_PER_HOUR`); past that, and when it has none, a claim gets the
+last resort, so a member who keeps emptying a store can't stop its device being added to
+groups, and can't make it mint more than 32 KPs an hour. `KpCountResponse.last_resort_used`
+tells the owner to replace it. Releases before 0.2.94 had an unauthenticated
+`GET /v2/kp/count` and unsigned deposits; both are gone.
 
 **Signed epoch mailboxes.** An append to an epoch mailbox carries the mailbox's two public
 keys and a signature by one of them (§4), and the server stores it only if the keys name the
@@ -685,7 +736,8 @@ drops expired tickets, network keys past their grace, expired invite keys and id
   the environment instead (`RAINSHADOW_LISTEN`, `RAINSHADOW_DB`, `RAINSHADOW_PUBLIC_URL`,
   `RAINSHADOW_TLS_CERT`, …). `:memory:` is for tests.
 * Caps: 16 live join-signed entries (external commits) and 16384 live entries per mailbox;
-  4 MiB of payload per fetch or fetch batch; 256 mailboxes per batch.
+  4 MiB of payload per fetch or fetch batch; 256 mailboxes per batch; 32 one-time KP claims
+  per store per hour.
 * Request deadline 60 s (408). Two request pools, each shedding load (503) when full:
   `--max-in-flight` (256) for unauthenticated routes (reads, `/info`, `/networks`) and
   `--max-keyed-in-flight` (64) for routes that carry a network or invite key, so a flood of
@@ -756,6 +808,14 @@ made (`HttpTransport::new`), so links, stored networks and every client go throu
   new mailbox of the same epoch is read as the previous epoch's late messages. Once a
   channel's legacy mailbox is read, its members republish the join slot in the new format;
   until then a joiner that finds the old format says so and waits.
+* **Owner-bound KeyPackage stores** (0.2.94: API v4, schema 4) also changed the API without an
+  overlap window. Schema 4 adds the `kp_stores` table; stored KPs stay. Stores from before
+  have no row: they take claims without a token and no deposits, and expire within a `ttl`. A
+  data dir saved by an older client loads as it is: on its first pass the client fills its
+  new store, and it reads the member-wide Welcome inbox (and, for an hour after a rotation, the
+  previous generation's) for 30 more days. An inviter whose claim on a device's new store
+  finds nothing claims from that device's old store, and for a member with one device the
+  member-wide one, and posts the Welcome to the member-wide inbox.
 * A server that gets a new address (most often: it moved behind HTTPS) keeps its networks:
   `/server move <old url> <new url>` points a client's networks, pending joins and server list at
   the new URL, after checking that it answers as a rainshadow server and knows each network's
@@ -784,7 +844,8 @@ rainshadow://<host[:port]>/create?v=3&tls=<0|1>&t=<ticket>
    nothing is kept locally.
 4. Send app messages into the network group: `Nick{nick}` and a `StateSnapshot` (so
    later-added devices and the log are self-describing). Record myself as op locally.
-5. Deposit 8 KeyPackages into my KP store (§4) and start polling my Welcome inbox.
+5. Deposit 8 KeyPackages and a last resort into my device's KP store (§4) and start polling my
+   Welcome inboxes.
 
 ### 7.2 Invite (`/network invite`, ops only) and join (`/network join <link> <nick>`)
 
@@ -857,8 +918,11 @@ nicks, ops, channels}`:
 
 Members are the leaves of the network MLS group.
 
-KP stores: keep at least 4 KPs. After processing any epoch, if `kp_count < 4`, top up to 8,
-and right away after a rotation (the store moved).
+KP stores: keep at least 4 one-time KPs and a last resort. Every 30 s, and right away after a
+rotation (the store moved), a device reads its store's count (a signed request); below 4 it
+tops up to 8, and it deposits a new last resort if the store has none, or if the one there was
+handed out and the current one is over a day old. The private keys of a replaced last resort
+are deleted 30 days later.
 
 ### 7.4 Removal, rotation and cascade
 
@@ -867,8 +931,8 @@ someone else), or a **rekey** (a network commit with an update path and no propo
 below), starts a new generation. Every member that merges it (the committer included)
 derives, from the epoch the commit creates (§4):
 
-* the new `network_secret`: Welcome inboxes, KP stores and open-channel join slots all move
-  to IDs the removed member can't compute;
+* the new `network_secret`: KP stores and open-channel join slots move to IDs the removed
+  member can't compute, and the device's next KPs name a new Welcome inbox;
 * the new write key.
 
 These are stored with the network record when the commit is merged (the exporter of a past
@@ -900,8 +964,9 @@ generation (after syncing the network log), it waits a random 0–10 s, checks a
 commits a **rekey** (a network self-update), which starts a new generation for everyone; it
 registers the successor with the old key, which is still in its rekey window.
 
-**After a rotation** each member: tops up its KP store at the new address; keeps polling the
-previous generation's Welcome inbox for an hour (a lagging inviter may still deliver there);
+**After a rotation** each member: tops up its KP store at the new address, naming a new
+Welcome inbox; keeps reading its earlier inboxes (§8.5), where a lagging inviter that claimed
+from the old store may still deliver;
 and, for each open channel it's in that isn't invite-only (in the directory or by its lock,
 §8.1a), republishes `JoinInfo` at the new join slot if nobody has yet.
 
@@ -932,8 +997,9 @@ again with a fresh invite.
 
 What an ex-member keeps: what they saw before (names, members, history), the server network
 ID, and the old IDs, which go quiet and expire. Not: anything sent after the removal, the new
-Welcome inbox, KP store or join slot IDs (so no invitation timing, KP counts or open-channel
-GroupInfo), or the ability to write anything.
+KP store or join slot IDs or the inboxes new KPs name (so no open-channel GroupInfo, and no
+invitation timing beyond the inbox of a KP they claimed while a member, for the few days it
+was current), or the ability to write anything.
 
 ### 7.5 Network kick (`/network kick <nick> [reason]`, ops only)
 
@@ -1039,9 +1105,9 @@ spaces). Everyone thus ends up with the same directory.
     is in in line with the directory: in an invite-only channel without the lock, it
     refreshes its own leaf if that doesn't list the type yet (an update-path-only commit
     with current capabilities); the creator or an op sets the lock once every leaf lists
-    it, and lifts it from a channel the directory says is open. A client upgraded from
-    before the lock also empties its KeyPackage stores and fills them again, once, so that
-    inviters claim KeyPackages that a locked channel admits.
+    it, and lifts it from a channel the directory says is open. Clients from before the lock
+    filled new stores when owner-bound stores came (0.2.94, §6.7), so inviters claim
+    KeyPackages that a locked channel admits.
   * **Not done:** rotating the join secret. Under the lock it adds nothing, since members
     reject joins whatever GroupInfo is in the slot. Without the lock it can't help, because
     a client from before the lock derives the slot from the network secret itself.
@@ -1065,10 +1131,10 @@ still say `closed` (`Channel{closed: true}`, the `closed` fields), and `/join #x
 A secret channel is not announced, has no join slot and no join secret, so no GroupInfo of it
 is ever published. Only members can add people. `/invite <nick> [#chan]` (any member; also
 works for open channels, same path):
-1. claim one KP from the target's KP store and check it is bound to the target (§3.1);
-   skip up to 4 forged or junk ones (`NoKeyPackages` if none is left);
+1. claim one KP from each of the target's devices' stores (§3.2) and check it is bound to the
+   target (§3.1); skip up to 4 that aren't (`NoKeyPackages` if none is left);
 2. commit Add (§8.4);
-3. append `GroupWelcome{welcome}` to the target's Welcome inbox.
+3. append `GroupWelcome{welcome}` to the inbox each claimed KP names (§4).
 
 **Group label.** Every channel and query group carries a GroupContext extension of type
 `0xF2C5` (private-use range) holding `postcard(GroupLabel)`, with
@@ -1203,7 +1269,8 @@ network buffer of anyone outside it, or any server-visible object. Tested in
 ### 8.3 Queries (`/query <nick>`)
 
 Claim one KP per device of the peer (bound, §3.1) and create a 2-member group labelled
-`Query` (§8.2) with a Commit adding them. Deliver `GroupWelcome{welcome}` to their inbox. After
+`Query` (§8.2) with a Commit adding them. Deliver `GroupWelcome{welcome}` to the inboxes their
+KPs name. After
 that, the only Adds are a member's own devices (the sweep, §3.2). A `Query`-labelled Welcome is
 accepted only if its leaves are exactly two members, me and the other one, all bound, and the
 sender is the other one or one of my own devices. **One query group per peer, the same on
@@ -1214,7 +1281,7 @@ stays). This is the one rule every party can evaluate the same way from what it 
 Welcome from my own device may be the creating commit or a sweep (§3.2) into a group the
 peer made, so neither the sender nor "I created mine" tells who made which group. It makes
 two of my devices that open the same query at once converge (both deliver Welcomes to the
-peer's inbox and to mine; everyone keeps the lower ID, and the sweep brings stragglers into
+peer's devices and to mine; everyone keeps the lower ID, and the sweep brings stragglers into
 it), and it still settles both members opening at once. A peer can make my client switch to
 a new group of theirs by choosing a lower ID: a nuisance within a conversation they are
 already party to, not a gain. A Welcome for a group ID I already hold is ignored.
@@ -1299,9 +1366,9 @@ Skip **own entries:** a client can't decrypt its own PrivateMessages. Remember t
 own appends got per mailbox and skip them, using the local echo instead. Cursors (last seq
 seen) persist per mailbox.
 
-Also poll per network: my Welcome inbox (and, for an hour after a rotation, the previous
-generation's), invite mailboxes for my unused invites, and (while joining) the invite mailbox
-I posted to.
+Also poll per network: my Welcome inboxes (every inbox my KPs named in the last 30 days, §4,
+and, for 30 days after upgrading from before 0.2.94, the member-wide ones), invite mailboxes
+for my unused invites, and (while joining) the invite mailbox I posted to.
 
 **Network before channel commits.** Channel and query commits are judged against the network
 (binding, ops, and since v3 who is still a member). Before processing a channel or query page
@@ -1835,8 +1902,8 @@ on the wire. `Client::dev_info(network)` returns, for one network:
 * my member ID and fingerprint; a short ID of the current write key (first 8 bytes of its key
   hash, never the key) and whether its registration on the server is still pending;
 * the network epoch mailbox (inner and outer ID, cursor) and the previous one while it's
-  polled; my Welcome inbox and KP store (inner and outer), and the previous generation's
-  Welcome inbox while it's polled; open invites (mailbox, created, expires);
+  polled; my newest Welcome inbox and my KP store (inner and outer), and the member-wide
+  Welcome inbox from before 0.2.94 while it's read; open invites (mailbox, created, expires);
 * every network member: member ID, nick, fingerprint, op, me;
 * every channel and query: display name, kind, group ID, epoch, member count, current and
   previous epoch mailbox, join slot for open channels.
@@ -1865,7 +1932,7 @@ opened and unlocked. Nothing is fetched in the background.
 |---|---|
 | Per-network write key: the server sees which network a write is for while handling it (not stored) | Privacy Pass-style anonymous rate-limited tokens (ARC), per network |
 | All of a client's polls share a connection and IP (TLS-only and jittered polling are done, §6.6, §11) | OHTTP relay per request |
-| Network secret rotates only on removals; between removals KP store / Welcome inbox IDs are stable per member (linkable pseudonyms on the server) | Derive KP/Welcome mailboxes per network epoch |
+| Network secret rotates only on removals; between removals a device's KP store ID is stable, and the server sees the device's network key on every deposit, so it can link the device's stores across generations too. Welcome inboxes rotate every 2 days but are linked by who polls them (M6) | Blinded owner keys (a per-generation key the server can't link to the last); OHTTP for polls |
 | Join slot key: all network members can read an open channel's GroupInfo and current epoch mailbox ID (open channels are network-public anyway) | same |
 | Network invites need the op online; auto-accept | Offline invites via an external commit to the network, plus op approval UI |
 | Encryption at rest is on by default for new data dirs but can be declined on desktop and in the TUI (§9.1); plaintext dirs are owner-only files. File sizes, counts and mtimes show; no rollback protection; whole-file rewrites | Touch ID by default; per-record encryption (e.g. SQLCipher) instead of rewriting whole files; a monotonic counter against rollback |
@@ -1896,13 +1963,14 @@ opened and unlocked. Nothing is fetched in the background.
   usually lands in a larger bucket than a chat line.
 * **Which client reads and writes which mailboxes.** Each client polls all of its mailboxes
   every 2 s, in a fixed order, from one IP and usually one connection: the current and
-  previous epoch mailbox of every group, its own KP store and Welcome inbox. So the server
-  can:
+  previous epoch mailbox of every group and its Welcome inboxes; every 30 s it also reads its
+  KP store's count. So the server can:
   * link one client's mailboxes to each other, and across epochs (the new epoch's mailbox
     shows up in the same poll cycle the old one stops);
   * see which clients poll the same mailbox, i.e. **who shares a group with whom**, and so
     reconstruct the membership graph of every group by IP, without learning names;
-  * follow a member's KP store / Welcome inbox until the next removal rotates them (§7.4).
+  * follow a device's KP store until the next removal rotates it (§7.4), and link its Welcome
+    inboxes to each other by who polls them.
   (Earlier text said only "link one client's groups but not name them"; that understated
   it. Fix: §14 M6.)
 * **Shared files (§8.8):** a burst of slot PUTs of 768 KiB blobs (plus one smaller) into one
@@ -1919,6 +1987,12 @@ opened and unlocked. Nothing is fetched in the background.
   and timing. What it **stores** is only what §6.1 lists: outer IDs, which don't say which
   network they belong to, plus the network IDs, key hashes, ticket hashes and invite-key
   hashes, with the day each network was last written to.
+* **KeyPackage stores** (§6.2): each device's Ed25519 key in the network (deposits and counts
+  are signed with it, so the server can link the device's stores across generations), the
+  hash of its claim token, how many KPs it holds, and when one-time KPs and the last resort are
+  claimed: so it sees when a device is being added to groups, and from the claimer's IP, by
+  whom. Welcomes are padded to 64 KiB or more, so their size says only whether the group has
+  more than a few dozen members.
 * **Network creation:** a ticket was redeemed at a time, and a network ID appeared. Whoever
   minted the ticket knows whom they gave it to; the server records neither.
 * **Several devices** (§3.2): each device polls my mailboxes from its own IP, so the server
@@ -1936,18 +2010,25 @@ opened and unlocked. Nothing is fetched in the background.
 
 ### 13.1 What others on the network learn about secret channels and queries
 
-A **network member** who isn't in a secret channel can derive every member's Welcome inbox
-and open its envelopes. (An **ex-member** could too, until v3: their `network_secret` is now
-rotated away at their removal, §7.4, so this is limited to what they saw while a member.)
-Since v2 they learn:
-* that member *X* was added to **some** channel or query, and when (one `GroupWelcome` per
-  invite, appended at invite time), and how many such invitations *X* got;
-* a rough size of that group: the Welcome carries the ratchet tree, so its bucketed size grows
-  with the group. Measured: 2–3 members → 8 KiB bucket, 4–7 → 16 KiB, 8–15 → 32 KiB. A query
-  (2 members) looks exactly like a small channel, open or secret;
-* the KeyPackageRef of the KP it was encrypted to (the MLS Welcome header) and the ciphersuite:
-  this names *X*'s KP, which they knew from the inbox anyway;
-* via the unauthenticated `/v2/kp/count`, that one of *X*'s KPs was just claimed (M2).
+A **network member** who isn't in a secret channel can derive every device's KP store and its
+claim token, but not the Welcome inboxes the KPs name (§4): each one is read only by
+whoever claims the KP. Before 0.2.94 every member could derive every member's Welcome inbox
+and read the count of every store, and so saw when, how often and (from the Welcome's size)
+into roughly how big a group anyone was invited (M1-residual, M2). (An **ex-member** could do
+the same until v3: their `network_secret` is rotated away at their removal, §7.4.) Since
+0.2.94, a member who claims one of *X*'s KPs, which uses it up, learns:
+* the inbox it names, and so every Welcome sent with *X*'s KPs that name the same inbox: those
+  *X*'s device deposited in the same 2 days, or, if it was *X*'s last resort, any for as long
+  as that stays in the store; for each, that *X* was added to **some** channel or query, and
+  when;
+* the Welcome's size class: up to a few dozen members, all look the same (64 KiB); bigger
+  groups take 256 KiB or more;
+* from the MLS Welcome header, the KeyPackageRef of the KP it was encrypted to and the
+  ciphersuite.
+
+A member who keeps claiming *X*'s one-time KPs (up to 32 an hour per device, §6.2) pushes
+invitations onto the last resort, whose inbox they then know, and whose Welcomes lose forward
+secrecy until *X*'s device replaces it (at most daily, §7.3).
 
 The **inviter** learns nothing from my client about my other channels: a Welcome is accepted
 the same way whether or not I'm already in a channel of that name (§8.2a; test
@@ -2452,13 +2533,33 @@ together. Encrypted data dirs migrate on their first open; older builds can't re
   `a_rolled_back_file_is_refused`, `a_planted_plaintext_dir_is_refused`,
   `an_encrypted_dir_from_before_counters_migrates`.
 
+Fixes in release 0.2.94 (2026-12-14; server API v4 and database schema 4: clients and the
+server update together. Data dirs and server databases carry over on their own, §6.7):
+* **KeyPackage stores (M2, #4), narrowed.** A device's store is bound to its key in the
+  network: only the device deposits (no junk) and reads the count (no watching), and claims
+  need a token derived from the network secret. A store keeps a last-resort KP, so draining it
+  no longer stops invitations, and hands out at most 32 one-time KPs an hour (§4, §6.2). The
+  row below is narrowed to what members can still do. Tests:
+  `a_member_without_the_claim_token_cannot_drain_a_store`,
+  `only_the_owner_deposits_and_reads_the_count`, `an_empty_store_hands_out_its_last_resort`,
+  `claims_past_the_hourly_cap_get_the_last_resort` (server);
+  `a_member_cannot_fill_or_watch_another_members_store`,
+  `draining_a_store_doesnt_stop_invites` (core).
+* **Invitation timing and size (M1-residual, #3), narrowed.** Each KP names a Welcome inbox
+  that only its claimer learns; a device makes a new one every 2 days and with every
+  generation. Welcomes are padded to at least 64 KiB, so groups up to a few dozen members
+  look alike (§4, §5). Decoy Welcomes are not done (deferred). Tests:
+  `a_member_cant_tell_when_another_was_invited`,
+  `welcomes_of_different_group_sizes_look_alike`, `m1_welcome_inboxes_reveal_no_group_label`,
+  `an_upgraded_device_reads_its_old_inbox_for_a_while`, `inboxes_rotate_and_retire`.
+
 Still open, by design or because the fix is a redesign. Each row is a GitHub issue labelled
 `known-limitation` (https://github.com/vfilby/rainshadow/issues?q=label%3Aknown-limitation):
 
 | ID | Limitation | Intended fix |
 |---|---|---|
-| M1-residual | Current members still see that a member received *an* invitation, when, how many, and its group-size bucket (§13.1). Ex-members no longer do (v3). | Per-network-epoch Welcome inbox and KP store IDs; pad Welcomes to one bucket per size class or a fixed size; decoy Welcomes. |
-| M2 | KP stores are addressed by `network_secret` + member ID. Any current member can **drain** a victim's KPs (they can't be invited or queried until they top up) or **plant junk** (claims skip up to 4 bad KPs, but enough junk still blocks), and the unauthenticated `/v2/kp/count` lets them watch when the victim is invited. Ex-members can't since v3 (rotation). | Per-epoch store IDs, claim tokens handed out inside the network group. |
+| M1-residual | Since 0.2.94 only whoever claims one of a member's KPs learns the Welcome inbox it names (§13.1). A member who claims one sees, for the next 2 days of that device's KPs (or as long as the last resort they got stays), that the member was invited, and when. Welcomes to groups of more than a few dozen members are bigger (256 KiB and up). The server sees all of this, and who claimed. | Decoy Welcomes (deferred); a fresh inbox per KP once clients can read many inboxes cheaply. |
+| M2 | Every current member holds every store's claim token, so one can still claim a member's one-time KPs, up to 32 an hour per device. Invitations then use the last resort, whose Welcomes lose forward secrecy until the device replaces it (at most daily), and whose inbox the drainer knows. | Per-member claim credentials the server can rate-limit without learning who claims (anonymous tokens). |
 | Key squatting | Any holder of a still-valid network key may register a successor (§7.4), because the server can't verify MLS. A removed member running a modified client can do so during the 300 s grace and keep **write** access to the network's scope: storage abuse within that network. They can't compute any current object ID, so they read nothing and can't touch the network's real mailboxes. The same holds for 7 days after the grace (the rekey window), which exists so honest members can't be locked out. A current member can also register a successor at any time, which makes every member rekey (a network commit) within about a minute: a nuisance, like H2-residual, not a lockout. Only if every honest member stays offline for the whole 7-day window after such a registration does the network become unwritable. Write revocation therefore holds against stock clients, and is bounded (storage, 7 days to start) against modified ones. Since 0.2.84 such a key can't write to any epoch mailbox either (§6.2). Server-verifiable rotation doesn't help: the epoch keys the server could check belong to the epoch the removal is posted in, which the removed member holds (§7.4). | Per-network quotas; Privacy Pass-style tokens; a rotation the server accepts only when more than one current member's device confirms it, which needs the server to count members it can't see. |
 | L5 | Epoch gossip (§8.11) covers the network group and open channels only. A server that forks or withholds a secret or invite-only channel or a query goes unnoticed, because naming those in the network group would tell every network member who shares them. A member can also make others warn by lying about an authenticator (the warning names it). | Compare authenticators of shared secret groups pairwise in each pair's query, or out of band. |
 | L7 | Size buckets still let the server tell members' commits (usually a larger bucket) from chat in an epoch mailbox, and it sees which entries are external commits (signed with the join key) and each mailbox's two public epoch keys. Routes tell KP stores and slots (GroupInfo, file chunks) from append logs. The commit flag is gone (0.2.84). | Pad handshake messages and chat to shared buckets, with decoy traffic. |

@@ -15,6 +15,36 @@ Report security problems privately through the repository's
 [security advisories](https://github.com/vfilby/rainshadow/security/advisories/new), not in a
 public issue.
 
+## 0.2.94 (2026-12-14): owner-bound KeyPackage stores, private invitation inboxes
+
+Server API v4 and database schema 4: update the server and every client together. Existing
+data directories and server databases carry over on their own.
+
+- **KeyPackage draining, junk and counts (M2, narrowed).** Any network member could take all
+  of another member's KeyPackages, so nobody could invite them until their client refilled
+  its store, fill the store with junk KeyPackages, and read its count to see when they were
+  invited. Each device's store is now bound to the device's key in the network: the server
+  takes deposits and count requests only when that key signs them, and claims only with a
+  token derived from the network secret. A store keeps a last-resort KeyPackage, which a
+  claim on an empty store returns and leaves in place, and hands out at most 32 one-time
+  KeyPackages an hour. Members can still take one-time KeyPackages, which moves invitations
+  onto the last resort. Tests: `a_member_without_the_claim_token_cannot_drain_a_store`,
+  `only_the_owner_deposits_and_reads_the_count`, `an_empty_store_hands_out_its_last_resort`
+  and `claims_past_the_hourly_cap_get_the_last_resort` in the server's `tests/api.rs`;
+  `a_member_cannot_fill_or_watch_another_members_store` and
+  `draining_a_store_doesnt_stop_invites` in `rainshadow-core/src/kpstore_tests.rs`.
+- **Invitation timing and group size (M1-residual, narrowed).** Every network member could
+  read every member's Welcome inbox, so they saw when anyone was invited, how often, and from
+  the Welcome's size roughly how big the group was. Each KeyPackage now names the inbox its
+  Welcome goes to, and only whoever claims it learns that inbox. A device starts a new inbox
+  every 2 days and with every network generation. Welcomes are padded to at least 64 KiB, so
+  groups of up to a few dozen members look alike. A member who claims one of a device's
+  KeyPackages can still watch that inbox. Decoy Welcomes are deferred. Tests:
+  `a_member_cant_tell_when_another_was_invited`,
+  `welcomes_of_different_group_sizes_look_alike`, `an_upgraded_device_reads_its_old_inbox_for_a_while`
+  and `inboxes_rotate_and_retire` in `kpstore_tests.rs`, and
+  `m1_welcome_inboxes_reveal_no_group_label` in `adversarial_tests.rs`.
+
 ## 0.2.91 (2026-12-14): signed notification previews, rollback checks at rest
 
 No protocol bump, but notification previews, the iOS extension's bridge call and the

@@ -81,12 +81,12 @@ export const forkingServer =
 export function networkInfers(network: string): Claim[] {
   return [
     {
-      lead: "That someone got an invitation, and when.",
-      rest: ` Anyone on ${network} can see that a member was added to some channel or direct conversation, when, and how many times. Not which one, or by whom.`,
+      lead: "Sometimes, that someone got an invitation, and when.",
+      rest: ` Someone on ${network} who takes one of a member's invitation keys can see invitations sent with that device's keys from the same couple of days. Taking keys uses them up. Not which channel or conversation, or by whom.`,
     },
     {
-      lead: "Roughly how big that group is.",
-      rest: " The invitation's size grows with the group: 2–3 people, 4–7, 8–15. A direct conversation looks like a small channel.",
+      lead: "Whether that group is very big.",
+      rest: " Invitations are padded, so groups of up to a few dozen people look alike. A direct conversation looks like a small channel.",
     },
     {
       lead: "Open channels are public to the network.",
@@ -179,7 +179,7 @@ export function whoSeesWhat(o: {
         ]
       : [
           { reach: "no", text: "No" },
-          { reach: "partly", text: "Only that someone got an invitation, when, and the group's rough size" },
+          { reach: "partly", text: "Usually nothing. Someone who took their invitation keys can see that an invitation came, and when" },
           { reach: "no", text: "No" },
         ],
   };
@@ -262,7 +262,7 @@ export function addPreview(o: { nick: string; me: string; channel: string; netwo
     wontSee: ["anything said before this moment", `anything ${o.nick}'s own device doesn't already hold`],
     seam: `${o.me} added ${o.nick}. ${o.members.length + 1} can read from here on.`,
     rest: o.closed
-      ? `Others on ${o.network} can't tell what ${o.nick} was added to, only that an invitation went to them, and when.`
+      ? `Others on ${o.network} can't tell what ${o.nick} was added to, and usually not that they were added at all.`
       : `${o.channel} is listed: everyone on ${o.network} sees ${o.nick} join it.`,
   };
 }

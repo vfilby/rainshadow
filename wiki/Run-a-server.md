@@ -300,6 +300,11 @@ and the server refuses commits from clients older than 0.2.84. The migration kee
 stored message, and clients carry their networks over on their own. To roll back past 0.2.84,
 roll back the clients too.
 
+Release 0.2.94 introduced schema 4 and client API v4 (KeyPackage stores bound to their
+device). Update the server and every client together, as for 0.2.84. The migration adds a
+table and keeps every stored KeyPackage; KeyPackages deposited before it can still be claimed
+until they expire. To roll back past 0.2.94, roll back the clients too.
+
 If a release changes the client API, clients that can't talk to the server say so and keep
 their messages queued until one side is updated.
 

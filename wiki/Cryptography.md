@@ -172,9 +172,11 @@ MLS epoch of the network group that starts a generation
   └─ export_secret("rainshadow/v3/rotate") = R
        ├─ HKDF-Expand(R, "rainshadow/v3/network-secret") → network secret
        │    └─ static PRK = HKDF-Extract("rainshadow/v1/static", network secret)
-       │         ├─ "rainshadow/v1/mailbox|seal/welcome" ‖ member ID       → Welcome inbox
-       │         ├─ "rainshadow/v1/mailbox|seal/kp" ‖ member ID            → KeyPackage store
-       │         ├─ "rainshadow/v3/mailbox|seal/kp-device" ‖ member ‖ fp   → per-device KeyPackage store
+       │         ├─ "rainshadow/v3/mailbox|seal/kp-device" ‖ member ‖ fp   → KeyPackage store tag and seal key
+       │         │    └─ SHA-256("rainshadow/v5/mailbox/kp" ‖ device key ‖ tag) → device KeyPackage store
+       │         ├─ "rainshadow/v5/kp-claim" ‖ store ID                    → claim token
+       │         ├─ "rainshadow/v1/mailbox|seal/welcome" ‖ member ID       → Welcome inbox before 0.2.94
+       │         ├─ "rainshadow/v1/mailbox|seal/kp" ‖ member ID            → KeyPackage store before 0.2.94
        │         └─ "rainshadow/v3/join-secret" ‖ channel group ID         → channel join secret
        │              └─ "rainshadow/v1/mailbox|seal/join"                 → open-channel join slot
        └─ HKDF-Expand(R, "rainshadow/v3/write-key")     → network write key
@@ -246,8 +248,8 @@ inner  = postcard(Payload)
 
 A network's **generation** is a numbered pair of 32-byte secrets:
 
-- The **network secret** is the root for Welcome inboxes, KeyPackage stores, and open-channel
-  join slots.
+- The **network secret** is the root for KeyPackage stores (with each device's key) and
+  open-channel join slots.
 - The **write key** authorizes writes to the network's scope on the server.
 
 Generation 0 is derived when the network is created. A new generation starts with every network
@@ -260,9 +262,9 @@ values when they merge the commit, and the removed member, who isn't in the new 
 client stores each generation's values when it merges the commit, because the exporter of a past
 epoch is gone once later commits arrive.
 
-After a removal, the removed member can no longer compute any new Welcome inbox, KeyPackage
-store, or join slot address, so they can't watch invitations, KeyPackage counts, or open-channel
-GroupInfo.
+After a removal, the removed member can no longer compute any new KeyPackage store or join slot
+address, or claim a KeyPackage that names a new Welcome inbox, so they can't watch invitations
+or open-channel GroupInfo.
 
 ### Write key rotation on the server
 
@@ -333,7 +335,7 @@ the member ID in the link.
   secret, a network removal moves every join slot too.
 - **Secret channels.** No join slot, no join secret, and no GroupInfo is ever published. Members
   add people by claiming one of their KeyPackages, committing an Add, and posting the Welcome
-  to the invitee's Welcome inbox.
+  to the inbox that KeyPackage names.
 - **Direct messages.** A two-member group with the `Query` label. A Welcome for one is accepted
   only if its leaves belong to exactly the two members and all are bound.
 
@@ -536,9 +538,13 @@ was introduced, not the current protocol version.
 | `rainshadow/v4/append` | What an epoch mailbox append signature covers |
 | `rainshadow/v1/mailbox/join`, `…/seal/join` | Open-channel join slot |
 | `rainshadow/v1/mailbox/invite`, `…/seal/invite` | Invite mailbox |
-| `rainshadow/v1/mailbox/kp`, `…/seal/kp` | Member KeyPackage store |
-| `rainshadow/v3/mailbox/kp-device`, `…/seal/kp-device` | Per-device KeyPackage store |
-| `rainshadow/v1/mailbox/welcome`, `…/seal/welcome` | Welcome inbox |
+| `rainshadow/v1/mailbox/kp`, `…/seal/kp` | Member KeyPackage store before 0.2.94 |
+| `rainshadow/v3/mailbox/kp-device`, `…/seal/kp-device` | Device KeyPackage store before 0.2.94; now its tag and seal key |
+| `rainshadow/v5/mailbox/kp` | Device KeyPackage store ID, from the device key and the tag |
+| `rainshadow/v5/kp-deposit`, `rainshadow/v5/kp-count` | What a store's owner signs |
+| `rainshadow/v5/kp-claim`, `rainshadow/v5/claim-hash/kp` | Claim token, and the hash the server keeps |
+| `rainshadow/v5/mailbox/inbox`, `…/seal/inbox` | Welcome inbox, from an inbox secret a KeyPackage names |
+| `rainshadow/v1/mailbox/welcome`, `…/seal/welcome` | Welcome inbox before 0.2.94 |
 | `rainshadow/v1/mailbox/file`, `…/seal/file` | File chunks |
 | `rainshadow/v3/network-secret`, `rainshadow/v3/write-key` | Generation secrets |
 | `rainshadow/v3/join-secret` | Channel join secret |

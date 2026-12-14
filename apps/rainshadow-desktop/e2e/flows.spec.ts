@@ -283,7 +283,7 @@ test.describe("trust surfaces (REDESIGN §6)", () => {
     const dlg = page.getByTestId("details-dialog");
     await expect(dlg).toContainText("Who sees what");
     await expect(page.getByTestId("details-who")).toContainText("Rest of jpod");
-    await expect(page.getByTestId("details-who")).toContainText("Only that someone got an invitation");
+    await expect(page.getByTestId("details-who")).toContainText("Usually nothing");
     await expect(dlg).toContainText("Its tag");
     await page.getByTestId("tab-who").focus();
     await page.keyboard.press("ArrowRight");
@@ -343,7 +343,7 @@ test.describe("trust surfaces (REDESIGN §6)", () => {
     await expect(dlg.getByRole("radio").nth(1)).toHaveAttribute("aria-checked", "true");
     await expect(page.getByTestId("add-preview")).toContainText("won't see");
     await expect(page.getByTestId("add-preview")).toContainText("can read from here on");
-    await expect(page.getByTestId("add-preview")).toContainText("only that an invitation went to them");
+    await expect(page.getByTestId("add-preview")).toContainText("usually not that they were added");
   });
 
   test("⌘⇧F searches everything, grouped by network, and says there's no server search", async ({ page }) => {

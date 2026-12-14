@@ -8,6 +8,17 @@ release lists its commits.
 
 ## Unreleased
 
+### KeyPackage stores only their device can fill, invitations other members can't see
+
+Server API v4 and database schema 4. Update the server and every client together: a client refuses a server with another API version. Existing data directories and server databases carry over on their own.
+
+- Each device's KeyPackage store is bound to the device's key in the network. Only the device can put KeyPackages there or read how many it holds, and taking one needs a token only network members can work out. Another member can no longer fill a store with junk or watch it to tell when someone is invited (#4, narrowed).
+- A store keeps a last-resort KeyPackage. When its one-time KeyPackages run out, or after 32 have been taken in an hour, inviters get that one, so emptying someone's store no longer stops anyone from inviting them (#4).
+- Each KeyPackage names the inbox its invitation goes to, and only whoever takes it learns that inbox. A device starts a new inbox every 2 days and after every removal from the network. Other members can't see when someone is invited unless they take one of that device's KeyPackages (#3, narrowed).
+- Invitations are padded to at least 64 KiB, so groups of up to a few dozen people look alike.
+- The unauthenticated `GET /v2/kp/count` is gone; the count is `POST /v2/n/kp/count`, signed by the device.
+- After the update, each device fills its new store on its first start and reads its old inbox for 30 more days. An inviter that finds a device's new store empty takes a KeyPackage from the old one until those expire.
+
 ### Signed notification previews, rollback-proof encryption at rest, Dev panel fix
 
 No protocol bump, but notification previews, the iOS extension's bridge call and the encrypted file format changed. Update every client and the iOS app together. Encrypted data directories update themselves on their first start; older builds can't read them afterwards.
