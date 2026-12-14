@@ -5,12 +5,13 @@
 //! * `aad` binds the envelope to its mailbox, so a server cannot move ciphertext between
 //!   mailboxes, and (from version 1) to its version byte, so a server cannot relabel a
 //!   ciphertext as another version:
-//!   * version 0 (legacy): `SEAL_AAD_DOMAIN || mailbox_id (32)`
-//!   * version 1: `SEAL_AAD_DOMAIN || 0x01 || mailbox_id (32)`
+//!   * version 0 (legacy, read only): `SEAL_AAD_DOMAIN || mailbox_id (32)`
+//!   * version 1 (written): `SEAL_AAD_DOMAIN || 0x01 || mailbox_id (32)`
 //!
 //!   Every version after 0 must bind its byte the same way. Then a relabelled envelope
 //!   always fails to open: its tag was computed over a different AAD than the reader uses.
-//!   Versions 0 and 1 have the same plaintext format.
+//!   Versions 0 and 1 have the same plaintext format. Entries, slots and files written
+//!   before version 1 stay on the server as version 0, so readers keep accepting it.
 //! * `padded` = `u32be(len(inner)) || inner || 0x00…` up to the smallest bucket in
 //!   [`BUCKETS`] that fits; beyond the largest bucket, rounded up to a multiple of it.
 //! * `inner` = postcard encoding of [`Payload`].
@@ -27,15 +28,15 @@ use crate::ids::{MailboxId, SealKey};
 use crate::wire::Payload;
 use crate::{ProtoError, Result};
 
-/// The legacy envelope version, whose AAD doesn't include the version byte.
+/// The legacy envelope version, whose AAD doesn't include the version byte. Read, no
+/// longer written.
 pub const ENVELOPE_V0: u8 = 0;
 /// Version 1: the version byte is bound into the AAD.
 pub const ENVELOPE_V1: u8 = 1;
-/// Whether [`seal`] writes version 1. Clients from before #29 refuse any version but 0, so
-/// writers stay on 0 until every client in use reads version 1; flip this in a release
-/// after that (SPEC §5). Readers accept both now, which already stops relabelling: a v0
-/// envelope relabelled as v1 (or the reverse) is checked against the wrong AAD and fails.
-pub const WRITE_BOUND_ENVELOPE: bool = false;
+/// Whether [`seal`] writes version 1 (SPEC §5). On since every client in use reads it;
+/// clients from before #29 can't open these envelopes. Readers accept both versions, and a
+/// v0 envelope relabelled as v1 (or the reverse) is checked against the wrong AAD and fails.
+pub const WRITE_BOUND_ENVELOPE: bool = true;
 /// The version [`seal`] writes.
 pub const ENVELOPE_VERSION: u8 = if WRITE_BOUND_ENVELOPE {
     ENVELOPE_V1
@@ -199,7 +200,7 @@ mod tests {
             ));
         }
         assert!(seal_as(2, &k.seal, &k.mailbox, &p).is_err());
-        // Until the writer gate flips, new envelopes stay readable by older clients.
-        assert_eq!(seal(&k.seal, &k.mailbox, &p).unwrap()[0], ENVELOPE_VERSION);
+        // New envelopes are version 1; version 0 ones (stored before) still open, above.
+        assert_eq!(seal(&k.seal, &k.mailbox, &p).unwrap()[0], ENVELOPE_V1);
     }
 }

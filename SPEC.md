@@ -464,8 +464,8 @@ Everything a client stores on a server is a sealed `rainshadow_proto::wire::Payl
 
 ```
 sealed = version || nonce[24] || XChaCha20-Poly1305(seal_key, nonce, aad, padded)
-aad    = "rainshadow/v1/seal" || mailbox_id[32]            -- version 0x00 (legacy)
-aad    = "rainshadow/v1/seal" || 0x01 || mailbox_id[32]    -- version 0x01
+aad    = "rainshadow/v1/seal" || mailbox_id[32]            -- version 0x00 (legacy, read only)
+aad    = "rainshadow/v1/seal" || 0x01 || mailbox_id[32]    -- version 0x01 (written)
 padded = u32be(len inner) || inner || zero pad to bucket
 inner  = postcard(Payload)
 buckets: 512, 2 KiB, 8 KiB, 16 KiB, 32 KiB, 64 KiB, 256 KiB, then multiples of 256 KiB; max sealed 1 MiB
@@ -475,10 +475,10 @@ The AAD binds the blob to its mailbox, and from version 1 to its version byte. E
 after 0 must include its byte in the AAD. A server that relabels an envelope's version then
 makes the receiver check the tag against a different AAD than the sender used, so `open`
 fails instead of parsing the plaintext under the wrong format. Versions 0 and 1 share the
-plaintext format. Readers accept both and refuse any other version. Writers still produce
-version 0 (`WRITE_BOUND_ENVELOPE` in `seal.rs` is off), because clients from before version 1
-existed refuse anything else. Turn it on in a release after every client in use reads
-version 1.
+plaintext format. Writers produce version 1 (`WRITE_BOUND_ENVELOPE` in `seal.rs`). Readers
+accept both, because entries, slots and files written before version 1 stay on the server as
+version 0 until they expire, and refuse any other version. Clients from before version 1
+existed can't open version 1 envelopes.
 
 Why a second layer on top of MLS: PrivateMessage headers carry `group_id` and `epoch` in the
 clear (stable group linkage). External commits, GroupInfo, KeyPackages and Welcomes are not

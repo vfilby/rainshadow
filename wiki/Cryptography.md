@@ -214,16 +214,18 @@ stores, where claiming a KeyPackage removes it.
 ## The outer envelope
 
 ```
-sealed = 0x00 ‖ nonce (24) ‖ XChaCha20-Poly1305(seal key, nonce, aad, padded)
-aad    = "rainshadow/v1/seal" ‖ inner mailbox ID (32)
+sealed = 0x01 ‖ nonce (24) ‖ XChaCha20-Poly1305(seal key, nonce, aad, padded)
+aad    = "rainshadow/v1/seal" ‖ 0x01 ‖ inner mailbox ID (32)
 padded = u32be(length of inner) ‖ inner ‖ zero padding to the bucket size
 inner  = postcard(Payload)
 ```
 
 - **Nonces** are 24 random bytes. XChaCha20's extended nonce makes random nonces safe for any
   realistic number of messages under one key.
-- **The AAD binds the blob to its mailbox**, so the server can't move ciphertext from one
-  mailbox to another without the client noticing.
+- **The AAD binds the blob to its mailbox and its version byte**, so the server can't move
+  ciphertext from one mailbox to another, or relabel its version, without the client
+  noticing. Clients still read version 0 envelopes (first byte `0x00`, no version byte in
+  the AAD), which older releases wrote.
 - **Padding buckets** are 512 bytes, 2 KiB, 8 KiB, 16 KiB, 32 KiB, 64 KiB, and 256 KiB, then
   multiples of 256 KiB. A sealed object is at most 1 MiB.
 
