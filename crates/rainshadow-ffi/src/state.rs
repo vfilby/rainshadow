@@ -48,6 +48,10 @@ pub struct State {
     /// Relays this device posts wakes to (SPEC §8.9), from the app's build settings.
     /// Settable while locked; used at the next start.
     push_relays: Mutex<Vec<String>>,
+    /// Test hook: `unlock` reports here once its key is derived, then waits for the go
+    /// (so a test can lock at exactly that point).
+    #[cfg(test)]
+    pub unlock_pause: Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>,
 }
 
 /// What the app shows first, and what Settings → Security can offer.
@@ -79,6 +83,8 @@ impl State {
             cancel: Mutex::new(CancellationToken::new()),
             failures: Mutex::new((0, None)),
             push_relays: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            unlock_pause: Mutex::new(None),
         }
     }
 
@@ -254,6 +260,14 @@ impl State {
         let dir = self.data_dir.clone();
         let key = blocking(move || Ok(atrest::unlock(&dir, &passcode)?)).await;
         self.record_passcode(&key);
+        #[cfg(test)]
+        {
+            let pause = self.unlock_pause.lock().expect("pause lock").take();
+            if let Some((reached, go)) = pause {
+                let _ = reached.send(());
+                let _ = go.await;
+            }
+        }
         self.start(Some(key?), generation).await
     }
 
