@@ -2,8 +2,8 @@
 //!
 //! Settings come from flags, then environment variables, then `--config <file.toml>`
 //! (same names, snake_case: `listen`, `keys`, `apns_key`, `apns_key_id`, `apns_team_id`,
-//! `apns_topic`, `max_tokens`, `source_rate`, `source_burst`, `bad_token_burst`,
-//! `trust_proxy`), then defaults.
+//! `apns_topic`, `max_tokens`, `batch_window`, `source_rate`, `source_burst`,
+//! `bad_token_burst`, `trust_proxy`), then defaults.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -58,6 +58,11 @@ struct ServeArgs {
     /// Devices tracked in the rate table at once; bounds the relay's memory [default: 16384].
     #[arg(long, env = "RAINSHADOW_PUSH_MAX_TOKENS")]
     max_tokens: Option<usize>,
+    /// Seconds over which pushes are batched: a push waits a random 0 to this for a batch
+    /// (at most twice this), and pushes in a batch leave together in random order, so devices
+    /// woken together are harder to link by timing. 0 sends each push at once [default: 3].
+    #[arg(long, env = "RAINSHADOW_PUSH_BATCH_WINDOW")]
+    batch_window: Option<f64>,
     /// POST requests per second one client IP may sustain; 0 turns the limit off
     /// [default: 10].
     #[arg(long, env = "RAINSHADOW_PUSH_SOURCE_RATE")]
@@ -216,6 +221,13 @@ async fn main() -> anyhow::Result<()> {
     let mut limits = Limits::default();
     if let Some(n) = s.max_tokens.or(f.max_tokens) {
         limits.max_tokens = n.max(1);
+    }
+    if let Some(w) = s.batch_window.or(f.batch_window) {
+        anyhow::ensure!(
+            (0.0..=60.0).contains(&w),
+            "--batch-window must be 0 to 60 seconds"
+        );
+        limits.batch_window = Duration::from_secs_f64(w);
     }
     if let Some(r) = s.source_rate.or(f.source_rate) {
         limits.source_rate = r.max(0.0);

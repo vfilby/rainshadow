@@ -34,7 +34,7 @@ async fn start_relay(key: &KeyPair, rec: Arc<Recorder>) -> String {
         RelayKeys::new(vec![(7, KeyPair::from_seed(*key.seed()))]),
         rec,
         Limits {
-            max_jitter: Duration::ZERO,
+            batch_window: Duration::ZERO,
             cap_window: Duration::from_millis(1),
             token_window: Duration::from_millis(1),
             ..Limits::default()

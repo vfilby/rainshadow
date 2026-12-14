@@ -54,7 +54,7 @@ fn fixture(limits: Limits) -> Fixture {
 
 fn no_jitter() -> Limits {
     Limits {
-        max_jitter: Duration::ZERO,
+        batch_window: Duration::ZERO,
         ..Limits::default()
     }
 }
@@ -207,7 +207,7 @@ async fn a_burst_folds_into_one_push_per_device() {
         )
         .await;
     }
-    advance(Duration::from_secs(3)).await; // past the max jitter
+    advance(Duration::from_secs(3)).await; // past the batch window
     let mut toks: Vec<Vec<u8>> = f.rec.take().into_iter().map(|(_, p)| p.token).collect();
     toks.sort();
     assert_eq!(toks, vec![vec![1; 32], vec![2; 32]]);
@@ -700,4 +700,47 @@ async fn wakes_without_their_slot_token_are_dropped() {
     post_wake(&f, &req).await;
     advance(Duration::from_millis(1)).await;
     assert_eq!(f.rec.count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn wakes_are_released_in_batches() {
+    let window = Duration::from_secs(3);
+    let f = fixture(Limits {
+        batch_window: window,
+        ..Limits::default()
+    });
+    let t0 = Instant::now();
+    // Five devices woken 300 ms apart, each through two groups.
+    for d in 1..=5u8 {
+        for _ in 0..2 {
+            wake0(&f, cap(&f, d).1);
+        }
+        advance(Duration::from_millis(300)).await;
+    }
+    advance(window * 2).await;
+    let p = f.rec.take();
+    let mut toks: Vec<Vec<u8>> = p.iter().map(|(_, p)| p.token.clone()).collect();
+    toks.sort();
+    assert_eq!(toks, (1..=5u8).map(|d| vec![d; 32]).collect::<Vec<_>>(), "one push per device");
+    // Every device woken before the first batch left goes out in it, at the same instant.
+    let first = p.iter().map(|(t, _)| *t).min().unwrap();
+    let in_first = p.iter().filter(|(t, _)| *t == first).count() as u128;
+    assert_eq!(in_first, ((first - t0).as_millis() / 300 + 1).min(5));
+    let mut times: Vec<Instant> = p.iter().map(|(t, _)| *t).collect();
+    times.sort();
+    times.dedup();
+    assert!(times.len() <= 2, "at most two batches for wakes 1.2 s apart: {times:?}");
+    if let [a, b] = times[..] {
+        assert!(b - a >= window / 2, "batches at least half a window apart");
+    }
+    // Latency stays bounded: at most two windows past the last wake.
+    assert!(times[times.len() - 1] - t0 < Duration::from_millis(1200) + window * 2);
+
+    // A later wake for another device opens a batch of its own, a random 0..window later.
+    let t1 = Instant::now();
+    wake0(&f, cap(&f, 9).1);
+    advance(window).await;
+    let p = f.rec.take();
+    assert_eq!(p.len(), 1);
+    assert!(p[0].0 - t1 < window);
 }

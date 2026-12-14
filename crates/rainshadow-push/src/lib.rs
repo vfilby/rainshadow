@@ -1,7 +1,9 @@
 //! rainshadow-push: the push relay (SPEC.md §8.9).
 //!
 //! Senders post a member's opaque wake capability; the relay opens it (only the relay can),
-//! merges wakes per device, and sends one content-free APNs push. It keeps no table of
+//! merges wakes per device, and sends one content-free APNs push. Pushes leave in batches
+//! at a jittered interval, in random order, so devices woken together are harder to link by
+//! timing. It keeps no table of
 //! tokens beyond a few minutes of in-memory rate state, logs no tokens, caps, IPs or
 //! timing, and answers every well-formed wake with 202 so callers can't probe which caps
 //! are live.
@@ -18,7 +20,7 @@
 pub mod apns;
 pub mod keys;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,6 +37,7 @@ use rainshadow_proto::wake::{
     WakeRequest,
 };
 use rand::Rng;
+use rand::seq::SliceRandom;
 use tokio::time::Instant;
 
 pub use apns::{ApnsConfig, ApnsPusher, NoopPusher, Push, PushOutcome, Pusher};
@@ -66,8 +69,12 @@ pub struct Limits {
     /// Sender slots tracked at once (bounds memory). When full, entries past their window
     /// are dropped first; if it is still full, the new slot goes untracked.
     pub max_senders: usize,
-    /// Each push waits a further random 0..this.
-    pub max_jitter: Duration,
+    /// Pushes leave in batches: a device ready to push joins a batch due within two of these
+    /// after that time, or opens one that leaves a random 0..this later (and at least half of
+    /// this after the batch before it). So a push waits at most two of these. Pushes in a
+    /// batch go out together in random order. Zero sends each push as soon as it is ready
+    /// (tests).
+    pub batch_window: Duration,
     /// Devices tracked at once; wakes for new devices beyond this are dropped. Bounded by
     /// memory: `max_tokens * MAX_TOKEN_STATE_BYTES` (56 MiB at the default) must fit the
     /// container, since anyone with the relay's public key can fill the table.
@@ -106,7 +113,7 @@ impl Default for Limits {
             token_window: Duration::from_secs(10),
             sender_window: Duration::from_secs(60),
             max_senders: 65_536,
-            max_jitter: Duration::from_secs(2),
+            batch_window: Duration::from_secs(3),
             max_tokens: 16_384,
             source_rate: 10.0,
             source_burst: 100,
@@ -136,6 +143,13 @@ struct TokenState {
     scheduled: bool,
     preview: Option<Vec<u8>>,
     caps: Vec<[u8; 16]>,
+}
+
+#[derive(Default)]
+struct Batches {
+    due: BTreeMap<Instant, Vec<Vec<u8>>>,
+    /// When the last batch left.
+    left: Option<Instant>,
 }
 
 /// One source's token bucket.
@@ -173,6 +187,8 @@ struct Inner {
     bad_recent: Mutex<VecDeque<Instant>>,
     /// While set and in the future, no push leaves before it.
     slow_until: Mutex<Option<Instant>>,
+    /// Batches due to leave: when, and the devices in each.
+    batches: Mutex<Batches>,
     bad_token_answers: AtomicUsize,
 }
 
@@ -222,6 +238,7 @@ impl Relay {
             bad_tokens: Mutex::new(HashMap::new()),
             bad_recent: Mutex::new(VecDeque::new()),
             slow_until: Mutex::new(None),
+            batches: Mutex::new(Batches::default()),
             bad_token_answers: AtomicUsize::new(0),
         }))
     }
@@ -455,20 +472,51 @@ impl Relay {
             .map(|t| *t + lim.cap_window)
             .unwrap_or(now);
         let token_ready = st.last_sent.map(|t| t + lim.token_window).unwrap_or(now);
-        let jitter = if lim.max_jitter.is_zero() {
-            Duration::ZERO
-        } else {
-            rand::thread_rng().gen_range(Duration::ZERO..lim.max_jitter)
-        };
         let slow = self.slow_until(now).unwrap_or(now);
-        let at = now.max(cap_ready).max(token_ready).max(slow) + jitter;
+        let ready = now.max(cap_ready).max(token_ready).max(slow);
         st.scheduled = true;
-        drop(tokens);
-        let relay = self.clone();
         let token = inner.apns_token;
+        drop(tokens);
+        self.schedule(token, ready);
+    }
+
+    /// Put `token`'s push in the first batch due within two windows after `ready`, or open
+    /// one a random 0..window later, at least half a window after the batch before it. A new
+    /// batch lands before `ready + 1.5 windows` and the next one is past `ready + 2 windows`,
+    /// so batches stay at least half a window apart.
+    fn schedule(&self, token: Vec<u8>, ready: Instant) {
+        let window = self.0.limits.batch_window;
+        if window.is_zero() {
+            let relay = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep_until(ready).await;
+                relay.fire(token).await;
+            });
+            return;
+        }
+        let mut b = self.0.batches.lock().expect("batches lock");
+        if let Some((_, devices)) = b.due.range_mut(ready..=ready + window * 2).next() {
+            devices.push(token);
+            return;
+        }
+        let before = b.due.range(..ready).next_back().map(|(t, _)| *t).or(b.left);
+        let earliest = before.map_or(ready, |t| ready.max(t + window / 2));
+        let at = earliest + rand::thread_rng().gen_range(Duration::ZERO..window);
+        b.due.entry(at).or_default().push(token);
+        drop(b);
+        let relay = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep_until(at).await;
-            relay.fire(token).await;
+            let mut devices = {
+                let mut b = relay.0.batches.lock().expect("batches lock");
+                b.left = Some(b.left.map_or(at, |l| l.max(at)));
+                b.due.remove(&at).unwrap_or_default()
+            };
+            devices.shuffle(&mut rand::thread_rng());
+            for token in devices {
+                let relay = relay.clone();
+                tokio::spawn(async move { relay.fire(token).await });
+            }
         });
     }
 
