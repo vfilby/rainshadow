@@ -135,13 +135,6 @@ fn lock_extensions(before: &Extensions<GroupContext>, lock: bool) -> Result<Exte
     Extensions::from_vec(exts).map_err(mls)
 }
 
-/// SPEC §7.2: refuse joiners whose KeyPackage doesn't advertise device support, and reject
-/// network Adds of such leaves. Off until every client people run advertises it (the
-/// capability shipped with this constant): with it on, a client from before that release
-/// can't join, and a client that still has it off would merge an Add that this one rejects
-/// (a fork), so flip it in a release everyone is on. Tests set the engine field directly.
-const REQUIRE_DEVICE_CAPABLE_JOINERS: bool = false;
-
 /// `label`: channels and queries carry one (SPEC §8.2); the network group doesn't.
 fn create_config(label: Option<&GroupLabel>) -> Result<MlsGroupCreateConfig> {
     let mut b = MlsGroupCreateConfig::builder()
@@ -571,14 +564,16 @@ pub(crate) struct Engine {
     pub(crate) account_in: Vec<(NetworkId, Vec<u8>, AppBody)>,
     /// (network group ID, device ID) → when I last offered that network to that device.
     pub(crate) offered: HashMap<([u8; 16], [u8; 16]), u64>,
-    /// [`REQUIRE_DEVICE_CAPABLE_JOINERS`], as a field so tests can try both sides.
-    pub(crate) require_device_capable_joiners: bool,
     /// Account recovery (SPEC §3.3): the recovery key, for a while after it was typed, so
     /// a removal that spans several networks (or several recoveries) asks for it once.
     pub(crate) recovery_cache: Option<(RecoverySeed, u64)>,
     /// Test hook (adversarial tests): skip the StateSnapshot after the next network add.
     #[cfg(test)]
     pub(crate) t_skip_snapshot: bool,
+    /// Test hook: act like a client from before devices, which adds leaves without the
+    /// device capability (SPEC §7.2).
+    #[cfg(test)]
+    pub(crate) t_admit_pre_devices: bool,
 }
 
 /// What a Welcome into a network group comes with (`adopt_network_welcome`).
@@ -673,9 +668,10 @@ impl Engine {
             thread_out: HashMap::new(),
             account_in: Vec::new(),
             offered: HashMap::new(),
-            require_device_capable_joiners: REQUIRE_DEVICE_CAPABLE_JOINERS,
             #[cfg(test)]
             t_skip_snapshot: false,
+            #[cfg(test)]
+            t_admit_pre_devices: false,
             recovery_cache: None,
         })
     }
@@ -1892,8 +1888,8 @@ impl Engine {
             ));
         }
         // SPEC §7.2: a leaf from a client that predates devices would fork off a network
-        // where members have several. Gated: see `REQUIRE_DEVICE_CAPABLE_JOINERS`.
-        if self.require_device_capable_joiners
+        // where members have several.
+        if self.require_device_capable()
             && matches!(g, GroupRef::Network(_))
             && sc
                 .add_proposals()
@@ -3195,6 +3191,14 @@ impl Engine {
         Ok(())
     }
 
+    /// SPEC §7.2: joiners must advertise device support. Always on outside tests.
+    fn require_device_capable(&self) -> bool {
+        #[cfg(test)]
+        return !self.t_admit_pre_devices;
+        #[cfg(not(test))]
+        true
+    }
+
     async fn handle_join_request(
         &mut self,
         net: NetworkId,
@@ -3204,8 +3208,8 @@ impl Engine {
     ) -> Result<()> {
         let kp = self.parse_kp(kp_bytes)?;
         // SPEC §7.2: a client from before devices would fork off a network where members
-        // have several. Gated: see `REQUIRE_DEVICE_CAPABLE_JOINERS`.
-        if self.require_device_capable_joiners && !device_capable(kp.leaf_node()) {
+        // have several.
+        if self.require_device_capable() && !device_capable(kp.leaf_node()) {
             return Err(ClientError::NotPermitted(format!(
                 "ignored a join request from {nick}: their rainshadow predates several devices \
                  per member and would drop off this network. Ask them to update, then invite again"

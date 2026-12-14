@@ -742,11 +742,9 @@ older/newer rainshadow". The link carries no server credential.
 3. **Op client (automatic while online):** on the first `JoinRequest`:
    * validate the KeyPackage (its member ID must be new to the network: §8.4a rejects a
      second leaf with an existing member ID, e.g. an op's, and one that belonged to a former
-     member, §7.3). Once `REQUIRE_DEVICE_CAPABLE_JOINERS` (`engine.rs`, off today) is on, a
-     KeyPackage whose capabilities lack the devices flag (§3.2) is refused with a notice to
-     the op: that client would reject a member's second leaf and fork off. The same gate
-     makes every member reject a network Add of such a leaf, so it is flipped in a release
-     everyone runs;
+     member, §7.3). A KeyPackage whose capabilities lack the devices flag (§3.2) is refused
+     with a notice to the op: that client would reject a member's second leaf and fork off.
+     Every member also rejects a network Add of such a leaf;
    * `add_members` → commit to the network epoch mailbox with `commit=true` (§8.4);
    * merge, then send a `StateSnapshot` as the **first app message of the new epoch**,
      followed by `ChannelMetaSnapshot` (§8.1a, if the directory has metadata) and

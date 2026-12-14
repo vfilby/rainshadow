@@ -1062,17 +1062,10 @@ impl Engine {
     }
 }
 
-async fn set_gate(cs: &[&crate::Client], on: bool) {
-    for c in cs {
-        c.inner.engine.lock().await.require_device_capable_joiners = on;
-    }
-}
-
-/// With `REQUIRE_DEVICE_CAPABLE_JOINERS` on: alice has two devices; dave's client predates
-/// devices, so his KeyPackage doesn't advertise them. alice's client refuses his join
-/// request (he would reject her second leaf and fork off), and if an inviter whose gate is
-/// off adds him anyway, everyone with the gate on rejects that Add. A current client's
-/// KeyPackage advertises the capability and joins as before.
+/// alice has two devices; dave's client predates devices, so his KeyPackage doesn't
+/// advertise them. alice's client refuses his join request (he would reject her second leaf
+/// and fork off), and if an inviter acting like an old client adds him anyway, everyone else
+/// rejects that Add. A current client's KeyPackage advertises the capability.
 #[tokio::test]
 async fn a_pre_devices_client_cannot_join_a_multi_device_network() {
     let n = setup().await;
@@ -1082,7 +1075,6 @@ async fn a_pre_devices_client_cannot_join_a_multi_device_network() {
     poll_all(&[&n.alice, &phone, &n.bob, &n.carol]).await;
     assert_eq!(n.alice.devices(n.net).await.unwrap().len(), 2);
     let all = [&n.alice, &phone, &n.bob, &n.carol];
-    set_gate(&all, true).await;
 
     // Every KeyPackage a current client makes advertises device support; an old one doesn't.
     {
@@ -1112,8 +1104,8 @@ async fn a_pre_devices_client_cannot_join_a_multi_device_network() {
     poll_all(&all).await;
     assert_eq!(n.alice.networks().await[0].member_count, 3, "nobody was added");
 
-    // An inviter with the gate off adds the old client anyway: the others reject the Add.
-    set_gate(&[&n.alice], false).await;
+    // An inviter acting like an old client adds it anyway: the others reject the Add.
+    n.alice.inner.engine.lock().await.t_admit_pre_devices = true;
     let old_id = MemberId::random();
     {
         let mut e = old_client.inner.engine.lock().await;
@@ -1126,28 +1118,24 @@ async fn a_pre_devices_client_cannot_join_a_multi_device_network() {
     assert_eq!(
         n.alice.inner.engine.lock().await.t_member_count_with(&GroupRef::Network(n.net), &old_id),
         1,
-        "alice (gate off) added the old client"
+        "alice (acting old) added the old client"
     );
     for (who, c) in [("phone", &phone), ("bob", &n.bob), ("carol", &n.carol)] {
         let e = c.inner.engine.lock().await;
         assert_eq!(
             e.t_member_count_with(&GroupRef::Network(n.net), &old_id),
             0,
-            "{who} (gate on) merged a leaf from a client that predates devices"
+            "{who} merged a leaf from a client that predates devices"
         );
     }
 }
 
-/// The other side of the gate (its state today): with `REQUIRE_DEVICE_CAPABLE_JOINERS` off,
-/// a KeyPackage without the capability is added like any other; a current client's join is
-/// unaffected by the gate either way.
+/// The check doesn't wait for anyone to link a second device: an old client is refused
+/// on any network, and a current client joins as before.
 #[tokio::test]
-async fn a_pre_devices_client_can_still_join_while_the_gate_is_off() {
+async fn a_pre_devices_client_is_refused_even_before_anyone_links_a_device() {
     let n = setup().await;
-    assert!(
-        !n.alice.inner.engine.lock().await.require_device_capable_joiners,
-        "the gate is off today; flip this test when it goes on"
-    );
+    let all = [&n.alice, &n.bob, &n.carol];
     let old_client = n.dave().await;
     let invite = n.alice.create_invite(n.net).await.unwrap();
     let old_id = MemberId::random();
@@ -1157,14 +1145,17 @@ async fn a_pre_devices_client_can_still_join_while_the_gate_is_off() {
         let kp = e.t_old_kp(&s, c);
         e.t_post_join_request(&invite, kp, "oldnick").await;
     }
-    poll_ok(&n.alice).await;
-    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
-    for c in [&n.alice, &n.bob, &n.carol] {
+    let events = n.alice.poll_once().await.unwrap();
+    assert!(
+        events.iter().any(|e| matches!(e, Event::Error { text, .. } if text.contains("predates"))),
+        "alice was told why: {events:?}"
+    );
+    poll_all(&all).await;
+    for c in all {
         let e = c.inner.engine.lock().await;
-        assert_eq!(e.t_member_count_with(&GroupRef::Network(n.net), &old_id), 1);
+        assert_eq!(e.t_member_count_with(&GroupRef::Network(n.net), &old_id), 0);
     }
-    // A current client joins with the gate on everywhere.
-    set_gate(&[&n.alice, &n.bob, &n.carol], true).await;
+    // A current client joins.
     let erin_dir = tempfile::tempdir().unwrap();
     let erin = client(&n.t, erin_dir.path()).await;
     let invite = n.alice.create_invite(n.net).await.unwrap();
@@ -1173,7 +1164,7 @@ async fn a_pre_devices_client_can_still_join_while_the_gate_is_off() {
     poll_ok(&erin).await;
     poll_all(&[&n.alice, &n.bob, &n.carol, &erin]).await;
     assert_eq!(erin.networks().await.len(), 1);
-    assert_eq!(n.carol.networks().await[0].member_count, 5);
+    assert_eq!(n.carol.networks().await[0].member_count, 4);
 }
 
 // ---------------------------------------------------------------------------------------
