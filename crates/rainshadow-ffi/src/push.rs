@@ -159,16 +159,6 @@ pub fn network(s: &str) -> R<rainshadow_core::NetworkId> {
     network_from_str(s)
 }
 
-/// `rs_open_preview` argument.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OpenIn {
-    /// The notify keys from the keychain (what `push_notify_keys` handed out).
-    keys: Vec<KeyIn>,
-    /// Base64url sealed preview (the push's `p`).
-    preview: String,
-}
-
 /// One entry of `push_notify_keys`: the published cap and the notify seed, base64url.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -206,23 +196,25 @@ pub struct PreviewOut {
 /// [`rainshadow_proto::wake::PREVIEW_MAX_AGE_MS`] is refused (`stale`): the relay keeps
 /// the latest sealed preview per device and could re-attach it to a later push
 /// (SPEC §8.9). The extension then shows the content-free text.
-pub fn open_preview(args: &[u8]) -> R<PreviewOut> {
-    open_preview_at(args, now_ms())
+///
+/// `keys` is the keychain item exactly as `push_notify_keys` handed it out (a JSON array of
+/// `{cap, seed}`, base64url), so the extension never decodes the seeds into strings of its
+/// own; it wipes its buffer after the call. `preview` is the push's `p` (base64url). One
+/// seed at a time is decoded, used and wiped.
+pub fn open_preview(keys: &[u8], preview: &[u8]) -> R<PreviewOut> {
+    open_preview_at(keys, preview, now_ms())
 }
 
-fn open_preview_at(args: &[u8], now_ms: u64) -> R<PreviewOut> {
-    let a: OpenIn = serde_json::from_slice(args)
-        .map_err(|e| ErrorDto::invalid(format!("bad arguments: {e}")))?;
-    let encoded = Zeroizing::new(a.keys);
-    let mut keys: Zeroizing<Vec<([u8; 32], Vec<u8>)>> = Zeroizing::new(Vec::with_capacity(encoded.len()));
+fn open_preview_at(keys: &[u8], preview: &[u8], now_ms: u64) -> R<PreviewOut> {
+    let encoded: Zeroizing<Vec<KeyIn>> = Zeroizing::new(
+        serde_json::from_slice(keys).map_err(|e| ErrorDto::invalid(format!("bad notify keys: {e}")))?,
+    );
+    let preview = std::str::from_utf8(preview).map_err(|_| ErrorDto::invalid("bad preview"))?;
+    let sealed = b64::decode(preview).map_err(|_| ErrorDto::invalid("bad preview"))?;
     for k in encoded.iter() {
-        let seed = b64::decode_array::<32>(&k.seed).map_err(|_| ErrorDto::invalid("bad seed"))?;
+        let seed = Zeroizing::new(b64::decode_array::<32>(&k.seed).map_err(|_| ErrorDto::invalid("bad seed"))?);
         let cap = b64::decode(&k.cap).map_err(|_| ErrorDto::invalid("bad cap"))?;
-        keys.push((seed, cap));
-    }
-    let sealed = b64::decode(&a.preview).map_err(|_| ErrorDto::invalid("bad preview"))?;
-    for (seed, cap) in keys.iter() {
-        let Ok(p) = rainshadow_proto::wake::open_preview(&KeyPair::from_seed(*seed), cap, &sealed)
+        let Ok(p) = rainshadow_proto::wake::open_preview(&KeyPair::from_seed(*seed), &cap, &sealed)
         else {
             continue;
         };
@@ -272,25 +264,17 @@ mod tests {
         let a = KeyPair::generate();
         let b = KeyPair::generate();
         let (cap_a, cap_b) = (vec![1u8; 1300], vec![2u8; 1300]);
-        let sealed = seal_preview(&b.public_key(), &cap_b, &preview(now_ms())).unwrap();
-        let args = serde_json::json!({
-            "keys": [key_json(&a, &cap_a), key_json(&b, &cap_b)],
-            "preview": b64::encode(&sealed),
-        });
-        let out = open_preview(args.to_string().as_bytes()).unwrap();
+        let sealed = b64::encode(&seal_preview(&b.public_key(), &cap_b, &preview(now_ms())).unwrap());
+        let keys = serde_json::json!([key_json(&a, &cap_a), key_json(&b, &cap_b)]).to_string();
+        let out = open_preview(keys.as_bytes(), sealed.as_bytes()).unwrap();
         assert_eq!(out.sender, "orca", "bidi overrides are stripped");
         assert_eq!(out.text.as_deref(), Some("breach"));
-        let args = serde_json::json!({ "keys": [key_json(&a, &cap_a)], "preview": b64::encode(&sealed) });
-        assert_eq!(
-            open_preview(args.to_string().as_bytes()).unwrap_err().kind,
-            "no_key"
-        );
+        let keys = serde_json::json!([key_json(&a, &cap_a)]).to_string();
+        assert_eq!(open_preview(keys.as_bytes(), sealed.as_bytes()).unwrap_err().kind, "no_key");
         // The right key under the wrong cap: the preview was sealed for cap B, not A.
-        let args = serde_json::json!({ "keys": [key_json(&b, &cap_a)], "preview": b64::encode(&sealed) });
-        assert_eq!(
-            open_preview(args.to_string().as_bytes()).unwrap_err().kind,
-            "no_key"
-        );
+        let keys = serde_json::json!([key_json(&b, &cap_a)]).to_string();
+        assert_eq!(open_preview(keys.as_bytes(), sealed.as_bytes()).unwrap_err().kind, "no_key");
+        assert_eq!(open_preview(b"{}", sealed.as_bytes()).unwrap_err().kind, "invalid");
     }
 
     /// The relay could re-attach an old sealed preview to a later push. One sealed more
@@ -300,23 +284,22 @@ mod tests {
         let k = KeyPair::generate();
         let cap = vec![3u8; 1300];
         let now = now_ms();
-        let args = |ts_ms: u64| {
-            let sealed = seal_preview(&k.public_key(), &cap, &preview(ts_ms)).unwrap();
-            serde_json::json!({ "keys": [key_json(&k, &cap)], "preview": b64::encode(&sealed) }).to_string()
-        };
-        assert!(open_preview_at(args(now).as_bytes(), now).is_ok());
-        assert!(open_preview_at(args(now - PREVIEW_MAX_AGE_MS).as_bytes(), now).is_ok(), "just inside");
+        let keys = serde_json::json!([key_json(&k, &cap)]).to_string();
+        let keys = keys.as_bytes();
+        let sealed = |ts_ms: u64| b64::encode(&seal_preview(&k.public_key(), &cap, &preview(ts_ms)).unwrap());
+        assert!(open_preview_at(keys, sealed(now).as_bytes(), now).is_ok());
+        assert!(open_preview_at(keys, sealed(now - PREVIEW_MAX_AGE_MS).as_bytes(), now).is_ok(), "just inside");
         assert_eq!(
-            open_preview_at(args(now - PREVIEW_MAX_AGE_MS - 1).as_bytes(), now).unwrap_err().kind,
+            open_preview_at(keys, sealed(now - PREVIEW_MAX_AGE_MS - 1).as_bytes(), now).unwrap_err().kind,
             "stale"
         );
         assert_eq!(
-            open_preview_at(args(now - 2 * PREVIEW_MAX_AGE_MS).as_bytes(), now).unwrap_err().kind,
+            open_preview_at(keys, sealed(now - 2 * PREVIEW_MAX_AGE_MS).as_bytes(), now).unwrap_err().kind,
             "stale"
         );
         // Through the public entry point, against the real clock.
-        assert_eq!(open_preview(args(now - 2 * PREVIEW_MAX_AGE_MS).as_bytes()).unwrap_err().kind, "stale");
-        assert!(open_preview(args(now).as_bytes()).is_ok());
+        assert_eq!(open_preview(keys, sealed(now - 2 * PREVIEW_MAX_AGE_MS).as_bytes()).unwrap_err().kind, "stale");
+        assert!(open_preview(keys, sealed(now).as_bytes()).is_ok());
     }
 
     #[test]

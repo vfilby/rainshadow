@@ -1,7 +1,9 @@
 // Notify keys (SPEC §8.9): what opens notification previews, in a keychain group shared
-// with the Notification Service Extension. Compiled into both targets. Each entry is the
-// seed of a notify key and the wake cap it was published with (the preview's associated
-// data), both base64url, as the core hands them out.
+// with the Notification Service Extension. Compiled into both targets. The item is the
+// core's `push_notify_keys` answer byte for byte: a JSON array of the seed of each notify
+// key and the wake cap it was published with (the preview's associated data), both
+// base64url. Swift never decodes it: the app stores the core's bytes, and the extension
+// hands the item's bytes to `rs_open_preview` and zeroes them right after.
 //
 // They open previews and nothing else (not messages, not the data dir). They stay readable
 // after the first unlock since boot, because the extension runs while rainshadow is locked;
@@ -9,11 +11,6 @@
 
 import Foundation
 import Security
-
-struct NotifyKey: Codable {
-    let cap: String
-    let seed: String
-}
 
 enum NotifyKeys {
     private static let service = "rainshadow.notify-keys"
@@ -35,24 +32,32 @@ enum NotifyKeys {
         return q
     }
 
-    /// Replace the stored keys.
-    static func save(_ keys: [NotifyKey]) {
+    /// Replace the stored keys with `keys`, the core's `push_notify_keys` bytes (`[]`: none).
+    static func save(_ keys: Data) {
         SecItemDelete(query() as CFDictionary)
-        guard !keys.isEmpty, let data = try? JSONEncoder().encode(keys) else { return }
+        guard !keys.elementsEqual("[]".utf8) else { return }
         var add = query()
-        add[kSecValueData as String] = data
+        add[kSecValueData as String] = keys
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(add as CFDictionary, nil)
         if status != errSecSuccess { NSLog("rainshadow: saving notify keys failed: %d", status) }
     }
 
-    static func load() -> [NotifyKey] {
+    /// Run `body` on the stored keys' bytes, then zero them. The buffer is the one the
+    /// keychain made for this read, so nothing else holds it; Swift makes no copy.
+    /// `nil` when nothing is stored.
+    static func withKeys<R>(_ body: (UnsafeRawBufferPointer) -> R) -> R? {
         var q = query()
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return [] }
-        return (try? JSONDecoder().decode([NotifyKey].self, from: data)) ?? []
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let out,
+              CFGetTypeID(out) == CFDataGetTypeID() else { return nil }
+        let data = out as! CFData
+        let len = CFDataGetLength(data)
+        guard len > 0, let ptr = CFDataGetBytePtr(data) else { return nil }
+        defer { _ = memset_s(UnsafeMutableRawPointer(mutating: ptr), len, 0, len) }
+        return body(UnsafeRawBufferPointer(start: ptr, count: len))
     }
 
     static func clear() {

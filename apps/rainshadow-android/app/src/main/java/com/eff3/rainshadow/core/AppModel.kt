@@ -139,9 +139,9 @@ object AppModel {
 
     // ----- setup, unlock, lock -----
 
-    fun setup(passcode: String) = auth { info = Core.call("setup", args("passcode" to passcode)) }
+    fun setup(passcode: String) = auth { info = Core.callSecret("setup", Core.passcodeBytes(passcode)) }
 
-    fun unlock(passcode: String) = auth { info = Core.call("unlock", args("passcode" to passcode)) }
+    fun unlock(passcode: String) = auth { info = Core.callSecret("unlock", Core.passcodeBytes(passcode)) }
 
     /** Offer biometric unlock: the vault has the wrapping, this device has the sealed key. */
     val biometricReady: Boolean get() = info?.biometricUnlock == true && Biometric.hasSealedKey()
@@ -223,7 +223,7 @@ object AppModel {
     }
 
     suspend fun eraseAll(passcode: String) {
-        val i: AppInfo = Core.call("erase_all", args("passcode" to passcode))
+        val i: AppInfo = Core.callSecret("erase_all", Core.passcodeBytes(passcode))
         live = false
         lockGen++
         wipeMemory()
@@ -232,7 +232,15 @@ object AppModel {
     }
 
     suspend fun changePasscode(old: String, new: String) {
-        info = Core.call("change_passcode", args("old" to old, "new" to new))
+        // old ‖ 0 ‖ new, one buffer wiped after the call.
+        val o = Core.passcodeBytes(old)
+        val n = Core.passcodeBytes(new)
+        val body = ByteArray(o.size + 1 + n.size)
+        o.copyInto(body)
+        n.copyInto(body, o.size + 1)
+        o.fill(0)
+        n.fill(0)
+        info = Core.callSecret("change_passcode", body)
     }
 
     suspend fun setBiometric(on: Boolean, activity: FragmentActivity) {

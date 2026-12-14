@@ -42,18 +42,20 @@ final class NotificationService: UNNotificationServiceExtension {
 
     private final class Box { var result: Data? }
 
+    /// The notify keys are read from the keychain only for this one call, handed to Rust as
+    /// the keychain's own bytes (never decoded into Swift strings), and zeroed right after.
     static func open(_ sealed: String) -> Preview? {
-        let keys = NotifyKeys.load().map { ["cap": $0.cap, "seed": $0.seed] }
-        guard !keys.isEmpty,
-              let args = try? JSONSerialization.data(withJSONObject: ["keys": keys, "preview": sealed]) else { return nil }
         let box = Box()
         let ctx = Unmanaged.passUnretained(box).toOpaque()
+        let preview = Array(sealed.utf8)
         // Synchronous: the callback runs before rs_open_preview returns.
-        args.withUnsafeBytes { a in
-            rs_open_preview(a.bindMemory(to: UInt8.self).baseAddress, a.count, { ctx, ok, data, len in
-                guard ok, let ctx, let data else { return }
-                Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue().result = Data(bytes: data, count: len)
-            }, ctx)
+        _ = NotifyKeys.withKeys { keys in
+            preview.withUnsafeBufferPointer { p in
+                rs_open_preview(keys.bindMemory(to: UInt8.self).baseAddress, keys.count, p.baseAddress, p.count, { ctx, ok, data, len in
+                    guard ok, let ctx, let data else { return }
+                    Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue().result = Data(bytes: data, count: len)
+                }, ctx)
+            }
         }
         return box.result.flatMap { try? JSONDecoder().decode(Preview.self, from: $0) }
     }

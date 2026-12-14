@@ -1,6 +1,8 @@
 // The bridge to rainshadow-core (crates/rainshadow-ffi, src/jni.rs). Keys, MLS state and
 // passcodes stay in Rust; Kotlin sends JSON arguments and gets display DTOs (JSON) or file
-// bytes back. Same methods and arguments as the iOS app and the desktop bridge.
+// bytes back. Same methods and arguments as the iOS app and the desktop bridge. Passcodes
+// and the biometric wrapping key go as a ByteArray body that is wiped after the call
+// (callSecret); the text field's own String is the one copy that can't be wiped.
 package com.eff3.rainshadow.core
 
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -92,13 +94,27 @@ object Core {
                 }
             }
         } finally {
-            // Arguments can hold a passcode or a wrapping key; Rust wiped its copy.
             argBytes.fill(0)
         }
     }
 
     suspend inline fun <reified T> call(method: String, a: JsonObject = JsonObject(emptyMap()), body: ByteArray? = null): T =
         json.decodeFromString(raw(method, a, body).decodeToString())
+
+    /**
+     * A call that carries a secret (a passcode as UTF-8, or the biometric wrapping key): it
+     * goes as the body, never inside the JSON arguments (a String, which can't be wiped),
+     * and [secret] is wiped here once the call is over. Rust wipes its own copy.
+     */
+    suspend inline fun <reified T> callSecret(method: String, secret: ByteArray): T =
+        try {
+            call(method, body = secret)
+        } finally {
+            secret.fill(0)
+        }
+
+    /** A passcode as the body of [callSecret]. */
+    fun passcodeBytes(passcode: String): ByteArray = passcode.toByteArray(Charsets.UTF_8)
 
     /** For calls whose result doesn't matter (`null`). */
     suspend fun run(method: String, a: JsonObject = JsonObject(emptyMap())) {

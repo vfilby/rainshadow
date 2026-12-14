@@ -120,9 +120,10 @@ pub unsafe extern "C" fn rs_call(
     let copy = |p: *const u8, n: usize| -> Vec<u8> {
         if p.is_null() || n == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(p, n) }.to_vec() }
     };
-    // Args can hold a passcode: wiped once the call is over.
+    // The body can hold a passcode or a wrapping key: wiped once the call is over (as are
+    // the args, which shouldn't hold one any more).
     let args = zeroize::Zeroizing::new(copy(args, args_len));
-    let body = copy(body, body_len);
+    let body = zeroize::Zeroizing::new(copy(body, body_len));
     spawn_call(state, method, args, body, move |ok, data| {
         let c = ctx;
         done(c.0, ok, data.as_ptr(), data.len());
@@ -156,7 +157,7 @@ pub(crate) fn spawn_call(
     state: Arc<State>,
     method: String,
     args: zeroize::Zeroizing<Vec<u8>>,
-    body: Vec<u8>,
+    body: zeroize::Zeroizing<Vec<u8>>,
     done: impl FnOnce(bool, &[u8]) + Send + 'static,
 ) {
     let rt = runtime();
@@ -189,21 +190,29 @@ pub(crate) fn spawn_call(
 }
 
 /// For the Notification Service Extension, which has no core: open a sealed preview with
-/// the notify seeds the app left in the shared keychain (SPEC §8.9). `args` is
-/// `{"seeds": [b64url…], "preview": b64url}`; `done` is called once, before this returns,
-/// with the preview JSON (`network`, `channel`, `sender`, `text`, `invite`) or an
-/// `ErrorDto` (`no_key` when no seed opens it).
+/// the notify keys the app left in the shared keychain (SPEC §8.9). `keys` is the keychain
+/// item's bytes as `push_notify_keys` returned them (a JSON array of `{cap, seed}`), handed
+/// over undecoded; `preview` is the push's `p` (base64url). `done` is called once, before
+/// this returns, with the preview JSON (`network`, `channel`, `sender`, `text`, `invite`)
+/// or an `ErrorDto` (`no_key` when no seed opens it). The caller wipes `keys` afterwards.
 ///
 /// # Safety
-/// `args` must point to `args_len` readable bytes (or be null with length 0).
+/// `keys` / `preview` must point to `keys_len` / `preview_len` readable bytes (or be null
+/// with length 0).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rs_open_preview(args: *const u8, args_len: usize, done: RsCallback, ctx: *mut c_void) {
-    let args = zeroize::Zeroizing::new(if args.is_null() || args_len == 0 {
-        Vec::new()
-    } else {
-        unsafe { std::slice::from_raw_parts(args, args_len) }.to_vec()
-    });
-    let (ok, json) = match push::open_preview(&args) {
+pub unsafe extern "C" fn rs_open_preview(
+    keys: *const u8,
+    keys_len: usize,
+    preview: *const u8,
+    preview_len: usize,
+    done: RsCallback,
+    ctx: *mut c_void,
+) {
+    let slice = |p: *const u8, n: usize| -> &[u8] {
+        if p.is_null() || n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(p, n) } }
+    };
+    // Read in place: no copy of the keys is made on this side.
+    let (ok, json) = match push::open_preview(slice(keys, keys_len), slice(preview, preview_len)) {
         Ok(p) => (true, serde_json::to_vec(&p).unwrap_or_default()),
         Err(e) => (false, serde_json::to_vec(&e).unwrap_or_default()),
     };

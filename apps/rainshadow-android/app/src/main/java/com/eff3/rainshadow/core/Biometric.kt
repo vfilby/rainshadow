@@ -9,8 +9,8 @@
 //   * never leaves the secure hardware.
 // The sealed blob is in no_backup/biometric.json, outside the data dir. Rust hands the
 // wrapping key to Kotlin once, when this is turned on (`enable_biometric_key`, as raw bytes
-// in a ByteArray), and gets it back at unlock (`unlock_biometric` with `kek`); Kotlin wipes
-// its copies right after. The only String copy is the base64 argument of `unlock_biometric`.
+// in a ByteArray), and gets it back at unlock (`unlock_biometric`, the raw key as the call's
+// body); Kotlin wipes its copies right after. The key never becomes a String.
 //
 // Any Keystore failure (a corrupt or unreadable entry, a key the hardware no longer accepts)
 // ends in `forget()` and a plain message that says to use the passcode: the passcode
@@ -204,9 +204,8 @@ object Biometric {
             forget()
             throw CoreError("biometric", NO_LONGER_WORKS)
         }
-        val kek = b64(raw)
-        raw.fill(0)
-        return Core.call("unlock_biometric", args("kek" to kek))
+        // The raw key is the call's body, wiped once the call is over (callSecret).
+        return Core.callSecret("unlock_biometric", raw)
     }
 
     private fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)

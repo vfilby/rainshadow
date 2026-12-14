@@ -130,7 +130,8 @@ final class AppModel {
 
     func setup(passcode: String, enableBiometric: Bool) async {
         await auth { [self] in
-            self.info = try await self.core.call("setup", ["passcode": .s(passcode)])
+            var secret = Core.passcodeBytes(passcode)
+            self.info = try await self.core.callSecret("setup", secret: &secret)
             if enableBiometric, self.biometricOffered {
                 // Failing here (e.g. no Face ID enrolled) isn't fatal: the passcode works.
                 if let i: AppInfo = try? await self.core.call("set_biometric", ["enabled": .b(true)]) { self.info = i }
@@ -139,7 +140,10 @@ final class AppModel {
     }
 
     func unlock(passcode: String) async {
-        await auth { [self] in self.info = try await self.core.call("unlock", ["passcode": .s(passcode)]) }
+        await auth { [self] in
+            var secret = Core.passcodeBytes(passcode)
+            self.info = try await self.core.callSecret("unlock", secret: &secret)
+        }
     }
 
     /// Face ID can be set up: the Keychain accepts biometry-bound items here *and*
@@ -223,7 +227,8 @@ final class AppModel {
     }
 
     func eraseAll(passcode: String) async throws {
-        let i: AppInfo = try await core.call("erase_all", ["passcode": .s(passcode)])
+        var secret = Core.passcodeBytes(passcode)
+        let i: AppInfo = try await core.callSecret("erase_all", secret: &secret)
         live = false
         lockGen &+= 1
         wipeMemory()
@@ -399,8 +404,10 @@ final class AppModel {
     }
 
     private func syncNotifyKeys() async {
-        guard live, let keys: [NotifyKey] = try? await core.call("push_notify_keys") else { return }
+        // The core's bytes go to the keychain as they are: never decoded into Strings here.
+        guard live, var keys = try? await core.raw("push_notify_keys") else { return }
         NotifyKeys.save(keys)
+        keys.resetBytes(in: 0..<keys.count)
     }
 
     func setPushWanted(_ on: Bool) async {
@@ -432,7 +439,9 @@ final class AppModel {
     }
 
     func changePasscode(old: String, new: String) async throws {
-        info = try await core.call("change_passcode", ["old": .s(old), "new": .s(new)])
+        // old ‖ 0 ‖ new, one buffer wiped after the call.
+        var secret = Core.passcodeBytes(old) + [0] + Core.passcodeBytes(new)
+        info = try await core.callSecret("change_passcode", secret: &secret)
     }
 
     func setBiometric(_ on: Bool) async throws {

@@ -27,18 +27,24 @@ typedef void (*RsCallback)(void *ctx, bool ok, const uint8_t *data, size_t len);
 /// NULL if `data_dir` isn't valid UTF-8.
 const RsHandle *rs_init(const char *data_dir, uint64_t poll_ms, RsCallback on_event, void *ctx);
 
-/// Call `method` with JSON `args` (may be empty) and an optional byte `body` (send_file).
-/// Inputs are copied before this returns.
+/// Call `method` with JSON `args` (may be empty) and an optional byte `body`: the file for
+/// send_file; the passcode (UTF-8) for setup, unlock and erase_all; old passcode, a 0 byte,
+/// new passcode for change_passcode. Secrets never go in `args`. Inputs are copied before
+/// this returns, and Rust wipes its copy of `body`; the caller wipes its own.
 void rs_call(const RsHandle *h, const char *method,
              const uint8_t *args, size_t args_len,
              const uint8_t *body, size_t body_len,
              RsCallback done, void *ctx);
 
 /// For the Notification Service Extension (no handle needed): open a sealed preview.
-/// `args` = {"seeds": [base64url, ...], "preview": base64url}. `done` is called once,
-/// before this returns: ok = true with {"network", "channel", "sender", "text", "invite"},
-/// or ok = false with an ErrorDto (kind "no_key" when no seed opens it).
-void rs_open_preview(const uint8_t *args, size_t args_len, RsCallback done, void *ctx);
+/// `keys` = the shared keychain item as push_notify_keys returned it (a JSON array of
+/// {"cap", "seed"}, base64url), undecoded; `preview` = the push's "p" (base64url). `done`
+/// is called once, before this returns: ok = true with {"network", "channel", "sender",
+/// "text", "invite"}, or ok = false with an ErrorDto (kind "no_key" when no seed opens it).
+/// Read in place, not copied; the caller wipes `keys` afterwards.
+void rs_open_preview(const uint8_t *keys, size_t keys_len,
+                     const uint8_t *preview, size_t preview_len,
+                     RsCallback done, void *ctx);
 
 #ifdef __cplusplus
 }

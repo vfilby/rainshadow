@@ -68,10 +68,26 @@ impl App {
     }
 
     fn err(&self, method: &str, args: Value) -> Value {
-        let (ok, b) = self.raw(method, args, &[]);
+        self.err_with_args(method, args, &[])
+    }
+
+    fn err_with_args(&self, method: &str, args: Value, body: &[u8]) -> Value {
+        let (ok, b) = self.raw(method, args, body);
         let v: Value = serde_json::from_slice(&b).unwrap();
         assert!(!ok, "{method} should have failed, got {v}");
         v
+    }
+
+    /// A call whose secret (a passcode, a wrapping key) goes as the body, as the apps send it.
+    fn call_with(&self, method: &str, body: &[u8]) -> Value {
+        let (ok, b) = self.raw(method, json!({}), body);
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert!(ok, "{method} failed: {v}");
+        v
+    }
+
+    fn err_with(&self, method: &str, body: &[u8]) -> Value {
+        self.err_with_args(method, json!({}), body)
     }
 
     fn wait_event(&self, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
@@ -123,17 +139,17 @@ fn lifecycle_setup_lock_unlock_erase() {
     assert_eq!(app.call("app_info", json!({}))["phase"], "setup");
     // Nothing runs before setup.
     assert_eq!(app.err("networks", json!({}))["kind"], "locked");
-    assert_eq!(app.err("setup", json!({"passcode": "short"}))["kind"], "invalid");
-    let info = app.call("setup", json!({"passcode": PASSCODE}));
+    assert_eq!(app.err_with("setup", "short".as_bytes())["kind"], "invalid");
+    let info = app.call_with("setup", PASSCODE.as_bytes());
     assert_eq!(info["phase"], "running");
     assert_eq!(app.call("networks", json!({})), json!([]));
     // Setting up twice is refused.
-    assert_eq!(app.err("setup", json!({"passcode": PASSCODE}))["kind"], "invalid");
+    assert_eq!(app.err_with("setup", PASSCODE.as_bytes())["kind"], "invalid");
 
     assert_eq!(app.call("lock", json!({}))["phase"], "locked");
     assert_eq!(app.err("networks", json!({}))["kind"], "locked");
-    assert_eq!(app.err("unlock", json!({"passcode": "wrong passcode"}))["kind"], "wrong_passcode");
-    assert_eq!(app.call("unlock", json!({"passcode": PASSCODE}))["phase"], "running");
+    assert_eq!(app.err_with("unlock", "wrong passcode".as_bytes())["kind"], "wrong_passcode");
+    assert_eq!(app.call_with("unlock", PASSCODE.as_bytes())["phase"], "running");
 
     // Typos in argument names fail loudly; unknown methods too.
     assert_eq!(app.err("set_nick", json!({"network": "00", "nik": "x"}))["kind"], "invalid");
@@ -152,33 +168,80 @@ fn lifecycle_setup_lock_unlock_erase() {
     let (ok, k) = app.raw("enable_biometric_key", json!({}), &[]);
     assert!(ok, "{}", String::from_utf8_lossy(&k));
     assert!(k.len() > 32);
-    let kek = rainshadow_proto::b64::encode(&k[..32]);
+    // ...and goes back as raw bytes too: the call's body, never a JSON string.
+    let kek = k[..32].to_vec();
     let account: Value = serde_json::from_slice(&k[32..]).unwrap();
     assert!(!account["account"].as_str().unwrap().is_empty());
     assert_eq!(app.call("app_info", json!({}))["biometric_unlock"], true);
     assert_eq!(app.call("lock", json!({}))["biometric_unlock"], true);
-    let wrong = rainshadow_proto::b64::encode(&[7u8; 32]);
-    assert_eq!(app.err("unlock_biometric", json!({"kek": wrong}))["kind"], "biometric");
-    assert_eq!(app.err("unlock_biometric", json!({"kek": "short"}))["kind"], "biometric");
-    assert_eq!(app.err("unlock_biometric", json!({}))["kind"], "biometric");
-    assert_eq!(app.call("unlock_biometric", json!({"kek": kek}))["phase"], "running");
+    assert_eq!(app.err_with("unlock_biometric", &[7u8; 32])["kind"], "biometric");
+    assert_eq!(app.err_with("unlock_biometric", &[7u8; 31])["kind"], "biometric");
+    assert_eq!(app.err_with("unlock_biometric", &[])["kind"], "biometric");
+    assert_eq!(app.call_with("unlock_biometric", &kek)["phase"], "running");
     assert_eq!(app.call("set_biometric", json!({"enabled": false}))["biometric_unlock"], false);
     app.call("lock", json!({}));
-    assert_eq!(app.err("unlock_biometric", json!({"kek": kek}))["kind"], "invalid");
-    assert_eq!(app.call("unlock", json!({"passcode": PASSCODE}))["phase"], "running");
+    assert_eq!(app.err_with("unlock_biometric", &kek)["kind"], "invalid");
+    assert_eq!(app.call_with("unlock", PASSCODE.as_bytes())["phase"], "running");
     let info = app.call("set_biometric_availability", json!({"available": false, "reason": "no sensor"}));
     assert_eq!(info["biometric_unavailable_reason"], "no sensor");
 
     // Erasing needs the passcode.
-    assert_eq!(app.err("erase_all", json!({"passcode": "wrong passcode"}))["kind"], "wrong_passcode");
+    assert_eq!(app.err_with("erase_all", "wrong passcode".as_bytes())["kind"], "wrong_passcode");
     assert_eq!(app.call("app_info", json!({}))["phase"], "running");
-    assert_eq!(app.call("erase_all", json!({"passcode": PASSCODE}))["phase"], "setup");
+    assert_eq!(app.call_with("erase_all", PASSCODE.as_bytes())["phase"], "setup");
+}
+
+/// Passcodes and the biometric wrapping key cross the bridge as the call's body (bytes the
+/// app wipes), never inside JSON arguments, which the apps can only build as immutable
+/// strings (#20). The old JSON forms are refused, so nothing sends a secret that way by
+/// mistake.
+#[test]
+fn secrets_cross_the_bridge_as_bytes_only() {
+    let app = App::new();
+    assert_eq!(app.err("setup", json!({"passcode": PASSCODE}))["kind"], "invalid");
+    assert_eq!(app.err_with("setup", &[0xff, 0xfe, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46])["kind"], "invalid", "not UTF-8");
+    assert_eq!(app.call_with("setup", PASSCODE.as_bytes())["phase"], "running");
+
+    // change_passcode: old ‖ 0 ‖ new.
+    let new = "orca pod at lime kiln";
+    let mut body = PASSCODE.as_bytes().to_vec();
+    body.push(0);
+    body.extend_from_slice(new.as_bytes());
+    assert_eq!(app.err("change_passcode", json!({"old": PASSCODE, "new": new}))["kind"], "invalid");
+    assert_eq!(app.err_with("change_passcode", PASSCODE.as_bytes())["kind"], "invalid", "no separator");
+    let mut wrong = b"not the passcode".to_vec();
+    wrong.push(0);
+    wrong.extend_from_slice(new.as_bytes());
+    assert_eq!(app.err_with("change_passcode", &wrong)["kind"], "wrong_passcode");
+    app.call_with("change_passcode", &body);
+    app.call("lock", json!({}));
+    assert_eq!(app.err("unlock", json!({"passcode": new}))["kind"], "invalid");
+    assert_eq!(app.err_with("unlock", PASSCODE.as_bytes())["kind"], "wrong_passcode");
+    assert_eq!(app.call_with("unlock", new.as_bytes())["phase"], "running");
+    assert_eq!(app.err("unlock_biometric", json!({"kek": "AAAA"}))["kind"], "invalid");
+    assert_eq!(app.err("erase_all", json!({"passcode": new}))["kind"], "invalid");
+    assert_eq!(app.call_with("erase_all", new.as_bytes())["phase"], "setup");
+}
+
+/// The body is taken, not copied: the passcode strings own the call's buffer, so wiping
+/// them on drop wipes every byte the app sent.
+#[test]
+fn passcode_bodies_are_moved_not_copied() {
+    let mut body = zeroize::Zeroizing::new(b"old passcode\0new passcode".to_vec());
+    let ptr = body.as_ptr();
+    let (old, new) = dispatch::two_passcodes(&mut body).unwrap();
+    assert_eq!((old.as_str(), new.as_str()), ("old passcode", "new passcode"));
+    assert!(body.is_empty() && body.capacity() == 0, "nothing left behind in the call's buffer");
+    assert_eq!(old.as_ptr(), ptr, "the old passcode is the call's buffer itself");
+    let p = dispatch::passcode(b"salish".to_vec()).unwrap();
+    assert_eq!(p.as_str(), "salish");
+    assert!(dispatch::passcode(vec![0xff]).is_err());
 }
 
 #[test]
 fn nothing_private_is_written_in_plaintext() {
     let app = App::new();
-    app.call("setup", json!({"passcode": PASSCODE}));
+    app.call_with("setup", PASSCODE.as_bytes());
     let link = start_server();
     app.call("create_network", json!({"link": link, "name": "plaintextcanary", "nick": "canarynick"}));
     app.call("lock", json!({}));
@@ -207,8 +270,8 @@ fn two_apps_talk_through_a_real_server() {
     let link = start_server();
     let tahlequah = App::new();
     let blackberry = App::new();
-    tahlequah.call("setup", json!({"passcode": PASSCODE}));
-    blackberry.call("setup", json!({"passcode": PASSCODE}));
+    tahlequah.call_with("setup", PASSCODE.as_bytes());
+    blackberry.call_with("setup", PASSCODE.as_bytes());
 
     let net = tahlequah.call("create_network", json!({"link": link, "name": "jpod", "nick": "tahlequah"}));
     let net = net.as_str().unwrap().to_string();
@@ -262,7 +325,7 @@ fn png_header(w: u32, h: u32) -> Vec<u8> {
 #[test]
 fn file_preview_refuses_huge_dimensions() {
     let app = App::new();
-    app.call("setup", json!({"passcode": PASSCODE}));
+    app.call_with("setup", PASSCODE.as_bytes());
     let link = start_server();
     let net = app.call("create_network", json!({"link": link, "name": "jpod", "nick": "tahlequah"}));
     let chan = app.call("create_channel", json!({"network": net, "name": "#general", "closed": false}));
@@ -299,7 +362,7 @@ fn enable_biometric_key_not_aborted_by_lock() {
     assert!(abortable("networks"), "ordinary calls are still dropped by a lock");
     let _host = BIOMETRIC_HOST.lock().unwrap_or_else(|e| e.into_inner());
     let app = Arc::new(App::new());
-    app.call("setup", json!({"passcode": PASSCODE}));
+    app.call_with("setup", PASSCODE.as_bytes());
     app.call("set_biometric_availability", json!({"available": true}));
     for round in 0..8 {
         let a = app.clone();
@@ -311,13 +374,12 @@ fn enable_biometric_key_not_aborted_by_lock() {
         let (ok, body) = enabling.join().unwrap();
         // Whatever the timing, the vault and the answer agree: a key was handed out if and
         // only if the vault has a wrapping for it, and that key opens it.
-        let info = app.call("unlock", json!({"passcode": PASSCODE}));
+        let info = app.call_with("unlock", PASSCODE.as_bytes());
         assert_eq!(info["biometric_unlock"].as_bool().unwrap(), ok, "round {round}: {}", String::from_utf8_lossy(&body));
         if ok {
             assert!(body.len() > 32);
-            let kek = rainshadow_proto::b64::encode(&body[..32]);
             app.call("lock", json!({}));
-            assert_eq!(app.call("unlock_biometric", json!({"kek": kek}))["phase"], "running");
+            assert_eq!(app.call_with("unlock_biometric", &body[..32])["phase"], "running");
             app.call("set_biometric", json!({"enabled": false}));
         } else {
             let e: Value = serde_json::from_slice(&body).unwrap();
@@ -333,7 +395,7 @@ fn enable_biometric_key_not_aborted_by_lock() {
 #[test]
 fn concurrent_calls_all_answer() {
     let app = App::new();
-    app.call("setup", json!({"passcode": PASSCODE}));
+    app.call_with("setup", PASSCODE.as_bytes());
     let app = Arc::new(app);
     let threads: Vec<_> = (0..16)
         .map(|i| {
@@ -352,12 +414,12 @@ fn concurrent_calls_all_answer() {
 #[test]
 fn a_lock_during_unlock_wins() {
     let app = Arc::new(App::new());
-    app.call("setup", json!({"passcode": PASSCODE}));
+    app.call_with("setup", PASSCODE.as_bytes());
     app.call("lock", json!({}));
     // Argon2id takes a while; lock while it runs, as when the app is backgrounded right
     // after the passcode was submitted.
     let a = app.clone();
-    let unlocking = std::thread::spawn(move || a.raw("unlock", json!({"passcode": PASSCODE}), &[]));
+    let unlocking = std::thread::spawn(move || a.raw("unlock", json!({}), PASSCODE.as_bytes()));
     std::thread::sleep(Duration::from_millis(20));
     app.call("lock", json!({}));
     let (ok, body) = unlocking.join().unwrap();
@@ -371,15 +433,15 @@ fn a_lock_during_unlock_wins() {
 #[test]
 fn wrong_passcodes_back_off() {
     let app = App::new();
-    app.call("setup", json!({"passcode": PASSCODE}));
+    app.call_with("setup", PASSCODE.as_bytes());
     app.call("lock", json!({}));
     for _ in 0..3 {
-        assert_eq!(app.err("unlock", json!({"passcode": "wrong passcode"}))["kind"], "wrong_passcode");
+        assert_eq!(app.err_with("unlock", "wrong passcode".as_bytes())["kind"], "wrong_passcode");
     }
     // Even the right one waits now.
-    assert_eq!(app.err("unlock", json!({"passcode": PASSCODE}))["kind"], "wait");
+    assert_eq!(app.err_with("unlock", PASSCODE.as_bytes())["kind"], "wait");
     std::thread::sleep(Duration::from_millis(1100));
-    assert_eq!(app.call("unlock", json!({"passcode": PASSCODE}))["phase"], "running");
+    assert_eq!(app.call_with("unlock", PASSCODE.as_bytes())["phase"], "running");
 }
 
 #[test]
@@ -388,7 +450,7 @@ fn push_settings_through_the_c_abi() {
     let app = App::new();
     // The allowlist can be set before setup/unlock.
     app.call("set_push_relays", json!({"relays": ["https://push.test"]}));
-    app.call("setup", json!({"passcode": PASSCODE}));
+    app.call_with("setup", PASSCODE.as_bytes());
     let link = start_server();
     app.call("create_network", json!({"link": link, "name": "jpod", "nick": "tahlequah"}));
     assert_eq!(app.call("push_settings", json!({}))["enabled"], false);
@@ -430,10 +492,13 @@ fn push_settings_through_the_c_abi() {
         },
     )
     .unwrap();
-    let args = json!({"keys": keys, "preview": b64::encode(&sealed)}).to_string();
+    // The keychain item goes over exactly as `push_notify_keys` returned it.
+    let (ok, raw_keys) = app.raw("push_notify_keys", json!({}), &[]);
+    assert!(ok);
+    let preview = b64::encode(&sealed);
     let (tx, rx) = mpsc::channel::<Reply>();
     let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
-    unsafe { rs_open_preview(args.as_ptr(), args.len(), on_done, ctx) };
+    unsafe { rs_open_preview(raw_keys.as_ptr(), raw_keys.len(), preview.as_ptr(), preview.len(), on_done, ctx) };
     let (ok, bytes) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(ok);
     let p: Value = serde_json::from_slice(&bytes).unwrap();

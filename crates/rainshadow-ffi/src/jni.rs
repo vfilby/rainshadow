@@ -81,12 +81,13 @@ pub extern "system" fn Java_com_eff3_rainshadow_core_Native_call(
     let copy = |a: &JByteArray| -> Option<Vec<u8>> {
         if a.is_null() { Some(Vec::new()) } else { env.convert_byte_array(a).ok() }
     };
-    // Args can hold a passcode or a wrapping key: wiped once the call is over.
+    // The body can hold a passcode or a wrapping key (Kotlin wipes its array after the
+    // call): this copy is wiped once the call is over, like the args.
     let Some(args) = copy(&args).map(zeroize::Zeroizing::new) else {
         let _ = env.exception_clear();
         return fail(&vm, ErrorDto::invalid("Native.call: couldn't read args"));
     };
-    let Some(body) = copy(&body) else {
+    let Some(body) = copy(&body).map(zeroize::Zeroizing::new) else {
         let _ = env.exception_clear();
         return fail(&vm, ErrorDto::invalid("Native.call: couldn't read body"));
     };

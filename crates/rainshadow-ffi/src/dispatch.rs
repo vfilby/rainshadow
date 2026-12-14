@@ -53,49 +53,71 @@ macro_rules! args {
     }};
 }
 
-/// A 32-byte key, base64url. Wiped when dropped.
-fn key32(s: &str) -> R<Zeroizing<[u8; 32]>> {
-    let bad = || ErrorDto { kind: "biometric".into(), message: "biometric unlock key is malformed; use the passcode".into() };
-    let v = Zeroizing::new(rainshadow_proto::b64::decode(s).map_err(|_| bad())?);
-    if v.len() != 32 {
-        return Err(bad());
+/// The call's body as a 32-byte key (Android's biometric wrapping key, raw); `None` for an
+/// empty body (iOS: the core reads the Keychain). Wiped when dropped.
+fn key32(body: &[u8]) -> R<Option<Zeroizing<[u8; 32]>>> {
+    if body.is_empty() {
+        return Ok(None);
     }
-    let mut k = Zeroizing::new([0u8; 32]);
-    k.copy_from_slice(&v);
-    Ok(k)
+    let k: [u8; 32] = body.try_into().map_err(|_| ErrorDto {
+        kind: "biometric".into(),
+        message: "biometric unlock key is malformed; use the passcode".into(),
+    })?;
+    Ok(Some(Zeroizing::new(k)))
 }
 
-/// Passcode-bearing arguments: zeroized as soon as they're used.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Passcode {
-    passcode: String,
+/// A passcode sent as UTF-8 bytes. The apps send passcodes as the call's body, never in
+/// the JSON arguments, so they can keep them out of immutable strings and wipe their
+/// buffer; here the bytes become the string in place (no copy), wiped when dropped.
+pub(crate) fn passcode(bytes: Vec<u8>) -> R<Zeroizing<String>> {
+    String::from_utf8(bytes).map(Zeroizing::new).map_err(|e| {
+        Zeroizing::new(e.into_bytes());
+        ErrorDto::invalid("the passcode isn't valid text")
+    })
 }
 
-pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out> {
+/// The body of `change_passcode`: the old passcode, a 0 byte, the new one.
+pub(crate) fn two_passcodes(body: &mut Zeroizing<Vec<u8>>) -> R<(Zeroizing<String>, Zeroizing<String>)> {
+    let i = body
+        .iter()
+        .position(|b| *b == 0)
+        .ok_or_else(|| ErrorDto::invalid("change_passcode: expected old ‖ 0 ‖ new"))?;
+    let new = passcode(body[i + 1..].to_vec())?;
+    // Truncating leaves the new passcode's bytes in the spare capacity; the String keeps
+    // the buffer, and wipes all of it when it drops.
+    body.truncate(i);
+    let old = passcode(std::mem::take(&mut **body))?;
+    Ok((old, new))
+}
+
+/// `body` holds secrets for these methods (a passcode, a wrapping key): refuse JSON
+/// arguments, so nothing secret is ever sent the old way by mistake.
+fn no_args(args: &[u8]) -> R<()> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct NoArgs {}
+    parse::<NoArgs>(args).map(|_| ())
+}
+
+pub async fn call(st: &State, method: &str, args: &[u8], mut body: Zeroizing<Vec<u8>>) -> R<Out> {
     match method {
         // ----- lifecycle and encryption at rest (SPEC §9.1) -----
+        // Passcodes and wrapping keys come as the body (bytes), not as JSON arguments.
         "app_info" => ok(st.app_info().await),
         "setup" => {
-            let p = parse::<Passcode>(args)?;
-            st.setup(Zeroizing::new(p.passcode)).await?;
+            no_args(args)?;
+            st.setup(passcode(std::mem::take(&mut *body))?).await?;
             ok(st.app_info().await)
         }
         "unlock" => {
-            let p = parse::<Passcode>(args)?;
-            st.unlock(Zeroizing::new(p.passcode)).await?;
+            no_args(args)?;
+            st.unlock(passcode(std::mem::take(&mut *body))?).await?;
             ok(st.app_info().await)
         }
         "unlock_biometric" => {
-            // `kek` (base64url): Android's app-held wrapping key; iOS reads the Keychain.
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct A {
-                kek: Option<String>,
-            }
-            let a = parse::<A>(args)?;
-            let kek = a.kek.map(Zeroizing::new).map(|s| key32(&s)).transpose()?;
-            st.unlock_biometric(kek).await?;
+            // Android's app-held wrapping key, raw; empty on iOS (the core reads the Keychain).
+            no_args(args)?;
+            st.unlock_biometric(key32(&body)?).await?;
             ok(st.app_info().await)
         }
         // Android only: the app's biometric check (BiometricManager, strong class).
@@ -138,14 +160,9 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
             ok(st.app_info().await)
         }
         "change_passcode" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct A {
-                old: String,
-                new: String,
-            }
-            let a = parse::<A>(args)?;
-            st.change_passcode(Zeroizing::new(a.old), Zeroizing::new(a.new)).await?;
+            no_args(args)?;
+            let (old, new) = two_passcodes(&mut body)?;
+            st.change_passcode(old, new).await?;
             ok(st.app_info().await)
         }
         "set_biometric" => {
@@ -154,8 +171,8 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
             ok(st.app_info().await)
         }
         "erase_all" => {
-            let p = parse::<Passcode>(args)?;
-            st.erase_all(Zeroizing::new(p.passcode)).await?;
+            no_args(args)?;
+            st.erase_all(passcode(std::mem::take(&mut *body))?).await?;
             ok(st.app_info().await)
         }
         // Is there a newer release? (The Android app is sideloaded: nothing else tells it.)
@@ -404,7 +421,7 @@ pub async fn call(st: &State, method: &str, args: &[u8], body: Vec<u8>) -> R<Out
         "send_file" => {
             let a = args!(args, { buffer: BufferRef, name: String, caption: String, replyTo: Option<String> });
             let reply_to = a.replyTo.as_deref().map(msgid_from_str).transpose()?;
-            let id = st.client().await?.send_file_bytes(&buf(&a.buffer)?, &a.name, body, &a.caption, reply_to).await?;
+            let id = st.client().await?.send_file_bytes(&buf(&a.buffer)?, &a.name, std::mem::take(&mut *body), &a.caption, reply_to).await?;
             ok(id.to_hex())
         }
         "file_preview" => {
