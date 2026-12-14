@@ -1660,7 +1660,10 @@ impl Engine {
                 }
                 match self.process_entry(g, &cur, &e)? {
                     Outcome::Normal => {}
-                    Outcome::Invalid(why) => self.ignored(g, &why),
+                    Outcome::Invalid(why) => {
+                        self.ignored(g, &why);
+                        self.note_rejected(g, &cur.mailbox);
+                    }
                     Outcome::Removed => return Ok(true),
                     Outcome::Advanced(keys) => {
                         let gr = self.grec_mut(g)?;
@@ -1746,7 +1749,10 @@ impl Engine {
                     }
                     match self.process_entry(g, &cur, &e)? {
                         Outcome::Normal => {}
-                        Outcome::Invalid(why) => self.ignored(g, &why),
+                        Outcome::Invalid(why) => {
+                            self.ignored(g, &why);
+                            self.note_rejected(g, &cur.mailbox);
+                        }
                         o => {
                             outcome = o;
                             break 'pages;
@@ -3139,6 +3145,11 @@ impl Engine {
             self.report(nb.clone(), &e);
         }
         if self.net(net).is_ok()
+            && let Err(e) = self.join_cap_upkeep(net).await
+        {
+            self.report(nb.clone(), &e);
+        }
+        if self.net(net).is_ok()
             && let Err(e) = self.epoch_gossip_upkeep(net).await
         {
             self.report(nb, &e);
@@ -3602,6 +3613,7 @@ impl Engine {
             recovery_snapshot_open: false,
             recovery_bind_ms: 0,
             epoch_gossip: Default::default(),
+            join_floods: vec![],
             kp: crate::store::KpState { owned: true, ..Default::default() },
         });
         self.dirty = true;
@@ -4140,6 +4152,7 @@ impl Engine {
             recovery_snapshot_open: false,
             recovery_bind_ms: 0,
             epoch_gossip: Default::default(),
+            join_floods: vec![],
             kp: crate::store::KpState { owned: true, ..Default::default() },
         });
         self.dirty = true;
@@ -4526,7 +4539,9 @@ impl Engine {
             .clone()
             .ok_or_else(|| ClientError::Invalid("network not ready".into()))?;
         let k = kdf::join_keys(&kdf::channel_join_secret(&ns, &ann.group_id));
+        let mut capped = false;
         for attempt in 0..COMMIT_ATTEMPTS {
+            capped = false;
             let sealed = t
                 .get_slot(&k.mailbox)
                 .await?
@@ -4651,7 +4666,10 @@ impl Engine {
                         Some(seq)
                     }
                 }
-                AppendOutcome::CommitConflict { .. } => None,
+                AppendOutcome::CommitConflict { .. } => {
+                    capped = true;
+                    None
+                }
             };
             let Some(seq) = lost else {
                 let _ = group.delete(self.provider.storage());
@@ -4700,6 +4718,15 @@ impl Engine {
             }
             self.emit(Event::MembersChanged(b.clone()));
             return Ok(b);
+        }
+        if capped {
+            // The epoch's external-commit cap is full (SPEC §8.1): its members move the
+            // channel to a fresh epoch after a delay, or one of them can invite me now.
+            return Err(ClientError::NotPermitted(format!(
+                "{name} isn't taking joins right now: too many join attempts were made in its \
+                 current state (someone on the network may be doing this on purpose). Try \
+                 again in a few minutes, or ask someone in it to /invite you"
+            )));
         }
         Err(ClientError::Mls(format!(
             "could not join {name}: join info stayed stale (try again)"
@@ -5478,6 +5505,8 @@ mod invite_only;
 #[path = "kpstores.rs"]
 pub(crate) mod kpstores;
 use kpstores::{Claimed, InboxRef};
+#[path = "joinheal.rs"]
+mod joinheal;
 #[path = "gossip.rs"]
 mod gossip;
 

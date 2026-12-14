@@ -502,6 +502,10 @@ pub struct NetworkRec {
     /// Cross-group epoch gossip (SPEC §8.11).
     #[serde(default)]
     pub epoch_gossip: EpochGossip,
+    /// Rejected entries in my open channels' current epochs, to move a channel whose
+    /// external-commit cap is full to a fresh epoch (SPEC §8.1).
+    #[serde(default)]
+    pub join_floods: Vec<JoinFlood>,
     /// My owner-bound KeyPackage store and the Welcome inboxes my KeyPackages name (SPEC §4,
     /// issues #3, #4).
     #[serde(default)]
@@ -569,6 +573,21 @@ pub struct EpochGossip {
     /// peer about, in our query.
     #[serde(default)]
     pub pair_said: Vec<(MemberId, B64, u64)>,
+}
+
+/// An open channel's current epoch as far as its join cap goes (SPEC §8.1): how many
+/// entries in its mailbox I rejected, when that reached the cap, and how many epochs in a
+/// row ended with a full cap.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JoinFlood {
+    pub group: B64,
+    /// The epoch mailbox counted.
+    pub mailbox: MailboxId,
+    pub rejected: u32,
+    /// When `rejected` reached the cap (ms); 0 while it hasn't.
+    pub full_ms: u64,
+    /// Epochs in a row, before this one, that ended with a full cap.
+    pub streak: u32,
 }
 
 /// Another member's `EpochSeen` entry, waiting for me to reach its epoch.

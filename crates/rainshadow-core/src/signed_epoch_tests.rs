@@ -175,7 +175,119 @@ async fn external_join_survives_outsider_junk() {
     assert!(n.bob.history(&ch, 50).await.unwrap().iter().any(|l| l.text == "thanks"));
 }
 
+/// carol, a network member outside #general, fills its current epoch's external-commit cap
+/// with junk.
+async fn fill_join_cap(n: &Net) {
+    let mut e = n.carol.inner.engine.lock().await;
+    let (w, seal_key) = from_join_slot(&mut e, n.net, "#general").await;
+    let t = e.transport_for_net(n.net).unwrap();
+    let mb = w.mailbox();
+    for i in 0..rainshadow_proto::api::MAX_JOINS_PER_MAILBOX {
+        let junk = seal::seal(&seal_key, &mb, &Payload::Mls(vec![i as u8; 8])).unwrap();
+        assert!(matches!(t.append_signed(&w, junk).await, Ok(AppendOutcome::Appended { .. })));
+    }
+}
+
+async fn epoch_of(c: &crate::Client, net: NetworkId, name: &str) -> u64 {
+    let e = c.inner.engine.lock().await;
+    e.load_gref(&e.t_chan(net, name)).unwrap().epoch().as_u64()
+}
+
+/// #11: once members have rejected a full cap's worth of entries in an open channel's
+/// epoch, one of them moves the channel to a fresh epoch after a delay, and the join info
+/// it republishes takes joins again. Before that, a joiner is told to wait or ask for an
+/// invite.
+#[tokio::test]
+async fn a_full_join_cap_heals_with_a_member_commit() {
+    let n = setup().await;
+    n.bob.create_channel(n.net, "#general", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    fill_join_cap(&n).await;
+    let err = n.alice.join_channel(n.net, "#general").await.unwrap_err().to_string();
+    assert!(err.contains("isn't taking joins") && err.contains("/invite"), "{err}");
+
+    n.bob.poll_once().await.unwrap();
+    let before = epoch_of(&n.bob, n.net, "#general").await;
+    {
+        let e = n.bob.inner.engine.lock().await;
+        let f = &e.net(n.net).unwrap().join_floods;
+        assert!(f.len() == 1 && f[0].full_ms != 0, "bob saw the cap fill: {f:?}");
+    }
+    n.bob.poll_once().await.unwrap();
+    assert_eq!(epoch_of(&n.bob, n.net, "#general").await, before, "not before the delay");
+
+    n.bob.inner.engine.lock().await.t_age_floods(n.net, joinheal::HEAL_BASE_MS);
+    n.bob.poll_once().await.unwrap();
+    assert_eq!(epoch_of(&n.bob, n.net, "#general").await, before + 1, "healed");
+    let ach = n.alice.join_channel(n.net, "#general").await.expect("the fresh epoch takes joins");
+    poll_all(&[&n.alice, &n.bob]).await;
+    n.alice.send(&ach, "in", None).await.unwrap();
+    poll_all(&[&n.alice, &n.bob]).await;
+    let bch = chan(&n.bob, n.net, "#general").await;
+    assert!(n.bob.history(&bch, 50).await.unwrap().iter().any(|l| l.text == "in"));
+}
+
+/// #11: a member who fills every new epoch's cap gets one commit per delay, and the delay
+/// doubles with each flooded epoch in a row, up to an hour. Of the channel's members only
+/// the first in line commits. An epoch that ends without a full cap resets the delay.
+#[tokio::test]
+async fn junk_join_floods_cannot_force_endless_commits() {
+    assert_eq!(joinheal::heal_delay(1, 0), 2 * joinheal::heal_delay(0, 0));
+    assert_eq!(joinheal::heal_delay(1000, 0), joinheal::HEAL_MAX_MS);
+    assert_eq!(joinheal::heal_delay(0, 1), joinheal::HEAL_BASE_MS + joinheal::HEAL_STAGGER_MS);
+
+    let n = setup().await;
+    n.bob.create_channel(n.net, "#general", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.alice.join_channel(n.net, "#general").await.unwrap();
+    poll_all(&[&n.alice, &n.bob]).await;
+    let members = [&n.alice, &n.bob];
+    for streak in 0..4 {
+        fill_join_cap(&n).await;
+        poll_all(&members).await;
+        let at = epoch_of(&n.bob, n.net, "#general").await;
+        for c in members {
+            let e = c.inner.engine.lock().await;
+            let f = &e.net(n.net).unwrap().join_floods[0];
+            assert!(f.full_ms != 0 && f.streak == streak, "{f:?}");
+        }
+        let delay = joinheal::heal_delay(streak, 0);
+        for c in members {
+            c.inner.engine.lock().await.t_age_floods(n.net, delay - 1000);
+        }
+        poll_all(&members).await;
+        assert_eq!(epoch_of(&n.bob, n.net, "#general").await, at, "round {streak}: too early");
+        for c in members {
+            c.inner.engine.lock().await.t_age_floods(n.net, 1000);
+        }
+        poll_all(&members).await;
+        for c in members {
+            assert_eq!(epoch_of(c, n.net, "#general").await, at + 1, "round {streak}: one commit");
+        }
+    }
+    // The last heal's epoch ends without a flood: the next full cap starts from the base.
+    {
+        let mut e = n.bob.inner.engine.lock().await;
+        let g = e.t_chan(n.net, "#general");
+        e.refresh_leaf(&g).await.unwrap();
+    }
+    fill_join_cap(&n).await;
+    poll_all(&members).await;
+    let e = n.alice.inner.engine.lock().await;
+    let f = &e.net(n.net).unwrap().join_floods[0];
+    assert!(f.full_ms != 0 && f.streak == 0, "{f:?}");
+}
+
 impl Engine {
+    /// Make every full cap this client noted on `net` look `ms` older.
+    fn t_age_floods(&mut self, net: NetworkId, ms: u64) {
+        for f in &mut self.net_mut(net).unwrap().join_floods {
+            if f.full_ms != 0 {
+                f.full_ms = f.full_ms.saturating_sub(ms);
+            }
+        }
+    }
+
     /// Make this client's state look like a release before signed epoch mailboxes saved
     /// it: every group's current mailbox under its old ID, without signing keys.
     fn t_to_legacy(&mut self) {
