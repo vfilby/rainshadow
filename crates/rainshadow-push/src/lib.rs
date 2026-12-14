@@ -59,6 +59,13 @@ pub struct Limits {
     pub cap_window: Duration,
     /// At most one push per device per this long.
     pub token_window: Duration,
+    /// At most one wake per sender slot of a cap (one member device waking one group on
+    /// one device) per this long. Wakes inside the window are dropped, not folded, so one
+    /// sender can neither spend the cap's pushes nor overwrite other senders' previews.
+    pub sender_window: Duration,
+    /// Sender slots tracked at once (bounds memory). When full, entries past their window
+    /// are dropped first; if it is still full, the new slot goes untracked.
+    pub max_senders: usize,
     /// Each push waits a further random 0..this.
     pub max_jitter: Duration,
     /// Devices tracked at once; wakes for new devices beyond this are dropped. Bounded by
@@ -97,6 +104,8 @@ impl Default for Limits {
         Self {
             cap_window: Duration::from_secs(30),
             token_window: Duration::from_secs(10),
+            sender_window: Duration::from_secs(60),
+            max_senders: 65_536,
             max_jitter: Duration::from_secs(2),
             max_tokens: 16_384,
             source_rate: 10.0,
@@ -153,6 +162,8 @@ struct Inner {
     limits: Limits,
     tokens: Mutex<HashMap<Vec<u8>, TokenState>>,
     caps: Mutex<HashMap<[u8; 16], Instant>>,
+    /// Last accepted wake per (cap ID, sender slot).
+    senders: Mutex<HashMap<([u8; 16], u16), Instant>>,
     sources: Mutex<HashMap<IpAddr, Bucket>>,
     /// Retracted cap IDs with the cap's expiry (ms since the epoch).
     retracted: Mutex<HashMap<[u8; 16], u64>>,
@@ -205,6 +216,7 @@ impl Relay {
             limits,
             tokens: Mutex::new(HashMap::new()),
             caps: Mutex::new(HashMap::new()),
+            senders: Mutex::new(HashMap::new()),
             sources: Mutex::new(HashMap::new()),
             retracted: Mutex::new(HashMap::new()),
             bad_tokens: Mutex::new(HashMap::new()),
@@ -377,12 +389,35 @@ impl Relay {
 
     // ----- waking -----
 
-    /// Queue a wake for the device behind `inner`, merging it with any push already
-    /// scheduled for that device.
-    pub fn wake(&self, inner: CapInner, preview: Option<Vec<u8>>) {
+    /// Whether sender slot `slot` of cap `cap_id` may wake now; if so, its window starts.
+    fn admit_sender(&self, cap_id: [u8; 16], slot: u16, now: Instant) -> bool {
+        let lim = &self.0.limits;
+        let mut senders = self.0.senders.lock().expect("senders lock");
+        if let Some(last) = senders.get(&(cap_id, slot))
+            && now.saturating_duration_since(*last) < lim.sender_window
+        {
+            return false;
+        }
+        if !senders.contains_key(&(cap_id, slot)) && senders.len() >= lim.max_senders {
+            senders.retain(|_, t| now.saturating_duration_since(*t) < lim.sender_window);
+            if senders.len() >= lim.max_senders {
+                return true; // untracked: the cap and token windows still apply
+            }
+        }
+        senders.insert((cap_id, slot), now);
+        true
+    }
+
+    /// Queue a wake for the device behind `inner` from sender slot `sender` (proven by
+    /// `token`), merging it with any push already scheduled for that device.
+    pub fn wake(&self, inner: CapInner, sender: u16, token: &[u8], preview: Option<Vec<u8>>) {
         let lim = &self.0.limits;
         let now = Instant::now();
-        if self.is_retracted(&inner.cap_id) || self.is_paused(&inner.apns_token, now) {
+        if self.is_retracted(&inner.cap_id)
+            || self.is_paused(&inner.apns_token, now)
+            || !ct_eq(&inner.sender_token(sender), token)
+            || !self.admit_sender(inner.cap_id, sender, now)
+        {
             return;
         }
         let mut tokens = self.0.tokens.lock().expect("tokens lock");
@@ -478,6 +513,12 @@ impl Relay {
             .lock()
             .expect("caps lock")
             .retain(|_, t| now - *t < w);
+        let sw = lim.sender_window;
+        self.0
+            .senders
+            .lock()
+            .expect("senders lock")
+            .retain(|_, t| now - *t < sw);
         self.0.sources.lock().expect("sources lock").retain(|_, b| {
             b.refill(now, lim);
             !b.full(lim)
@@ -595,7 +636,7 @@ async fn wake_handler(State(relay): State<Relay>, req: Request) -> Response {
         return StatusCode::BAD_REQUEST.into_response();
     }
     if let Some(inner) = relay.open(&req.cap.0) {
-        relay.wake(inner, req.preview.map(|p| p.0));
+        relay.wake(inner, req.sender, &req.token.0, req.preview.map(|p| p.0));
     }
     StatusCode::ACCEPTED.into_response()
 }

@@ -2276,6 +2276,13 @@ impl Backend for FakeBackend {
         v
     }
 
+    async fn set_wake_blocked(&self, buffer: &BufferId, _nick: &str, _blocked: bool) -> Result<()> {
+        if !self.lock().buffers.iter().any(|b| &b.id == buffer) {
+            return Err(ClientError::NoSuchBuffer);
+        }
+        Ok(())
+    }
+
     async fn set_notify(&self, buffer: &BufferId, level: NotifyLevel) -> Result<()> {
         let info = {
             let mut st = self.lock();

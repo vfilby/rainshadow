@@ -160,6 +160,13 @@ pub enum AppBody {
         proof: Option<Vec<u8>>,
         gating: Option<bool>,
     },
+
+    // ---- notifications (SPEC §8.9) ----
+    /// Any group but a devices group: the sender device's wake sender key there (X25519,
+    /// fresh per group). Publishers of wake caps give each key a slot, so this device can
+    /// wake them. Said once per group, and again when a cap made after that arrives
+    /// without a slot for it (its publisher joined since).
+    WakeSender { pk: [u8; 32] },
 }
 
 /// A buffer named the same way on all of a member's devices: a channel is its group, a

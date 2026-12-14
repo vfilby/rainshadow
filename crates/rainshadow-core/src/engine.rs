@@ -2370,6 +2370,7 @@ impl Engine {
         match (g, msg.body) {
             (GroupRef::Devices(_), body) => self.apply_devices_body(net, &sender.sig, msg.ts_ms, body),
             (_, AppBody::WakeCap(c)) => self.apply_wake_cap(g, sender.member, Some(&sender.sig), msg.ts_ms, c),
+            (_, AppBody::WakeSender { pk }) => self.apply_wake_sender(g, sender, pk),
             (_, body) => {
                 let id = kdf::msg_id(gid, &sender.member, bytes);
                 // From another of my devices: mine too (SPEC §3.2).

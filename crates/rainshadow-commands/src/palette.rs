@@ -91,7 +91,7 @@ pub const CATALOG: &[CmdInfo] = &[
     c("done", "/done [network]", "mark everything read on this network", Args::Optional),
     c("follow", "/follow [msgid]", "follow a thread: new replies count as for you", Args::Optional),
     c("unfollow", "/unfollow [msgid]", "stop following a thread", Args::Optional),
-    c("notify", "/notify [all|you|quiet]", "how loud this buffer is", Args::Optional),
+    c("notify", "/notify [all|you|quiet] | block <nick> | unblock <nick>", "how loud this buffer is, and who may wake you here", Args::Optional),
     c("highlight", "/highlight [list] | add <word> | del <word>", "words that count as mentioning you", Args::Optional),
     c("verify", "/verify <nick>", "mark that you compared their fingerprint (this device only)", Args::Required),
     c("unverify", "/unverify <nick>", "forget a fingerprint comparison", Args::Required),

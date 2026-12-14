@@ -113,6 +113,8 @@ pub trait Backend: Send + Sync {
     async fn followed_threads(&self) -> Vec<ThreadSummary>;
     /// C17 `/notify all|you|quiet`.
     async fn set_notify(&self, buffer: &BufferId, level: NotifyLevel) -> Result<()>;
+    /// `/notify block|unblock <nick>` (SPEC §8.9).
+    async fn set_wake_blocked(&self, buffer: &BufferId, nick: &str, blocked: bool) -> Result<()>;
     /// C17 `/highlight add|del <word>`: returns the list.
     async fn set_highlight(&self, network: NetworkId, word: &str, add: bool) -> Result<Vec<String>>;
     /// C17 `/highlight list`.
@@ -386,6 +388,9 @@ impl Backend for Client {
     }
     async fn set_notify(&self, buffer: &BufferId, level: NotifyLevel) -> Result<()> {
         Client::set_notify(self, buffer, level).await
+    }
+    async fn set_wake_blocked(&self, buffer: &BufferId, nick: &str, blocked: bool) -> Result<()> {
+        Client::set_wake_blocked(self, buffer, nick, blocked).await.map(|_| ())
     }
     async fn set_highlight(&self, network: NetworkId, word: &str, add: bool) -> Result<Vec<String>> {
         if add {

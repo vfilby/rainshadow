@@ -8,12 +8,19 @@
 //!
 //! Private keys (the relay's and the notify keys) are 32-byte seeds; the key pair is
 //! derived from the seed ([`KeyPair::from_seed`]).
+//!
+//! A cap is sender-bound: it names a relay-only `sender_key`, and its [`WakeCap`] hands
+//! each member device a slot and a token for it ([`SenderTokens`]), readable only by that
+//! device. A wake must carry a valid (slot, token), and the relay rate-limits per slot, so
+//! one member can't spend a cap, and dropping one member from the next cap cuts them off.
 
+use hmac::{Hmac, Mac};
 use hpke_rs::hpke_types::{AeadAlgorithm, KdfAlgorithm, KemAlgorithm};
 use hpke_rs::{Hpke, HpkeKeyPair, HpkePublicKey, Mode};
 use hpke_rs_libcrux::HpkeLibcrux;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use zeroize::Zeroize;
 
 use crate::b64::B64;
@@ -42,8 +49,15 @@ pub const CAP_LIFETIME_MS: u64 = 7 * 24 * 3600 * 1000;
 /// Clients republish a cap this long before it expires.
 pub const CAP_REFRESH_MS: u64 = 2 * 24 * 3600 * 1000;
 
+/// Most sender slots in one cap (one per member device in the group).
+pub const MAX_SENDERS: usize = 1024;
+/// Length of a sender token.
+pub const SENDER_TOKEN_LEN: usize = 16;
+
 const CAP_INFO: &[u8] = b"rainshadow/v1/wake-cap";
 const PREVIEW_INFO: &[u8] = b"rainshadow/v1/preview";
+const SENDER_TOKEN_INFO: &[u8] = b"rainshadow/v1/wake-sender";
+const SENDER_SEAL_INFO: &[u8] = b"rainshadow/v1/wake-sender-seal";
 
 /// Which messages wake the member.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +101,26 @@ pub struct WakeCap {
     /// own allowlist: a member could otherwise name a server of theirs and collect every
     /// other member's IP and message timing.
     pub relay: String,
+    /// Each member device's slot and token for this cap; `Some` iff `cap` is. A device
+    /// without a slot can't wake me through this cap.
+    pub senders: Option<SenderTokens>,
+}
+
+/// The sender slots of one cap ([`issue_sender_tokens`]). Slot `i` is `slots[i]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SenderTokens {
+    /// Fresh X25519 public key of this issue.
+    pub epk: [u8; 32],
+    pub slots: Vec<SenderSlot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SenderSlot {
+    /// The first 8 bytes of the device's wake sender key ([`SenderKey`]): which device the
+    /// slot is for.
+    pub hint: [u8; 8],
+    /// The slot's token, masked with a pad only that device can compute.
+    pub sealed: [u8; SENDER_TOKEN_LEN],
 }
 
 /// Longest relay URL in a [`WakeCap`].
@@ -97,9 +131,12 @@ impl WakeCap {
     /// Expiry against the clock is the caller's job.
     pub fn is_valid(&self) -> bool {
         match &self.cap {
-            None => true,
+            None => self.senders.is_none(),
             Some(c) => {
-                c.len() <= MAX_CAP_LEN
+                self.senders
+                    .as_ref()
+                    .is_some_and(|s| s.slots.len() <= MAX_SENDERS)
+                    && c.len() <= MAX_CAP_LEN
                     && c.len() > ENC_LEN
                     && !self.relay.is_empty()
                     && self.relay.len() <= MAX_RELAY_URL_LEN
@@ -122,6 +159,7 @@ impl WakeCap {
             level: WakeLevel::Direct,
             expires_ms: 0,
             relay: String::new(),
+            senders: None,
         }
     }
 }
@@ -153,19 +191,115 @@ pub struct CapInner {
     pub apns_token: Vec<u8>,
     pub apns_env: ApnsEnv,
     pub expires_ms: u64,
+    /// Random per cap: the key of its sender tokens ([`sender_token`]). Only the publisher
+    /// and the relay know it.
+    pub sender_key: [u8; 32],
 }
 
 impl CapInner {
     pub fn new(apns_token: Vec<u8>, apns_env: ApnsEnv, expires_ms: u64) -> Self {
         let mut cap_id = [0u8; 16];
         rand::rngs::OsRng.fill_bytes(&mut cap_id);
+        let mut sender_key = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut sender_key);
         Self {
             cap_id,
             apns_token,
             apns_env,
             expires_ms,
+            sender_key,
         }
     }
+
+    /// The token of sender slot `slot` of this cap.
+    pub fn sender_token(&self, slot: u16) -> [u8; SENDER_TOKEN_LEN] {
+        sender_token(&self.sender_key, &self.cap_id, slot)
+    }
+}
+
+/// `HMAC-SHA256(sender_key, "rainshadow/v1/wake-sender" ‖ cap_id ‖ slot)`, first 16 bytes.
+pub fn sender_token(sender_key: &[u8; 32], cap_id: &[u8; 16], slot: u16) -> [u8; SENDER_TOKEN_LEN] {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(sender_key).expect("HMAC takes any key length");
+    mac.update(SENDER_TOKEN_INFO);
+    mac.update(cap_id);
+    mac.update(&slot.to_be_bytes());
+    let full = mac.finalize().into_bytes();
+    let mut out = [0u8; SENDER_TOKEN_LEN];
+    out.copy_from_slice(&full[..SENDER_TOKEN_LEN]);
+    out
+}
+
+/// A device's wake sender key in one group: an X25519 key pair from a 32-byte seed. Its
+/// public half goes to the group (`AppBody::WakeSender`); publishers mask this device's
+/// token so only the seed unmasks it. Classical, unlike the rest of §8.9: it guards a
+/// rate-limit credential that lives at most a cap's lifetime, inside MLS.
+pub struct SenderKey(x25519_dalek::StaticSecret);
+
+impl SenderKey {
+    pub fn from_seed(seed: [u8; 32]) -> Self {
+        Self(x25519_dalek::StaticSecret::from(seed))
+    }
+
+    pub fn public(&self) -> [u8; 32] {
+        x25519_dalek::PublicKey::from(&self.0).to_bytes()
+    }
+}
+
+/// The pad that masks slot `slot`'s token: HKDF-SHA256 of the X25519 shared secret, salted
+/// with both public keys. `None` for a non-contributory exchange (a low-order key).
+fn sender_pad(shared: x25519_dalek::SharedSecret, epk: &[u8; 32], pk: &[u8; 32], slot: u16) -> Option<[u8; SENDER_TOKEN_LEN]> {
+    if !shared.was_contributory() {
+        return None;
+    }
+    let mut salt = [0u8; 64];
+    salt[..32].copy_from_slice(epk);
+    salt[32..].copy_from_slice(pk);
+    let hk = hkdf::Hkdf::<Sha256>::new(Some(&salt), shared.as_bytes());
+    let mut info = SENDER_SEAL_INFO.to_vec();
+    info.extend_from_slice(&slot.to_be_bytes());
+    let mut pad = [0u8; SENDER_TOKEN_LEN];
+    hk.expand(&info, &mut pad).expect("16 bytes is a valid HKDF length");
+    Some(pad)
+}
+
+/// Give each device in `recipients` (their [`SenderKey`] public keys) a slot of `inner`'s
+/// cap, in order: slot `i` is `recipients[i]`. Keys that make no shared secret (low order)
+/// get a slot nobody can unmask.
+pub fn issue_sender_tokens(inner: &CapInner, recipients: &[[u8; 32]]) -> Result<SenderTokens> {
+    if recipients.len() > MAX_SENDERS {
+        return Err(ProtoError::TooLarge);
+    }
+    let e = x25519_dalek::StaticSecret::random_from_rng(rand::rngs::OsRng);
+    let epk = x25519_dalek::PublicKey::from(&e).to_bytes();
+    let slots = recipients
+        .iter()
+        .enumerate()
+        .map(|(i, pk)| {
+            let slot = i as u16;
+            let shared = e.diffie_hellman(&x25519_dalek::PublicKey::from(*pk));
+            let mut sealed = inner.sender_token(slot);
+            match sender_pad(shared, &epk, pk, slot) {
+                Some(pad) => sealed.iter_mut().zip(pad).for_each(|(t, p)| *t ^= p),
+                None => rand::rngs::OsRng.fill_bytes(&mut sealed),
+            }
+            let mut hint = [0u8; 8];
+            hint.copy_from_slice(&pk[..8]);
+            SenderSlot { hint, sealed }
+        })
+        .collect();
+    Ok(SenderTokens { epk, slots })
+}
+
+/// My slot and token in `senders`, if the publisher gave me one.
+pub fn claim_sender_token(key: &SenderKey, senders: &SenderTokens) -> Option<(u16, [u8; SENDER_TOKEN_LEN])> {
+    let pk = key.public();
+    let slot = senders.slots.iter().position(|s| s.hint == pk[..8])?;
+    let slot = u16::try_from(slot).ok()?;
+    let shared = key.0.diffie_hellman(&x25519_dalek::PublicKey::from(senders.epk));
+    let pad = sender_pad(shared, &senders.epk, &pk, slot)?;
+    let mut token = senders.slots[slot as usize].sealed;
+    token.iter_mut().zip(pad).for_each(|(t, p)| *t ^= p);
+    Some((slot, token))
 }
 
 /// What the lock screen shows, sealed to the recipient's notify key with the recipient's
@@ -390,6 +524,10 @@ pub fn relay_retract_path() -> String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WakeRequest {
     pub cap: B64,
+    /// The waker's slot in the cap and its token ([`claim_sender_token`]); the relay drops
+    /// a wake whose token doesn't match and limits wakes per slot.
+    pub sender: u16,
+    pub token: B64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<B64>,
 }
@@ -564,9 +702,23 @@ mod tests {
             level: WakeLevel::Direct,
             expires_ms: 1,
             relay: "https://push.example".into(),
+            senders: Some(SenderTokens { epk: [9; 32], slots: vec![] }),
         };
         assert!(ok.is_valid());
         assert!(WakeCap::retract().is_valid());
+        assert!(!WakeCap { senders: None, ..ok.clone() }.is_valid(), "a cap needs its sender slots");
+        let slot = SenderSlot { hint: [0; 8], sealed: [0; SENDER_TOKEN_LEN] };
+        assert!(
+            !WakeCap {
+                senders: Some(SenderTokens { epk: [9; 32], slots: vec![slot; MAX_SENDERS + 1] }),
+                ..ok.clone()
+            }
+            .is_valid()
+        );
+        assert!(
+            !WakeCap { senders: ok.senders.clone(), ..WakeCap::retract() }.is_valid(),
+            "a retraction carries no slots"
+        );
         assert!(
             !WakeCap {
                 relay: String::new(),
@@ -610,6 +762,33 @@ mod tests {
         );
     }
 
+    /// Each device unmasks only its own slot's token, which matches what the relay computes
+    /// from the cap; another device's seed, or a device without a slot, gets nothing.
+    #[test]
+    fn sender_tokens_reach_only_their_device() {
+        let inner = CapInner::new(vec![1; 32], ApnsEnv::Sandbox, 1);
+        let keys: Vec<SenderKey> = (1..=3u8).map(|i| SenderKey::from_seed([i; 32])).collect();
+        let pks: Vec<[u8; 32]> = keys[..2].iter().map(SenderKey::public).collect();
+        let s = issue_sender_tokens(&inner, &pks).unwrap();
+        assert_eq!(s.slots.len(), 2);
+        for (i, k) in keys[..2].iter().enumerate() {
+            let (slot, token) = claim_sender_token(k, &s).expect("issued a slot");
+            assert_eq!(slot, i as u16);
+            assert_eq!(token, inner.sender_token(slot));
+        }
+        assert!(claim_sender_token(&keys[2], &s).is_none(), "no slot for a device left out");
+        // Masked: the sealed bytes aren't the token, and a slot's pad differs per device.
+        assert_ne!(s.slots[0].sealed, inner.sender_token(0));
+        let mut stolen = s.clone();
+        stolen.slots[0].hint = s.slots[1].hint;
+        let (_, t) = claim_sender_token(&keys[1], &stolen).unwrap();
+        assert_ne!(t, inner.sender_token(0), "slot 0's token doesn't unmask under device 1's key");
+        // Tokens are bound to the cap: another cap's key gives other tokens.
+        let other = CapInner::new(vec![1; 32], ApnsEnv::Sandbox, 1);
+        assert_ne!(other.sender_token(0), inner.sender_token(0));
+        assert!(issue_sender_tokens(&inner, &vec![[1; 32]; MAX_SENDERS + 1]).is_err());
+    }
+
     #[test]
     fn relay_urls_normalize() {
         assert_eq!(
@@ -626,10 +805,12 @@ mod tests {
     fn wake_request_json() {
         let r = WakeRequest {
             cap: B64(vec![1, 2, 3]),
+            sender: 2,
+            token: B64(vec![5]),
             preview: None,
         };
         let j = serde_json::to_string(&r).unwrap();
-        assert_eq!(j, r#"{"cap":"AQID"}"#);
+        assert_eq!(j, r#"{"cap":"AQID","sender":2,"token":"BQ"}"#);
         assert_eq!(serde_json::from_str::<WakeRequest>(&j).unwrap(), r);
         let r = RetractRequest {
             cap: B64(vec![1, 2, 3]),

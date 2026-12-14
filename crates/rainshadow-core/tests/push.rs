@@ -77,6 +77,11 @@ impl World {
                 assert_eq!(pw::cap_key_id(&req.cap.0), Some(0));
                 let inner =
                     open_cap(&self.relay, &req.cap.0).expect("cap opens with the relay key");
+                assert_eq!(
+                    req.token.0,
+                    inner.sender_token(req.sender),
+                    "the waker's slot token, as the relay checks it"
+                );
                 (inner.apns_token[0], req.preview.map(|p| p.0))
             })
             .collect();
@@ -452,6 +457,58 @@ async fn joiners_learn_caps_and_removed_members_stop_being_woken() {
     w.wakes().await;
     alice.send(&general, "just us", None).await.unwrap();
     assert_eq!(w.wakes().await, vec![(2, None)]);
+}
+
+/// Sender-bound caps (SPEC §8.9, #17): each member wakes me with its own slot, and
+/// `/notify block <nick>` cuts off that one member in that one conversation, with the old cap
+/// retracted at the relay, while everyone else there can still wake me.
+#[tokio::test]
+async fn blocking_one_sender_leaves_the_others() {
+    let mut w = World::new();
+    let alice = w.client().await;
+    let bob = w.client().await;
+    let carol = w.client().await;
+    let net = network(
+        &w,
+        &[(&alice, "orca"), (&bob, "tahlequah"), (&carol, "scarlet")],
+    )
+    .await;
+    let nb = BufferId::Network(net);
+    bob.set_push(Some(w.settings(2, PreviewTier::Activity, WakeLevel::All)))
+        .await
+        .unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    w.retractions().await;
+
+    // Each sender uses its own slot.
+    alice.send(&nb, "from orca", None).await.unwrap();
+    carol.send(&nb, "from scarlet", None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let sent = w.sink.take();
+    assert_eq!(sent.len(), 2);
+    assert_ne!(sent[0].1.sender, sent[1].1.sender, "one slot per sender");
+    let cap = sent[0].1.cap.clone();
+    for (_, req) in &sent {
+        let inner = open_cap(&w.relay, &req.cap.0).unwrap();
+        assert_eq!(req.token.0, inner.sender_token(req.sender));
+    }
+
+    bob.set_wake_blocked(&nb, "scarlet", true).await.unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    let r = w.retractions().await;
+    assert_eq!(r.len(), 1, "the cap scarlet had a slot in is retracted");
+    assert_eq!(r[0].1, cap.0);
+    carol.send(&nb, "still here", None).await.unwrap();
+    assert!(w.wakes().await.is_empty(), "blocked: no slot, no wake");
+    alice.send(&nb, "and me", None).await.unwrap();
+    assert_eq!(w.wakes().await, vec![(2, None)], "orca still wakes bob");
+    assert_eq!(bob.wake_blocked(&nb).await.len(), 1);
+
+    bob.set_wake_blocked(&nb, "scarlet", false).await.unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    carol.send(&nb, "back", None).await.unwrap();
+    assert_eq!(w.wakes().await, vec![(2, None)]);
+    assert!(bob.set_wake_blocked(&nb, "tahlequah", true).await.is_err(), "not yourself");
 }
 
 #[tokio::test]

@@ -168,10 +168,10 @@
   what the server sees: Nothing.
   undo: only on this device; undo: /follow
 /notify
-  what happens: Sets how loud this buffer is: all, you (only what needs you), or quiet.
-  who sees what: Nobody: this stays on this device.
-  what the server sees: Nothing.
-  undo: only on this device; undo: /notify all
+  what happens: Sets how loud this buffer is: all, you (only what needs you), or quiet. With block, that person's devices can no longer wake yours through this conversation.
+  who sees what: Nobody is told. If this device gets push notifications, the others here see it hand out a fresh wake permission (quiet: none; block: one without that person).
+  what the server sees: Nothing. The push relay is told to stop honouring the old wake permission.
+  undo: only on this device; undo: /notify all, /notify unblock <nick>
 /highlight
   what happens: Lines on this network containing the word count as mentioning you.
   who sees what: Nobody: this stays on this device.

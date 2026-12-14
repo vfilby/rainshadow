@@ -1776,6 +1776,24 @@ impl Client {
         })
     }
 
+    /// `/notify block <nick>` / `/notify unblock <nick>` (SPEC §8.9): whether `nick` may
+    /// wake this device through `buffer`'s conversation. Blocking republishes my cap there
+    /// without a slot for them and retracts the old one at the relay. Returns their member
+    /// ID.
+    pub async fn set_wake_blocked(&self, buffer: &BufferId, nick: &str, blocked: bool) -> Result<MemberId> {
+        with_engine!(self, |e| {
+            let m = e.set_wake_blocked(buffer, nick, blocked)?;
+            e.push_upkeep().await;
+            Ok(m)
+        })
+    }
+
+    /// Members blocked from waking this device through `buffer`'s conversation.
+    pub async fn wake_blocked(&self, buffer: &BufferId) -> Vec<MemberId> {
+        let e = self.inner.engine.lock().await;
+        e.wake_blocked(buffer)
+    }
+
     /// C17 `/highlight add <word>`: lines containing it (word boundary, case-insensitive)
     /// count as mentions in that network. Returns the list.
     pub async fn add_highlight(&self, network: NetworkId, word: &str) -> Result<Vec<String>> {

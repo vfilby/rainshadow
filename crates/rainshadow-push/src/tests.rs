@@ -76,12 +76,34 @@ async fn post_from<T: serde::Serialize>(f: &Fixture, path: &str, source: IpAddr,
 }
 
 async fn post_wake(f: &Fixture, req: &WakeRequest) -> StatusCode {
-    post_from(f, "/v1/wake", IpAddr::from([10, 0, 0, 1]), req).await
+    post_wake_from(f, IpAddr::from([10, 0, 0, 1]), req).await
 }
 
+/// A wake from `source`. An empty token is filled in with the valid one for the request's
+/// slot (when the cap opens), as an honest sender's client would; tests of forged tokens
+/// pass one that isn't empty.
+async fn post_wake_from(f: &Fixture, source: IpAddr, req: &WakeRequest) -> StatusCode {
+    let mut req = req.clone();
+    if req.token.0.is_empty()
+        && let Some(inner) = f.relay.open(&req.cap.0)
+    {
+        req.token = B64(inner.sender_token(req.sender).to_vec());
+    }
+    post_from(f, "/v1/wake", source, &req).await
+}
+
+/// A wake straight into the relay from sender slot 0, with its valid token.
+fn wake0(f: &Fixture, inner: CapInner) {
+    let t = inner.sender_token(0);
+    f.relay.wake(inner, 0, &t, None);
+}
+
+/// A wake from sender slot 0 (token filled in by [`post_wake_from`]).
 fn wake_req(cap: &[u8]) -> WakeRequest {
     WakeRequest {
         cap: B64(cap.to_vec()),
+        sender: 0,
+        token: B64(vec![]),
         preview: None,
     }
 }
@@ -100,6 +122,8 @@ async fn wake_pushes_once_and_passes_the_preview_through() {
         &f,
         &WakeRequest {
             cap: B64(c),
+            sender: 0,
+            token: B64(vec![]),
             preview: Some(B64(vec![9; 100])),
         },
     )
@@ -131,6 +155,8 @@ async fn bad_caps_get_202_and_no_push() {
             &f,
             &WakeRequest {
                 cap: B64(c),
+                sender: 0,
+                token: B64(vec![]),
                 preview: None,
             },
         )
@@ -154,6 +180,8 @@ async fn malformed_and_oversize_requests_are_refused() {
         &f,
         &WakeRequest {
             cap: B64(vec![0; 10]),
+            sender: 0,
+            token: B64(vec![]),
             preview: Some(B64(vec![0; MAX_PREVIEW_LEN + 1])),
         },
     )
@@ -172,6 +200,8 @@ async fn a_burst_folds_into_one_push_per_device() {
             &f,
             &WakeRequest {
                 cap: B64(c.clone()),
+                sender: 0,
+                token: B64(vec![]),
                 preview: None,
             },
         )
@@ -189,16 +219,18 @@ async fn windows_space_out_pushes() {
     let (a, _) = cap(&f, 1);
     let (b, _) = cap(&f, 1);
     let t0 = Instant::now();
-    let w = |c: &Vec<u8>| WakeRequest {
+    let w = |c: &Vec<u8>, sender: u16| WakeRequest {
         cap: B64(c.clone()),
+        sender,
+        token: B64(vec![]),
         preview: None,
     };
-    post_wake(&f, &w(&a)).await;
+    post_wake(&f, &w(&a, 0)).await;
     advance(Duration::from_millis(1)).await;
     assert_eq!(f.rec.count(), 1);
 
-    // Same group again: waits for the 30 s cap window.
-    post_wake(&f, &w(&a)).await;
+    // Same group again, another sender: waits for the 30 s cap window.
+    post_wake(&f, &w(&a, 1)).await;
     advance(Duration::from_secs(29)).await;
     assert_eq!(f.rec.count(), 1);
     advance(Duration::from_secs(2)).await;
@@ -208,7 +240,7 @@ async fn windows_space_out_pushes() {
 
     // Another group on the same device: only the 10 s device window applies.
     let t1 = p[1].0;
-    post_wake(&f, &w(&b)).await;
+    post_wake(&f, &w(&b, 0)).await;
     advance(Duration::from_secs(11)).await;
     let p = f.rec.take();
     assert_eq!(p.len(), 1);
@@ -220,11 +252,13 @@ async fn windows_space_out_pushes() {
 async fn latest_preview_wins_when_folded() {
     let f = fixture(Limits::default());
     let (a, _) = cap(&f, 1);
-    for p in [Some(vec![1]), Some(vec![2]), None] {
+    for (sender, p) in [(0, Some(vec![1])), (1, Some(vec![2])), (2, None)] {
         post_wake(
             &f,
             &WakeRequest {
                 cap: B64(a.clone()),
+                sender,
+                token: B64(vec![]),
                 preview: p.map(B64),
             },
         )
@@ -240,7 +274,7 @@ async fn latest_preview_wins_when_folded() {
 async fn sweep_forgets_idle_devices() {
     let f = fixture(no_jitter());
     let (a, inner) = cap(&f, 1);
-    f.relay.wake(inner, None);
+    wake0(&f, inner);
     advance(Duration::from_millis(1)).await;
     assert_eq!(f.relay.tracked(), 1);
     advance(Duration::from_secs(6 * 60)).await;
@@ -251,6 +285,8 @@ async fn sweep_forgets_idle_devices() {
         &f,
         &WakeRequest {
             cap: B64(a),
+            sender: 0,
+            token: B64(vec![]),
             preview: None,
         },
     )
@@ -267,8 +303,8 @@ async fn table_limit_drops_new_devices() {
     });
     let (_, i1) = cap(&f, 1);
     let (_, i2) = cap(&f, 2);
-    f.relay.wake(i1, None);
-    f.relay.wake(i2, None);
+    wake0(&f, i1);
+    wake0(&f, i2);
     advance(Duration::from_millis(1)).await;
     assert_eq!(f.rec.count(), 1);
 }
@@ -315,7 +351,7 @@ async fn caps_folded_into_one_push_are_bounded() {
     for i in 0..200u32 {
         let mut inner = CapInner::new(vec![9; 32], ApnsEnv::Sandbox, now_ms() + 60_000);
         inner.cap_id = i.to_be_bytes().repeat(4).try_into().unwrap();
-        f.relay.wake(inner, None);
+        wake0(&f, inner);
     }
     let tokens = f.relay.0.tokens.lock().unwrap();
     let st = tokens.get(&vec![9u8; 32]).unwrap();
@@ -426,10 +462,10 @@ async fn source_bucket_limits_posts_per_ip() {
     let a = IpAddr::from([10, 0, 0, 1]);
     let b = IpAddr::from([10, 0, 0, 2]);
     for _ in 0..3 {
-        assert_eq!(post_from(&f, "/v1/wake", a, &wake_req(&c)).await, StatusCode::ACCEPTED);
+        assert_eq!(post_wake_from(&f, a, &wake_req(&c)).await, StatusCode::ACCEPTED);
     }
     assert_eq!(
-        post_from(&f, "/v1/wake", a, &wake_req(&c)).await,
+        post_wake_from(&f, a, &wake_req(&c)).await,
         StatusCode::TOO_MANY_REQUESTS
     );
     // Retractions draw on the same bucket.
@@ -438,11 +474,11 @@ async fn source_bucket_limits_posts_per_ip() {
         token: B64(vec![0; 32]),
     };
     assert_eq!(post_from(&f, "/v1/retract", a, &r).await, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(post_from(&f, "/v1/wake", b, &wake_req(&c)).await, StatusCode::ACCEPTED);
+    assert_eq!(post_wake_from(&f, b, &wake_req(&c)).await, StatusCode::ACCEPTED);
     advance(Duration::from_millis(1100)).await;
-    assert_eq!(post_from(&f, "/v1/wake", a, &wake_req(&c)).await, StatusCode::ACCEPTED, "refilled one");
+    assert_eq!(post_wake_from(&f, a, &wake_req(&c)).await, StatusCode::ACCEPTED, "refilled one");
     assert_eq!(
-        post_from(&f, "/v1/wake", a, &wake_req(&c)).await,
+        post_wake_from(&f, a, &wake_req(&c)).await,
         StatusCode::TOO_MANY_REQUESTS
     );
     assert_eq!(f.relay.stats().sources, 2);
@@ -544,7 +580,7 @@ async fn a_burst_of_bad_tokens_slows_all_pushing() {
     for i in 0..3u8 {
         let mut inner = CapInner::new(vec![0xbb, i, 0, 0], ApnsEnv::Sandbox, now_ms() + 60_000);
         inner.cap_id = [i; 16];
-        f.relay.wake(inner, None);
+        wake0(&f, inner);
         advance(Duration::from_millis(1)).await;
     }
     assert_eq!(f.rec.take().len(), 3);
@@ -596,4 +632,72 @@ async fn requests_past_the_in_flight_cap_are_shed_not_queued() {
     assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
     release.notify_one();
     assert_eq!(app.oneshot(get()).await.unwrap().status(), StatusCode::OK);
+}
+
+/// One member spamming a cap (SPEC §8.9, #17): its slot gets one wake per sender window and
+/// its extra wakes are dropped, not folded, so another member's wake still goes out on the
+/// cap's own schedule with that member's preview, and the spammer gets fewer pushes than
+/// the cap window alone would allow.
+#[tokio::test(start_paused = true)]
+async fn one_sender_cannot_spend_the_whole_cap() {
+    let f = fixture(no_jitter());
+    let (a, _) = cap(&f, 1);
+    let w = |sender: u16, preview: u8| WakeRequest {
+        cap: B64(a.clone()),
+        sender,
+        token: B64(vec![]),
+        preview: Some(B64(vec![preview])),
+    };
+    let t0 = Instant::now();
+    post_wake(&f, &w(0, 1)).await;
+    advance(Duration::from_millis(1)).await;
+    assert_eq!(f.rec.take().len(), 1);
+
+    // The spammer goes on; an honest member wakes once in between.
+    advance(Duration::from_secs(1)).await;
+    post_wake(&f, &w(0, 2)).await;
+    post_wake(&f, &w(1, 7)).await;
+    post_wake(&f, &w(0, 3)).await;
+    advance(Duration::from_secs(30)).await;
+    let p = f.rec.take();
+    assert_eq!(p.len(), 1, "one push at the cap window");
+    assert!(p[0].0 - t0 >= Duration::from_secs(30));
+    assert_eq!(p[0].1.preview, Some(vec![7]), "the spammer's wakes didn't overwrite it");
+
+    // Ten minutes of a wake a second from the spammer alone.
+    let t1 = Instant::now();
+    while Instant::now() - t1 < Duration::from_secs(600) {
+        post_wake(&f, &w(0, 4)).await;
+        advance(Duration::from_secs(1)).await;
+    }
+    advance(Duration::from_secs(1)).await;
+    let n = f.rec.take().len();
+    assert!(n <= 11, "one per 60 s sender window, not one per 30 s cap window: {n}");
+    assert!(n >= 9, "{n}");
+}
+
+/// A wake needs the token of the slot it names: a member can't use another slot, guess a
+/// token, or wake with a cap alone.
+#[tokio::test(start_paused = true)]
+async fn wakes_without_their_slot_token_are_dropped() {
+    let f = fixture(no_jitter());
+    let (a, inner) = cap(&f, 1);
+    let mut req = wake_req(&a);
+    for (sender, token) in [
+        (1, inner.sender_token(0).to_vec()), // slot 0's token, claimed as slot 1
+        (0, vec![0; 16]),
+        (0, inner.sender_token(0)[..15].to_vec()),
+    ] {
+        req.sender = sender;
+        req.token = B64(token);
+        assert_eq!(post_wake(&f, &req).await, StatusCode::ACCEPTED, "202 whatever happened");
+    }
+    advance(Duration::from_secs(1)).await;
+    assert_eq!(f.rec.count(), 0);
+    assert_eq!(f.relay.tracked(), 0);
+    req.sender = 0;
+    req.token = B64(inner.sender_token(0).to_vec());
+    post_wake(&f, &req).await;
+    advance(Duration::from_millis(1)).await;
+    assert_eq!(f.rec.count(), 1);
 }

@@ -8,17 +8,21 @@
 //!   notifications off, or setting the buffer to `/notify quiet`, sends a retraction.
 //!   Whenever a published cap is replaced or withdrawn, the relay is told to stop
 //!   honouring it (`POST /v1/retract`), so whoever kept a copy can't wake me with it.
-//! * **Receiving.** Each member's latest valid cap is kept per group.
+//! * **Sender slots.** Every device announces a wake sender key in each group it is in
+//!   (`AppBody::WakeSender`). A cap I publish gives each other member's device with a key a
+//!   slot and a token only that device can read, except members I blocked there
+//!   (`/notify block`); the relay limits wakes per slot.
+//! * **Receiving.** Each member's latest valid cap is kept per group, with my slot in it.
 //! * **Waking.** After one of my chat lines or files lands on the server, each other
-//!   current member with a live cap on an allowed relay gets one wake, posted after a
-//!   random delay, with a preview sealed to them (bound to their cap, timestamped) if
-//!   their tier asks for one.
+//!   current member with a live cap on an allowed relay, and a slot for me in it, gets one
+//!   wake, posted after a random delay, with a preview sealed to them (bound to their cap,
+//!   timestamped) if their tier asks for one.
 
 use rainshadow_proto::wake::{
     self as pw, CAP_LIFETIME_MS, CAP_REFRESH_MS, CapInner, KeyPair, PreviewTier,
-    RetractRequest, WakeCap, WakeLevel, WakeRequest,
+    RetractRequest, SenderKey, WakeCap, WakeLevel, WakeRequest,
 };
-use rand::Rng;
+use rand::{Rng, RngCore};
 
 use super::usability::mentions_nick;
 use super::*;
@@ -53,7 +57,6 @@ impl Desired {
 const MAX_TOKEN_LEN: usize = 256;
 /// A peer's cap may claim to live this much longer than the protocol allows (clock skew).
 const EXPIRY_SLACK_MS: u64 = 24 * 3600 * 1000;
-
 impl Engine {
     // ----- settings -----
 
@@ -173,6 +176,11 @@ impl Engine {
             {
                 continue;
             }
+            if !matches!(g, GroupRef::Devices(_))
+                && let Err(e) = self.announce_wake_sender(&g, now).await
+            {
+                self.report(Some(g.buffer()), &e);
+            }
             let Ok(rec) = self.grec(&g) else { continue };
             let desired = self.desired_wake(&g);
             let need = match (&desired, &rec.wake.mine) {
@@ -182,6 +190,7 @@ impl Engine {
                     rec.wake.dirty
                         || !d.matches(m)
                         || m.cap.is_none() // stored before caps were kept: can't be retracted
+                        || !m.sender_bound // published before sender slots
                         || m.expires_ms < now + CAP_REFRESH_MS
                 }
                 (Some(_), None) => true,
@@ -212,6 +221,7 @@ impl Engine {
         let expires_ms = now_ms() + CAP_LIFETIME_MS;
         let inner = CapInner::new(d.token.clone(), d.env, expires_ms);
         let cap = pw::seal_cap(d.key_id, &d.relay_pk, &inner)?;
+        let senders = pw::issue_sender_tokens(&inner, &self.wake_recipients(g)?)?;
         let (seed, notify_pk) = match d.tier {
             PreviewTier::Activity => (None, None),
             PreviewTier::Where | PreviewTier::Full => {
@@ -226,6 +236,7 @@ impl Engine {
             level: d.level,
             expires_ms,
             relay: d.relay.clone(),
+            senders: Some(senders),
         };
         self.send_app(g, AppBody::WakeCap(body)).await?;
         let w = &mut self.grec_mut(g)?.wake;
@@ -239,11 +250,86 @@ impl Engine {
             expires_ms,
             notify_seed: seed,
             cap: Some(B64(cap)),
+            sender_bound: true,
         });
         w.dirty = false;
         self.dirty = true;
         self.retract_at_relay(old);
         Ok(())
+    }
+
+    /// The sender keys my next cap in `g` gives a slot: every other member's device there
+    /// that announced one, except members I blocked here. Keys of devices that left are
+    /// forgotten.
+    fn wake_recipients(&mut self, g: &GroupRef) -> Result<Vec<[u8; 32]>> {
+        let me = self.my_member(g.net())?;
+        let here = leaves(&self.load_gref(g)?);
+        let w = &mut self.grec_mut(g)?.wake;
+        w.sender_keys.retain(|(d, _)| here.iter().any(|l| l.sig == d.0));
+        let mut pks: Vec<[u8; 32]> = here
+            .iter()
+            .filter(|l| l.member != me && !w.blocked.contains(&l.member))
+            .filter_map(|l| w.sender_keys.iter().find(|(d, _)| d.0 == l.sig).map(|(_, k)| *k))
+            .collect();
+        pks.truncate(pw::MAX_SENDERS);
+        Ok(pks)
+    }
+
+    /// Announce my wake sender key in `g` (SPEC §8.9): once, and again when a cap made
+    /// after my last announcement arrived without a slot for me (its publisher joined
+    /// since). A publisher republishes only for keys new to it, so this doesn't loop.
+    async fn announce_wake_sender(&mut self, g: &GroupRef, now: u64) -> Result<()> {
+        let w = &self.grec(g)?.wake;
+        let seed = match &w.sender_seed {
+            None => {
+                let mut s = Secret32([0; 32]);
+                rand::rngs::OsRng.fill_bytes(&mut s.0);
+                s
+            }
+            Some(s) if w.sender_unheard => s.clone(),
+            Some(_) => return Ok(()),
+        };
+        let pk = SenderKey::from_seed(seed.0).public();
+        self.send_app(g, AppBody::WakeSender { pk }).await?;
+        let w = &mut self.grec_mut(g)?.wake;
+        w.sender_seed = Some(seed);
+        w.sender_said_ms = now;
+        w.sender_unheard = false;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// `/notify block <nick>` (`blocked`) or `unblock`: whether `nick` may wake me through
+    /// `b`'s group. Takes effect with the next cap, published on the next upkeep; the old
+    /// cap is retracted at the relay, so the blocked member's slot stops working.
+    pub fn set_wake_blocked(&mut self, b: &BufferId, nick: &str, blocked: bool) -> Result<MemberId> {
+        let g = group_of(b).ok_or_else(|| ClientError::Invalid("not in a conversation".into()))?;
+        let m = self.member_by_nick(g.net(), nick)?;
+        if self.my_member(g.net())? == m {
+            return Err(ClientError::Invalid("that's you".into()));
+        }
+        let w = &mut self.grec_mut(&g)?.wake;
+        let had = w.blocked.contains(&m);
+        if had != blocked {
+            if blocked {
+                w.blocked.push(m);
+            } else {
+                w.blocked.retain(|x| *x != m);
+            }
+            if w.mine.is_some() {
+                w.dirty = true;
+            }
+            self.dirty = true;
+        }
+        Ok(m)
+    }
+
+    /// Who I blocked from waking me through `b`'s group, by member ID.
+    pub fn wake_blocked(&self, b: &BufferId) -> Vec<MemberId> {
+        group_of(b)
+            .and_then(|g| self.grec(&g).ok())
+            .map(|r| r.wake.blocked.clone())
+            .unwrap_or_default()
     }
 
     /// A cap I replaced or withdrew is retracted at its relay (SPEC §8.9): the relay keeps
@@ -296,7 +382,17 @@ impl Engine {
             && c.expires_ms > now
             && c.expires_ms <= ts_ms.max(now) + CAP_LIFETIME_MS + EXPIRY_SLACK_MS
         {
+            let slot = match (&c.senders, &rec.wake.sender_seed) {
+                (Some(s), Some(seed)) => pw::claim_sender_token(&SenderKey::from_seed(seed.0), s),
+                _ => None,
+            };
+            if slot.is_none() && ts_ms >= rec.wake.sender_said_ms {
+                // Made after I last said my key, without me: they joined since (or blocked
+                // me). Say it again; a cap made before that needs nothing new from me.
+                rec.wake.sender_unheard = true;
+            }
             rec.wake.peers.push(PeerCap {
+                slot: slot.map(|(i, t)| (i, B64(t.to_vec()))),
                 member: sender,
                 device,
                 cap: B64(cap),
@@ -306,6 +402,30 @@ impl Engine {
                 level: c.level,
                 expires_ms: c.expires_ms,
             });
+        }
+        self.dirty = true;
+    }
+
+    /// Another device's wake sender key in `g`. A device I haven't heard from gets a slot
+    /// in my next cap, published at once; a changed key waits for the next republish (an
+    /// honest device never changes it), so nobody can make me republish at will.
+    pub(crate) fn apply_wake_sender(&mut self, g: &GroupRef, sender: &LeafId, pk: [u8; 32]) {
+        if matches!(g, GroupRef::Devices(_)) || self.my_member(g.net()).is_ok_and(|me| me == sender.member) {
+            return;
+        }
+        let Ok(rec) = self.grec_mut(g) else { return };
+        let w = &mut rec.wake;
+        match w.sender_keys.iter_mut().find(|(d, _)| d.0 == sender.sig) {
+            Some((_, k)) => *k = pk,
+            None => {
+                if w.sender_keys.len() >= 2 * pw::MAX_SENDERS {
+                    w.sender_keys.remove(0);
+                }
+                w.sender_keys.push((B64(sender.sig.clone()), pk));
+                if w.mine.is_some() {
+                    w.dirty = true;
+                }
+            }
         }
         self.dirty = true;
     }
@@ -339,6 +459,7 @@ impl Engine {
         let mut jobs = Vec::new();
         let Ok(rec) = self.grec(g) else { return };
         for p in &rec.wake.peers {
+            let Some((slot, token)) = &p.slot else { continue };
             if p.member == me
                 || !here(p)
                 || p.expires_ms <= now
@@ -357,6 +478,8 @@ impl Engine {
                 p.relay.clone(),
                 WakeRequest {
                     cap: p.cap.clone(),
+                    sender: *slot,
+                    token: token.clone(),
                     preview,
                 },
             ));
@@ -390,9 +513,10 @@ impl Engine {
             .peers
             .iter()
             .filter(|p| p.member == target && p.expires_ms > now && self.relay_allowed(&p.relay))
-            .map(|p| {
+            .filter_map(|p| {
+                let (sender, token) = p.slot.clone()?;
                 let preview = seal_preview_for(p, &n.name, &channel, &n.my_nick, "", true);
-                (p.relay.clone(), WakeRequest { cap: p.cap.clone(), preview })
+                Some((p.relay.clone(), WakeRequest { cap: p.cap.clone(), sender, token, preview }))
             })
             .collect();
         for (relay, req) in jobs {
@@ -423,6 +547,16 @@ impl Engine {
             }
             sink.wake(&relay, req).await;
         });
+    }
+}
+
+/// The group behind a conversation buffer.
+fn group_of(b: &BufferId) -> Option<GroupRef> {
+    match b {
+        BufferId::Network(n) => Some(GroupRef::Network(*n)),
+        BufferId::Channel { network, id } => Some(GroupRef::Channel(*network, *id)),
+        BufferId::Query { network, peer } => Some(GroupRef::Query(*network, *peer)),
+        BufferId::Status => None,
     }
 }
 

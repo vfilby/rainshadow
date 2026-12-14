@@ -3765,6 +3765,17 @@ impl App {
                 let title = self.title_of(&b);
                 self.info(&format!("{title} now notifies {} (on this machine only)", notify_words(level)));
             }
+            Command::NotifyBlock(nick, blocked) => {
+                let b = self.need_chat()?;
+                be.set_wake_blocked(&b, &nick, blocked).await?;
+                let title = self.title_of(&b);
+                let nick = one_line(&nick);
+                self.info(&if blocked {
+                    format!("{nick} can no longer wake this device through {title}; they aren't told (/notify unblock {nick} undoes it)")
+                } else {
+                    format!("{nick} can wake this device through {title} again")
+                });
+            }
             Command::HighlightAdd(w) | Command::HighlightDel(w) if w.is_empty() => {
                 return Err(ClientError::Invalid("/highlight add|del <word>".into()));
             }

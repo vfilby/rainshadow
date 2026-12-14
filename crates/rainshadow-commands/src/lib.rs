@@ -116,6 +116,9 @@ pub enum Command {
     Unfollow(Option<String>),
     /// `/notify [all|you|quiet]`: show or set this buffer's notify level (C17).
     Notify(Option<NotifyChoice>),
+    /// `/notify block <nick>` (`true`) / `/notify unblock <nick>`: whether `nick` may wake
+    /// this device's notifications through this conversation (SPEC §8.9).
+    NotifyBlock(String, bool),
     /// `/highlight add <word>` (C17).
     HighlightAdd(String),
     /// `/highlight del <word>` (C17).
@@ -246,7 +249,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("done", "/done [network]   (mark everything read there, followed threads too)"),
     ("follow", "/follow [msgid-prefix]   (new replies count as for you)"),
     ("unfollow", "/unfollow [msgid-prefix]"),
-    ("notify", "/notify [all|you|quiet]"),
+    ("notify", "/notify [all|you|quiet] | block <nick> | unblock <nick>"),
     ("highlight", "/highlight [list] | add <word> | del <word>"),
     ("verify", "/verify <nick>   (you compared their fingerprint; only on this device)"),
     ("unverify", "/unverify <nick>"),
@@ -605,12 +608,18 @@ pub fn parse(input: &str) -> Result<Command, String> {
             };
             if name == "follow" { Command::Follow(p) } else { Command::Unfollow(p) }
         }
-        "notify" => match args.trim().to_lowercase().as_str() {
-            "" => Command::Notify(None),
-            "all" => Command::Notify(Some(NotifyChoice::All)),
-            "you" | "for-you" | "mentions" => Command::Notify(Some(NotifyChoice::You)),
-            "quiet" | "none" => Command::Notify(Some(NotifyChoice::Quiet)),
-            _ => return bad(),
+        "notify" => match word(args) {
+            (b, n) if b.eq_ignore_ascii_case("block") || b.eq_ignore_ascii_case("unblock") => match word(n) {
+                (n, "") if !n.is_empty() => Command::NotifyBlock(n.into(), b.eq_ignore_ascii_case("block")),
+                _ => return bad(),
+            },
+            _ => match args.trim().to_lowercase().as_str() {
+                "" => Command::Notify(None),
+                "all" => Command::Notify(Some(NotifyChoice::All)),
+                "you" | "for-you" | "mentions" => Command::Notify(Some(NotifyChoice::You)),
+                "quiet" | "none" => Command::Notify(Some(NotifyChoice::Quiet)),
+                _ => return bad(),
+            },
         },
         "highlight" | "hl" => match word(args) {
             ("" | "list", "") => Command::HighlightList,
@@ -908,6 +917,9 @@ mod tests {
         assert_eq!(parse("/notify ALL"), Ok(Command::Notify(Some(NotifyChoice::All))));
         assert_eq!(parse("/notify you"), Ok(Command::Notify(Some(NotifyChoice::You))));
         assert_eq!(parse("/notify quiet"), Ok(Command::Notify(Some(NotifyChoice::Quiet))));
+        assert_eq!(parse("/notify block Orca"), Ok(Command::NotifyBlock("Orca".into(), true)));
+        assert_eq!(parse("/notify UNBLOCK orca"), Ok(Command::NotifyBlock("orca".into(), false)));
+        assert!(parse("/notify block").is_err() && parse("/notify block a b").is_err());
         assert!(parse("/notify loud").is_err());
         assert_eq!(parse("/highlight"), Ok(Command::HighlightList));
         assert_eq!(parse("/highlight list"), Ok(Command::HighlightList));

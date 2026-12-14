@@ -325,11 +325,11 @@ pub const EFFECTS: &[Effect] = &[
     ),
     e(
         "notify",
-        "Sets how loud this buffer is: all, you (only what needs you), or quiet.",
-        NOBODY,
+        "Sets how loud this buffer is: all, you (only what needs you), or quiet. With block, that person's devices can no longer wake yours through this conversation.",
+        "Nobody is told. If this device gets push notifications, the others here see it hand out a fresh wake permission (quiet: none; block: one without that person).",
         None,
-        NOTHING,
-        Undo::Local("/notify all"),
+        "Nothing. The push relay is told to stop honouring the old wake permission.",
+        Undo::Local("/notify all, /notify unblock <nick>"),
     ),
     e(
         "highlight",

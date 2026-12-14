@@ -199,6 +199,22 @@ pub struct GroupWake {
     /// Membership changed since I published: publish a fresh cap (ex-members hold the
     /// old one; joiners never saw it).
     pub dirty: bool,
+    /// Seed of my wake sender key here (X25519, `AppBody::WakeSender`); `None` until
+    /// announced.
+    #[serde(default)]
+    pub sender_seed: Option<Secret32>,
+    /// When I last announced it (ms).
+    #[serde(default)]
+    pub sender_said_ms: u64,
+    /// A cap made after my last announcement came without a slot for me: announce again.
+    #[serde(default)]
+    pub sender_unheard: bool,
+    /// The other devices' wake sender keys here, by device signature key.
+    #[serde(default)]
+    pub sender_keys: Vec<(B64, [u8; 32])>,
+    /// Members I no longer let wake me here (`/notify block`): my caps give them no slot.
+    #[serde(default)]
+    pub blocked: Vec<MemberId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,6 +233,9 @@ pub struct MyWake {
     /// (republished on the next upkeep).
     #[serde(default)]
     pub cap: Option<B64>,
+    /// Published with sender slots (SPEC §8.9). Caps from before are republished.
+    #[serde(default)]
+    pub sender_bound: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -231,6 +250,10 @@ pub struct PeerCap {
     pub notify_pk: Option<B64>,
     pub level: rainshadow_proto::wake::WakeLevel,
     pub expires_ms: u64,
+    /// My slot in this cap and its token; `None`: the publisher gave me none, so I can't
+    /// wake them through it.
+    #[serde(default)]
+    pub slot: Option<(u16, B64)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
