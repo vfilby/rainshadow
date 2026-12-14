@@ -1433,3 +1433,187 @@ async fn a_failed_migration_recovery_blocks_further_saves() {
     assert_eq!(alice.networks().await[0].name, "jpod");
     assert!(crate::atrest::is_encrypted(&std::fs::read(dir.path().join("state.json")).unwrap()));
 }
+
+// ---------------------------------------------------------------------------------------
+// the invite-only lock (SPEC §8.1a)
+// ---------------------------------------------------------------------------------------
+
+impl Engine {
+    fn t_locked(&self, g: &GroupRef) -> bool {
+        invite_locked(self.load_gref(g).unwrap().extensions())
+    }
+
+    /// Make my view of the directory stale: as if I hadn't seen the `ChannelUpdate` that
+    /// made `gid` invite-only.
+    fn t_forget_invite_only(&mut self, net: NetworkId, gid: &[u8]) {
+        for m in self.net_mut(net).unwrap().dir_meta.iter_mut().filter(|m| m.group_id == gid) {
+            m.invite_only = false;
+        }
+    }
+
+    /// Commit an update of my leaf in `g` with the capabilities of a client from before the
+    /// lock.
+    async fn t_pre_lock_leaf(&mut self, g: &GroupRef) {
+        self.commit_with(g, |grp, p, s| {
+            let caps = Capabilities::builder()
+                .extensions(vec![
+                    ExtensionType::Unknown(label::EXTENSION_TYPE),
+                    ExtensionType::Unknown(label::DEVICES_EXTENSION_TYPE),
+                ])
+                .build();
+            let params = LeafNodeParameters::builder().with_capabilities(caps).build();
+            let b = grp.self_update(p, s, params).map_err(mls)?;
+            Ok(Some((b.commit().clone(), None)))
+        })
+        .await
+        .unwrap();
+    }
+}
+
+/// Issue #12. alice makes #general invite-only, which locks the group. bob's client hasn't
+/// seen the `ChannelUpdate` and commits: it doesn't republish the GroupInfo, because it
+/// merged the lock first. An older client would republish anyway (simulated by putting the
+/// current GroupInfo in the slot): carol, who hasn't seen the update either, is refused by
+/// her own client from the GroupInfo's lock, and the external commit she forces is rejected
+/// by every member, who stay in step. Opened again, the channel takes self-joins.
+#[tokio::test]
+async fn a_stale_member_commit_does_not_reopen_an_invite_only_channel() {
+    let n = setup().await;
+    let dave = n.dave().await;
+    let link = n.alice.create_invite(n.net).await.unwrap();
+    dave.join_network(&link, "davenick").await.unwrap();
+    poll_ok(&n.alice).await;
+    poll_ok(&dave).await;
+    let all = [&n.alice, &n.bob, &n.carol, &dave];
+    poll_all(&all).await;
+    let ch = n.alice.create_channel(n.net, "#general", false).await.unwrap();
+    poll_all(&all).await;
+    n.bob.join_channel(n.net, "#general").await.unwrap();
+    poll_all(&all).await;
+    n.alice.set_channel_invite_only(&ch, true).await.unwrap();
+    poll_all(&all).await;
+    let g = GroupRef::from_buffer(&ch).unwrap();
+    let gid = n.alice.inner.engine.lock().await.t_group_id(&g).unwrap();
+    for c in [&n.alice, &n.bob] {
+        assert!(c.inner.engine.lock().await.t_locked(&g), "the group carries the lock");
+    }
+
+    let slot_before = {
+        let mut e = n.alice.inner.engine.lock().await;
+        join_slot_epoch(&mut e, n.net, &gid).await
+    };
+    {
+        let mut e = n.bob.inner.engine.lock().await;
+        e.t_forget_invite_only(n.net, &gid);
+        let epoch = e.load_gref(&g).unwrap().epoch().as_u64();
+        e.refresh_leaf(&g).await.unwrap();
+        assert_eq!(e.load_gref(&g).unwrap().epoch().as_u64(), epoch + 1, "bob committed");
+        assert_eq!(join_slot_epoch(&mut e, n.net, &gid).await, slot_before, "bob republished");
+        // What an older client does after its commit: publish the current GroupInfo.
+        let (gi, _) = e.t_group_info(n.net, &gid);
+        e.t_put_join_info(n.net, &gid, gi).await;
+    }
+    {
+        let mut e = n.carol.inner.engine.lock().await;
+        e.t_forget_invite_only(n.net, &gid);
+        let err = e.join_channel(n.net, "#general").await.unwrap_err().to_string();
+        assert!(err.contains("invite-only"), "{err}");
+        assert!(e.resolve_channel(n.net, "#general").is_err(), "carol isn't in it");
+    }
+    let carol_id = {
+        let mut e = n.carol.inner.engine.lock().await;
+        let signer = e.signer(n.net).unwrap();
+        let cred = e.cred(n.net).unwrap();
+        let (mut grp, keys) = e.t_external_join(n.net, "#general", &signer, cred).await;
+        e.t_send_in(
+            n.net,
+            &mut grp,
+            &signer,
+            keys,
+            AppBody::Privmsg { text: "zq sneaked in".into(), reply_to: None },
+        )
+        .await;
+        e.my_member(n.net).unwrap()
+    };
+    poll_all(&all).await;
+    let mut epochs = Vec::new();
+    for c in [&n.alice, &n.bob] {
+        let e = c.inner.engine.lock().await;
+        assert_eq!(e.t_member_count_with(&g, &carol_id), 0, "carol got in");
+        epochs.push(e.load_gref(&g).unwrap().epoch().as_u64());
+    }
+    assert_eq!(epochs[0], epochs[1], "alice and bob forked");
+    for c in [&n.alice, &n.bob] {
+        let h = c.history(&ch, 50).await.unwrap();
+        assert!(!h.iter().any(|l| l.text.contains("zq sneaked")), "{h:?}");
+    }
+
+    n.alice.set_channel_invite_only(&ch, false).await.unwrap();
+    poll_all(&all).await;
+    for c in [&n.alice, &n.bob] {
+        assert!(!c.inner.engine.lock().await.t_locked(&g), "the lock was lifted");
+    }
+    dave.join_channel(n.net, "#general").await.unwrap();
+    poll_all(&all).await;
+    let dave_id = dave.inner.engine.lock().await.my_member(n.net).unwrap();
+    for c in [&n.alice, &n.bob] {
+        assert_eq!(c.inner.engine.lock().await.t_member_count_with(&g, &dave_id), 1);
+    }
+}
+
+/// bob's leaf in #general is from a client before the lock. alice's `/mode invite` can't
+/// lock the group yet and says so; bob's client refreshes its leaf on the next poll and
+/// alice's then sets the lock. Invited to the locked channel, carol's KeyPackage from
+/// before the lock is refused with a clear error; a current one gets her in.
+#[tokio::test]
+async fn the_invite_only_lock_waits_for_leaves_that_predate_it() {
+    let n = setup().await;
+    let all = [&n.alice, &n.bob, &n.carol];
+    let ch = n.alice.create_channel(n.net, "#general", false).await.unwrap();
+    poll_all(&all).await;
+    n.bob.join_channel(n.net, "#general").await.unwrap();
+    poll_all(&all).await;
+    let g = GroupRef::from_buffer(&ch).unwrap();
+    n.bob.inner.engine.lock().await.t_pre_lock_leaf(&g).await;
+    poll_all(&all).await;
+
+    n.alice.set_channel_invite_only(&ch, true).await.unwrap();
+    assert!(!n.alice.inner.engine.lock().await.t_locked(&g));
+    let h = n.alice.history(&ch, 50).await.unwrap();
+    assert!(
+        h.iter().any(|l| l.text.contains("not locked yet") && l.text.contains("bobnick")),
+        "{h:?}"
+    );
+    assert!(n.alice.list_channels(n.net).await.unwrap()[0].invite_only);
+    poll_all(&all).await;
+    for c in [&n.alice, &n.bob] {
+        assert!(c.inner.engine.lock().await.t_locked(&g), "locked once bob refreshed");
+    }
+
+    let carol_id = n.carol.inner.engine.lock().await.my_member(n.net).unwrap();
+    let old_kp = {
+        let e = n.carol.inner.engine.lock().await;
+        let signer = e.signer(n.net).unwrap();
+        let cred = e.cred(n.net).unwrap();
+        e.t_old_kp(&signer, cred)
+    };
+    {
+        let mut e = n.alice.inner.engine.lock().await;
+        e.t_drain_kps(n.net, carol_id).await;
+        e.t_deposit_kp(n.net, carol_id, old_kp).await;
+    }
+    let err = n.alice.invite(&ch, "carolnick").await.unwrap_err().to_string();
+    assert!(err.contains("predates the lock"), "{err}");
+    n.carol
+        .inner
+        .engine
+        .lock()
+        .await
+        .deposit_device_kps(n.net, 2, false)
+        .await
+        .unwrap();
+    n.alice.invite(&ch, "carolnick").await.unwrap();
+    poll_all(&all).await;
+    assert_eq!(n.alice.inner.engine.lock().await.t_member_count_with(&g, &carol_id), 1);
+    assert!(n.carol.inner.engine.lock().await.t_locked(&g));
+}

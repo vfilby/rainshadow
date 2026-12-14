@@ -11,7 +11,8 @@ use openmls::prelude::{
     ExtensionType, Extensions, GroupContext, GroupId, KeyPackage, KeyPackageIn,
     LeafNodeIndex, LeafNodeParameters, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig,
     MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessageContent, ProcessedWelcome,
-    Proposal, ProtocolVersion, PURE_CIPHERTEXT_WIRE_FORMAT_POLICY, Sender, StagedCommit,
+    Proposal, ProtocolVersion, PURE_CIPHERTEXT_WIRE_FORMAT_POLICY, RequiredCapabilitiesExtension,
+    Sender, StagedCommit,
     StagedWelcome, UnknownExtension, Welcome,
 };
 use openmls_basic_credential::SignatureKeyPair;
@@ -75,11 +76,13 @@ const CASCADE_STEP_MS: u64 = 5_000;
 /// Capabilities of every leaf we make (group creation, KeyPackages, external joins): MLS
 /// only admits leaves that support each GroupContext extension, here the group label. The
 /// devices type is a flag, not an extension in use: this client handles several devices
-/// per member (SPEC §3.2), which an inviter reads off a joiner's KeyPackage (§7.2).
+/// per member (SPEC §3.2), which an inviter reads off a joiner's KeyPackage (§7.2). The
+/// invite-only lock (§8.1a) is a GroupContext extension some channels carry.
 fn capabilities(extra: &[ExtensionType]) -> Capabilities {
     let mut ext = vec![
         ExtensionType::Unknown(label::EXTENSION_TYPE),
         ExtensionType::Unknown(label::DEVICES_EXTENSION_TYPE),
+        ExtensionType::Unknown(label::INVITE_ONLY_EXTENSION_TYPE),
     ];
     ext.extend_from_slice(extra);
     Capabilities::builder().extensions(ext).build()
@@ -92,6 +95,44 @@ fn device_capable(leaf: &openmls::prelude::LeafNode) -> bool {
     leaf.capabilities()
         .extensions()
         .contains(&ExtensionType::Unknown(label::DEVICES_EXTENSION_TYPE))
+}
+
+/// Can this leaf be in a channel that carries the invite-only lock (SPEC §8.1a)? Leaves
+/// from clients before the lock, and this client's leaves made before it, can't.
+fn lock_capable(leaf: &openmls::prelude::LeafNode) -> bool {
+    leaf.capabilities()
+        .extensions()
+        .contains(&ExtensionType::Unknown(label::INVITE_ONLY_EXTENSION_TYPE))
+}
+
+/// Does the group carry the invite-only lock (SPEC §8.1a)?
+fn invite_locked(ext: &Extensions<GroupContext>) -> bool {
+    ext.unknown(label::INVITE_ONLY_EXTENSION_TYPE).is_some()
+}
+
+/// The GroupContext extensions of a channel with the invite-only lock set or lifted
+/// (SPEC §8.1a): its label, unchanged, the lock if set, and the RequiredCapabilities that
+/// MLS needs to accept a GroupContextExtensions proposal with non-default types. This is
+/// the only form honest clients accept ([`prop_of`]), so it has one encoding.
+fn lock_extensions(before: &Extensions<GroupContext>, lock: bool) -> Result<Extensions<GroupContext>> {
+    let label = before
+        .unknown(label::EXTENSION_TYPE)
+        .ok_or_else(|| ClientError::Mls("group has no label".into()))?;
+    let mut types = vec![ExtensionType::Unknown(label::EXTENSION_TYPE)];
+    let mut exts = vec![Extension::Unknown(label::EXTENSION_TYPE, label.clone())];
+    if lock {
+        types.push(ExtensionType::Unknown(label::INVITE_ONLY_EXTENSION_TYPE));
+        exts.push(Extension::Unknown(
+            label::INVITE_ONLY_EXTENSION_TYPE,
+            UnknownExtension(Vec::new()),
+        ));
+    }
+    exts.push(Extension::RequiredCapabilities(RequiredCapabilitiesExtension::new(
+        &types,
+        &[],
+        &[],
+    )));
+    Extensions::from_vec(exts).map_err(mls)
 }
 
 /// SPEC §7.2: refuse joiners whose KeyPackage doesn't advertise device support, and reject
@@ -272,7 +313,21 @@ fn prop_of(before: &MlsGroup, p: &Proposal, proposer: Option<LeafId>) -> Result<
         Proposal::Update(_) => Prop::Forbidden("Update"),
         Proposal::PreSharedKey(_) => Prop::Forbidden("PSK"),
         Proposal::ReInit(_) => Prop::Forbidden("ReInit"),
-        Proposal::GroupContextExtensions(_) => Prop::Forbidden("GroupContextExtensions"),
+        // Only the invite-only lock may change (SPEC §8.1a), in exactly the form
+        // `lock_extensions` builds: the label stays byte-identical.
+        Proposal::GroupContextExtensions(gce) => {
+            let new = gce.extensions();
+            let before = before.extensions();
+            if before.unknown(label::EXTENSION_TYPE).is_none() {
+                Prop::Forbidden("GroupContextExtensions")
+            } else if lock_extensions(before, true).is_ok_and(|e| &e == new) {
+                Prop::InviteOnly(true)
+            } else if lock_extensions(before, false).is_ok_and(|e| &e == new) {
+                Prop::InviteOnly(false)
+            } else {
+                Prop::Forbidden("GroupContextExtensions")
+            }
+        }
         _ => Prop::Forbidden("a custom proposal"),
     })
 }
@@ -313,6 +368,7 @@ fn summarize(before: &MlsGroup, sc: &StagedCommit, sender: &Sender) -> Result<Co
         props,
         path_leaf,
         members_before: leaves(before),
+        locked_before: invite_locked(before.extensions()),
     })
 }
 
@@ -1808,6 +1864,15 @@ impl Engine {
             },
         };
         policy::check_commit(&ctx, &s).map_err(|r| ClientError::NotPermitted(r.0))?;
+        // The lock is for listed channels (SPEC §8.1a). Secret ones have no join slot to
+        // protect, and locking one would only keep older clients from being invited.
+        if s.props.iter().any(|p| matches!(p, Prop::InviteOnly(_)))
+            && !matches!(g, GroupRef::Channel(net, c) if self.channel(*net, c).is_some_and(|c| !c.closed))
+        {
+            return Err(ClientError::NotPermitted(
+                "only listed channels can be locked invite-only".into(),
+            ));
+        }
         // SPEC §7.2: a leaf from a client that predates devices would fork off a network
         // where members have several. Gated: see `REQUIRE_DEVICE_CAPABLE_JOINERS`.
         if self.require_device_capable_joiners
@@ -2181,13 +2246,18 @@ impl Engine {
         };
         let js = kdf::channel_join_secret(&ns, &ch.group.group_id.0);
         // Invite-only: nobody publishes the group's GroupInfo, so only members can add
-        // people (SPEC §8.1a).
+        // people (SPEC §8.1a). The lock is the group's own word on it, ordered with its
+        // commits: a member that hasn't seen the directory's update yet has merged the lock
+        // before it can commit after it, so it doesn't republish either.
         if self.dir_meta(*net, &ch.group.group_id.0).invite_only {
+            return Ok(());
+        }
+        let group = self.load_group(&ch.group.group_id.0)?;
+        if invite_locked(group.extensions()) {
             return Ok(());
         }
         let t = self.transport_for_net(*net)?;
         let signer = self.signer(*net)?;
-        let group = self.load_group(&ch.group.group_id.0)?;
         let gi = group
             .export_group_info(self.provider.crypto(), &signer, true)
             .map_err(mls)?;
@@ -2917,6 +2987,11 @@ impl Engine {
             self.report(nb.clone(), &e);
         }
         if self.net(net).is_ok()
+            && let Err(e) = self.invite_only_upkeep(net).await
+        {
+            self.report(nb.clone(), &e);
+        }
+        if self.net(net).is_ok()
             && let Err(e) = self.remove_ghost_leaves(net).await
         {
             self.report(nb.clone(), &e);
@@ -3021,6 +3096,9 @@ impl Engine {
             self.announce_multi_device(net).await?;
         }
         self.recovery_pass(net).await?;
+        if !self.net(net)?.kps_lock_capable {
+            self.refresh_kps_for_lock(net).await?;
+        }
         let n = self.net(net)?;
         if now_ms().saturating_sub(n.last_kp_check_ms) > KP_CHECK_MS {
             self.top_up_kps(net).await?;
@@ -3346,6 +3424,7 @@ impl Engine {
             devices: None,
             multi_device: vec![],
             md_announced: false,
+            kps_lock_capable: true,
             device_names: vec![],
             linked_device: j.device.is_some(),
             history_wanted: j.device.map(|_| now_ms().saturating_sub(devsync::HISTORY_DEFAULT_MS)),
@@ -3888,6 +3967,7 @@ impl Engine {
             devices: None,
             multi_device: vec![],
             md_announced: false,
+            kps_lock_capable: true,
             device_names: vec![],
             linked_device: false,
             history_wanted: None,
@@ -4358,6 +4438,14 @@ impl Engine {
                     "{name}'s join info is for a group labelled as something else; refusing"
                 )));
             }
+            // A GroupInfo that reached the slot although the channel is locked (SPEC §8.1a):
+            // its members would reject the join, so don't try.
+            if invite_locked(group.extensions()) {
+                let _ = group.delete(self.provider.storage());
+                return Err(ClientError::NotPermitted(format!(
+                    "{name} is invite-only: ask someone in it to /invite you"
+                )));
+            }
             // Everyone in the group must be the network member it claims to be (review C1).
             let mut seen: Vec<Vec<u8>> = Vec::new();
             for l in leaves(&group) {
@@ -4521,6 +4609,15 @@ impl Engine {
         let kps = self.claim_kps(net, target, None).await?;
         if kps.is_empty() {
             return Err(ClientError::NoKeyPackages);
+        }
+        // MLS admits only leaves that support the invite-only lock into a locked channel
+        // (SPEC §8.1a): a client from before it has to update first.
+        let kps = self.lock_ready_kps(&g, kps)?;
+        if kps.is_empty() {
+            return Err(ClientError::NotPermitted(format!(
+                "{name} is locked invite-only and {nick}'s client predates the lock: they \
+                 need to update before they can be invited"
+            )));
         }
         let w = self
             .commit_with(&g, |grp, p, s| {
@@ -4771,31 +4868,48 @@ impl Engine {
     pub async fn set_channel_invite_only(&mut self, buffer: &BufferId, invite_only: bool) -> Result<()> {
         let what = if invite_only { "make it invite-only" } else { "open it" };
         let (net, entry) = self.manageable(buffer, what).await?;
-        if self.dir_meta(net, &entry.group_id).invite_only == invite_only {
+        let g = GroupRef::from_buffer(buffer)?;
+        self.sync_group(&g).await?;
+        let listed_same = self.dir_meta(net, &entry.group_id).invite_only == invite_only;
+        let locked = invite_locked(self.load_gref(&g)?.extensions());
+        if listed_same && locked == invite_only {
             let is = if invite_only { "invite-only" } else { "open" };
             self.notice(buffer, "--", format!("{} is already {is}", entry.name));
             return Ok(());
         }
-        let u = ChannelUpdate {
-            group_id: entry.group_id,
-            name: None,
-            invite_only: Some(invite_only),
-            group: None,
-        };
-        self.send_channel_update(net, u).await?;
-        let g = GroupRef::from_buffer(buffer)?;
+        // The directory first: whoever merges the lock commit below has read the network
+        // log after it (SPEC §8.5), so it has this update too.
+        if !listed_same {
+            let u = ChannelUpdate {
+                group_id: entry.group_id,
+                name: None,
+                invite_only: Some(invite_only),
+                group: None,
+            };
+            self.send_channel_update(net, u).await?;
+        }
         if invite_only {
-            // The join slot still holds this epoch's GroupInfo. Move the group on so it's
-            // stale; nobody publishes a new one while the channel is invite-only.
-            self.commit_with(&g, |grp, p, s| {
-                let params = LeafNodeParameters::builder()
-                    .with_capabilities(capabilities(&[]))
-                    .build();
-                let b = grp.self_update(p, s, params).map_err(mls)?;
-                Ok(Some((b.commit().clone(), None)))
-            })
-            .await?;
+            // The lock, in the group itself (SPEC §8.1a). Its commit also moves the group
+            // on, so the GroupInfo left in the join slot is for a dead epoch.
+            let behind = self.set_lock(&g, true).await?;
+            if !behind.is_empty() {
+                // Some leaf can't carry the lock yet (`set_lock` moved the group on all the
+                // same); it follows once their clients have refreshed (`invite_only_upkeep`).
+                let names: Vec<String> = behind.iter().map(|m| self.display_nick(net, m)).collect();
+                self.notice(
+                    buffer,
+                    "--",
+                    format!(
+                        "{} is invite-only, but not locked yet: the clients of {} don't support \
+                         the lock, so a commit of theirs can still reopen it to self-joins. It \
+                         locks once they update.",
+                        entry.name,
+                        names.join(", ")
+                    ),
+                );
+            }
         } else {
+            self.set_lock(&g, false).await?;
             self.publish_join_info(&g).await?;
         }
         Ok(())
@@ -5164,6 +5278,9 @@ pub(crate) mod local;
 
 #[path = "rotation.rs"]
 pub(crate) mod rotation;
+
+#[path = "invite_only.rs"]
+mod invite_only;
 
 #[cfg(test)]
 impl Engine {

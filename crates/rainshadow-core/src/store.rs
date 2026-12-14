@@ -355,6 +355,11 @@ pub struct NetworkRec {
     /// I announced `MultiDevice` here.
     #[serde(default)]
     pub md_announced: bool,
+    /// My KeyPackage stores hold only KeyPackages that can join a channel with the
+    /// invite-only lock (SPEC §8.1a). False in state from before the lock: those stores are
+    /// emptied and refilled once.
+    #[serde(default)]
+    pub kps_lock_capable: bool,
     /// Names of my devices by signature key (from `DeviceName`).
     #[serde(default)]
     pub device_names: Vec<(B64, String)>,

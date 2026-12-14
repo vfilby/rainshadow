@@ -574,6 +574,13 @@ impl Engine {
         if kps.is_empty() {
             return Ok(false);
         }
+        // A device on a client from before the invite-only lock can't enter a locked
+        // channel (SPEC §8.1a); it comes in once it has updated. True: the sweep waits its
+        // full delay again before the next try, instead of claiming one every pass.
+        let kps = self.lock_ready_kps(g, kps)?;
+        if kps.is_empty() {
+            return Ok(true);
+        }
         let r = self
             .commit_with(g, move |grp, p, s| {
                 let have: Vec<Vec<u8>> = grp.members().map(|m| m.signature_key.clone()).collect();

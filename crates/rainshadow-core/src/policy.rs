@@ -45,7 +45,11 @@ pub(crate) enum Prop {
     },
     SelfRemove,
     ExternalInit,
-    /// Update / PSK / ReInit / GroupContextExtensions / custom: never used by rainshadow.
+    /// A GroupContextExtensions proposal that only sets (`true`) or lifts (`false`) the
+    /// invite-only lock of a channel and keeps its label byte-identical (SPEC §8.1a).
+    InviteOnly(bool),
+    /// Update / PSK / ReInit / custom, and any other GroupContextExtensions: never used by
+    /// rainshadow.
     Forbidden(&'static str),
 }
 
@@ -57,6 +61,8 @@ pub(crate) struct CommitSummary {
     pub path_leaf: Option<LeafId>,
     /// Leaves of the group before the commit.
     pub members_before: Vec<LeafId>,
+    /// Did the group carry the invite-only lock before the commit (SPEC §8.1a)?
+    pub locked_before: bool,
 }
 
 /// Shared state the rules depend on. Must be identical on all honest clients for a given
@@ -191,6 +197,11 @@ pub(crate) fn check_commit(ctx: &Ctx, s: &CommitSummary) -> Result<(), Reject> {
             if ctx.kind != Kind::Channel {
                 return no("external commits are only allowed for open channels");
             }
+            // The lock is part of the group's own state, so every member judges this the
+            // same way, whatever it has seen of the directory (SPEC §8.1a).
+            if s.locked_before {
+                return no("the channel is invite-only: external commits are locked out");
+            }
             require_bound(ctx, j, "external joiner")?;
             if s.path_leaf.as_ref() != Some(j) {
                 return no("external commit without the joiner's leaf");
@@ -206,6 +217,7 @@ pub(crate) fn check_commit(ctx: &Ctx, s: &CommitSummary) -> Result<(), Reject> {
                     }
                     Prop::Add(_) => return no("external commit adds members"),
                     Prop::SelfRemove => return no("external commit carries a self-remove"),
+                    Prop::InviteOnly(_) => return no("external commit changes the invite-only lock"),
                     Prop::Forbidden(k) => return no(format!("external commit carries {k}")),
                 }
             }
@@ -303,6 +315,14 @@ pub(crate) fn check_commit(ctx: &Ctx, s: &CommitSummary) -> Result<(), Reject> {
                         removed.push(r);
                     }
                     Prop::SelfRemove => {}
+                    // The same people who may kick in a channel: its creator and network ops
+                    // (SPEC §8.1a, §8.4a). Not the cascade exception: that is about leaves.
+                    Prop::InviteOnly(lock) => {
+                        if ctx.kind != Kind::Channel || !may_remove_others(ctx, &c.member) {
+                            let what = if *lock { "lock" } else { "unlock" };
+                            return no(format!("only the channel's creator or an op may {what} it"));
+                        }
+                    }
                     Prop::ExternalInit => return no("ExternalInit in a member commit"),
                     Prop::Forbidden(k) => return no(format!("commit carries {k}")),
                 }
@@ -425,6 +445,7 @@ mod tests {
             committer: Committer::Member(c),
             props,
             members_before: before,
+            locked_before: false,
         }
     }
 
@@ -434,6 +455,7 @@ mod tests {
             committer: Committer::External(j),
             props,
             members_before: before,
+            locked_before: false,
         }
     }
 
@@ -695,6 +717,43 @@ mod tests {
             let s = member_commit(leaf(1), vec![Prop::Forbidden(k)], vec![leaf(1)]);
             assert!(check_commit(&t.ctx(Kind::Network, None), &s).is_err(), "{k}");
         }
+    }
+
+    /// SPEC §8.1a: the channel's creator or an op sets and lifts the invite-only lock, nobody
+    /// else, and only in channels; while it is set, no external commit is accepted, not even
+    /// from a bound network member.
+    #[test]
+    fn the_invite_only_lock_is_for_creators_and_ops_and_stops_external_commits() {
+        let t = t();
+        let ch = t.ctx(Kind::Channel, Some(2));
+        let before = vec![leaf(1), leaf(2), leaf(3)];
+        for on in [true, false] {
+            for (who, ok) in [(1, true), (2, true), (3, false)] {
+                let s = member_commit(leaf(who), vec![Prop::InviteOnly(on)], before.clone());
+                assert_eq!(check_commit(&ch, &s).is_ok(), ok, "lock {on} by {who}");
+            }
+            let s = member_commit(leaf(1), vec![Prop::InviteOnly(on)], vec![leaf(1)]);
+            for kind in [Kind::Network, Kind::Query, Kind::Devices] {
+                assert!(check_commit(&t.ctx(kind, None), &s).is_err(), "{kind:?}");
+            }
+        }
+        let mut join = external(leaf(4), vec![Prop::ExternalInit], before.clone());
+        assert_eq!(check_commit(&ch, &join), Ok(()));
+        join.locked_before = true;
+        assert!(check_commit(&ch, &join).is_err(), "locked");
+        let lift = external(leaf(4), vec![Prop::ExternalInit, Prop::InviteOnly(false)], before);
+        assert!(check_commit(&ch, &lift).is_err(), "a joiner can't lift the lock");
+        // Members' own commits are unaffected by the lock.
+        let mut kick = member_commit(
+            leaf(2),
+            vec![Prop::Remove {
+                removed: leaf(3),
+                proposer: None,
+            }],
+            vec![leaf(1), leaf(2), leaf(3)],
+        );
+        kick.locked_before = true;
+        assert_eq!(check_commit(&ch, &kick), Ok(()));
     }
 
     #[test]

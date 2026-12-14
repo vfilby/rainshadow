@@ -68,6 +68,16 @@ so every client announces `MultiDevice` in the network group and a device can on
 once every member has. Nothing to migrate: an existing member is one device. The server and
 its API are unchanged.
 
+**The invite-only lock** (no protocol bump; §8.1a): an invite-only channel's group carries a
+GroupContext extension, `0xF2C7`, that makes every member reject external commits, so a
+GroupInfo republished by a member that hadn't seen the mode change can't be used to self-join.
+Current clients advertise the type in every leaf they make, refresh their own leaves in
+invite-only channels, and empty and refill their KeyPackage stores once. MLS lets a group
+carry the extension only while every leaf supports it, so a client from before it is never in
+a locked channel and never has to judge a lock commit. Until every member of a channel is on
+a current client, that channel is invite-only by the directory alone, as before, and a client
+from before the lock can't be invited to a locked channel until it updates.
+
 ---
 
 ## 0. Properties (do not trade these away)
@@ -132,7 +142,9 @@ add-commit ~7.9 KB, Welcome ~8.1 KB.
   `max_past_epochs(3)` (late app messages from the previous epochs still decrypt).
   Every leaf we create (group creation, KeyPackages, external joins) lists the group-label
   extension type `0xF2C5` in its capabilities: MLS only admits leaves that support every
-  GroupContext extension, and channel and query groups carry one (§8.2).
+  GroupContext extension, and channel and query groups carry one (§8.2). They also list
+  `0xF2C6` (a flag: this client handles several devices, §3.2) and `0xF2C7` (the
+  invite-only lock, §8.1a).
   External commits are necessarily PublicMessage; OpenMLS accepts them under this policy
   (verified). The outer seal hides them from the server.
 * **Group IDs**: 16 random bytes. For networks it doubles as the local `NetworkId`.
@@ -782,8 +794,8 @@ registers the successor with the old key, which is still in its rekey window.
 
 **After a rotation** each member: tops up its KP store at the new address; keeps polling the
 previous generation's Welcome inbox for an hour (a lagging inviter may still deliver there);
-and, for each open channel it's in that isn't invite-only, republishes `JoinInfo` at the new
-join slot if nobody has yet.
+and, for each open channel it's in that isn't invite-only (in the directory or by its lock,
+§8.1a), republishes `JoinInfo` at the new join slot if nobody has yet.
 
 **Cascade.** A member removed from the network must also leave every channel and query, or
 they would keep reading those. **The committer of the removal cascades at once:** right
@@ -838,7 +850,8 @@ landed, like `/kick`. You can't kick yourself (`/network leave`).
   leaf of the group is bound (§3.1). The label's name is not compared: a renamed channel
   keeps the label of its first name (§8.1a), and the check never added anything, since
   whoever can forge a group with the directory's group ID also chooses its label. Refuse
-  up front if the entry is invite-only. Build the external
+  up front if the entry is invite-only, and refuse a GroupInfo whose group carries the
+  invite-only lock (§8.1a): its members would reject the join. Build the external
   commit (OpenMLS adds a Remove of my own old leaf if I was already in, "resync"), seal it
   with `epoch_seal`, append it to `epoch_mailbox` with `commit=true`.
   * Earlier commits in the mailbox (`first_commit_seq` < mine): the joiner can't decrypt
@@ -849,8 +862,9 @@ landed, like `/kick`. You can't kick yourself (`/network leave`).
 * **Republish rule:** whoever authors a commit to an open channel republishes `JoinInfo`
   right after the merge.
 * **Membership check:** members validate an external join *before* merging it (§8.4a): the
-  joiner must be a bound network member, and the commit may contain nothing but ExternalInit
-  and the joiner's own resync Remove. A rejected join is simply skipped; nothing to evict.
+  group must not carry the invite-only lock (§8.1a), the joiner must be a bound network
+  member, and the commit may contain nothing but ExternalInit and the joiner's own resync
+  Remove. A rejected join is simply skipped; nothing to evict.
 
 ### 8.1a Managing listed channels (`/rename`, `/mode`, `/group`)
 
@@ -872,15 +886,51 @@ spaces). Everyone thus ends up with the same directory.
   channels can't be renamed (they have no entry; their label is their only name).
 * **Invite-only** (`/mode invite`; `/mode open` undoes it) keeps the channel listed but
   stops self-joins: `/join` refuses it, and **nobody publishes its GroupInfo** while it is
-  invite-only (the republish rule of §8.1 is suspended). Right after the update the toggler
-  commits an update-path-only commit to the channel, so the GroupInfo left in the join slot
-  is for a dead epoch: an external commit built from it lands in a mailbox whose first valid
-  commit is already merged, and is ignored. Members add people with `/invite` (§8.2's
-  procedure). Turning it open again republishes JoinInfo at once. There is deliberately no
-  commit-policy rule rejecting external joins of invite-only channels: the mode lives in the
-  network log and the join in the channel log, so members could disagree on the order and
-  fork. The residual race (a member who hasn't seen the update yet republishes after the
-  rotation) is in §14.
+  invite-only (the republish rule of §8.1 is suspended). Members add people with `/invite`
+  (§8.2's procedure). The directory alone can't enforce this: the mode lives in the network
+  log and joins and commits in the channel log, so members can't agree on where a
+  `ChannelUpdate` falls among the channel's commits. A member that commits before its client
+  has seen the update would republish the GroupInfo, and a rule rejecting external joins by
+  the directory's mode would fork the members who disagree. So the mode also lives in the
+  channel group, as the **invite-only lock** (`engine/invite_only.rs`).
+  * **The lock** is a GroupContext extension of type `0xF2C7` with an empty body. A channel
+    carrying it has exactly these GroupContext extensions: its label, byte-identical; the
+    lock; and `RequiredCapabilities{extensions: [0xF2C5, 0xF2C7]}`, which MLS needs before
+    it accepts a GroupContextExtensions proposal with types of its own. Lifting it leaves the
+    label and `RequiredCapabilities{extensions: [0xF2C5]}`.
+  * **Setting and lifting.** After sending the `ChannelUpdate`, the toggler commits a
+    GroupContextExtensions proposal that sets the lock (`/mode invite`) or lifts it
+    (`/mode open`, after which it republishes JoinInfo). Only the channel's creator or a
+    network op may commit one, the same people who may kick (§8.4a); in a secret channel
+    nobody may. The update goes out first and members read the network log before they judge
+    a channel commit (§8.5), so whoever merges the lock commit has seen the update too.
+  * **What it does.** Every member rejects an external commit to a locked group (§8.4a). The
+    lock is part of the group state, so all members agree, and a rejected join forks nobody.
+    A member merges the lock before it can commit at a later epoch, so it doesn't republish
+    the GroupInfo whatever its view of the directory. Its commit also moves the group on, so
+    the GroupInfo left in the join slot is for a dead epoch: an external commit built from
+    it lands in a mailbox whose first valid commit is already merged, and is ignored. A
+    GroupInfo of a locked group that reaches the slot anyway (from a client that predates
+    the lock) can't be used: `/join` refuses it, and members reject the commit.
+  * **Older clients.** MLS lets a group carry an extension only while every leaf lists its
+    type in its capabilities, and admits new leaves (Adds, external joins) only if they do.
+    So a client from before the lock is never in a locked group and never judges a lock
+    commit: there is no gate to flip. Until every leaf of a channel lists the type, the
+    toggler commits an update-path-only commit instead, as before the lock, and is told
+    whose clients hold the lock back. In that state the channel is invite-only by the
+    directory alone, and a commit by an older client can still reopen it until the next
+    commit by a current one. Inviting a client from before the lock to a locked channel
+    fails with a clear error: its KeyPackages don't list the type.
+  * **Upkeep.** After each poll, a current client brings the lock of each listed channel it
+    is in in line with the directory: in an invite-only channel without the lock, it
+    refreshes its own leaf if that doesn't list the type yet (an update-path-only commit
+    with current capabilities); the creator or an op sets the lock once every leaf lists
+    it, and lifts it from a channel the directory says is open. A client upgraded from
+    before the lock also empties its KeyPackage stores and fills them again, once, so that
+    inviters claim KeyPackages that a locked channel admits.
+  * **Not done:** rotating the join secret. Under the lock it adds nothing, since members
+    reject joins whatever GroupInfo is in the slot. Without the lock it can't help, because
+    a client from before the lock derives the slot from the network secret itself.
 * **Group** is a free-text sidebar section shared by every member (Discord-style categories);
   clients list ungrouped channels first, then each group.
 
@@ -911,7 +961,8 @@ works for open channels, same path):
 `GroupLabel = Channel{name, closed} | Query | Devices` (`Devices`: a member's own devices,
 §3.2) (`rainshadow_proto::label`; decoding is strict,
 trailing bytes are an error). The creator sets it in `MlsGroupCreateConfig`; nothing can change
-it afterwards, because GroupContextExtensions proposals are rejected (§8.4a). The network group
+it afterwards, because the only GroupContextExtensions proposal honest clients accept sets or
+lifts a listed channel's invite-only lock and keeps the label byte-identical (§8.1a, §8.4a). The network group
 has none. Being part of the GroupContext, the label is bound into the key schedule, so every
 member agrees on it, and a Welcome claiming another label for an existing group is just a
 different (fake) group, subject to all the checks below.
@@ -1008,7 +1059,7 @@ network knows and in how they are named:
 | Shown as | `#x~tag`, always | `#x` (directory names are unique) |
 | Name unique on the network | no, any number may share it | yes |
 | Rename, regroup, reopen | no | creator or a network op |
-| Join slot | none, ever | exists; its GroupInfo is left stale while invite-only |
+| Join slot | none, ever | exists; its GroupInfo is left stale while invite-only, and the group's lock makes members reject external joins |
 | An invitee checks | the group ID is not a directory entry's | the group ID is the directory entry's; name taken from the entry |
 | Kick rights | network ops | network ops and the entry's creator |
 
@@ -1078,9 +1129,10 @@ come from the shared logs, so honest clients agree.
 | Add | ops add a new member ID (one leaf); any member adds a leaf with **its own** member ID (a device, §3.2); an existing member's ID by anyone else: never; a former member's ID (§7.3): never; **except** a leaf whose key a `Rejoin` permission signed by that member's recovery key names (§3.3): anyone but the member's own devices may add it, and the same commit must remove every other leaf of that member | added leaf must be bound (§3.1) | the creating commit (lone creator adds the peer's bound devices), then only the committer's own devices |
 | Remove someone else | ops only; **or** a leaf of a member being readmitted by `Rejoin` in the same commit (§3.3) | network ops or, in an open channel, its creator (from the directory entry with this group ID; secret channels have no creator here); **anyone, if the removed leaf is no longer bound** (its member left the network or that device was removed: cascade, §7.4) | anyone, if the leaf is no longer bound |
 | Remove yourself, or another device of yours (`/part`, `/device remove`) | anyone may commit a self-remove; a member may remove its own leaves, but while its binding has gating on (§3.3) another of its leaves only with an `Unlink` permission naming that key (ops included) | same | same |
-| External commit | never | joiner bound; only ExternalInit + its own resync Remove | never |
+| External commit | never | not while the group carries the invite-only lock (§8.1a); joiner bound; only ExternalInit + its own resync Remove | never |
 | Update path | must keep the committer's credential **and** signature key | same | same |
-| Update / PSK / ReInit / GroupContextExtensions / custom proposals | rejected | rejected | rejected |
+| GroupContextExtensions | rejected | only in a listed channel, by network ops or its creator, and only setting or lifting the invite-only lock in its one accepted form, the label byte-identical (§8.1a) | rejected |
+| Update / PSK / ReInit / custom proposals | rejected | rejected | rejected |
 
 In every group, no signature key may end up on two leaves; a query ends with at most two
 member IDs; a devices group (§3.2) holds one member's leaves only, added and removed by that
@@ -1091,8 +1143,8 @@ for the trees in Welcomes and join-slot GroupInfos. Ops and the channel creator 
 rights of *current* network members: a kicked op or creator has none, from the commit that
 removed them.
 
-Rejecting GroupContextExtensions is also what keeps a group's label (§8.2) fixed for its
-lifetime.
+Rejecting every other GroupContextExtensions proposal is also what keeps a group's label
+(§8.2) fixed for its lifetime.
 
 **Standalone proposals** are stored only if they are a member's own Remove/SelfRemove;
 anything else (a member proposing to remove someone, a GCE...) is ignored, so honest clients

@@ -29,6 +29,11 @@ conversation is private, not only its content.
 channel secret. Making a listed channel invite-only stops new self-joins but doesn't hide
 anything the network already saw, such as its name.
 
+**Note:** An invite-only channel is fully locked only when every member uses a current
+version of rainshadow. If some members use an older version, `/mode invite` tells you
+whose. Until they update, a channel action of theirs can let people join on their own
+again. Someone on an older version can't be invited to a locked channel until they update.
+
 ## Secret channel tags
 
 A secret channel always shows a tag after its name, like `#offshore~n7edv4`. The tag comes
