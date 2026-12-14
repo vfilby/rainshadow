@@ -15,6 +15,36 @@ Report security problems privately through the repository's
 [security advisories](https://github.com/vfilby/rainshadow/security/advisories/new), not in a
 public issue.
 
+## 0.2.73 (2026-12-13): IDs out of URL paths, invite-only lock, envelope version
+
+No protocol bump: older clients and servers keep working with this release. Tests live in the
+e2e crate's `tests/ids_out_of_paths.rs`, the server's `tests/api.rs`, the core's
+`hardening_tests.rs` and the proto crate's `seal.rs`.
+
+- **IDs in URL paths (L6, Medium).** Mailbox, slot, key-package, invite and network IDs were in
+  request paths, so reverse-proxy access logs recorded them next to client IP addresses. Every
+  such route now has an ID-free twin that takes the IDs in `X-Rainshadow-Net` and
+  `X-Rainshadow-Id` headers. Servers advertise `ids-in-headers` in `/v2/info` and keep the old
+  routes for older clients; current clients use the new routes whenever the server has them.
+  Older clients, and current clients on older servers, still use paths, and a TLS-terminating
+  proxy still sees IDs and bearer keys (the **Proxy edge** row in Known limitations). Tests:
+  `ids_never_appear_in_request_paths`, `clients_fall_back_to_path_routes_on_older_servers`.
+- **Invite-only race (Medium).** Invite-only channels were enforced only by not publishing the
+  channel's GroupInfo. A member who committed before seeing the `ChannelUpdate`, or any older
+  client, republished it and let any network member self-join until the next commit by an
+  up-to-date member. The mode now also lives in the channel group as a GroupContext extension
+  that the creator or an op sets with a commit ordered among the channel's own, and every
+  member rejects self-joins while it is set. MLS admits the extension only while every leaf
+  supports it, so older clients stay out of locked channels instead of forking; a channel that
+  still holds one keeps the old protection until it updates. Tests:
+  `a_stale_member_commit_does_not_reopen_an_invite_only_channel`,
+  `the_invite_only_lock_waits_for_leaves_that_predate_it`.
+- **Envelope version (Low).** The outer envelope's version byte wasn't covered by its
+  authentication tag. Envelope version 1 binds it into the associated data, and clients accept
+  versions 0 and 1, so a server that relabels an envelope makes it fail to open in either
+  direction. Clients still write version 0 until every client reads version 1. Test:
+  `envelope_version_is_bound`.
+
 ## 0.2.56 (2026-12-12): the open list, worked by a team
 
 Fixes for 19 items from the known-limitations list, each with a regression test where

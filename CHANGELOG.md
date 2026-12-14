@@ -8,6 +8,14 @@ release lists its commits.
 
 ## Unreleased
 
+### Five issues: query close, invite-only lock, IDs out of paths, envelope version, test temp dirs
+
+- Closing a query (`/part` or `/close` in a DM) now hides it on that device instead of deleting its group. Before, the other person's later messages went to a group you no longer held, and reopening could start a group they never joined. A new message or `/query` brings the DM back in the same conversation, and closing works offline (#52).
+- Invite-only channels are now locked inside the channel's own encrypted group, not only in the network directory. A member whose app hadn't yet seen the switch to invite-only can no longer reopen the channel to self-joins. If some members still run an older version, `/mode invite` names them, and the lock applies once they update (#12).
+- Clients no longer put mailbox, slot, key-package, invite or network IDs in request paths: every such route has an ID-free twin that takes the IDs in `X-Rainshadow-Net` and `X-Rainshadow-Id` headers. Servers advertise `ids-in-headers` in `/v2/info` and keep the old routes; clients fall back to them on older servers (#9).
+- Envelope version 1 binds the version byte into the seal's associated data; clients read versions 0 and 1 and still write 0 until every client reads 1 (#29).
+- Server tests use unique temp dirs, so parallel tests no longer delete each other's database (#51).
+
 ### Recovery key (SPEC §3.3)
 
 - A recovery key, shown once and stored nowhere, that outranks your devices: `/recovery setup`. From it comes an X-Wing account key; each network gets a fresh Ed25519 recovery key sealed to it and published in the network log as your binding, once every member's client knows recovery (`RecoveryCapable`).
