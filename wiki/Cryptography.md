@@ -455,8 +455,10 @@ claim: an expiry at most 7 days plus one day of clock skew in the future, and at
 folded into one pending push per device. Clients accept a relay URL only as a bare `https`
 authority, `https://host[:port]` with no path.
 
-**Caution:** previews aren't signed. Any member of a group can send a wake whose preview names
-any sender and says anything. The default tier shows no preview, so it isn't affected.
+Previews are signed by the sender's device, with its MLS signature key. The iOS app keeps,
+for each conversation that can wake it, the member devices and their names, and the
+notification extension shows a preview only if one of them signed it, using the app's own
+names. An unsigned or forged preview shows "New activity".
 
 ## Encryption at rest
 
@@ -469,11 +471,17 @@ New data directories are encrypted by default. The format is in
 - **Private files** (MLS state, client state, history, shared-file copies) are each stored as:
 
   ```
-  "RSAR" ‖ 0x01 ‖ nonce (24) ‖ XChaCha20-Poly1305 ciphertext and tag
-  AAD = "rainshadow/v1/at-rest/file\0" ‖ header (29 bytes) ‖ relative path
+  "RSAR" ‖ 0x02 ‖ counter (8) ‖ nonce (24) ‖ XChaCha20-Poly1305 ciphertext and tag
+  AAD = "rainshadow/v1/at-rest/file\0" ‖ header (37 bytes) ‖ relative path
   ```
 
-  The path in the AAD stops an attacker from swapping one encrypted file for another. Whether
+  The path in the AAD stops an attacker from swapping one encrypted file for another. The
+  counter stops them from putting back an older version: `counters.json`, encrypted too, keeps
+  the latest counter of each file, and the highest counter is also kept outside the directory
+  (the iOS Keychain; a file in the preferences folder on desktops; beside the data directory
+  on Android), so an older copy of the whole directory is refused as well. So is a plaintext
+  directory with data where an encrypted one was. Files from before counters (version `0x01`,
+  no counter) are rewritten on the first start. Whether
   a directory is encrypted is decided by its vault and its own state files, never by the bytes
   of a cached shared file: those come from a peer, so `files/` is never sniffed for the `RSAR`
   magic. A plaintext `local.json` found inside an encrypted directory is replaced by an

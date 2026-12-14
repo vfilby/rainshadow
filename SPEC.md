@@ -1469,15 +1469,29 @@ client wakes others. Design and threat analysis: `docs/design/proposals/notify/P
   view. The opener drops a preview whose `ts_ms` is more than an hour from its own clock,
   either way: the relay holds the latest sealed preview per device and could re-attach an
   old one to a later push; binding the cap means it can't move a preview to another of the
-  device's caps either (the notify key is fresh per cap anyway). Notify seeds live in
+  device's caps either (the notify key is fresh per cap anyway).
+* **Signed previews** (#16). Every member of a group holds my cap and notify key, so any of
+  them could seal a preview naming anyone. The sender signs each preview with its leaf's
+  Ed25519 key (its MLS signature key, the same in every group of the network) over
+  `"rainshadow/v1/preview-sig\0" ‖ u32 len(cap) ‖ cap ‖ postcard(Preview)`, with the
+  recipient's cap. The plaintext becomes `u16 len ‖ postcard(Preview) ‖ 0x01 ‖ signer key
+  (32) ‖ signature (64)`, then the zero padding; without the `0x01` it is unsigned. A
+  signature that doesn't verify fails the open. The app keeps a **roster** per published
+  cap (`Client::push_rosters`, `push_rosters` over the FFI): `cap_ref` (`SHA-256(
+  "rainshadow/v1/cap-ref\0" ‖ cap)[..16]`), the network's and channel's names, and each
+  other member device's signature key with the nick I know them by. `PushKeysChanged` fires
+  when a roster changes too (members, nicks). The extension shows a preview only if a device
+  in its cap's roster signed it, and then with the roster's names, not the preview's (an
+  invitation keeps the preview's channel, which isn't the cap's group). Unsigned or signed by
+  anyone else, it shows the generic text (`unverified`). Notify seeds live in
   `state.json` (encrypted at rest when that's on) next to the cap they were published with;
   the iOS app copies the `(cap, seed)` pairs to a keychain group shared with its
   Notification Service Extension (readable after first unlock, this device only), which
   opens previews with `rs_open_preview` and nothing else, each seed under its own cap. Swift
   never decodes them (#20): the app stores `push_notify_keys`' bytes as they are, and the
-  extension reads the item only for the one `rs_open_preview(keys, preview)` call, hands over
-  the keychain's own buffer and zeroes it after; Rust decodes, uses and wipes one seed at a
-  time.
+  extension reads the item only for the one `rs_open_preview(keys, rosters, preview)` call,
+  hands over the keychain's own buffer and zeroes it after; Rust decodes, uses and wipes one
+  seed at a time. The rosters (not secret) are a second item in the same keychain group.
 * **Relay behaviour.** `POST /v1/wake` answers 202 to every well-formed request, live cap or
   not; `GET /v1/info` lists `{key_id, public_key}`. A cap that names an unknown key, fails to
   open, has expired or was retracted is ignored, and so is a wake whose `token` isn't its
@@ -1599,6 +1613,7 @@ rainshadow/
   tui-state           # TUI: last open buffer
   tui.conf            # TUI display settings (never private; stays plaintext)
   vault.json          # only when encrypted (§9.1)
+  counters.json       # only when encrypted: rollback counters (§9.1)
   lock                # flock + holder pid
 ```
 
@@ -1635,11 +1650,37 @@ turned on later per data dir (TUI `--encrypt`, app Settings → Encryption). Cod
   (`…/history-name`) and a public key ID (`…/key-id`, 16 bytes, in the vault).
 * **Private files** (`state.json`, `openmls.json`, `local.json`, `history/*.jsonl`,
   `files/*.bin`, `tui-state`), each:
-  `"RSAR" ‖ 0x01 (version) ‖ nonce (24 random bytes) ‖ XChaCha20-Poly1305 ciphertext+tag`.
-  AAD = `"rainshadow/v1/at-rest/file\0" ‖ header (29 bytes) ‖ relative path` (e.g.
-  `history/<hex>.jsonl`), so a file can't be moved over another one, nor its header edited.
-  Every write is a whole new file: tmp (already ciphertext) + rename. In an encrypted dir a
-  plaintext file is an error, not a fallback.
+  `"RSAR" ‖ 0x02 (version) ‖ counter (u64, big-endian) ‖ nonce (24 random bytes) ‖
+  XChaCha20-Poly1305 ciphertext+tag`. AAD = `"rainshadow/v1/at-rest/file\0" ‖ header (37
+  bytes) ‖ relative path` (e.g. `history/<hex>.jsonl`), so a file can't be moved over another
+  one, nor its header edited. Version 1 files (`0x01`, no counter, a 29-byte header) are still
+  read, as counter 0. Every write is a whole new file: tmp (already ciphertext) + rename. In
+  an encrypted dir a plaintext file is an error, not a fallback.
+* **Rollback** (#28). `counters.json` (encrypted like the others, as `counters.json`) holds
+  `{"g": <highest counter given out>, "files": {<relative path>: <latest counter>}}`. The engine
+  reads and writes private files through it (`atrest::Rollback`): each write takes the next
+  counter; a read of a file whose counter is below its entry is refused, and so is
+  `state.json` or `openmls.json` missing after this device wrote them (the client would
+  start over as someone new). A file newer than its entry (a save that crashed before
+  `counters.json` caught up) is accepted and recorded. Each save ends with `counters.json`,
+  then the **anchor**: a record per data dir outside it (`ClientConfig::at_rest_anchor`,
+  trait `atrest::AtRestAnchor`), keyed by a hash of the dir's canonical path, holding
+  `{"v":1, "state":"encrypted"|"disabling", "vault":<vault id>, "counter":<g>}`. At open, a
+  dir whose `g` is below the anchor's, or that has no `counters.json` when the anchor's
+  counter is above 0, is refused (the whole dir rolled back); a record for another vault ID is
+  a new dir at that path and is replaced. Opening a plaintext dir that the anchor records as
+  encrypted is refused if it holds any private file (a vault removed, a plaintext dir
+  planted); an empty one is a fresh start and the record goes. Turning encryption off sets
+  the record to `disabling` first and removes it once done. Anchors: the TUI and the desktop
+  app share files in `<preferences dir>/rainshadow-at-rest/` (`atrest::default_anchor`;
+  `~/Library/Preferences` on macOS, `~/.config` on Linux, `AppData\Roaming` on Windows),
+  because they share the default data dir; iOS keeps the record in the Keychain (service
+  `rainshadow at-rest`, this device only, after first unlock); Android in
+  `no_backup/rainshadow-at-rest/`, beside the data dir. **Migration:** an encrypted dir
+  without `counters.json` and with no anchor record past 0 gets counters on its first open:
+  every private file is rewritten as version 2 and `counters.json` is written. Turning
+  encryption on writes every file at counter 1 with a new `counters.json`; turning it off
+  removes it.
 * **History file names** are `SHA-256(buffer id)[..16]`, recomputable by anyone who knows the
   network group ID and a channel's group ID or a peer member ID: any network member for open
   channels (group IDs are in the directory) and queries, only the members for secret channels. Encrypted,
@@ -1691,10 +1732,15 @@ turned on later per data dir (TUI `--encrypt`, app Settings → Encryption). Cod
   (`Secret32`, `SealKey`) are not `Copy` and wipe themselves on drop, but not every copy serde
   or the webview makes is wiped), and macOS's own notification database (notification text,
   §GUI).
-* **Not protected:** file sizes, counts and mtimes; rollback (an attacker with write access can
-  put back an *older* encrypted file, or delete the vault and plant a plaintext dir, which then
-  opens as a plaintext dir). The goal is confidentiality against someone who gets the disk or a
-  backup, not integrity against someone who can write to your home directory.
+* **Not protected:** file sizes, counts and mtimes. Rollback and planted plaintext only as far
+  as the anchor reaches: someone who can also write the anchor (a file in the preferences dir
+  on desktops; the app's own storage on Android) can roll back the whole dir with it, and a
+  client opened without an anchor catches single-file rollbacks only. `tui-state` (the TUI's
+  last buffer) is written outside the engine, without a counter, so it isn't checked. A
+  rolled-back `local.json` or cached file is discarded (local state starts empty, the file is
+  fetched again) rather than refused. The goal is still
+  confidentiality against someone who gets the disk or a backup; the counters make tampering
+  by someone who can write the data dir show.
 * **Clients.** TUI: a no-echo prompt on `/dev/tty` at start (3 tries), or `--passcode-cmd
   "<cmd>"` (run with `sh -c`; stdout minus one trailing newline is the passcode, e.g. `op read
   …`, `security find-generic-password -w …`). Maintenance runs that exit afterwards:
@@ -2391,6 +2437,21 @@ relay's API is unchanged):
 * **Accepted by design:** M6 (#7), Secrets in app runtimes (#20) and Any device is you (#24)
   moved from the table to the accepted list below it.
 
+Fixes in release 0.2.91 (2026-12-14; no protocol bump, but previews, the extension's
+`rs_open_preview` and the encrypted file format changed: update every client and the iOS app
+together. Encrypted data dirs migrate on their first open; older builds can't read them after):
+* **Preview spoofing (#16), fixed.** Senders sign previews with their leaf's key, over the
+  recipient's cap; the iOS extension shows one only if a device in that cap's roster signed it,
+  with the roster's names (§8.9). Tests: `signed_preview_names_its_signer`,
+  `a_forged_preview_shows_the_generic_text` (core and FFI).
+* **At rest (#28), narrowed.** Encrypted files carry a counter bound into their AAD, checked
+  against `counters.json`, and the highest counter and "this dir is encrypted" are kept
+  outside the dir, so a rolled-back file, a rolled-back dir and a planted plaintext dir are
+  refused (§9.1). Sizes, counts and mtimes still show, and plaintext from before encryption can
+  survive in snapshots and backups; the row below is narrowed to that. Tests:
+  `a_rolled_back_file_is_refused`, `a_planted_plaintext_dir_is_refused`,
+  `an_encrypted_dir_from_before_counters_migrates`.
+
 Still open, by design or because the fix is a redesign. Each row is a GitHub issue labelled
 `known-limitation` (https://github.com/vfilby/rainshadow/issues?q=label%3Aknown-limitation):
 
@@ -2402,9 +2463,8 @@ Still open, by design or because the fix is a redesign. Each row is a GitHub iss
 | L5 | Epoch gossip (§8.11) covers the network group and open channels only. A server that forks or withholds a secret or invite-only channel or a query goes unnoticed, because naming those in the network group would tell every network member who shares them. A member can also make others warn by lying about an authenticator (the warning names it). | Compare authenticators of shared secret groups pairwise in each pair's query, or out of band. |
 | L7 | Size buckets still let the server tell members' commits (usually a larger bucket) from chat in an epoch mailbox, and it sees which entries are external commits (signed with the join key) and each mailbox's two public epoch keys. Routes tell KP stores and slots (GroupInfo, file chunks) from append logs. The commit flag is gone (0.2.84). | Pad handshake messages and chat to shared buckets, with decoy traffic. |
 | H2-residual | Since 0.2.84 only holders of an epoch's keys can post to its mailbox. Every network member can read an open channel's join key, so one can fill the epoch's 16 external-commit slots with junk, which blocks external joins until a member's next commit moves the channel to a new mailbox (members can still invite). One can also post a well-formed external commit that members reject (a bad confirmation tag, say), which makes a joiner back off; if members accepted the joiner's commit, its leaf stays as a ghost until it joins again (a join resyncs its leaf). Members of a group hold its member key and can spam it, as any insider can disrupt their own group. | Peer confirmation of external joins (a member acknowledges the join in the new epoch, and the joiner waits for it before backing off); rate-limited anonymous tokens per member. |
-| Preview spoofing | A preview isn't signed: any member of a group (they all hold my cap and notify key) can post a wake whose preview names any sender and says anything, and my lock screen shows it. The app shows only what really arrived. Not an issue at the default `Activity` tier. | Previews signed with the sender's MLS signature key, checked by the extension against a per-group roster the app keeps in the shared keychain. |
 | Pinned crypto deps | openmls 0.9 pins `libcrux-kem 0.0.9` and `libcrux-hmac-drbg 0.0.1` (panics on malformed or odd-length input, RUSTSEC-2026-0329/0330/0331) and, through its optional sqlite storage's `links = sqlite3`, `rusqlite 0.37` (bundled SQLite with CVE-2026-119375). The client never hands libcrux an unchecked key length (treecheck) and the server only binds client bytes as blobs. `.cargo/audit.toml` lists each ignored advisory with its reason; CI runs `cargo audit`. | Move to openmls 0.10 / `openmls_libcrux_crypto` 0.5 when released, then drop the ignores. |
-| At rest | Encryption at rest (§9.1) is on by default for new data dirs (but can be declined, and older dirs stay as they were); when on, an attacker who can *write* the data dir can roll a file back to an older encrypted version, or remove the vault and plant a plaintext dir; plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. | Remember "this dir is encrypted" outside the dir (Keychain) and refuse plaintext; a monotonic counter in the vault, bound into each file's AAD. |
+| At rest | Encryption at rest (§9.1) is on by default for new data dirs (but can be declined, and older dirs stay as they were). Plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. Rollback and planted-plaintext checks rely on the anchor outside the dir: on desktops it is a file in the preferences dir, which someone who can write the data dir can usually write too, and on Android it sits in the same app storage. | Pad or bucket file sizes; the Keychain as the desktop anchor once the TUI and unsigned builds can use it; a hardware-backed monotonic counter where the platform has one. |
 
 Accepted limitations. These issues are closed: they can't be prevented, or they are how the
 design works.

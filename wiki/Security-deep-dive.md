@@ -175,9 +175,6 @@ Welcome is readable only with *X*'s KeyPackage private key.
   devices, but each member gets its own slot: at most one wake-up a minute per group, and
   extra ones can't delay or overwrite another member's. `/notify block <nick>` takes one
   member's slot away in that conversation.
-- **Spoof notification previews.** Previews aren't signed, so a group member can make your lock
-  screen show a message that names any sender and says anything. The default notification tier
-  shows no preview.
 
 A malicious member can't read conversations they're not in, impersonate another member, change
 someone's nick, add people without being an op, or remove anyone from a channel unless they're
@@ -287,8 +284,11 @@ What it doesn't protect:
 
 - **Data from before you turned it on.** Plaintext can survive in APFS snapshots, Time Machine
   backups, other backups, and unallocated SSD blocks.
-- **Rollback.** Someone who can write to your data directory can put back an older encrypted
-  file, or delete the vault and plant a plaintext directory.
+- **Rollback, fully.** An older encrypted file, an older copy of the whole directory, or a
+  plaintext directory left in place of an encrypted one is refused. The check for the whole
+  directory relies on a record kept outside it: in the Keychain on iOS, but on desktops a file
+  in your preferences folder, which someone who can write your data directory can usually
+  write too.
 - **Sizes, counts, and modification times** of files.
 - **Memory.** Keys and plaintext are in memory while the client is unlocked, and can reach swap,
   hibernation files, or crash dumps.
@@ -387,8 +387,7 @@ with the proposed fix in it.
 | H2-residual | Only holders of a group's current epoch keys can post to its mailbox, but every network member holds an open channel's join key. One can stall external joins to the channel until a member's next commit, or make a joiner back off with a well-formed bad commit, leaving the joiner's leaf behind until its next join. Members can spam their own group. | Members confirm external joins in the new epoch; rate-limited anonymous tokens. |
 | Key squatting | A removed member with a modified client can keep write access to the network's storage for up to about 7 days. They can't read anything or write to any group's mailbox. | Per-network quotas. The server can't check a rotation against epoch keys, because the removed member holds the keys of the epoch the removal is posted in. |
 | L7 | Size buckets let the server tell members' commits from chat, and it sees which entries are external commits. | Pad commits and chat to shared sizes, with decoy traffic. |
-| Preview spoofing | Notification previews aren't signed. | Sign previews with the sender's MLS key. |
-| At rest | No rollback protection; plaintext from before encryption can survive in snapshots and backups; file sizes and counts show. | Remember encryption outside the directory, and add a monotonic counter. |
+| At rest | Plaintext from before encryption can survive in snapshots and backups; file sizes and counts show. Rollback checks rely on a record outside the data directory, which on desktops is a file that someone who can write the data directory can usually write too. | Pad file sizes; keep the record in the Keychain on the desktop; hardware-backed counters where available. |
 | Signatures | MLS signatures are classical Ed25519. | Hybrid ML-DSA signatures when OpenMLS supports them. |
 | Pinned dependencies | OpenMLS 0.9 pins a libcrux KEM and DRBG with known panics on malformed input, and a SQLite build with a known CVE. Clients length-check every key before libcrux sees it, and the server only ever binds client bytes as values. `cargo audit` runs in CI; `.cargo/audit.toml` lists each accepted advisory with its reason. | Move to OpenMLS 0.10 and its libcrux backend when released. |
 

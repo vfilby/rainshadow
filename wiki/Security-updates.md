@@ -15,6 +15,33 @@ Report security problems privately through the repository's
 [security advisories](https://github.com/vfilby/rainshadow/security/advisories/new), not in a
 public issue.
 
+## 0.2.91 (2026-12-14): signed notification previews, rollback checks at rest
+
+No protocol bump, but notification previews, the iOS extension's bridge call and the
+encrypted file format changed: update every client and the iOS app together. Encrypted data
+directories update themselves on their first start.
+
+- **Preview spoofing (fixed).** Every member of a conversation holds your wake-up capability
+  and preview key, so any of them could post a notification preview naming anyone and saying
+  anything. Senders now sign previews with their device's MLS signature key. The iOS app keeps
+  a list of the member devices for each conversation that can wake it, and the notification
+  extension shows a preview only if one of them signed it, with the app's own names for the
+  sender, channel and network. Anything else shows "New activity". Tests:
+  `signed_preview_names_its_signer` in the protocol crate's `wake.rs`,
+  `a_forged_preview_shows_the_generic_text` in the core's `tests/push.rs` and the FFI's
+  `push.rs`.
+- **At rest (narrowed).** Someone who could write an encrypted data directory could put back
+  an older encrypted file, or remove the vault and leave a plaintext directory of their own.
+  Each encrypted file now carries a counter, bound into its encryption, and `counters.json`
+  keeps the latest one per file, so an older file is refused. The highest counter, and the
+  fact that the directory is encrypted, are also kept outside it, so a whole directory put
+  back from a backup is refused, and so is a plaintext directory with data where an encrypted
+  one was. Existing encrypted directories get counters on their first start. File sizes,
+  counts and dates still show, and plaintext from before encryption can still be in backups.
+  On desktops the outside record is a file in the preferences folder. Tests:
+  `a_rolled_back_file_is_refused`, `a_planted_plaintext_dir_is_refused`,
+  `an_encrypted_dir_from_before_counters_migrates` in the core's `tests/at_rest.rs`.
+
 ## 0.2.87 (2026-12-14): epoch gossip, push batching, accepted limitations
 
 No protocol bump: older clients skip the new gossip message, and the push relay's API is

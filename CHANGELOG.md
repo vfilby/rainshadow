@@ -8,6 +8,14 @@ release lists its commits.
 
 ## Unreleased
 
+### Signed notification previews, rollback-proof encryption at rest, Dev panel fix
+
+No protocol bump, but notification previews, the iOS extension's bridge call and the encrypted file format changed. Update every client and the iOS app together. Encrypted data directories update themselves on their first start; older builds can't read them afterwards.
+
+- Notification previews are signed by the sender's device. The iOS app keeps, for each conversation that can wake it, the list of member devices and their names; the notification extension shows a preview only if one of them signed it, and uses its own names for the sender, channel and network. A member can no longer post a preview in someone else's name (#16).
+- Encrypted data directories refuse a file put back from an older copy, a whole directory put back from a backup, and a plaintext directory left where an encrypted one was. Each file carries a counter, the latest counters are kept in the directory, and the highest counter is also kept outside it: in the Keychain on iOS, in `rainshadow-at-rest` in the preferences folder for the desktop app and the terminal client (`~/Library/Preferences` on macOS), and beside the data directory on Android. File sizes, counts and dates still show (#28, narrowed).
+- The desktop Dev panel showed nothing for a network where someone has two devices. It now lists every device, and shows an error instead of a blank sheet if anything fails.
+
 ### Epoch gossip, push batching, accepted limitations
 
 No protocol bump: older clients skip the new gossip message. Existing data directories load as they are.
