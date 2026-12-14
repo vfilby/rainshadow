@@ -53,6 +53,7 @@ import type {
   DevMailboxDto,
   DevNetworkDto,
   DeviceDto,
+  DeviceLinkRequestDto,
   HistoryTransferDto,
   EncryptionDto,
   ErrorDto,
@@ -1141,6 +1142,7 @@ export class MockBackend implements Backend {
       inviter_fingerprint: fpFromLink(clean),
       nick,
       since_ms: Date.now(),
+      link_code: null,
     };
     this.pending.push(pj);
     this.usedLinks.set(`pending:${clean}`, pj.id); // so a cancel frees the link again
@@ -1199,6 +1201,14 @@ export class MockBackend implements Backend {
     throw err("invalid", "invalid input: the demo can't add devices");
   }
 
+  async confirmDeviceLink(_code: string): Promise<string> {
+    throw err("invalid", "invalid input: no device waiting to be added shows that code");
+  }
+
+  async deviceLinkRequests(): Promise<DeviceLinkRequestDto[]> {
+    return [];
+  }
+
   async devices(network: string): Promise<DeviceDto[]> {
     return [{ name: this.deviceName, fingerprint: this.net(network).dto.my_fingerprint, this_device: true }, ...this.otherDevices];
   }
@@ -1255,8 +1265,15 @@ export class MockBackend implements Backend {
     return groups.join("-");
   }
 
+  private recoverySkipped = false;
+
+  async skipRecovery(): Promise<void> {
+    this.recoverySkipped = true;
+  }
+
   async recoveryStatus(): Promise<RecoveryStatusDto> {
     return {
+      suggested: this.recoverySetUpMs === null && !this.recoverySkipped && this.nets.size > 0,
       set_up: this.recoverySetUpMs !== null,
       set_up_ms: this.recoverySetUpMs,
       gating: this.recoveryGating,

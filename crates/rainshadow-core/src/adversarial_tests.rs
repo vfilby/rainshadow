@@ -33,6 +33,22 @@ async fn poll_all(cs: &[&crate::Client]) {
     }
 }
 
+/// After `new.add_device(link)`: the request reaches the linking device, its confirmation
+/// code comes back, and the user types that code on the linking device (SPEC §3.2); then
+/// the new device takes its Welcome.
+async fn confirm_link(owner: &crate::Client, new: &crate::Client) {
+    owner.poll_once().await.unwrap();
+    new.poll_once().await.unwrap();
+    let code = new
+        .pending_joins()
+        .await
+        .into_iter()
+        .find_map(|p| p.link_code)
+        .expect("the linking device answered with a code");
+    owner.confirm_device_link(&code).await.unwrap();
+    new.poll_once().await.unwrap();
+}
+
 struct Net {
     t: Arc<MemTransport>,
     dirs: Vec<tempfile::TempDir>,

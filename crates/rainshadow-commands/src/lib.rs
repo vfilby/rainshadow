@@ -118,7 +118,7 @@ pub enum Command {
     Notify(Option<NotifyChoice>),
     /// `/notify block <nick>` (`true`) / `/notify unblock <nick>`: whether `nick` may wake
     /// this device's notifications through this conversation (SPEC §8.9).
-    NotifyBlock(String, bool),
+    NotifyBlock { nick: String, block: bool },
     /// `/highlight add <word>` (C17).
     HighlightAdd(String),
     /// `/highlight del <word>` (C17).
@@ -142,6 +142,9 @@ pub enum Command {
     DeviceLink,
     /// `/device add [<link>]`, on the new device; `None` means "read it from the clipboard".
     DeviceAdd(Option<String>),
+    /// `/device confirm <code>`, on the linking device: admit the new device that shows
+    /// this 6-digit code (spaces and dashes allowed).
+    DeviceConfirm(String),
     /// `/device [list]`: my devices on this network.
     DeviceList,
     /// `/device remove <name or fingerprint> [--key <recovery key>]`: take one of my devices
@@ -164,6 +167,8 @@ pub enum Command {
     RecoveryRotate { key: Option<String> },
     /// `/recovery forget`: drop the recovery key held in memory since it was typed.
     RecoveryForget,
+    /// `/recovery skip`: don't suggest setting up a recovery key again on this device.
+    RecoverySkip,
 }
 
 /// Split a trailing `--key <recovery key>` off `args`. The key is 32 characters in groups
@@ -210,8 +215,8 @@ pub enum PrivacyTopic {
 /// Command name and usage, for `/help` and error messages.
 pub const HELP: &[(&str, &str)] = &[
     ("server", "/server list | move <old url> <new url> [--force]   (servers come with creation and invite links; move: the same server at a new address, e.g. now behind HTTPS; --force: also accept a server too old to check keys by hash, which then sees them)"),
-    ("device", "/device link | add [<link>] | list | remove <name or fingerprint> [--key <recovery key>] | name <name> | history [days]   (one identity on several devices: link a new device from one that's on the network; --key: where your recovery binding asks for it)"),
-    ("recovery", "/recovery setup | status | gating on|off [--key <key>] | link <nick> | rotate [--key <old key>] | forget   (a key shown once that takes your identity back if every device is lost or one is stolen)"),
+    ("device", "/device link | add [<link>] | confirm <code> | list | remove <name or fingerprint> [--key <recovery key>] | name <name> | history [days]   (one identity on several devices: link a new device from one that's on the network; --key: where your recovery binding asks for it)"),
+    ("recovery", "/recovery setup | status | gating on|off [--key <key>] | link <nick> | rotate [--key <old key>] | forget | skip   (a key shown once that takes your identity back if every device is lost or one is stolen)"),
     ("network", "/network create [<creation link>] <name> [nick] | invite [note] | join [<link>] <nick> | recover [<link>] <nick> [--key <recovery key>] | kick <nick> [reason] | list | leave [--key <key>] | pending | cancel <id> | invites | revoke <id>"),
     ("nick", "/nick <nick>"),
     ("join", "/join #chan [secret]   (secret: not listed; members invite others; shown as #chan~tag; +s works too)"),
@@ -416,6 +421,7 @@ pub fn parse(input: &str) -> Result<Command, String> {
                     return bad();
                 }
             }
+            ("confirm", c) if !c.trim().is_empty() => Command::DeviceConfirm(c.trim().into()),
             ("list", "") | ("", "") => Command::DeviceList,
             ("remove", a) => match split_key(a) {
                 (target, key) if !target.is_empty() && key.as_deref() != Some("") => {
@@ -435,6 +441,7 @@ pub fn parse(input: &str) -> Result<Command, String> {
             ("setup", "") => Command::RecoverySetup,
             ("status", "") | ("", "") => Command::RecoveryStatus,
             ("forget", "") => Command::RecoveryForget,
+            ("skip", "") => Command::RecoverySkip,
             ("link", n) if !n.trim().is_empty() && !n.trim().contains(' ') => Command::RecoveryLink(n.trim().into()),
             ("gating", a) => {
                 let (on, key) = split_key(a);
@@ -610,7 +617,7 @@ pub fn parse(input: &str) -> Result<Command, String> {
         }
         "notify" => match word(args) {
             (b, n) if b.eq_ignore_ascii_case("block") || b.eq_ignore_ascii_case("unblock") => match word(n) {
-                (n, "") if !n.is_empty() => Command::NotifyBlock(n.into(), b.eq_ignore_ascii_case("block")),
+                (n, "") if !n.is_empty() => Command::NotifyBlock { nick: n.into(), block: b.eq_ignore_ascii_case("block") },
                 _ => return bad(),
             },
             _ => match args.trim().to_lowercase().as_str() {
@@ -917,8 +924,8 @@ mod tests {
         assert_eq!(parse("/notify ALL"), Ok(Command::Notify(Some(NotifyChoice::All))));
         assert_eq!(parse("/notify you"), Ok(Command::Notify(Some(NotifyChoice::You))));
         assert_eq!(parse("/notify quiet"), Ok(Command::Notify(Some(NotifyChoice::Quiet))));
-        assert_eq!(parse("/notify block Orca"), Ok(Command::NotifyBlock("Orca".into(), true)));
-        assert_eq!(parse("/notify UNBLOCK orca"), Ok(Command::NotifyBlock("orca".into(), false)));
+        assert_eq!(parse("/notify block Orca"), Ok(Command::NotifyBlock { nick: "Orca".into(), block: true }));
+        assert_eq!(parse("/notify UNBLOCK orca"), Ok(Command::NotifyBlock { nick: "orca".into(), block: false }));
         assert!(parse("/notify block").is_err() && parse("/notify block a b").is_err());
         assert!(parse("/notify loud").is_err());
         assert_eq!(parse("/highlight"), Ok(Command::HighlightList));
@@ -981,6 +988,9 @@ mod tests {
         assert_eq!(parse("/recovery"), Ok(Command::RecoveryStatus));
         assert_eq!(parse("/recovery status"), Ok(Command::RecoveryStatus));
         assert_eq!(parse("/recovery forget"), Ok(Command::RecoveryForget));
+        assert_eq!(parse("/recovery skip"), Ok(Command::RecoverySkip));
+        assert_eq!(parse("/device confirm 123 456"), Ok(Command::DeviceConfirm("123 456".into())));
+        assert!(parse("/device confirm").is_err());
         assert_eq!(parse("/recovery link alice"), Ok(Command::RecoveryLink("alice".into())));
         assert!(parse("/recovery link").is_err());
         assert_eq!(parse("/recovery gating on"), Ok(Command::RecoveryGating { on: true, key: None }));

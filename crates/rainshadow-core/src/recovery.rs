@@ -62,6 +62,31 @@ impl Engine {
     // status and setup
     // ===================================================================================
 
+    /// Recovery is set up by default at first use (SPEC §3.3): after I create or join a
+    /// network, until a key exists or the user says no (`/recovery skip`), the network
+    /// buffer suggests one and UIs get [`Event::RecoverySuggested`] to ask.
+    pub(super) fn suggest_recovery(&mut self, net: NetworkId) {
+        if self.state.recovery_account_pk.is_some() || self.state.recovery_skipped {
+            return;
+        }
+        self.notice(
+            &BufferId::Network(net),
+            "--",
+            "set up a recovery key now: /recovery setup shows a key to write down, once. With it, \
+             a stolen device can't remove your others, and a new device can take your identity \
+             back if you lose them all. /recovery skip stops this reminder"
+                .to_string(),
+        );
+        self.emit(Event::RecoverySuggested);
+    }
+
+    /// `/recovery skip`: don't suggest a recovery key again on this device. `/recovery
+    /// setup` still works any time.
+    pub fn skip_recovery(&mut self) {
+        self.state.recovery_skipped = true;
+        self.dirty = true;
+    }
+
     pub fn recovery_status(&self) -> RecoveryStatus {
         let networks = self
             .state
@@ -85,6 +110,9 @@ impl Engine {
             })
             .collect();
         RecoveryStatus {
+            suggested: self.state.recovery_account_pk.is_none()
+                && !self.state.recovery_skipped
+                && !self.state.networks.is_empty(),
             set_up: self.state.recovery_account_pk.is_some(),
             set_up_ms: self.state.recovery_setup_ms,
             gating: self.state.recovery_gating.unwrap_or(true),
@@ -695,6 +723,7 @@ impl Engine {
             expires_ms: now_ms() + RECOVER_LINK_TTL_SECS * 1000,
             device: false,
             recovery: Some(target),
+            link_requests: vec![],
         });
         self.dirty = true;
         self.notice(
@@ -779,6 +808,7 @@ impl Engine {
             cursor,
             device: false,
             recover: true,
+            link_code: None,
         });
         // This device now knows the account key's public half.
         if self.state.recovery_account_pk.is_none() {

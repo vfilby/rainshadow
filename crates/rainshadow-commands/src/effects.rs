@@ -137,18 +137,26 @@ pub const EFFECTS: &[Effect] = &[
     // ----- several devices per person (SPEC §3.2) -----
     e(
         "device link",
-        "Makes a single-use link, valid 30 minutes, that adds another device to you. While you're online this device lets in the first device that uses it, by itself, brings it into your channels and direct messages on {network} and sends it the last 7 days of history; then your devices bring it onto every other network you're on, one by one.",
+        "Makes a single-use link, valid 30 minutes, that adds another device to you. When a device uses it, both show a 6-digit code; this device lets it in only when you type that code here (/device confirm), then brings it into your channels and direct messages on {network} and sends it the last 7 days of history; then your devices bring it onto every other network you're on, one by one.",
         "Everyone on each network sees that you added a device, with its fingerprint. Your nick and your messages stay the same.",
-        Some("Whoever holds the link can become you on every network you're on: paste it only between your own devices, and compare the fingerprint the new device shows."),
-        "That an invite key was registered for your network, with a 30-minute lifetime (an invite's is 7 days, so it can tell the two apart), then a request and the reply in its mailbox, then sealed membership changes in each of your groups. Not whose device it is.",
+        Some("The link alone adds nobody: someone who got hold of it still needs you to type their device's code. Paste it only between your own devices, and type only the code your new device shows."),
+        "That an invite key was registered for your network, with a 30-minute lifetime (an invite's is 7 days, so it can tell the two apart), then a request, a challenge and the reply in its mailbox, then sealed membership changes in each of your groups. Not whose device it is, and not the code.",
         Undo::Reversible("/device remove <name or fingerprint>, from any of your devices."),
     ),
     e(
         "device add",
-        "On a new device: asks your other device (the one that made the link) to add this one as you. It joins as you, with your nick, then gets your channels, direct messages and recent history, then every other network you're on.",
+        "On a new device: asks your other device (the one that made the link) to add this one as you, and shows a 6-digit code to type there. Once you do, it joins as you, with your nick, then gets your channels, direct messages and recent history, then every other network you're on.",
         "Everyone on each network sees that you added a device, with its fingerprint.",
         None,
         "A request in the link's mailbox, then this device polling the network's mailboxes like any member's.",
+        Undo::Reversible("/device remove <name or fingerprint>, from any of your devices."),
+    ),
+    e(
+        "device confirm",
+        "Lets in the device waiting on one of your device links that shows this code, as you. Type only the code your own new device shows: a different code means someone else is using your link.",
+        "Everyone on each network sees that you added a device, with its fingerprint.",
+        None,
+        "A sealed membership change in the network's mailbox and the reply in the link's mailbox. Not the code.",
         Undo::Reversible("/device remove <name or fingerprint>, from any of your devices."),
     ),
     e(
@@ -199,6 +207,14 @@ pub const EFFECTS: &[Effect] = &[
         None,
         "A sealed message in each network's mailbox and in your devices' groups.",
         Undo::Irreversible("The old key stops working everywhere the new bindings landed. Rotate again (with the new key) if the new one leaks."),
+    ),
+    e(
+        "recovery skip",
+        "Stops suggesting a recovery key when you create or join a network on this device. /recovery setup still works any time.",
+        NOBODY,
+        None,
+        NOTHING,
+        Undo::Local("/recovery setup"),
     ),
     e(
         "network recover",

@@ -615,6 +615,20 @@ struct Composer: View {
         case "recovery_forget":
             try await Core.shared.run("forget_recovery_key")
             state.notice = "Forgot the recovery key held in memory."
+        case "recovery_skip":
+            try await Core.shared.run("skip_recovery")
+            state.notice = "rainshadow won't suggest a recovery key again on this phone. Settings has it any time."
+        case "device_confirm":
+            // SPEC §3.2: the code the new device shows; a device link adds nobody until then.
+            try await model.confirmDeviceLink(code: a?.string ?? "")
+            state.notice = "Adding the device that showed that code. It joins in a moment."
+        case "notify_block":
+            let nick = a?["nick"]?.string ?? ""
+            let block = a?["block"]?.bool ?? true
+            try await Core.shared.run("set_wake_blocked", ["buffer": buffer.json, "nick": .s(nick), "blocked": .b(block)])
+            state.notice = block
+                ? "\(nick) can no longer wake this phone through this conversation. They aren't told."
+                : "\(nick) can wake this phone through this conversation again."
         case "device_name":
             try await Core.shared.run("set_device_name", ["name": .s(a?.string ?? "")])
             state.notice = "Your other devices will call this one \(a?.string ?? "")."

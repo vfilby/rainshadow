@@ -67,6 +67,14 @@ struct HomeView: View {
             if let key = selection, model.buffers[key] == nil { selection = nil }
         }
         .onChange(of: selection) { _, key in model.visibleBuffer = key.flatMap { model.buffers[$0]?.id } }
+        // SPEC §3.3: the first network without a recovery key offers to set one up, once
+        // nothing else is on screen; the sheet has "Don't ask again".
+        .onChange(of: model.recoverySuggested) { _, now in
+            if now, sheet == nil {
+                model.recoverySuggested = false
+                sheet = .recovery
+            }
+        }
         .overlay(alignment: .bottom) { ToastView() }
     }
 
@@ -396,6 +404,12 @@ private struct PendingJoinRow: View {
                     }
                 }
                 .font(.caption)
+            }
+            if let code = join.linkCode {
+                // SPEC §3.2: adding this device; the other device lets it in once this is typed there.
+                Text("Type this code on your other device:").font(.caption).foregroundStyle(Theme.dim)
+                Text("\(code.prefix(3)) \(code.dropFirst(3))").font(.title.monospaced()).foregroundStyle(Theme.fg)
+                    .accessibilityIdentifier("pending-join-code")
             }
             Text("Your inviter's app lets you in when it's online. Their fingerprint:")
                 .font(.caption).foregroundStyle(Theme.dim)

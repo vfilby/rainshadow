@@ -227,6 +227,19 @@ pub async fn call(st: &State, method: &str, args: &[u8], mut body: Zeroizing<Vec
             st.client().await?.add_device(&link).await?;
             ok(())
         }
+        // On the linking device: the code the new device shows (SPEC §3.2). Returns the network.
+        "confirm_device_link" => {
+            let a = args!(args, { code: String });
+            ok(network_to_str(&st.client().await?.confirm_device_link(&a.code).await?))
+        }
+        "device_link_requests" => ok(st
+            .client()
+            .await?
+            .device_link_requests()
+            .await
+            .iter()
+            .map(DeviceLinkRequestDto::from)
+            .collect::<Vec<_>>()),
         "devices" => {
             let a = args!(args, { network: String });
             ok(st.client().await?.devices(net(&a.network)?).await?.iter().map(DeviceDto::from).collect::<Vec<_>>())
@@ -242,6 +255,10 @@ pub async fn call(st: &State, method: &str, args: &[u8], mut body: Zeroizing<Vec
         }
         // ----- account recovery (SPEC §3.3) -----
         "recovery_status" => ok(RecoveryStatusDto::from(&st.client().await?.recovery_status().await)),
+        "skip_recovery" => {
+            st.client().await?.skip_recovery().await;
+            ok(())
+        }
         // The key is returned as bytes, not JSON (see `enable_biometric_key`): the app shows
         // it once and wipes its copy.
         "recovery_setup" => {
@@ -545,6 +562,12 @@ pub async fn call(st: &State, method: &str, args: &[u8], mut body: Zeroizing<Vec
         "set_notify" => {
             let a = args!(args, { buffer: BufferRef, level: NotifyLevelDto });
             st.client().await?.set_notify(&buf(&a.buffer)?, a.level.into()).await?;
+            ok(())
+        }
+        // `/notify block|unblock <nick>` (SPEC §8.9): who may wake this phone through a conversation.
+        "set_wake_blocked" => {
+            let a = args!(args, { buffer: BufferRef, nick: String, blocked: bool });
+            st.client().await?.set_wake_blocked(&buf(&a.buffer)?, &a.nick, a.blocked).await?;
             ok(())
         }
         "mark_compared" => {

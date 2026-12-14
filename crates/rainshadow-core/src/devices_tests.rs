@@ -33,8 +33,7 @@ async fn unread(c: &crate::Client, b: &BufferId) -> usize {
 async fn link_device(n: &Net, owner: &crate::Client, new: &crate::Client) {
     let link = owner.create_device_link(n.net).await.unwrap();
     new.add_device(&link).await.unwrap();
-    owner.poll_once().await.unwrap();
-    new.poll_once().await.unwrap();
+    confirm_link(owner, new).await;
 }
 
 /// alice links a second device. It joins as alice (same member ID and nick), is brought
@@ -146,6 +145,59 @@ async fn linking_waits_for_every_client() {
     }
     let err = n.alice.create_device_link(n.net).await.unwrap_err().to_string();
     assert!(err.contains("carolnick"), "{err}");
+}
+
+/// A device link that leaks (#24) adds nobody by itself: whoever uses it waits for the
+/// confirmation code to be typed on the linking device, and each request's code is bound to
+/// that request's key and a nonce sent after it arrived, so the thief's code differs from
+/// the one the user's own new device shows. The user types their device's code; only that
+/// device is admitted.
+#[tokio::test]
+async fn a_leaked_device_link_needs_the_confirmation_code() {
+    let n = setup().await;
+    let link = n.alice.create_device_link(n.net).await.unwrap();
+    let thief = n.dave().await;
+    thief.add_device(&link).await.unwrap();
+    for _ in 0..3 {
+        n.alice.poll_once().await.unwrap();
+        thief.poll_once().await.unwrap();
+    }
+    assert!(thief.networks().await.is_empty(), "not admitted without the code");
+    assert_eq!(n.alice.devices(n.net).await.unwrap().len(), 1);
+    let waiting = n.alice.device_link_requests().await;
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert!(
+        texts(&n.alice, &BufferId::Network(n.net)).await.iter().any(|t| t.contains("/device confirm")),
+        "the network buffer asks for the code"
+    );
+    let thief_code = thief.pending_joins().await[0].link_code.clone().expect("the thief sees a code too");
+
+    // The user's own phone uses the same link and shows its own code.
+    let dir = tempfile::tempdir().unwrap();
+    let phone = client(&n.t, dir.path()).await;
+    phone.add_device(&link).await.unwrap();
+    n.alice.poll_once().await.unwrap();
+    phone.poll_once().await.unwrap();
+    let code = phone.pending_joins().await[0].link_code.clone().expect("a code");
+    assert_ne!(code, thief_code, "one code per request");
+    assert_eq!(n.alice.device_link_requests().await.len(), 2);
+
+    // A code nobody shows admits nobody.
+    let wrong = if code == "000000" || thief_code == "000000" { "999999" } else { "000000" };
+    assert!(n.alice.confirm_device_link(wrong).await.is_err());
+    assert!(n.alice.confirm_device_link("12345").await.is_err(), "not 6 digits");
+
+    n.alice.confirm_device_link(&crate::engine::devices::grouped_code(&code)).await.unwrap();
+    for _ in 0..3 {
+        n.alice.poll_once().await.unwrap();
+        phone.poll_once().await.unwrap();
+        thief.poll_once().await.unwrap();
+    }
+    assert_eq!(phone.networks().await.len(), 1, "the phone is in");
+    assert!(thief.networks().await.is_empty(), "the thief never is");
+    assert_eq!(n.alice.devices(n.net).await.unwrap().len(), 2);
+    assert!(n.alice.device_link_requests().await.is_empty(), "the link is used up");
+    assert!(n.alice.confirm_device_link(&thief_code).await.is_err(), "and its other request with it");
 }
 
 /// Someone else's device link can't make me join as them: the Welcome must come from the
@@ -420,8 +472,7 @@ async fn a_device_link_replicates_the_whole_account() {
     let tablet = client(&n.t, tablet_dir.path()).await;
     let link = phone.create_device_link(pod).await.unwrap();
     tablet.add_device(&link).await.unwrap();
-    phone.poll_once().await.unwrap();
-    tablet.poll_once().await.unwrap();
+    confirm_link(&phone, &tablet).await;
     let all = [&n.alice, &phone, &tablet, &n.bob, &n.carol];
     settle_account(&all).await;
     assert_eq!(tablet.networks().await.len(), 2, "{:?}", tablet.networks().await);
@@ -712,6 +763,10 @@ async fn the_linking_device_knows_what_history_it_owes() {
     let link = n.alice.create_device_link(n.net).await.unwrap();
     phone.add_device(&link).await.unwrap();
     n.alice.poll_once().await.unwrap();
+    assert!(n.alice.history_transfers().await.is_empty(), "nothing owed before the code is confirmed");
+    phone.poll_once().await.unwrap();
+    let code = phone.pending_joins().await.into_iter().find_map(|p| p.link_code).unwrap();
+    n.alice.confirm_device_link(&code).await.unwrap();
     // Admitted: owed, before the phone has asked.
     let owed = n.alice.history_transfers().await;
     assert_eq!(owed.len(), 1, "{owed:?}");

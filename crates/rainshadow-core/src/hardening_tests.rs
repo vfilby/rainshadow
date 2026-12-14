@@ -1072,6 +1072,7 @@ async fn a_pre_devices_client_cannot_join_a_multi_device_network() {
     let phone = n.dave().await;
     let link = n.alice.create_device_link(n.net).await.unwrap();
     phone.add_device(&link).await.unwrap();
+    confirm_link(&n.alice, &phone).await;
     poll_all(&[&n.alice, &phone, &n.bob, &n.carol]).await;
     assert_eq!(n.alice.devices(n.net).await.unwrap().len(), 2);
     let all = [&n.alice, &phone, &n.bob, &n.carol];

@@ -929,6 +929,7 @@ impl FakeBackend {
             inviter_fingerprint: Fingerprint(bytes(31337)),
             nick: "tahlequah".into(),
             since_ms: ws.saturating_sub(5 * 60_000),
+            link_code: None,
         });
         st.invites.insert(
             jpod,

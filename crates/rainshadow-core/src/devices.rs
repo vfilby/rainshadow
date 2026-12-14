@@ -11,10 +11,20 @@ use rainshadow_proto::app::SyncBuffer;
 use rainshadow_proto::invite::DeviceLink;
 
 use super::*;
-use crate::api::DeviceInfo;
+use crate::api::{DeviceInfo, DeviceLinkRequestInfo};
+use crate::store::LinkRequest;
 
 /// A device link is good for this long: it is pasted between my own devices.
 const DEVICE_LINK_TTL_SECS: u64 = 30 * 60;
+/// Requests kept per device link while they wait for their code. Only one device should
+/// use a link; a few more leave room to tell the right one apart.
+const MAX_LINK_REQUESTS: usize = 4;
+
+/// A confirmation code as shown: `123 456`.
+pub(crate) fn grouped_code(code: &str) -> String {
+    let (a, b) = code.split_at(code.len() / 2);
+    format!("{a} {b}")
+}
 /// A channel I left stays refused (to my other devices' Welcomes) this long.
 const PARTED_MS: u64 = 24 * 3600 * 1000;
 /// Sweep: wait this long after noticing a missing sibling, plus `SWEEP_STEP_MS` per rank
@@ -243,6 +253,7 @@ impl Engine {
             expires_ms: now_ms() + DEVICE_LINK_TTL_SECS * 1000,
             device: true,
             recovery: None,
+            link_requests: vec![],
         });
         self.dirty = true;
         Ok(link.to_url())
@@ -288,6 +299,7 @@ impl Engine {
             cursor,
             device: true,
             recover: false,
+            link_code: None,
         });
         self.dirty = true;
         self.emit(Event::Status {
@@ -300,8 +312,182 @@ impl Engine {
         Ok(())
     }
 
-    /// On the linking device: a `JoinRequest` arrived on a device link. Add the new leaf
-    /// to the network under my member ID; the sweep then brings it into my groups.
+    /// On the linking device: a `JoinRequest` arrived on a device link. Nothing is admitted
+    /// yet: I answer with a fresh nonce for it (`LinkChallenge`), and both devices show the
+    /// confirmation code that derives from the handshake. The user types it here
+    /// ([`Self::confirm_device_link`]), so a leaked link alone adds nobody (SPEC §3.2).
+    pub(super) async fn note_device_request(
+        &mut self,
+        net: NetworkId,
+        secret: &Secret32,
+        kp_bytes: &[u8],
+        name: &str,
+    ) -> Result<()> {
+        let kp = self.parse_kp(kp_bytes)?;
+        let me = self.my_member(net)?;
+        let ln = kp.leaf_node();
+        let leaf = leaf_id(ln.credential(), ln.signature_key().as_slice())
+            .ok_or_else(|| ClientError::Mls("device key package has no member id".into()))?;
+        if leaf.member != me {
+            return Err(ClientError::NotPermitted(
+                "ignored a request on a device link that isn't for this identity".into(),
+            ));
+        }
+        if self.my_device_keys(net).contains(&leaf.sig) {
+            return Ok(());
+        }
+        let Some(inv) = self.net(net)?.invites.iter().find(|i| &i.secret == secret) else {
+            return Ok(());
+        };
+        if inv.link_requests.iter().any(|r| r.key.0 == leaf.sig) {
+            return Ok(());
+        }
+        if inv.link_requests.len() >= MAX_LINK_REQUESTS {
+            return Err(ClientError::NotPermitted(
+                "ignored another device asking on the same device link: more than one device has \
+                 used it, so it may have leaked. Make a new one with /device link"
+                    .into(),
+            ));
+        }
+        let nonce = Secret32::random();
+        let k = kdf::invite_keys(secret);
+        let url = self.net(net)?.server_url.clone();
+        let t = self.invite_link(&url, secret)?;
+        let p = Payload::LinkChallenge { key: leaf.sig.clone(), nonce: nonce.0 };
+        let seq = match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await? {
+            AppendOutcome::Appended { seq, .. } => Some(seq),
+            AppendOutcome::CommitConflict { .. } => None,
+        };
+        let name = names::strip_unsafe(name).trim().chars().take(MAX_DEVICE_NAME).collect::<String>();
+        let now = now_ms();
+        let Some(inv) = self.net_mut(net)?.invites.iter_mut().find(|i| &i.secret == secret) else {
+            return Ok(());
+        };
+        if let Some(seq) = seq {
+            inv.cursor.my_seqs.insert(seq);
+        }
+        inv.link_requests.push(LinkRequest {
+            key_package: B64(kp_bytes.to_vec()),
+            key: B64(leaf.sig.clone()),
+            name: name.clone(),
+            nonce,
+            at_ms: now,
+        });
+        self.dirty = true;
+        let fp = kdf::fingerprint(&leaf.sig);
+        let shown = if name.is_empty() { fp.moniker() } else { name };
+        let several = self.net(net)?.invites.iter().find(|i| &i.secret == secret).map_or(0, |i| i.link_requests.len()) > 1;
+        self.notice(
+            &BufferId::Network(net),
+            "--",
+            format!(
+                "a device asks to be added as you: {shown} (fingerprint {}). If it is yours, it shows a \
+                 6-digit code: type /device confirm <code> here. If you didn't just add a device, \
+                 don't: your device link has leaked, and it stops working in 30 minutes{}",
+                fp.grouped(),
+                if several { ". More than one device has asked on this link" } else { "" }
+            ),
+        );
+        self.emit(Event::DeviceLinkRequest(DeviceLinkRequestInfo {
+            network: net,
+            name: shown,
+            fingerprint: fp,
+            since_ms: now,
+        }));
+        Ok(())
+    }
+
+    /// Devices waiting on my device links for their confirmation code, newest last.
+    pub fn device_link_requests(&self) -> Vec<DeviceLinkRequestInfo> {
+        let now = now_ms();
+        let mut out = Vec::new();
+        for n in &self.state.networks {
+            for inv in n.invites.iter().filter(|i| i.device && !i.used && (i.expires_ms == 0 || i.expires_ms > now)) {
+                for r in &inv.link_requests {
+                    let fp = kdf::fingerprint(&r.key.0);
+                    out.push(DeviceLinkRequestInfo {
+                        network: n.id.into(),
+                        name: if r.name.is_empty() { fp.moniker() } else { r.name.clone() },
+                        fingerprint: fp,
+                        since_ms: r.at_ms,
+                    });
+                }
+            }
+        }
+        out.sort_by_key(|r| r.since_ms);
+        out
+    }
+
+    /// `/device confirm <code>`: admit the device waiting on one of my device links whose
+    /// confirmation code is `code` (the one it shows). Returns the network it was added to.
+    pub async fn confirm_device_link(&mut self, code: &str) -> Result<NetworkId> {
+        let code = rainshadow_proto::invite::normalize_link_code(code)
+            .ok_or_else(|| ClientError::Invalid("a confirmation code is 6 digits".into()))?;
+        let now = now_ms();
+        let mut found = Vec::new();
+        for n in &self.state.networks {
+            let fp = kdf::fingerprint(&n.sig_pub.0);
+            for inv in n.invites.iter().filter(|i| i.device && !i.used && (i.expires_ms == 0 || i.expires_ms > now)) {
+                for r in &inv.link_requests {
+                    let c = rainshadow_proto::invite::device_link_code(&inv.secret, &fp, &r.key.0, &r.nonce.0);
+                    if c == code {
+                        found.push((NetworkId::from(n.id), inv.secret.clone(), r.key_package.clone(), r.name.clone()));
+                    }
+                }
+            }
+        }
+        let (net, secret, kp, name) = match found.len() {
+            0 => {
+                return Err(ClientError::Invalid(
+                    "no device waiting to be added shows that code. Check the code on the new device, \
+                     and that its link came from this device"
+                        .into(),
+                ));
+            }
+            1 => found.pop().expect("one"),
+            _ => {
+                return Err(ClientError::Invalid(
+                    "two devices waiting show that code; make a new link with /device link".into(),
+                ));
+            }
+        };
+        self.require_online_net(net, "/device confirm")?;
+        self.sync_group(&GroupRef::Network(net)).await?;
+        self.handle_device_request(net, &secret, &kp.0, &name).await?;
+        if let Some(i) = self.net_mut(net)?.invites.iter_mut().find(|i| i.secret == secret) {
+            i.link_requests.clear();
+        }
+        self.dirty = true;
+        Ok(net)
+    }
+
+    /// On the new device: the linking device answered my request with its nonce. Work out
+    /// the confirmation code and say it (the first answer counts; a forged one only makes
+    /// the codes differ).
+    pub(super) fn note_link_challenge(&mut self, secret: &Secret32, nonce: &[u8; 32]) {
+        let Some(p) = self.state.pending_joins.iter_mut().find(|p| &p.invite_secret == secret) else {
+            return;
+        };
+        if p.link_code.is_some() {
+            return;
+        }
+        let code = rainshadow_proto::invite::device_link_code(&p.invite_secret, &p.inviter_fp, &p.sig_pub.0, nonce);
+        p.link_code = Some(code.clone());
+        let fp = p.inviter_fp;
+        self.dirty = true;
+        self.emit(Event::Status {
+            buffer: BufferId::Status,
+            text: format!(
+                "to add this device, type /device confirm {} on your other device (fingerprint {})",
+                grouped_code(&code),
+                fp.grouped()
+            ),
+        });
+        self.emit(Event::DeviceLinkCode { code, inviter_fingerprint: fp });
+    }
+
+    /// On the linking device: a confirmed request. Add the new leaf to the network under my
+    /// member ID; the sweep then brings it into my groups.
     pub(super) async fn handle_device_request(
         &mut self,
         net: NetworkId,

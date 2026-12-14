@@ -16,7 +16,7 @@
 <script lang="ts">
   import { keys } from "../../lib/platform";
   import { onMount } from "svelte";
-  import { copySecret, SECRET_CLEAR_SECS, type DeviceDto, type HistoryTransferDto } from "../../lib/api";
+  import { copySecret, SECRET_CLEAR_SECS, type DeviceDto, type DeviceLinkRequestDto, type HistoryTransferDto } from "../../lib/api";
   import { fpGroups } from "../../lib/flows";
   import { hhmm } from "../../lib/format";
   import { qr } from "../../lib/qr";
@@ -101,7 +101,44 @@
     app.requestClose();
   }
 
+  // Devices waiting on this network's link for their code (SPEC §3.2): nothing is let in
+  // until the code the new device shows is typed here.
+  let requests = $state<DeviceLinkRequestDto[]>([]);
+  let typed = $state("");
+  const typedDigits = $derived(typed.replace(/[\s-]/g, ""));
+
+  async function refreshRequests() {
+    try {
+      requests = (await app.backend.deviceLinkRequests()).filter((r) => r.network === network);
+    } catch {
+      requests = [];
+    }
+  }
+
+  $effect(() => {
+    void app.linkRequestsRev;
+    void refreshRequests();
+  });
+
+  async function confirmCode(e: SubmitEvent) {
+    e.preventDefault();
+    if (!/^\d{6}$/.test(typedDigits)) return;
+    busy = true;
+    error = null;
+    try {
+      await app.backend.confirmDeviceLink(typedDigits);
+      typed = "";
+      requests = [];
+      await refresh();
+    } catch (err) {
+      error = errText(err);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function refresh() {
+    void refreshRequests();
     try {
       devices = await app.backend.devices(network);
     } catch {
@@ -270,9 +307,34 @@
         </section>
       </div>
     </div>
+    {#if requests.length > 0}
+      <form class="confirmcode" onsubmit={confirmCode} data-testid="device-link-code-form">
+        <h3>
+          {requests.length === 1 ? `${requests[0]!.name} asks to join as you` : `${requests.length} devices ask to join as you`}
+        </h3>
+        <p class="small">
+          Type the 6-digit code the new device shows. If it shows none, or a different one, stop: someone else has this link.
+          {#if requests.length > 1}More than one device used this link, so it may have leaked.{/if}
+        </p>
+        <div class="row">
+          <input
+            class="input mono"
+            bind:value={typed}
+            inputmode="numeric"
+            autocomplete="off"
+            spellcheck="false"
+            maxlength="9"
+            placeholder="123 456"
+            aria-label="Code the new device shows"
+            data-testid="device-link-code"
+          />
+          <button class="btn primary" type="submit" disabled={busy || !/^\d{6}$/.test(typedDigits)} data-testid="device-link-confirm-code">Let it in</button>
+        </div>
+      </form>
+    {/if}
     <p class="warn" data-testid="device-link-warning">
       <Icon name="link" size={14} />
-      <span>Whoever scans or pastes this becomes you, on every network you're on. Keep it between your own devices: no screenshots, no screen sharing while it's up.</span>
+      <span>Keep this between your own devices: no screenshots, no screen sharing while it's up. Whoever uses it still needs you to type the code their device shows.</span>
     </p>
     <p class="keep">
       <Icon name="moon" size={14} />
@@ -427,6 +489,25 @@
   }
   .warn {
     background: var(--danger-soft);
+  }
+  .confirmcode {
+    margin: 14px 0 0;
+    padding: 12px;
+    border-radius: var(--radius);
+    background: var(--rain-soft);
+  }
+  .confirmcode h3 {
+    margin: 0 0 4px;
+  }
+  .confirmcode .row {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .confirmcode .input {
+    width: 10ch;
+    font-size: var(--text-lg, 1.1rem);
+    letter-spacing: 0.1em;
   }
   .keep {
     margin-top: 8px;

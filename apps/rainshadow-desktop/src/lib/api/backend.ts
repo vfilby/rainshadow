@@ -23,6 +23,7 @@ import type {
   ConnectivityDto,
   DevNetworkDto,
   DeviceDto,
+  DeviceLinkRequestDto,
   EncryptionDto,
   EventDto,
   HistoryPageDto,
@@ -136,8 +137,14 @@ export interface Backend {
   invites(network: string): Promise<InviteDto[]>;
   /** SPEC §3.2: a single-use link (30 minutes) adding another device to my identity here. */
   createDeviceLink(network: string): Promise<string>;
-  /** On the new device: ask my other device to add this one (as `joinNetwork`, then pending). */
+  /** On the new device: ask my other device to add this one (as `joinNetwork`, then pending).
+   *  The pending join's `link_code` then says what to type on the other device. */
   addDevice(link: string): Promise<void>;
+  /** On the linking device: admit the new device that shows `code` (SPEC §3.2); a device
+   *  link adds nobody until then. Resolves to the network. */
+  confirmDeviceLink(code: string): Promise<string>;
+  /** Devices waiting on my device links for their code (`device_link_request` events). */
+  deviceLinkRequests(): Promise<DeviceLinkRequestDto[]>;
   devices(network: string): Promise<DeviceDto[]>;
   /** Where my recovery binding has gating on (SPEC §3.3), rejects with kind
    *  `recovery_key_required` until the recovery key is given. */
@@ -158,6 +165,8 @@ export interface Backend {
   recoverNetwork(link: string, recoveryKey: string | null, nick: string): Promise<void>;
   /** Drop the recovery key held in memory since it was typed. */
   forgetRecoveryKey(): Promise<void>;
+  /** Stop suggesting a recovery key on this device (`recovery_suggested`, `suggested`). */
+  skipRecovery(): Promise<void>;
   /** Ask another of my devices for `days` of history; it arrives as `history_changed`. */
   requestHistory(network: string, days: number): Promise<void>;
   /** History owed to, or sent to, my other devices from this one (this run); `history_transfer`

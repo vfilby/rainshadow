@@ -79,6 +79,15 @@
 
   const read = $derived(readLink(text));
   const fp = $derived(pendingJoin?.inviter_fingerprint ?? read.fingerprint);
+  /** Adding a device (SPEC §3.2): the code to type on my other device, once it answered. */
+  const linkCode = $derived.by(() => {
+    if (!adding || !pendingJoin) return null;
+    const want = pendingJoin.inviter_fingerprint.replace(/\s+/g, "");
+    const p =
+      app.pending.find((x) => !!pendingJoin?.id && x.id === pendingJoin.id) ??
+      app.pending.find((x) => x.inviter_fingerprint.replace(/\s+/g, "") === want);
+    return p?.link_code ?? null;
+  });
   const nickErr = $derived(nickProblem(nick));
   const joinedNet = $derived(joinedId ? app.net(joinedId) : null);
 
@@ -549,6 +558,16 @@
           </li>
         {/each}
       </ol>
+      {#if adding}
+        <div class="fpbox big" data-testid="join-link-code">
+          <div class="fphead"><span>{copy.deviceWaiting.code}</span></div>
+          {#if linkCode}
+            <div class="fp mono" aria-live="polite">{linkCode.slice(0, 3)} {linkCode.slice(3)}</div>
+          {:else}
+            <p class="small">{copy.deviceWaiting.noCode}</p>
+          {/if}
+        </div>
+      {/if}
       <div class="fpbox">
         <div class="fphead"><span>{waitCopy.fingerprint}</span></div>
         <div class="fp mono small" data-testid="join-fp">{fpGroups(fp).join(" ")}</div>

@@ -390,6 +390,37 @@ impl CreateLink {
     }
 }
 
+/// Digits in a device link confirmation code.
+pub const LINK_CODE_DIGITS: usize = 6;
+
+/// The confirmation code of one device link request (SPEC §3.2): both devices show it,
+/// and the linking device admits the new one only once the user types it there. Derived
+/// from the whole handshake: the link's secret, the linking device's fingerprint, the new
+/// device's signature key (from its request) and the nonce the linking device sent back
+/// for that request. The nonce is made after the request arrived, so whoever sends a
+/// request is bound to its key before it can know the code, and can't search for a key
+/// whose code matches another device's.
+pub fn device_link_code(secret: &Secret32, linking_fp: &Fingerprint, new_key: &[u8], nonce: &[u8; 32]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"rainshadow/v1/device-link-code\0");
+    h.update(secret.0);
+    h.update(linking_fp.0);
+    h.update((new_key.len() as u32).to_be_bytes());
+    h.update(new_key);
+    h.update(nonce);
+    let d = h.finalize();
+    let n = u64::from_be_bytes(d[..8].try_into().expect("8 bytes")) % 10u64.pow(LINK_CODE_DIGITS as u32);
+    format!("{n:0width$}", width = LINK_CODE_DIGITS)
+}
+
+/// A typed confirmation code with spaces and dashes removed; `None` unless it is
+/// [`LINK_CODE_DIGITS`] digits.
+pub fn normalize_link_code(s: &str) -> Option<String> {
+    let d: String = s.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+    (d.len() == LINK_CODE_DIGITS && d.chars().all(|c| c.is_ascii_digit())).then_some(d)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,5 +511,23 @@ mod tests {
         let new = l.replace("v=3", "v=4");
         let e = InviteLink::parse(&new).unwrap_err().to_string();
         assert!(e.contains("newer rainshadow"), "{e}");
+    }
+
+    #[test]
+    fn link_codes_cover_the_whole_handshake() {
+        let s = Secret32([1; 32]);
+        let fp = Fingerprint([2; 16]);
+        let code = device_link_code(&s, &fp, &[3; 32], &[4; 32]);
+        assert_eq!(code.len(), LINK_CODE_DIGITS);
+        assert!(code.chars().all(|c| c.is_ascii_digit()));
+        assert_eq!(code, device_link_code(&s, &fp, &[3; 32], &[4; 32]), "deterministic");
+        // Any part changed, another code (these fixed inputs happen not to collide).
+        assert_ne!(code, device_link_code(&Secret32([9; 32]), &fp, &[3; 32], &[4; 32]));
+        assert_ne!(code, device_link_code(&s, &Fingerprint([9; 16]), &[3; 32], &[4; 32]));
+        assert_ne!(code, device_link_code(&s, &fp, &[9; 32], &[4; 32]));
+        assert_ne!(code, device_link_code(&s, &fp, &[3; 32], &[9; 32]));
+        assert_eq!(normalize_link_code(" 123-456 "), Some("123456".into()));
+        assert_eq!(normalize_link_code("123 45"), None);
+        assert_eq!(normalize_link_code("12345a"), None);
     }
 }

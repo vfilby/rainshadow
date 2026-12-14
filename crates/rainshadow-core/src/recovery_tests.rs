@@ -26,8 +26,7 @@ async fn settle(cs: &[&crate::Client]) {
 async fn link_device(n: &Net, owner: &crate::Client, new: &crate::Client) {
     let link = owner.create_device_link(n.net).await.unwrap();
     new.add_device(&link).await.unwrap();
-    owner.poll_once().await.unwrap();
-    new.poll_once().await.unwrap();
+    confirm_link(owner, new).await;
 }
 
 async fn member_of(c: &crate::Client, net: NetworkId) -> MemberId {
@@ -66,6 +65,45 @@ async fn fresh_client(n: &Net) -> (tempfile::TempDir, crate::Client) {
     let dir = tempfile::tempdir().unwrap();
     let c = client(&n.t, dir.path()).await;
     (dir, c)
+}
+
+/// Recovery is offered by default at first use (#24): creating or joining a network
+/// without a key leaves a suggestion in the network buffer and a `RecoverySuggested` event,
+/// until the key is set up or the user says skip. A device linked to me isn't asked: it is
+/// covered by my account's key.
+#[tokio::test]
+async fn recovery_is_suggested_at_first_use() {
+    let n = setup().await;
+    let says_so = |lines: Vec<crate::ChatLine>| lines.iter().any(|l| l.text.contains("/recovery setup"));
+    for c in [&n.alice, &n.bob] {
+        assert!(c.recovery_status().await.suggested);
+        assert!(says_so(c.history(&BufferId::Network(n.net), 200).await.unwrap()));
+    }
+    let mut rx = n.carol.subscribe();
+    let pod = n
+        .carol
+        .create_network(&n.t.creation_link("http://mem.test:7878"), "pod", "carolnick")
+        .await
+        .unwrap();
+    n.carol.poll_once().await.unwrap();
+    let mut saw = false;
+    while let Ok(e) = rx.try_recv() {
+        saw |= e == Event::RecoverySuggested;
+    }
+    assert!(saw, "creating a network asks too");
+    assert!(says_so(n.carol.history(&BufferId::Network(pod), 200).await.unwrap()));
+
+    n.bob.skip_recovery().await;
+    assert!(!n.bob.recovery_status().await.suggested, "skipped");
+    n.alice.recovery_setup().await.unwrap();
+    assert!(!n.alice.recovery_status().await.suggested, "set up");
+
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    settle(&[&n.alice, &phone, &n.bob, &n.carol]).await;
+    assert!(!says_so(phone.history(&BufferId::Network(n.net), 200).await.unwrap()), "a linked device isn't asked");
+    let (_dir, fresh) = fresh_client(&n).await;
+    assert!(!fresh.recovery_status().await.suggested, "nothing to protect yet");
 }
 
 /// The key is made once, shown once, and binds every network; with gating on, one of my

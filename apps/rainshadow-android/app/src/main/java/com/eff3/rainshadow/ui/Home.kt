@@ -362,6 +362,11 @@ private fun PendingJoinRow(j: PendingJoinDTO) {
                 }
             }) { Text("Cancel", color = T.danger) }
         }
+        j.linkCode?.let { code ->
+            // SPEC §3.2: adding this device; the other device lets it in once this is typed there.
+            Text("Type this code on your other device:", color = T.dim, fontSize = 12.sp)
+            Text("${code.take(3)} ${code.drop(3)}", fontFamily = FontFamily.Monospace, fontSize = 28.sp, color = T.fg, modifier = Modifier.testTag("pending-join-code"))
+        }
         Text("Your inviter's app lets you in when it's online. Their fingerprint:", color = T.dim, fontSize = 12.sp)
         Text(j.inviterFingerprint, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = T.fg)
     }

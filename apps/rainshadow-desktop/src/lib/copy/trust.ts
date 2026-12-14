@@ -376,13 +376,15 @@ export const waiting = {
 
 export const deviceWaiting = {
   title: "Waiting for your other device",
-  lead: "Your other device adds this one the next time rainshadow is running there. There's nothing else to do here.",
+  lead: "Your other device answers the next time rainshadow is running there. Then this device shows a code: type it on the other device to let this one in.",
   steps: (server: string) => [
     { title: `Request left on ${server}`, body: "Sealed: the server can't tell who it's for or from." },
-    { title: "Your other device adds this one", body: "Happens on its own as soon as rainshadow is open on it." },
+    { title: "Type the code on your other device", body: "The code appears here once it answers. It proves this is the device you meant to add." },
     { title: "You're in", body: "Your networks, channels and recent history appear here." },
   ],
   fingerprint: "Your other device's fingerprint (from the link)",
+  code: "Type this code on your other device",
+  noCode: "The code appears here once your other device answers.",
 };
 
 export const joined = {

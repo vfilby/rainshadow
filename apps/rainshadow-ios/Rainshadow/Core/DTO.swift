@@ -268,6 +268,17 @@ struct PendingJoinDTO: Codable, Hashable, Identifiable {
     let inviterFingerprint: String
     let nick: String
     let sinceMs: Int
+    /// Adding this device with a device link (SPEC §3.2): the code to type on the other
+    /// device, once it has answered.
+    let linkCode: String?
+}
+
+/// A device waiting on one of my device links for its code (SPEC §3.2).
+struct DeviceLinkRequestDTO: Codable, Hashable {
+    let network: String
+    let name: String
+    let fingerprint: String
+    let sinceMs: Int
 }
 
 /// One of my devices on a network (SPEC §3.2): `/device list`.
@@ -284,6 +295,8 @@ struct RecoveryStatusDTO: Codable, Hashable {
     let gating: Bool
     let keyCached: Bool
     let networks: [NetworkRecoveryDTO]
+    /// Not set up and not declined: offer it, with "Don't ask again" (SPEC §3.3).
+    let suggested: Bool
 }
 
 struct NetworkRecoveryDTO: Codable, Hashable, Identifiable {
@@ -389,11 +402,15 @@ enum CoreEvent: Decodable {
     case comparedKeyChanged(network: String, nick: String)
     case pushKeysChanged
     case historyTransfer(HistoryTransferDTO)
+    case deviceLinkRequest(DeviceLinkRequestDTO)
+    case deviceLinkCode(String)
+    case recoverySuggested
     case resync
     case other
 
     private enum K: String, CodingKey {
         case type, line, buffer, from, to, topic, by, network, text, serverUrl, online, queued, id, thread, nick, transfer, server
+        case request, code
     }
 
     init(from decoder: Decoder) throws {
@@ -429,6 +446,9 @@ enum CoreEvent: Decodable {
             self = .comparedKeyChanged(network: try c.decode(String.self, forKey: .network), nick: try c.decode(String.self, forKey: .nick))
         case "push_keys_changed": self = .pushKeysChanged
         case "history_transfer": self = .historyTransfer(try c.decode(HistoryTransferDTO.self, forKey: .transfer))
+        case "device_link_request": self = .deviceLinkRequest(try c.decode(DeviceLinkRequestDTO.self, forKey: .request))
+        case "device_link_code": self = .deviceLinkCode(try c.decode(String.self, forKey: .code))
+        case "recovery_suggested": self = .recoverySuggested
         case "resync", "history_changed": self = .resync
         default: self = .other
         }

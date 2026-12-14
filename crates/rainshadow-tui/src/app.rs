@@ -1563,6 +1563,27 @@ impl App {
             Event::HistoryChanged(_) => self.reload_dirty = true,
             // The network buffer gets a notice when it's sent or has failed.
             Event::HistoryTransfer(_) => {}
+            // A device waits for its code (SPEC §3.2): the network buffer has the notice;
+            // say it where I am too, loudly, since nothing else happens until I answer.
+            Event::DeviceLinkRequest(r) => {
+                let fp = crate::trust::fp_groups(&r.fingerprint.to_hex());
+                let text = format!(
+                    "a device asks to be added as you ({}, fingerprint {fp}): if it's yours, type /device confirm <the code it shows>",
+                    one_line(&r.name)
+                );
+                self.push_local(None, "!!", &text, true);
+            }
+            // The core's status line has the code; nothing more to show.
+            Event::DeviceLinkCode { .. } => {}
+            // The network buffer has the suggestion; repeat it where I am.
+            Event::RecoverySuggested => {
+                self.push_local(
+                    None,
+                    "==",
+                    "no recovery key yet: /recovery setup shows one to write down (it takes your identity back if your devices are lost or stolen); /recovery skip stops this",
+                    false,
+                );
+            }
             // Someone whose key I compared has a different one now: say it loudly, where
             // I'll see it. (The core also leaves a notice in the network buffer.)
             Event::ComparedKeyChanged { network, nick, compared_ms, .. } => {
@@ -3201,6 +3222,9 @@ impl App {
                             p.inviter_fingerprint.grouped(),
                             ago(p.since_ms, now)
                         ));
+                        if let Some(code) = &p.link_code {
+                            self.info(&format!("    type /device confirm {code} on your other device"));
+                        }
                     }
                     self.info("stop waiting with /network cancel <id>");
                 }
@@ -3236,11 +3260,12 @@ impl App {
                 self.push_local(None, "==", "add another device as you", false);
                 self.info("on the new device, run:  /device add <link>   (on a Mac, /device add reads the clipboard)");
                 self.info("single-use, good for 30 minutes; keep this client running until the new device is in.");
+                self.info("the new device then shows a 6-digit code: type /device confirm <code> here to let it in.");
                 self.info("it joins as you, gets your channels and direct messages, and the last 7 days of history.");
                 if copied {
                     self.info("the link is on your clipboard (don't select it below; just paste it).");
                 }
-                self.info("anyone holding this link can become you here: paste it only between your own devices.");
+                self.info("paste it only between your own devices, and confirm only the code your new device shows.");
                 if let Some(n) = self.net_info(net) {
                     let fp = crate::trust::fp_groups(&n.my_fingerprint.to_hex());
                     self.info(&format!("the new device should show this device's fingerprint:  {fp}"));
@@ -3261,7 +3286,12 @@ impl App {
                 };
                 be.add_device(&link).await?;
                 self.awaiting_join = true;
-                self.info("device request left on the server; waiting for your other device to add this one… (/network pending)");
+                self.info("device request left on the server; your other device answers with a code to type there… (/network pending)");
+            }
+            Command::DeviceConfirm(code) => {
+                let net = be.confirm_device_link(&code).await?;
+                let name = self.net_info(net).map(|n| one_line(&n.name)).unwrap_or_default();
+                self.info(&format!("adding the device that showed {code} to you on {name}; it joins in a moment"));
             }
             Command::DeviceList => {
                 let net = self.need_net()?;
@@ -3374,6 +3404,10 @@ impl App {
             Command::RecoveryForget => {
                 be.forget_recovery_key().await;
                 self.info("forgot the recovery key held in memory");
+            }
+            Command::RecoverySkip => {
+                be.skip_recovery().await;
+                self.info("won't suggest a recovery key again on this machine; /recovery setup makes one any time");
             }
             Command::DeviceName(name) => {
                 be.set_device_name(&name).await?;
@@ -3765,7 +3799,7 @@ impl App {
                 let title = self.title_of(&b);
                 self.info(&format!("{title} now notifies {} (on this machine only)", notify_words(level)));
             }
-            Command::NotifyBlock(nick, blocked) => {
+            Command::NotifyBlock { nick, block: blocked } => {
                 let b = self.need_chat()?;
                 be.set_wake_blocked(&b, &nick, blocked).await?;
                 let title = self.title_of(&b);

@@ -559,6 +559,7 @@ impl Engine {
                 inviter_fingerprint: p.inviter_fp,
                 nick: if p.device { "(you, on this device)".into() } else { p.nick.clone() },
                 since_ms: p.created_ms,
+                link_code: p.link_code.clone(),
             })
             .collect()
     }

@@ -682,6 +682,26 @@ pub async fn add_device(state: State<'_, AppState>, link: String) -> R<()> {
     Ok(())
 }
 
+/// `/device confirm <code>`, on the linking device: admit the new device that shows this
+/// code (SPEC §3.2). Returns the network.
+#[tauri::command]
+pub async fn confirm_device_link(state: State<'_, AppState>, code: String) -> R<String> {
+    Ok(network_to_str(&state.client().await?.confirm_device_link(&code).await?))
+}
+
+/// Devices waiting on my device links for their confirmation code.
+#[tauri::command]
+pub async fn device_link_requests(state: State<'_, AppState>) -> R<Vec<DeviceLinkRequestDto>> {
+    Ok(state.client().await?.device_link_requests().await.iter().map(Into::into).collect())
+}
+
+/// `/recovery skip`: stop suggesting a recovery key on this device (SPEC §3.3).
+#[tauri::command]
+pub async fn skip_recovery(state: State<'_, AppState>) -> R<()> {
+    state.client().await?.skip_recovery().await;
+    Ok(())
+}
+
 /// `/device list`.
 #[tauri::command]
 pub async fn devices(state: State<'_, AppState>, network: String) -> R<Vec<DeviceDto>> {
@@ -1566,6 +1586,9 @@ macro_rules! bridge_handlers {
             $crate::bridge::create_invite_with_note,
             $crate::bridge::create_device_link,
             $crate::bridge::add_device,
+            $crate::bridge::confirm_device_link,
+            $crate::bridge::device_link_requests,
+            $crate::bridge::skip_recovery,
             $crate::bridge::devices,
             $crate::bridge::remove_device,
             $crate::bridge::recovery_status,

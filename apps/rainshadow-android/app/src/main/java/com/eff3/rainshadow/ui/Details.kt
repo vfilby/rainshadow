@@ -420,6 +420,12 @@ fun RecoverySheet() {
                         }
                     })
                 }
+                // SPEC §3.3: offered at first use; this turns the offer off.
+                if (st.suggested) FormSection(footer = "You can still set one up here any time.") {
+                    ActionRow("Don't ask again", tag = "recovery-skip") {
+                        scope.launch { try { Core.run("skip_recovery"); refresh() } catch (e: Exception) { error = e.message } }
+                    }
+                }
             }
         } else {
             FormSection(

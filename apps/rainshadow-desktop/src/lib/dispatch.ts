@@ -196,7 +196,13 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       await be.addDevice(cleanLink(cmd.args));
       app.awaitingJoin = true;
       await app.refreshPending();
-      app.info("device request left on the server; waiting for your other device to add this one…");
+      app.info("device request left on the server; your other device answers with a code to type there…");
+      return;
+    }
+    case "device_confirm": {
+      // SPEC §3.2: the code the new device shows; a link alone adds nobody.
+      const net = await be.confirmDeviceLink(cmd.args);
+      app.info(`adding the device that showed ${cmd.args} to you on ${app.net(net)?.name ?? "the network"}; it joins in a moment`);
       return;
     }
     case "device_list": {
@@ -272,6 +278,10 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
     case "recovery_forget":
       await be.forgetRecoveryKey();
       app.info("forgot the recovery key held in memory");
+      return;
+    case "recovery_skip":
+      await be.skipRecovery();
+      app.info("won't suggest a recovery key again on this Mac; Settings → Recovery makes one any time");
       return;
     case "device_name":
       await be.setDeviceName(cmd.args);
@@ -530,6 +540,9 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       await app.shell.setNotify(b, cmd.args === "you" ? "for_you" : cmd.args);
       return;
     }
+    case "notify_block":
+      // Wake permissions are handed out only by devices with push notifications (SPEC §8.9).
+      return fail("this Mac doesn't get push notifications, so nobody wakes it; block people from waking your phone in its app");
     case "verify":
     case "unverify": {
       const net = needNet(t);

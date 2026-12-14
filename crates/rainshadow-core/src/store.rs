@@ -302,6 +302,21 @@ pub struct InviteRec {
     /// ID that their recovery key signed.
     #[serde(default)]
     pub recovery: Option<MemberId>,
+    /// A device link's requests waiting for their confirmation code (SPEC §3.2).
+    #[serde(default)]
+    pub link_requests: Vec<LinkRequest>,
+}
+
+/// A device that asked to be added on one of my device links, not yet confirmed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LinkRequest {
+    pub key_package: B64,
+    /// Its signature key (from the KeyPackage).
+    pub key: B64,
+    pub name: String,
+    /// The nonce I sent back for it (`LinkChallenge`); the code derives from it.
+    pub nonce: Secret32,
+    pub at_ms: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -527,6 +542,10 @@ pub struct PendingJoin {
     /// Welcome brings this device in as its only leaf.
     #[serde(default)]
     pub recover: bool,
+    /// A device link's confirmation code, once the linking device has answered (SPEC §3.2):
+    /// the user types it on that device.
+    #[serde(default)]
+    pub link_code: Option<String>,
 }
 
 /// A server in use (added implicitly by creation and invite links).
@@ -597,6 +616,9 @@ pub struct State {
     /// Whether new bindings ask for the recovery key to remove a device (`None` = yes).
     #[serde(default)]
     pub recovery_gating: Option<bool>,
+    /// The user said not to suggest a recovery key again (`/recovery skip`, SPEC §3.3).
+    #[serde(default)]
+    pub recovery_skipped: bool,
 }
 
 /// Current local layout: 1 = channels (buffers, history files, outbox) keyed by group ID.

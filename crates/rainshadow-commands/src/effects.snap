@@ -49,15 +49,20 @@
   what the server sees: Removal requests in each of your groups' mailboxes, then you stop polling them.
   undo: can't be undone: Joining again takes a new invite link from an op, as a new member with a new key.
 /device link
-  what happens: Makes a single-use link, valid 30 minutes, that adds another device to you. While you're online this device lets in the first device that uses it, by itself, brings it into your channels and direct messages on this network and sends it the last 7 days of history; then your devices bring it onto every other network you're on, one by one.
+  what happens: Makes a single-use link, valid 30 minutes, that adds another device to you. When a device uses it, both show a 6-digit code; this device lets it in only when you type that code here (/device confirm), then brings it into your channels and direct messages on this network and sends it the last 7 days of history; then your devices bring it onto every other network you're on, one by one.
   who sees what: Everyone on each network sees that you added a device, with its fingerprint. Your nick and your messages stay the same.
-  the person affected: Whoever holds the link can become you on every network you're on: paste it only between your own devices, and compare the fingerprint the new device shows.
-  what the server sees: That an invite key was registered for your network, with a 30-minute lifetime (an invite's is 7 days, so it can tell the two apart), then a request and the reply in its mailbox, then sealed membership changes in each of your groups. Not whose device it is.
+  the person affected: The link alone adds nobody: someone who got hold of it still needs you to type their device's code. Paste it only between your own devices, and type only the code your new device shows.
+  what the server sees: That an invite key was registered for your network, with a 30-minute lifetime (an invite's is 7 days, so it can tell the two apart), then a request, a challenge and the reply in its mailbox, then sealed membership changes in each of your groups. Not whose device it is, and not the code.
   undo: undo: /device remove <name or fingerprint>, from any of your devices.
 /device add
-  what happens: On a new device: asks your other device (the one that made the link) to add this one as you. It joins as you, with your nick, then gets your channels, direct messages and recent history, then every other network you're on.
+  what happens: On a new device: asks your other device (the one that made the link) to add this one as you, and shows a 6-digit code to type there. Once you do, it joins as you, with your nick, then gets your channels, direct messages and recent history, then every other network you're on.
   who sees what: Everyone on each network sees that you added a device, with its fingerprint.
   what the server sees: A request in the link's mailbox, then this device polling the network's mailboxes like any member's.
+  undo: undo: /device remove <name or fingerprint>, from any of your devices.
+/device confirm
+  what happens: Lets in the device waiting on one of your device links that shows this code, as you. Type only the code your own new device shows: a different code means someone else is using your link.
+  who sees what: Everyone on each network sees that you added a device, with its fingerprint.
+  what the server sees: A sealed membership change in the network's mailbox and the reply in the link's mailbox. Not the code.
   undo: undo: /device remove <name or fingerprint>, from any of your devices.
 /device remove
   what happens: Takes one of your devices off this network and every other network you're on. Each network's keys change, and members' apps take that device out of every channel and direct message within seconds. Where your recovery key gates device removal it is asked for once, and a signed permission goes before the removal. This device: leaves this network here only.
@@ -91,6 +96,11 @@
   who sees what: Everyone on each network sees the new bindings.
   what the server sees: A sealed message in each network's mailbox and in your devices' groups.
   undo: can't be undone: The old key stops working everywhere the new bindings landed. Rotate again (with the new key) if the new one leaks.
+/recovery skip
+  what happens: Stops suggesting a recovery key when you create or join a network on this device. /recovery setup still works any time.
+  who sees what: Nobody: this stays on this device.
+  what the server sees: Nothing.
+  undo: only on this device; undo: /recovery setup
 /network recover
   what happens: On a new device: takes back the identity in a recovery link with your recovery key. The device that made the link admits this one as you and removes every other device you had on the network, in one change; gating turns on for you there. Then you're yourself again: same nick, same channels. Other networks you were on each take their own recovery link; the key you typed is kept in memory for a few minutes so you type it once.
   who sees what: Everyone on the network sees you come back on a new device and your old devices go.

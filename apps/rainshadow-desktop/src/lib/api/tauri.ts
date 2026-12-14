@@ -19,6 +19,7 @@ import type {
   ConnectivityDto,
   DevNetworkDto,
   DeviceDto,
+  DeviceLinkRequestDto,
   HistoryTransferDto,
   EncryptionDto,
   EventDto,
@@ -91,6 +92,9 @@ export class TauriBackend implements Backend {
   joinNetwork = (link: string, nick: string) => invoke<void>("join_network", { link, nick });
   createDeviceLink = (network: string) => invoke<string>("create_device_link", { network });
   addDevice = (link: string) => invoke<void>("add_device", { link });
+  confirmDeviceLink = (code: string) => invoke<string>("confirm_device_link", { code });
+  deviceLinkRequests = () => invoke<DeviceLinkRequestDto[]>("device_link_requests");
+  skipRecovery = () => invoke<void>("skip_recovery");
   devices = (network: string) => invoke<DeviceDto[]>("devices", { network });
   removeDevice = (network: string, fingerprint: string, recoveryKey: string | null = null) =>
     invoke<void>("remove_device", { network, fingerprint, recoveryKey });

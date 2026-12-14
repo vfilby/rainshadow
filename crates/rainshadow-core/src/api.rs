@@ -249,6 +249,8 @@ pub struct RecoveryStatus {
     /// The key is held in memory for a while after being typed; nothing to type again.
     pub key_cached: bool,
     pub networks: Vec<NetworkRecovery>,
+    /// Not set up, not declined, and on a network: UIs should offer to set it up (SPEC §3.3).
+    pub suggested: bool,
 }
 
 /// Recovery on one network.
@@ -349,6 +351,9 @@ pub struct PendingJoinInfo {
     pub nick: String,
     /// When the join request was sent (ms since epoch; 0 if unknown).
     pub since_ms: u64,
+    /// Adding this device with a device link: the confirmation code to type on the
+    /// linking device, once it has answered (SPEC §3.2).
+    pub link_code: Option<String>,
 }
 
 /// A mailbox in dev mode (SPEC §10.1): the inner ID clients use, the ID the server stores
@@ -820,6 +825,28 @@ pub enum Event {
     /// asked, is being sent, got it, or the upload failed. Replace the entry with the same
     /// `network` and `fingerprint`; [`Client::history_transfers`] has the whole list.
     HistoryTransfer(HistoryTransfer),
+    /// On a linking device: a device asked to be added as me on one of my device links and
+    /// waits for its confirmation code (SPEC §3.2). Ask the user to type the code the new
+    /// device shows ([`Client::confirm_device_link`]); [`Client::device_link_requests`] has
+    /// the whole list.
+    DeviceLinkRequest(DeviceLinkRequestInfo),
+    /// On a new device: the confirmation code to type on the linking device (also in
+    /// [`Client::pending_joins`]).
+    DeviceLinkCode { code: String, inviter_fingerprint: Fingerprint },
+    /// I created or joined a network without a recovery key set up (SPEC §3.3): offer to
+    /// set one up now ([`Client::recovery_setup`]), with a way to decline
+    /// ([`Client::skip_recovery`]). [`RecoveryStatus::suggested`] says the same.
+    RecoverySuggested,
+}
+
+/// A device waiting on one of my device links for its confirmation code (SPEC §3.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceLinkRequestInfo {
+    pub network: NetworkId,
+    /// The name it gave, or its made-up name.
+    pub name: String,
+    pub fingerprint: Fingerprint,
+    pub since_ms: u64,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1158,6 +1185,17 @@ impl Client {
         with_engine_net!(self, |e| e.add_device(link).await)
     }
 
+    /// `/device confirm <code>`, on the linking device: admit the device that shows `code`
+    /// (SPEC §3.2). Until then a device link adds nobody. Returns the network.
+    pub async fn confirm_device_link(&self, code: &str) -> Result<NetworkId> {
+        with_engine_net!(self, |e| e.confirm_device_link(code).await)
+    }
+
+    /// Devices waiting on my device links for their confirmation code.
+    pub async fn device_link_requests(&self) -> Vec<DeviceLinkRequestInfo> {
+        self.inner.engine.lock().await.device_link_requests()
+    }
+
     /// `/device list`: my devices on this network, this one first.
     pub async fn devices(&self, network: NetworkId) -> Result<Vec<DeviceInfo>> {
         self.inner.engine.lock().await.devices(network)
@@ -1182,6 +1220,11 @@ impl Client {
     /// Where recovery stands: set up or not, and per network whether my identity is bound.
     pub async fn recovery_status(&self) -> RecoveryStatus {
         self.inner.engine.lock().await.recovery_status()
+    }
+
+    /// `/recovery skip`: stop suggesting a recovery key on this device (SPEC §3.3).
+    pub async fn skip_recovery(&self) {
+        with_engine!(self, |e| e.skip_recovery())
     }
 
     /// `/recovery setup`: make this account's recovery key and return it, written out, to

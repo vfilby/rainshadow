@@ -698,8 +698,32 @@ export class AppState {
         else this.historyTransfers.push(t);
         break;
       }
+      // SPEC §3.2: a device waits on one of my links for its code. The device link sheet
+      // asks for it; elsewhere, say so (the network buffer has the notice too).
+      case "device_link_request":
+        this.linkRequestsRev++;
+        if (this.dialog?.kind !== "device_link") {
+          this.toast(`${e.request.name} asks to be added as you: if it is yours, type the code it shows`, 12_000, "/device confirm <code>");
+        }
+        break;
+      // On the device being added: the code to type on the other device (in `pending` too).
+      case "device_link_code":
+        void this.refreshPending();
+        break;
+      // SPEC §3.3: first network without a recovery key: offer it once per launch.
+      case "recovery_suggested":
+        if (!this.recoverySuggested) {
+          this.recoverySuggested = true;
+          this.toast("No recovery key yet: set one up in Settings → Recovery. /recovery skip stops this.", 12_000, "/recovery setup");
+        }
+        break;
     }
   }
+
+  /** Bumped by `device_link_request`: the device link sheet re-reads the waiting devices. */
+  linkRequestsRev = $state(0);
+  /** The recovery suggestion was shown this launch. */
+  recoverySuggested = false;
 
   // ----- history for my other devices (SPEC §8.10, issue #1) -----
 

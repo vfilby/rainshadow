@@ -84,4 +84,9 @@ pub enum Payload {
         auth: crate::recovery::RecoveryAuth,
         nick: String,
     },
+    /// Linking device -> new device, in a device link's mailbox (SPEC §3.2): a fresh nonce
+    /// for the request whose KeyPackage has signature key `key`. Both devices derive the
+    /// confirmation code from it ([`crate::invite::device_link_code`]). Not authenticated:
+    /// a forged one only makes the codes differ, and nobody is admitted.
+    LinkChallenge { key: Vec<u8>, nonce: [u8; 32] },
 }

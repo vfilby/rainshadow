@@ -330,6 +330,16 @@ struct RecoveryView: View {
                         } header: { Text("No recovery key yet") } footer: {
                             Text("Without one, a lost or stolen device is handled only by your other devices, and losing them all loses the identity. The key is 32 characters shown once; you write it down.")
                         }
+                        if st.suggested {
+                            Section {
+                                Button("Don't ask again") {
+                                    Task { do { try await Core.shared.run("skip_recovery"); await refresh() } catch { self.error = error.localizedDescription } }
+                                }
+                                .accessibilityIdentifier("recovery-skip")
+                            } footer: {
+                                Text("You can still set one up here any time.")
+                            }
+                        }
                     }
                 } else {
                     Section {
@@ -637,8 +647,21 @@ struct DeviceLinkView: View {
     @State private var error: String?
     @State private var copied = false
     @State private var busy = false
+    /// The code the new device shows (SPEC §3.2).
+    @State private var code = ""
+    private var codeDigits: String { code.filter(\.isNumber) }
 
     private var dl: AppModel.DeviceLink? { model.deviceLink }
+
+    private func confirm() async {
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            try await model.confirmDeviceLink(code: codeDigits)
+            code = ""
+        } catch { self.error = error.localizedDescription }
+    }
     private var transfers: [HistoryTransferDTO] { model.deviceLinkTransfers }
     private var failed: [HistoryTransferDTO] { transfers.filter { $0.state == "failed" } }
     private var netsDone: Int { Set(transfers.filter { $0.state == "done" }.map(\.network)).count }
@@ -705,7 +728,25 @@ struct DeviceLinkView: View {
                     }
                     .accessibilityIdentifier("copy-device-link")
                 } footer: {
-                    Text("Single use, 30 minutes. On another phone: Join a network, then Scan QR. On a computer: /device add <link>. Whoever scans or pastes it becomes you, on every network you're on, so keep it between your own devices. The screen stays on while this is running, but switching apps or locking the phone stops it until you come back. You can close this sheet; the home screen shows how it's going.")
+                    Text("Single use, 30 minutes. On another phone: Join a network, then Scan QR. On a computer: /device add <link>. The new device then shows a 6-digit code: type it here to let it in. Keep the link between your own devices. The screen stays on while this is running, but switching apps or locking the phone stops it until you come back. You can close this sheet; the home screen shows how it's going.")
+                }
+                let waiting = model.deviceLinkRequests.filter { $0.network == dl.network }
+                if !waiting.isEmpty {
+                    Section {
+                        TextField("123 456", text: $code)
+                            .keyboardType(.numberPad)
+                            .font(.title2.monospaced())
+                            .accessibilityIdentifier("device-link-code")
+                        Button {
+                            Task { await confirm() }
+                        } label: { if busy { ProgressView() } else { Text("Let it in") } }
+                        .disabled(busy || codeDigits.count != 6)
+                        .accessibilityIdentifier("device-link-confirm-code")
+                    } header: {
+                        Text(waiting.count == 1 ? "\(waiting[0].name) asks to join as you" : "\(waiting.count) devices ask to join as you")
+                    } footer: {
+                        Text("Type the 6-digit code the new device shows. If it shows none, or a different one, stop: someone else has this link.")
+                    }
                 }
                 if let n = model.network(dl.network) {
                     Section("The new device should show this fingerprint") {

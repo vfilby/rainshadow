@@ -306,6 +306,11 @@
               <span><b>{p.nick}</b> on <span class="mono">{p.server_url.replace(/^https?:\/\//, "")}</span></span>
             </div>
             <div class="pj-fp mono" title="inviter's fingerprint">{p.inviter_fingerprint}</div>
+            {#if p.link_code}
+              <div class="pj-code" data-testid="pending-join-code">
+                Type <b class="mono">{p.link_code.slice(0, 3)} {p.link_code.slice(3)}</b> on your other device
+              </div>
+            {/if}
             <div class="pj-foot">
               <span class="muted">asked {age(p.since_ms)}{age(p.since_ms) === "just now" ? "" : " ago"}</span>
               <button class="link" onclick={() => cancelJoin(p.id)}>Cancel</button>

@@ -246,6 +246,12 @@
     "args": "optional"
   },
   {
+    "name": "device confirm",
+    "usage": "/device confirm <code>",
+    "what": "let in the new device that shows this code",
+    "args": "required"
+  },
+  {
     "name": "device list",
     "usage": "/device list",
     "what": "your devices on this network",
@@ -300,6 +306,12 @@
     "args": "none"
   },
   {
+    "name": "recovery skip",
+    "usage": "/recovery skip",
+    "what": "stop suggesting a recovery key on this device",
+    "args": "none"
+  },
+  {
     "name": "recovery forget",
     "usage": "/recovery forget",
     "what": "forget the recovery key this app kept in memory since you typed it",
@@ -349,8 +361,8 @@
   },
   {
     "name": "notify",
-    "usage": "/notify [all|you|quiet]",
-    "what": "how loud this buffer is",
+    "usage": "/notify [all|you|quiet] | block <nick> | unblock <nick>",
+    "what": "how loud this buffer is, and who may wake you here",
     "args": "optional"
   },
   {

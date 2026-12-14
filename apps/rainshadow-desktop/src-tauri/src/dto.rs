@@ -227,6 +227,7 @@ pub fn bindings() -> String {
         DevInviteDto::decl(&cfg),
         DevNetworkDto::decl(&cfg),
         DeviceDto::decl(&cfg),
+        DeviceLinkRequestDto::decl(&cfg),
         RecoveryStatusDto::decl(&cfg),
         NetworkRecoveryDto::decl(&cfg),
         HistoryTransferDto::decl(&cfg),
@@ -715,7 +716,9 @@ mod tests {
             inviter_fingerprint: rainshadow_core::Fingerprint([0xcd; 16]),
             nick: "bob".into(),
             since_ms: 7,
+            link_code: Some("123456".into()),
         });
+        assert_eq!(j.link_code.as_deref(), Some("123456"));
         assert_eq!(j.inviter_fingerprint, rainshadow_core::Fingerprint([0xcd; 16]).grouped());
         assert_eq!((j.id.as_str(), j.nick.as_str(), j.since_ms), ("00112233aabbccdd", "bob", 7));
 

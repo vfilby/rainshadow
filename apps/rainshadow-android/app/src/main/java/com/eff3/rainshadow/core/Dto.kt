@@ -181,7 +181,19 @@ data class MessagePathDTO(
 data class HistoryPage(val lines: List<ChatLine>, val before: Long? = null)
 
 @Serializable
-data class PendingJoinDTO(val id: String, val serverUrl: String, val inviterFingerprint: String, val nick: String, val sinceMs: Long = 0)
+data class PendingJoinDTO(
+    val id: String,
+    val serverUrl: String,
+    val inviterFingerprint: String,
+    val nick: String,
+    val sinceMs: Long = 0,
+    /** Adding this device with a device link (SPEC §3.2): the code to type on the other device. */
+    val linkCode: String? = null,
+)
+
+/** A device waiting on one of my device links for its code (SPEC §3.2). */
+@Serializable
+data class DeviceLinkRequestDTO(val network: String, val name: String, val fingerprint: String, val sinceMs: Long = 0)
 
 @Serializable
 data class DeviceDTO(val name: String, val fingerprint: String, val thisDevice: Boolean = false)
@@ -194,6 +206,8 @@ data class RecoveryStatusDTO(
     val gating: Boolean,
     val keyCached: Boolean = false,
     val networks: List<NetworkRecoveryDTO> = emptyList(),
+    /** Not set up and not declined: offer it, with "Don't ask again" (SPEC §3.3). */
+    val suggested: Boolean = false,
 )
 
 @Serializable
@@ -299,6 +313,9 @@ sealed interface CoreEvent {
     data object ThreadUpdated : CoreEvent
     data class ComparedKeyChanged(val nick: String) : CoreEvent
     data class HistoryTransfer(val transfer: HistoryTransferDTO) : CoreEvent
+    data class DeviceLinkRequest(val request: DeviceLinkRequestDTO) : CoreEvent
+    data class DeviceLinkCode(val code: String) : CoreEvent
+    data object RecoverySuggested : CoreEvent
     data object Resync : CoreEvent
     data object Other : CoreEvent
 
@@ -329,6 +346,9 @@ sealed interface CoreEvent {
                 "thread_updated" -> ThreadUpdated
                 "compared_key_changed" -> ComparedKeyChanged(str("nick"))
                 "history_transfer" -> HistoryTransfer(get("transfer", HistoryTransferDTO.serializer()))
+                "device_link_request" -> DeviceLinkRequest(get("request", DeviceLinkRequestDTO.serializer()))
+                "device_link_code" -> DeviceLinkCode(str("code"))
+                "recovery_suggested" -> RecoverySuggested
                 "resync", "history_changed" -> Resync
                 else -> Other
             }

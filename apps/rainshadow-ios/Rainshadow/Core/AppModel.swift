@@ -300,6 +300,24 @@ final class AppModel {
         watchDeviceLink()
     }
 
+    /// Devices waiting on my device links for their code (SPEC §3.2); a link adds nobody
+    /// until the code the new device shows is typed here.
+    private(set) var deviceLinkRequests: [DeviceLinkRequestDTO] = []
+
+    func refreshDeviceLinkRequests() async {
+        deviceLinkRequests = (try? await core.call("device_link_requests")) ?? deviceLinkRequests
+    }
+
+    /// `/device confirm <code>`: let in the device that shows `code`.
+    func confirmDeviceLink(code: String) async throws {
+        let _: String = try await core.call("confirm_device_link", ["code": .s(code)])
+        await refreshDeviceLinkRequests()
+    }
+
+    /// A network was made or joined without a recovery key (SPEC §3.3): the home screen
+    /// offers the recovery sheet once.
+    var recoverySuggested = false
+
     /// Forget a finished (or run-out) link; the banner goes. The core keeps answering the
     /// new device regardless.
     func clearDeviceLink() {
@@ -597,6 +615,14 @@ final class AppModel {
         case .historyTransfer(let t):
             if let i = historyTransfers.firstIndex(where: { $0.id == t.id }) { historyTransfers[i] = t } else { historyTransfers.append(t) }
             syncIdleTimer()
+        case .deviceLinkRequest(let r):
+            Task { await refreshDeviceLinkRequests() }
+            toast = "\(r.name) asks to be added as you. If it's yours, type the code it shows in Add another device."
+        case .deviceLinkCode(let code):
+            Task { await refreshPendingJoins() }
+            toast = "Type \(code.prefix(3)) \(code.dropFirst(3)) on your other device to add this one."
+        case .recoverySuggested:
+            recoverySuggested = true
         case .resync:
             Task { await reloadAll() }
         case .other:

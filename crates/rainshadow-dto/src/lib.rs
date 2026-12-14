@@ -895,6 +895,9 @@ pub struct PendingJoinDto {
     pub nick: String,
     /// When the request was sent (ms since epoch; 0 if unknown).
     pub since_ms: u64,
+    /// Adding this device with a device link: the 6-digit code to type on the linking
+    /// device, once it has answered (SPEC §3.2). Show it large.
+    pub link_code: Option<String>,
 }
 
 impl From<&PendingJoinInfo> for PendingJoinDto {
@@ -905,6 +908,7 @@ impl From<&PendingJoinInfo> for PendingJoinDto {
             inviter_fingerprint: p.inviter_fingerprint.grouped(),
             nick: clean(&p.nick),
             since_ms: p.since_ms,
+            link_code: p.link_code.clone(),
         }
     }
 }
@@ -955,6 +959,9 @@ pub struct RecoveryStatusDto {
     /// The key is held in memory for a few minutes after being typed.
     pub key_cached: bool,
     pub networks: Vec<NetworkRecoveryDto>,
+    /// Not set up and not declined, on a network: offer to set it up (`recovery_setup`), or
+    /// let the user decline (`skip_recovery`).
+    pub suggested: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -987,6 +994,7 @@ impl From<&rainshadow_core::RecoveryStatus> for RecoveryStatusDto {
                     waiting_on: n.waiting_on.iter().map(|w| clean(w)).collect(),
                 })
                 .collect(),
+            suggested: s.suggested,
         }
     }
 }
@@ -1263,6 +1271,37 @@ pub enum EventDto {
     /// History owed to another of my devices changed state (SPEC §8.10). Replace the entry
     /// with the same `network` and `fingerprint`; `history_transfers` lists them all.
     HistoryTransfer { transfer: HistoryTransferDto },
+    /// A device asked to be added as me on one of my device links (SPEC §3.2): ask for the
+    /// 6-digit code it shows, and pass it to `confirm_device_link`. `device_link_requests`
+    /// lists them all.
+    DeviceLinkRequest { request: DeviceLinkRequestDto },
+    /// On the device being added: the code to type on the linking device (also
+    /// `link_code` in `pending_joins`).
+    DeviceLinkCode { code: String, inviter_fingerprint: String },
+    /// I created or joined a network without a recovery key: offer to set one up
+    /// (`recovery_setup`) or let the user decline (`skip_recovery`).
+    RecoverySuggested,
+}
+
+/// A device waiting on one of my device links for its confirmation code.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DeviceLinkRequestDto {
+    pub network: String,
+    pub name: String,
+    /// Grouped hex.
+    pub fingerprint: String,
+    pub since_ms: u64,
+}
+
+impl From<&rainshadow_core::DeviceLinkRequestInfo> for DeviceLinkRequestDto {
+    fn from(r: &rainshadow_core::DeviceLinkRequestInfo) -> Self {
+        DeviceLinkRequestDto {
+            network: network_to_str(&r.network),
+            name: clean(&r.name),
+            fingerprint: r.fingerprint.grouped(),
+            since_ms: r.since_ms,
+        }
+    }
 }
 
 impl From<&Event> for EventDto {
@@ -1315,6 +1354,12 @@ impl From<&Event> for EventDto {
             Event::PushKeysChanged => EventDto::PushKeysChanged,
             Event::HistoryChanged(b) => EventDto::HistoryChanged { buffer: b.into() },
             Event::HistoryTransfer(t) => EventDto::HistoryTransfer { transfer: t.into() },
+            Event::DeviceLinkRequest(r) => EventDto::DeviceLinkRequest { request: r.into() },
+            Event::DeviceLinkCode { code, inviter_fingerprint } => EventDto::DeviceLinkCode {
+                code: code.clone(),
+                inviter_fingerprint: inviter_fingerprint.grouped(),
+            },
+            Event::RecoverySuggested => EventDto::RecoverySuggested,
         }
     }
 }

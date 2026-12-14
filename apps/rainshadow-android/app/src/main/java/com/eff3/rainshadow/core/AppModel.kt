@@ -461,9 +461,32 @@ object AppModel {
                 val t = ev.transfer
                 historyTransfers = if (historyTransfers.any { it.id == t.id }) historyTransfers.map { if (it.id == t.id) t else it } else historyTransfers + t
             }
+            is CoreEvent.DeviceLinkRequest -> {
+                scope.launch { refreshDeviceLinkRequests() }
+                toast = "${ev.request.name} asks to be added as you. If it's yours, type the code it shows in Add another device."
+            }
+            is CoreEvent.DeviceLinkCode -> {
+                scope.launch { refreshPendingJoins() }
+                toast = "Type ${ev.code.take(3)} ${ev.code.drop(3)} on your other device to add this one."
+            }
+            // SPEC §3.3: the home screen offers the recovery sheet once nothing else is up.
+            CoreEvent.RecoverySuggested -> if (sheets.isEmpty()) present(Sheet.Recovery)
             CoreEvent.Resync -> scope.launch { reloadAll() }
             CoreEvent.Other -> {}
         }
+    }
+
+    /** Devices waiting on my device links for their code (SPEC §3.2). */
+    var deviceLinkRequests by mutableStateOf<List<DeviceLinkRequestDTO>>(emptyList())
+
+    suspend fun refreshDeviceLinkRequests() {
+        deviceLinkRequests = runCatching { Core.call<List<DeviceLinkRequestDTO>>("device_link_requests") }.getOrDefault(deviceLinkRequests)
+    }
+
+    /** `/device confirm <code>`: let in the device that shows `code`. */
+    suspend fun confirmDeviceLink(code: String) {
+        Core.call<String>("confirm_device_link", args("code" to code))
+        refreshDeviceLinkRequests()
     }
 
     /**

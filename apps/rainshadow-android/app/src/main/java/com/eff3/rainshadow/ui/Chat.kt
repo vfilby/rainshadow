@@ -559,6 +559,17 @@ private suspend fun runCommand(text: String, buffer: BufferRef, state: ComposerS
             Core.run("forget_recovery_key")
             state.notice = "Forgot the recovery key held in memory."
         }
+        "recovery_skip" -> {
+            Core.run("skip_recovery")
+            state.notice = "rainshadow won't suggest a recovery key again on this phone. Settings has it any time."
+        }
+        "device_confirm" -> {
+            // SPEC §3.2: the code the new device shows; a device link adds nobody until then.
+            AppModel.confirmDeviceLink(c.string ?: "")
+            state.notice = "Adding the device that showed that code. It joins in a moment."
+        }
+        // Wake permissions are handed out only by phones with push notifications (the iPhone app).
+        "notify_block" -> state.notice = "This phone doesn't get push notifications, so nobody wakes it. Block people from waking your iPhone in its app."
         "device_name" -> {
             Core.run("set_device_name", args("name" to (c.string ?: "")))
             state.notice = "Your other devices will call this one ${c.string ?: ""}."

@@ -477,6 +477,10 @@ fun DeviceLinkSheet(network: String) {
     var before by remember { mutableStateOf<Set<String>?>(null) }
     var arrived by remember { mutableStateOf<DeviceDTO?>(null) }
     var confirmClose by remember { mutableStateOf(false) }
+    /** The code the new device shows (SPEC §3.2). */
+    var code by remember { mutableStateOf("") }
+    var confirming by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     /** Transfers already there when this sheet opened: not this link's. */
     val transfersBefore = remember { AppModel.historyTransfers.map { it.id }.toSet() }
     val transfers = AppModel.historyTransfers.filter { it.id !in transfersBefore }
@@ -555,10 +559,35 @@ fun DeviceLinkSheet(network: String) {
                 }
             }
         } else if (l != null) {
-            FormSection(footer = "Single use, 30 minutes. On another phone: Join a network, then Scan QR. On a computer: /device add <link>. Whoever scans or pastes it becomes you, on every network you're on, so keep it between your own devices. Keep rainshadow open (in front) until the new device is in and this sheet says its history has been sent.") {
+            FormSection(footer = "Single use, 30 minutes. On another phone: Join a network, then Scan QR. On a computer: /device add <link>. The new device then shows a 6-digit code: type it here to let it in. Keep the link between your own devices, and rainshadow open (in front) until the new device is in and this sheet says its history has been sent.") {
                 QrBlock(l, "Device link QR code")
                 ActionRow(if (copied) "Copied (clears in 2 minutes)" else "Copy device link", if (copied) Icons.Filled.Check else Icons.Outlined.ContentCopy, tag = "copy-device-link") {
                     Platform.copySecret(l); copied = true
+                }
+            }
+            // SPEC §3.2: nothing is let in until the code the new device shows is typed here.
+            val waiting = AppModel.deviceLinkRequests.filter { it.network == network }
+            if (waiting.isNotEmpty()) {
+                FormSection(
+                    if (waiting.size == 1) "${waiting[0].name} asks to join as you" else "${waiting.size} devices ask to join as you",
+                    "Type the 6-digit code the new device shows. If it shows none, or a different one, stop: someone else has this link.",
+                ) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = code, onValueChange = { code = it.filter { c -> c.isDigit() || c == ' ' }.take(7) },
+                        label = { Text("Code") }, singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth().testTag("device-link-code"),
+                    )
+                    PrimaryButton("Let it in", busy = confirming, enabled = code.filter { it.isDigit() }.length == 6, onClick = {
+                        scope.launch {
+                            confirming = true
+                            error = null
+                            try {
+                                AppModel.confirmDeviceLink(code.filter { it.isDigit() })
+                                code = ""
+                            } catch (e: Exception) { error = e.message } finally { confirming = false }
+                        }
+                    }, modifier = Modifier.testTag("device-link-confirm-code"))
                 }
             }
             AppModel.network(network)?.let { n ->

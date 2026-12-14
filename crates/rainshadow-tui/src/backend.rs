@@ -140,6 +140,9 @@ pub trait Backend: Send + Sync {
     async fn add_device(&self, _link: &str) -> Result<()> {
         Err(no_devices())
     }
+    async fn confirm_device_link(&self, _code: &str) -> Result<NetworkId> {
+        Err(no_devices())
+    }
     async fn devices(&self, _network: NetworkId) -> Result<Vec<DeviceInfo>> {
         Err(no_devices())
     }
@@ -170,6 +173,7 @@ pub trait Backend: Send + Sync {
         Err(no_devices())
     }
     async fn forget_recovery_key(&self) {}
+    async fn skip_recovery(&self) {}
     async fn request_history(&self, _network: NetworkId, _days: u64) -> Result<()> {
         Err(no_devices())
     }
@@ -420,6 +424,9 @@ impl Backend for Client {
     async fn add_device(&self, link: &str) -> Result<()> {
         Client::add_device(self, link).await
     }
+    async fn confirm_device_link(&self, code: &str) -> Result<NetworkId> {
+        Client::confirm_device_link(self, code).await
+    }
     async fn devices(&self, network: NetworkId) -> Result<Vec<DeviceInfo>> {
         Client::devices(self, network).await
     }
@@ -449,6 +456,9 @@ impl Backend for Client {
     }
     async fn forget_recovery_key(&self) {
         Client::forget_recovery_key(self).await
+    }
+    async fn skip_recovery(&self) {
+        Client::skip_recovery(self).await
     }
     async fn request_history(&self, network: NetworkId, days: u64) -> Result<()> {
         Client::request_history(self, network, days).await

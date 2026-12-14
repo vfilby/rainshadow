@@ -3088,6 +3088,10 @@ impl Engine {
                 n.last_kp_check_ms = now_ms();
             }
             self.dirty = true;
+            if !linked {
+                // First use: suggest a recovery key (SPEC §3.3).
+                self.suggest_recovery(net);
+            }
             if joined {
                 let bi = self.buffer_info(&BufferId::Network(net));
                 if let Some(bi) = bi {
@@ -3174,8 +3178,9 @@ impl Engine {
                 continue;
             }
             match request {
+                // Admitted only once the user types its confirmation code (SPEC §3.2).
                 Some((kp, name)) if inv.device => {
-                    self.handle_device_request(net, &inv.secret, &kp, &name).await?;
+                    self.note_device_request(net, &inv.secret, &kp, &name).await?;
                 }
                 Some((kp, nick)) => self.handle_join_request(net, &inv.secret, &kp, &nick).await?,
                 None => {}
@@ -3294,11 +3299,17 @@ impl Engine {
                 if mine {
                     continue;
                 }
-                if let Ok(Payload::JoinAccept { welcome, network }) =
-                    seal::open(&cur.seal, &cur.mailbox, &e.sealed)
-                    && self.try_accept_network_welcome(&pj, &welcome, network).await? {
-                        return Ok(());
+                match seal::open(&cur.seal, &cur.mailbox, &e.sealed) {
+                    Ok(Payload::JoinAccept { welcome, network }) => {
+                        if self.try_accept_network_welcome(&pj, &welcome, network).await? {
+                            return Ok(());
+                        }
                     }
+                    Ok(Payload::LinkChallenge { key, nonce }) if pj.device && key == pj.sig_pub.0 => {
+                        self.note_link_challenge(secret, &nonce);
+                    }
+                    _ => {}
+                }
             }
             if !more {
                 break;
@@ -4037,6 +4048,8 @@ impl Engine {
             "--",
             format!("network {name} created; you are @{nick}. Invite people with /network invite"),
         );
+        // First use: suggest a recovery key (SPEC §3.3).
+        self.suggest_recovery(id);
         Ok(id)
     }
 
@@ -4075,6 +4088,7 @@ impl Engine {
             expires_ms: now_ms() + INVITE_TTL_SECS * 1000,
             device: false,
             recovery: None,
+            link_requests: vec![],
         });
         self.dirty = true;
         Ok(link.to_url())
@@ -4135,6 +4149,7 @@ impl Engine {
             cursor,
             device: false,
             recover: false,
+            link_code: None,
         });
         self.dirty = true;
         self.emit(Event::Status {
