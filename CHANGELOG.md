@@ -8,6 +8,13 @@ release lists its commits.
 
 ## Unreleased
 
+### Pairwise checks for secret channels, self-healing join slots
+
+No protocol bump and no server change. This release works with 0.2.94 clients and servers, in any mix. Existing data directories load as they are.
+
+- Members now also compare the state of secret and invite-only channels, pairwise: a client tells up to 3 other members of the channel what it sees, each inside a private conversation it already has with them. A member whose copy differs sees the same warning as for open channels. Nobody outside the pair learns who is in the channel. Private conversations themselves are still unchecked (#8, narrowed).
+- When someone fills an open channel's join slots with junk, a member's client moves the channel to a fresh state after a minute, and the channel takes joins again. If the flooding goes on, the wait doubles each time, up to an hour, so it can't make members commit without end. Someone turned away while the slots are full is told to try again later or ask for an `/invite` (#11, narrowed).
+
 ### KeyPackage stores only their device can fill, invitations other members can't see
 
 Server API v4 and database schema 4. Update the server and every client together: a client refuses a server with another API version. Existing data directories and server databases carry over on their own.

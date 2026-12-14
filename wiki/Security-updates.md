@@ -15,6 +15,31 @@ Report security problems privately through the repository's
 [security advisories](https://github.com/vfilby/rainshadow/security/advisories/new), not in a
 public issue.
 
+## 0.2.98 (2026-12-14): pairwise checks for secret channels, self-healing join slots
+
+No protocol bump and no server change. This release is compatible with 0.2.94: clients and
+servers of both releases can be mixed. Existing data directories load as they are.
+
+- **Forks of secret and invite-only channels (L5, narrowed).** A server could show members of
+  a secret or invite-only channel different histories without anyone noticing, because
+  comparing those channels in the network group would show everyone who is in them. Members
+  now compare them pairwise: a client tells up to 3 other members of the channel its epoch and
+  authenticator, each inside a private conversation they already share, and a mismatch raises
+  the same warning as for open channels. Nobody outside the pair learns who is in the
+  channel. Private conversations themselves are still unchecked. Tests:
+  `a_forked_secret_channel_is_noticed_in_a_shared_query` and
+  `pairwise_gossip_reaches_no_one_outside_the_pair` in
+  `rainshadow-core/src/gossip_tests.rs`.
+- **Full join slots (H2-residual, narrowed).** A network member could fill an open channel's
+  16 external-commit slots with junk and block joins until a member happened to commit. A
+  member's client now notices a full cap and, after a delay, moves the channel to a fresh
+  epoch with an update commit and republishes the join info. The delay starts at a minute
+  and doubles with each flooded epoch in a row, up to an hour, so flooding can't make members
+  commit without end. Someone turned away while the slots are full is told to try again later
+  or ask for an invite. Tests: `a_full_join_cap_heals_with_a_member_commit` and
+  `junk_join_floods_cannot_force_endless_commits` in
+  `rainshadow-core/src/signed_epoch_tests.rs`.
+
 ## 0.2.94 (2026-12-14): owner-bound KeyPackage stores, private invitation inboxes
 
 Server API v4 and database schema 4: update the server and every client together. Existing

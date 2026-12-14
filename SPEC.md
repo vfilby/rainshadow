@@ -1044,12 +1044,27 @@ landed, like `/kick`. You can't kick yourself (`/network leave`).
     can open their envelopes and read the MLS content type. It skips what isn't a commit, rules
     out junk (bad seal, not MLS, wrong group ID or epoch in the clear header), and treats any
     other commit as a lost race: drop the group, refetch the slot, retry (up to 5 times, with
-    backoff). Same on 409 (the mailbox's external-commit cap). Since only holders of the
+    backoff). Same on 409 (the mailbox's external-commit cap); if the last attempt got 409,
+    the joiner is told the channel isn't taking joins right now, to try again later or ask
+    someone in it for an `/invite` (see "Full join cap" below). Since only holders of the
     epoch's keys can post there, a junk commit that makes a joiner back off can only come
     from a member of the channel or another network member (§14, H2-residual).
   * Otherwise: I'm at the next epoch. Republish the join info.
 * **Republish rule:** whoever authors a commit to an open channel republishes the join info
   right after the merge.
+* **Full join cap** (`engine/joinheal.rs`): the server takes at most 16 join-signed entries
+  per epoch mailbox (§6.2), and every network member holds the join key, so one can fill the
+  cap with entries members reject and stall external joins. Members can't tell which entries
+  were join-signed, so a member that rejected 16 entries in an open channel's current epoch
+  takes the cap as full. After a delay it commits an update of its own leaf, which moves the
+  channel to a fresh epoch mailbox with an empty cap, and republishes the join info. The
+  delay is 1 minute, doubled for each epoch in a row that ended with a full cap, at most 64
+  minutes, plus 30 seconds for each member ranked before it in the channel (by member ID, up
+  to 8). The first member in line who is online heals; the commit is built only while the
+  channel is still at the full epoch, so the others find nothing to do. A flood therefore
+  forces at most one commit per delay, and an epoch that ends without a full cap resets the
+  doubling. The heal is an ordinary update commit, which clients without this rule merge
+  like any other. State: `NetworkRec::join_floods`, empty in older data dirs.
 * **Membership check:** members validate an external join *before* merging it (§8.4a): the
   group must not carry the invite-only lock (§8.1a), the joiner must be a bound network
   member, and the commit may contain nothing but ExternalInit and the joiner's own resync
@@ -1644,10 +1659,12 @@ App messages in my devices group (§3.2), appended to `AppBody` (`rainshadow_pro
 A server can fork a group, showing members different commits, or withhold a commit from
 some of them. Each side then sits in its own epoch mailbox (§4), so nothing said inside the
 group reaches the other side. Another group the same members share does. Members gossip
-across groups, but only between the network group and **open** channels (listed, not
-invite-only by the directory or by the lock, §8.1a): every network member can already see who
-is in an open channel, while naming a secret or invite-only channel or a query in the network
-group would tell every network member who shares it (§13.1).
+across groups. Between the network group and **open** channels (listed, not invite-only by
+the directory or by the lock, §8.1a) they do it in front of everyone: every network member can
+already see who is in an open channel, while naming a secret or invite-only channel or a query
+in the network group would tell every network member who shares it (§13.1). Secret and
+invite-only channels are compared **pairwise** instead, inside queries their members already
+share.
 
 * **Saying.** After each poll of a network, a client reads the epoch and the first 16 bytes of
   the epoch authenticator (RFC 9420 §8.7) of the network group and each of its open
@@ -1655,8 +1672,17 @@ group would tell every network member who shares it (§13.1).
   `EpochSeen{group, epoch, auth}` in the network group (one message, at most 64 entries).
   When the network group moved, it sends the network's entry in each of its open channels.
   Nothing is sent while nothing moves.
+* **Pairwise.** For each secret or invite-only channel (each channel of mine the network
+  group doesn't cover), a client picks up to 3 other members of the channel (`PAIR_PEERS`,
+  lowest member IDs first) with whom it already has a query. When the channel moved to a new
+  epoch since it last told one of them, it sends `EpochSeen{group, epoch, auth}` for it in
+  that query (one message per peer, at most 64 entries). No query is opened for this. Both
+  members are in the channel, so the message tells neither of them anything new, and nobody
+  else is in the query. Releases 0.2.87 to 0.2.94 drop `EpochSeen` in a query; older ones
+  drop the variant.
 * **Checking.** A receiver keeps an entry only if the group may carry it (open channels of
-  mine in the network group; the network group in an open channel of mine) and checks it
+  mine in the network group; the network group in an open channel of mine; in a query, a
+  secret or invite-only channel of mine that the sender is in) and checks it
   after the pass's syncs. Same epoch: the authenticator must match mine. An epoch I've
   passed: it must match the one I noted then (the last 8 epochs per group are kept). An
   epoch I haven't reached: it waits 5 minutes (`BEHIND_GRACE_MS`), then counts as a
@@ -1666,10 +1692,15 @@ group would tell every network member who shares it (§13.1).
   epoch: "*nick* sees a different history of #chan than this device does: the server may be
   showing members different histories of #chan", or, when behind, that the server may be
   withholding messages.
-* **Limits.** Secret and invite-only channels and queries aren't covered. A member can make
-  others warn by claiming an authenticator it doesn't have; the warning names it. Claims
-  waiting per network are capped at 256, warnings remembered at 64. State lives in
-  `NetworkRec::epoch_gossip` and defaults to empty in older data dirs.
+* **Limits.** Queries aren't covered: comparing one needs another group that holds just its
+  two members, and naming it anywhere else would tell others that it exists. A secret or
+  invite-only channel is checked only between members who have a query with each other, up
+  to 3 per member and channel, and only while that query reaches both. The server sees a
+  query message soon after a channel's commit, which links the two groups' timing; it can
+  already link a client's mailboxes (§13, M6). A member can make others warn by claiming an
+  authenticator it doesn't have; the warning names it. Claims waiting per network are capped
+  at 256, warnings remembered at 64. State lives in `NetworkRec::epoch_gossip` and defaults
+  to empty in older data dirs.
 
 ## 9. Client local storage
 
@@ -2054,6 +2085,9 @@ label) and join events are visible to every network member.
 fingerprints, and when one is added or removed. Members of a channel or query see the same for
 the people in it (a leaf per device). They don't see what its owner calls a device (`DeviceName` stays
 in the devices group), only the made-up name anyone can work out from its fingerprint (§3.2).
+
+**Epoch gossip** (§8.11) names a secret or invite-only channel only inside a query between
+two of its members, so no one else learns from it who is in the channel.
 
 An **ex-member of a secret channel** keeps whatever they saw while in it (name, history),
 and can't read anything after their removal (MLS FS/PCS).
@@ -2562,6 +2596,24 @@ server update together. Data dirs and server databases carry over on their own, 
   `welcomes_of_different_group_sizes_look_alike`, `m1_welcome_inboxes_reveal_no_group_label`,
   `an_upgraded_device_reads_its_old_inbox_for_a_while`, `inboxes_rotate_and_retire`.
 
+Fixes in release 0.2.98 (2026-12-14; no protocol bump and no server change. This release is
+compatible with 0.2.94 clients and servers in any mix: 0.2.94 clients drop `EpochSeen` in a
+query and merge the healing commits like any other update. Data dirs load as they are):
+* **Forks of secret and invite-only channels (L5, #8), narrowed.** Members compare each
+  secret or invite-only channel's epoch authenticator pairwise, inside a query they already
+  share with up to 3 other members of it (§8.11). Nobody outside the pair learns who shares
+  the channel. Queries stay unchecked; the row below is narrowed to that. Tests:
+  `a_forked_secret_channel_is_noticed_in_a_shared_query`,
+  `pairwise_gossip_reaches_no_one_outside_the_pair`.
+* **Full join caps (H2-residual, #11), narrowed.** A member that rejected a full cap's worth
+  of entries in an open channel's epoch moves the channel to a fresh epoch with an update
+  commit after a delay, and republishes the join info (§8.1). The delay doubles with each
+  flooded epoch in a row, up to an hour, and members are staggered, so a flood forces at
+  most one commit per delay. A joiner refused by the cap is told to try again later or ask
+  for an invite. Peer confirmation of external joins isn't done: joiners would wait for a
+  message that 0.2.94 members never send. Tests: `a_full_join_cap_heals_with_a_member_commit`,
+  `junk_join_floods_cannot_force_endless_commits`.
+
 Still open, by design or because the fix is a redesign. Each row is a GitHub issue labelled
 `known-limitation` (https://github.com/vfilby/rainshadow/issues?q=label%3Aknown-limitation):
 
@@ -2570,9 +2622,9 @@ Still open, by design or because the fix is a redesign. Each row is a GitHub iss
 | M1-residual | Since 0.2.94 only whoever claims one of a member's KPs learns the Welcome inbox it names (§13.1). A member who claims one sees, for the next 2 days of that device's KPs (or as long as the last resort they got stays), that the member was invited, and when. Welcomes to groups of more than a few dozen members are bigger (256 KiB and up). The server sees all of this, and who claimed. | Decoy Welcomes (deferred); a fresh inbox per KP once clients can read many inboxes cheaply. |
 | M2 | Every current member holds every store's claim token, so one can still claim a member's one-time KPs, up to 32 an hour per device. Invitations then use the last resort, whose Welcomes lose forward secrecy until the device replaces it (at most daily), and whose inbox the drainer knows. | Per-member claim credentials the server can rate-limit without learning who claims (anonymous tokens). |
 | Key squatting | Any holder of a still-valid network key may register a successor (§7.4), because the server can't verify MLS. A removed member running a modified client can do so during the 300 s grace and keep **write** access to the network's scope: storage abuse within that network. They can't compute any current object ID, so they read nothing and can't touch the network's real mailboxes. The same holds for 7 days after the grace (the rekey window), which exists so honest members can't be locked out. A current member can also register a successor at any time, which makes every member rekey (a network commit) within about a minute: a nuisance, like H2-residual, not a lockout. Only if every honest member stays offline for the whole 7-day window after such a registration does the network become unwritable. Write revocation therefore holds against stock clients, and is bounded (storage, 7 days to start) against modified ones. Since 0.2.84 such a key can't write to any epoch mailbox either (§6.2). Server-verifiable rotation doesn't help: the epoch keys the server could check belong to the epoch the removal is posted in, which the removed member holds (§7.4). | Per-network quotas; Privacy Pass-style tokens; a rotation the server accepts only when more than one current member's device confirms it, which needs the server to count members it can't see. |
-| L5 | Epoch gossip (§8.11) covers the network group and open channels only. A server that forks or withholds a secret or invite-only channel or a query goes unnoticed, because naming those in the network group would tell every network member who shares them. A member can also make others warn by lying about an authenticator (the warning names it). | Compare authenticators of shared secret groups pairwise in each pair's query, or out of band. |
+| L5 | Epoch gossip (§8.11) covers the network group and open channels in front of everyone and, since 0.2.98, secret and invite-only channels pairwise, in queries their members already share. A server that forks or withholds a query goes unnoticed: no other group holds just its two members. A secret or invite-only channel is checked only between members who have a query with each other (up to 3 per member and channel). A member can also make others warn by lying about an authenticator (the warning names it). | Compare query authenticators out of band (a safety-number style check). |
 | L7 | Size buckets still let the server tell members' commits (usually a larger bucket) from chat in an epoch mailbox, and it sees which entries are external commits (signed with the join key) and each mailbox's two public epoch keys. Routes tell KP stores and slots (GroupInfo, file chunks) from append logs. The commit flag is gone (0.2.84). | Pad handshake messages and chat to shared buckets, with decoy traffic. |
-| H2-residual | Since 0.2.84 only holders of an epoch's keys can post to its mailbox. Every network member can read an open channel's join key, so one can fill the epoch's 16 external-commit slots with junk, which blocks external joins until a member's next commit moves the channel to a new mailbox (members can still invite). One can also post a well-formed external commit that members reject (a bad confirmation tag, say), which makes a joiner back off; if members accepted the joiner's commit, its leaf stays as a ghost until it joins again (a join resyncs its leaf). Members of a group hold its member key and can spam it, as any insider can disrupt their own group. | Peer confirmation of external joins (a member acknowledges the join in the new epoch, and the joiner waits for it before backing off); rate-limited anonymous tokens per member. |
+| H2-residual | Since 0.2.84 only holders of an epoch's keys can post to its mailbox. Every network member can read an open channel's join key, so one can fill the epoch's 16 external-commit slots with junk, which blocks external joins until a member's commit moves the channel to a new mailbox (members can still invite). Since 0.2.98 members make that commit by themselves (§8.1), but each flood still blocks joins for the delay, 1 minute at first and up to an hour while the flooding goes on, and costs one update commit per delay. One can also post a well-formed external commit that members reject (a bad confirmation tag, say), which makes a joiner back off; if members accepted the joiner's commit, its leaf stays as a ghost until it joins again (a join resyncs its leaf). Members of a group hold its member key and can spam it, as any insider can disrupt their own group. | Peer confirmation of external joins (a member acknowledges the join in the new epoch, and the joiner waits for it before backing off), once no client predates it; rate-limited anonymous tokens per member. |
 | Pinned crypto deps | openmls 0.9 pins `libcrux-kem 0.0.9` and `libcrux-hmac-drbg 0.0.1` (panics on malformed or odd-length input, RUSTSEC-2026-0329/0330/0331) and, through its optional sqlite storage's `links = sqlite3`, `rusqlite 0.37` (bundled SQLite with CVE-2026-119375). The client never hands libcrux an unchecked key length (treecheck) and the server only binds client bytes as blobs. `.cargo/audit.toml` lists each ignored advisory with its reason; CI runs `cargo audit`. | Move to openmls 0.10 / `openmls_libcrux_crypto` 0.5 when released, then drop the ignores. |
 | At rest | Encryption at rest (§9.1) is on by default for new data dirs (but can be declined, and older dirs stay as they were). Plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. Rollback and planted-plaintext checks rely on the anchor outside the dir: on desktops it is a file in the preferences dir, which someone who can write the data dir can usually write too, and on Android it sits in the same app storage. | Pad or bucket file sizes; the Keychain as the desktop anchor once the TUI and unsigned builds can use it; a hardware-backed monotonic counter where the platform has one. |
 

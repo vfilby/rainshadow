@@ -112,8 +112,9 @@ IDs; see [Run a server](Run-a-server) for how to turn that off.
 - **Withhold, delay, or drop messages**, for everyone or for some clients.
 - **Fork a group**, showing different members different commits. For the network group and
   open channels, members compare epoch authenticators across the two, and a member whose copy
-  differs, or who stays behind for 5 minutes, sees a warning. A fork of a secret or invite-only
-  channel or a query still goes unnoticed (L5).
+  differs, or who stays behind for 5 minutes, sees a warning. Secret and invite-only channels
+  are compared the same way between pairs of their members, inside private conversations they
+  already share. A fork of a private conversation still goes unnoticed (L5).
 - **Refuse service** or delete everything.
 - **Correlate metadata** as described in the previous section, and share it with others.
 
@@ -167,8 +168,9 @@ Welcome is readable only with *X*'s KeyPackage private key.
   forward secrecy until the device replaces it (M2). Only the device itself can put
   KeyPackages in its store or read how many it holds.
 - **Stall external joins to an open channel.** Every network member can read a channel's join
-  key, so one can fill an epoch's 16 slots for external commits with junk until a member's next
-  commit moves the channel on, or make a joiner back off with a well-formed external commit
+  key, so one can fill an epoch's 16 slots for external commits with junk. Members' clients then
+  move the channel on by themselves, after a minute at first and up to an hour while the
+  flooding goes on. One can also make a joiner back off with a well-formed external commit
   that members reject (H2-residual). They can't touch the mailboxes of groups they're not in:
   the server takes only appends signed with keys from that group's current epoch.
 - **Register a new write key**, which forces every member's client to rekey within about a
@@ -383,10 +385,10 @@ with the proposed fix in it.
 
 | ID | Limitation | Planned fix |
 |---|---|---|
-| L5 | Members compare epoch authenticators for the network group and open channels only. A server that forks or withholds a secret or invite-only channel or a query goes unnoticed, because comparing those in the network group would show everyone who shares them. | Compare authenticators of a shared secret group in each pair's private conversation, or out of band. |
+| L5 | Members compare epoch authenticators for the network group and open channels, and for secret and invite-only channels between pairs of members who already share a private conversation. A server that forks or withholds a private conversation goes unnoticed, and a secret channel is checked only between members who have a private conversation with each other. | Compare private conversations out of band (a safety-number style check). |
 | M1-residual | A member who takes one of a device's KeyPackages learns the inbox it names, and so sees invitations to that device for the next couple of days. Welcomes to groups of more than a few dozen members are bigger. | Decoy Welcomes; a fresh inbox per KeyPackage. |
 | M2 | Every member can take another member's one-time KeyPackages, up to 32 an hour per device, which moves invitations onto the last-resort KeyPackage and its weaker forward secrecy. | Per-member claim credentials the server can rate-limit without learning who claims. |
-| H2-residual | Only holders of a group's current epoch keys can post to its mailbox, but every network member holds an open channel's join key. One can stall external joins to the channel until a member's next commit, or make a joiner back off with a well-formed bad commit, leaving the joiner's leaf behind until its next join. Members can spam their own group. | Members confirm external joins in the new epoch; rate-limited anonymous tokens. |
+| H2-residual | Only holders of a group's current epoch keys can post to its mailbox, but every network member holds an open channel's join key. One can stall external joins to the channel until members' clients move it on, a minute at first and up to an hour while the flooding goes on, or make a joiner back off with a well-formed bad commit, leaving the joiner's leaf behind until its next join. Members can spam their own group. | Members confirm external joins in the new epoch; rate-limited anonymous tokens. |
 | Key squatting | A removed member with a modified client can keep write access to the network's storage for up to about 7 days. They can't read anything or write to any group's mailbox. | Per-network quotas. The server can't check a rotation against epoch keys, because the removed member holds the keys of the epoch the removal is posted in. |
 | L7 | Size buckets let the server tell members' commits from chat, and it sees which entries are external commits. | Pad commits and chat to shared sizes, with decoy traffic. |
 | At rest | Plaintext from before encryption can survive in snapshots and backups; file sizes and counts show. Rollback checks rely on a record outside the data directory, which on desktops is a file that someone who can write the data directory can usually write too. | Pad file sizes; keep the record in the Keychain on the desktop; hardware-backed counters where available. |
