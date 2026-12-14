@@ -782,6 +782,15 @@ made (`HttpTransport::new`), so links, stored networks and every client go throu
 
 ### 6.7 Versions and upgrades
 
+**Compatibility policy.** Clients and servers must not need lock-step upgrades. Once the
+protocol settles, every change to the server API or the wire format keeps the old form working
+for at least two releases after the new one ships. The server serves old and new forms, and
+clients detect what a server supports (`/v2/info` `features`) and fall back. The old form is
+removed only after that window. Local data dirs and server databases always migrate in place
+and are never refused. Releases 0.2.73 to 0.2.94 (December 2026) broke this policy on purpose
+while the protocol was changing quickly: each of API v3 and v4 needed the server and every
+client to update together.
+
 * `GET /v2/info` reports `protocol` (the API, [`PROTOCOL_VERSION`]) and, since 0.1, `version`
   (the server release). A client whose probe finds another protocol keeps the server offline,
   queues as usual and reports the mismatch once (`Event::Error`), naming which side to update.
