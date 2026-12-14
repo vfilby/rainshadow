@@ -79,6 +79,15 @@ a locked channel and never has to judge a lock commit. Until every member of a c
 a current client, that channel is invite-only by the directory alone, as before, and a client
 from before the lock can't be invited to a locked channel until it updates.
 
+**Signed epoch mailboxes** (server API v3, no client protocol bump; §4, §6.2, §8.4): every
+epoch has a member key that only its members can derive and a join key that an open channel
+publishes for joiners. The epoch mailbox's ID is a hash of both public keys, and the server
+takes an append there only with a signature by one of them, so nobody without the epoch's keys
+can post junk commits. The server no longer flags commits; only external commits (signed with
+the join key) are capped. Clients and the server update together: a client refuses a server
+with another API version, and the server refuses the old commit flag. Existing data dirs load:
+each group's current mailbox moves to its new ID, and the old one is read once (§6.7).
+
 ---
 
 ## 0. Properties (do not trade these away)
@@ -86,7 +95,8 @@ from before the lock can't be invited to a locked channel until it updates.
 1. **E2EE always.** Every message, membership change, nick, channel name and topic is inside MLS
    and/or the outer seal. No unencrypted mode.
 2. **No user IDs on the server.** The server sees only random-looking 32-byte mailbox IDs,
-   sealed blobs of bucketed size, a commit flag, and timing. It never learns nicks, network or
+   sealed blobs of bucketed size, which epoch-mailbox appends are external commits, and
+   timing. It never learns nicks, network or
    channel names, member lists, group IDs, epochs or who-talks-to-whom beyond what IP/timing
    leak (out of scope for the POC; see §12). Since v3 it does learn, *while handling a
    write*, which opaque network the write belongs to (§6.3); it doesn't store that.
@@ -455,14 +465,31 @@ Every server object is addressed by a `MailboxId` (32 bytes) and sealed with a `
 
 | Object | Root | Mailbox info / Seal info | Server kind |
 |---|---|---|---|
-| Epoch message mailbox (any group) | `E` | `rainshadow/v1/mailbox/msg` / `rainshadow/v1/seal/msg` | append log |
+| Epoch message mailbox (any group) | `E` | bound to the epoch's signing keys (below) / `rainshadow/v1/seal/msg` | append log, signed |
 | Open-channel join slot | channel `join_secret` | `rainshadow/v1/mailbox/join` / `rainshadow/v1/seal/join` | slot |
 | Network invite mailbox | link `invite_secret` | `rainshadow/v1/mailbox/invite` / `rainshadow/v1/seal/invite` | append log |
 | Member KeyPackage store (one-device members, older clients) | `network_secret` | `rainshadow/v1/mailbox/kp`‖member / `rainshadow/v1/seal/kp`‖member | kp store |
 | Device KeyPackage store (§3.2) | `network_secret` | `rainshadow/v3/mailbox/kp-device`‖member‖fingerprint(device key) / `rainshadow/v3/seal/kp-device`‖… | kp store |
 | Member Welcome inbox | `network_secret` | `rainshadow/v1/mailbox/welcome`‖member / `rainshadow/v1/seal/welcome`‖member | append log |
 
-These are **inner** IDs, which clients use everywhere (cursors, seal AAD, `JoinInfo`). Every
+**Epoch signing keys** (`rainshadow_proto::epoch`). Every epoch has two Ed25519 keys, whose
+32-byte seeds are HKDF-Expand(`E`, info):
+
+| Key | Info | Who holds it |
+|---|---|---|
+| member key | `rainshadow/v4/sign/member` | members of that epoch |
+| join key | `rainshadow/v4/sign/join` | members, and every network member for an open channel (its join slot publishes it, §8.1) |
+
+The epoch mailbox's inner ID is `SHA-256("rainshadow/v4/mailbox/epoch" ‖ member public key ‖
+join public key)`, so the ID is bound to both keys and the server can check appends against
+them (§6.2) without learning anything about groups or epochs. Members sign everything they
+post there with the member key, an external joiner signs its commit with the join key. The
+signature covers `"rainshadow/v4/append" ‖ inner ID ‖ sealed payload`. Releases before 0.2.84
+derived the inner ID as HKDF-Expand(`E`, `rainshadow/v1/mailbox/msg`); the seal key didn't
+change. Ed25519 is not post-quantum: a quantum attacker could forge appends (junk), not read
+anything (issue #34).
+
+These are **inner** IDs, which clients use everywhere (cursors, seal AAD, join info). Every
 object except invite mailboxes lives in its network's scope on the server, under the
 **outer** ID `SHA-256("rainshadow/v3/scoped" || server network ID (16) || inner ID (32))`
 (`kdf::scoped_id`); reads use the outer ID, writes send the network ID and the inner ID
@@ -511,7 +538,8 @@ clear (stable group linkage). External commits, GroupInfo, KeyPackages and Welco
 group-encrypted at all, and they contain credentials (member IDs) and signature keys.
 
 `Payload` variants and where they appear (see `wire.rs`): `Mls` (epoch mailboxes),
-`JoinInfo` (join slot), `JoinRequest`/`JoinAccept{welcome, network}` (invite mailbox;
+`EpochJoinInfo` (join slot; `JoinInfo` from releases before 0.2.84 is only recognized, §8.1),
+`JoinRequest`/`JoinAccept{welcome, network}` (invite mailbox;
 `network` is the server network ID, so the joiner can read its scope before the snapshot
 arrives), `KeyPackage` (kp store),
 `GroupWelcome{welcome}` (welcome inbox; v1 also had a plaintext `kind` here, see §8.2),
@@ -521,11 +549,14 @@ arrives), `KeyPackage` (kp store),
 
 ### 6.1 Objects
 
-* **Append log** (mailbox): entries `{seq, payload, commit}`. `seq` starts at 1 and increases
+* **Append log** (mailbox): entries `{seq, payload}`. `seq` starts at 1 and increases
   strictly per mailbox for as long as the server remembers the mailbox. A mailbox also
-  remembers which write path created it, a network's scope or an invite key (`kind`, schema
-  2), and refuses appends through the other: the two share one ID namespace, and an invite
-  key registered for another network's outer ID must not write there.
+  remembers which write path created it (`kind`, schema 2): a network's scope, an invite key,
+  or signed appends (an epoch mailbox, schema 3). It refuses an invite append to the other
+  two, and an unsigned append to an epoch mailbox; a scoped append takes over an invite
+  mailbox, and a signed append takes over either, deleting what's there, since only a squat
+  can be there first (all three share one ID namespace). The server keeps, per signed entry,
+  the SHA-256 of its payload (to refuse replays) and whether the join key signed it.
 * **Slot**: one overwritable payload.
 * **KP store**: an unordered multiset of payloads. Claiming one removes it.
 
@@ -560,20 +591,20 @@ one is 400 `bad_network` or `bad_id`.
 
 | Method | Path | Headers | Auth | Request → Response |
 |---|---|---|---|---|
-| GET | `/v2/info` | – | – | → `ServerInfo{software:"rainshadow", version?, protocol:"v2", ttl_secs, max_payload, features?}`. `features` lists optional capabilities; `"ids-in-headers"` means the server answers the routes below |
+| GET | `/v2/info` | – | – | → `ServerInfo{software:"rainshadow", version?, protocol:"v3", ttl_secs, max_payload, features?}`. `features` lists optional capabilities; `"ids-in-headers"` means the server answers the routes below |
 | POST | `/v2/networks` | – | ticket in body | `CreateNetworkRequest{ticket, key_hash}` → `CreateNetworkResponse{network}` / 403 `bad_ticket` |
 | GET | `/v2/n/key` | net | network key (also in its rekey window) | → `KeyStatus{valid, expires_in?}` (§7.4) |
 | POST | `/v2/n/key` | net | network key (also in its rekey window) | `RotateKeyRequest{next_hash}` → 204 (§7.4) |
 | POST | `/v2/n/key/probe` | net | – | `KeyProbeRequest{probe}` → `KeyProbeResponse{known}`: whether the network has a key (writing or in its rekey window) whose `SHA-256("rainshadow/v3/key-probe" ‖ stored hash)` is `probe`. `false` alike for an unknown key or network. Read-only; `/server move` uses it (§6.7) |
-| POST | `/v2/n/mailbox` | net, id | network key | `AppendRequest{payload, commit}` → 200 `AppendResponse{seq, first_commit_seq?}` / **409** `CommitConflict` / **507** `mailbox_full` |
+| POST | `/v2/n/mailbox` | net, id | network key | `AppendRequest{payload, signed?}` → 200 `AppendResponse{seq}` / **403** `bad_signature` / **409** `CommitConflict` / **507** `mailbox_full`. `signed` = `EpochSignature{member, join, by: "member"\|"join", sig}` is required for an epoch mailbox: `{id}` must be the inner ID the two keys name (§4) and `sig` must verify with the key `by` names (below) |
 | PUT | `/v2/n/slot` | net, id | network key | `SlotBody{payload}` → 204 |
 | POST | `/v2/n/kp` | net, id | network key | `KpDepositRequest{payloads}` (≤32) → `KpCountResponse{count}` |
 | POST | `/v2/n/kp/claim` | net, id | network key | → 200 `SlotBody` (removed atomically) / 404 |
 | PUT | `/v2/n/invite` | net, id | network key | `RegisterInviteRequest{key_hash, ttl_secs}` → 204: the invite key may append to mailbox `{id}` (raw) / **409** `invite_taken` if another key is registered there and hasn't expired (the same key may re-register) |
-| POST | `/v2/invite` | id | invite key | `AppendRequest` (`commit` must be false) → 200 `AppendResponse` |
+| POST | `/v2/invite` | id | invite key | `AppendRequest` (unsigned) → 200 `AppendResponse` |
 | DELETE | `/v2/invite` | id | invite key | → 204 (the key stops working; entries stay until TTL) |
 | POST | `/v2/fetch` | – | – | `FetchBatchRequest{mailboxes:[{id, after, limit?}]}` (1–256 stored IDs) → `FetchBatchResponse{pages:[FetchResponse]}`: one page per mailbox, in order, for a **prefix** of the request. All pages share one 4 MiB payload budget; the server stops after the page that spends it (always answering the first mailbox) and the client asks again for the rest. The poller's normal read: one request per server per pass, with the IDs in the body (§14, L6) |
-| GET | `/v2/mailbox?after=N&limit=M` | id | – | → `FetchResponse{entries:[Entry{seq,payload,commit}], more}` (seq > after, ascending, limit default 100, max 500, at most 4 MiB of payload but always ≥ 1 entry). For single reads |
+| GET | `/v2/mailbox?after=N&limit=M` | id | – | → `FetchResponse{entries:[Entry{seq,payload}], more}` (seq > after, ascending, limit default 100, max 500, at most 4 MiB of payload but always ≥ 1 entry). For single reads |
 | GET | `/v2/slot` | id | – | → 200 `SlotBody` / 404 |
 | GET | `/v2/kp/count` | id | – | → `KpCountResponse` |
 
@@ -584,20 +615,32 @@ on). Servers no longer answer them (404), and clients no longer send them. A cli
 needs updating; it is never sent with IDs in its path. A client caches a yes per server and
 asks again after a no, so an updated server is picked up on the next request.
 
-Errors other than 409 return `ErrorBody{error}` with status 400 (bad or missing ID, or bad body), 401 (no or
-wrong key, or a key for another network), 403 (bad ticket), 413 (payload > 1 MiB, or a body
-over its route's cap), or 507 (the mailbox holds 16384 live entries).
+Errors other than 409 return `ErrorBody{error}` with status 400 (bad or missing ID, or bad
+body; `commit_flag_retired` for an `AppendRequest` with `"commit": true`, which releases
+before 0.2.84 sent), 401 (no or wrong key, a key for another network, or an unsigned append to
+an epoch mailbox), 403 (bad ticket, or `bad_signature`), 413 (payload > 1 MiB, or a body over
+its route's cap), or 507 (the mailbox holds 16384 live entries).
 
-**Commit ordering (v1: first *valid* commit wins).** The server can't tell a real commit
-from junk, so it must not let the first writer decide. A mailbox keeps up to **16** live
-commit entries, in seq order. A commit append answers `first_commit_seq` = the lowest live
-commit seq in the mailbox (possibly its own). If that is lower than its own seq, earlier
-commits exist and the client checks them (§8.4). Past 16 commits the server answers 409
-(`commit_seq` = the first). Clients apply the lowest-seq commit that **validates** (§8.4a)
-and skip the rest, so every honest client converges on the same commit, and junk only
-costs a validation. Epoch mailboxes are per epoch, so this totally orders commits per group
-without the server learning about groups or epochs. Non-commit appends are always accepted
-(up to the entry cap).
+**Signed epoch mailboxes.** An append to an epoch mailbox carries the mailbox's two public
+keys and a signature by one of them (§4), and the server stores it only if the keys name the
+inner ID in `{id}` and the signature verifies. Only members of the epoch hold the member key,
+and only they and (for an open channel) the network's members hold the join key. So whoever
+has the network key and an epoch mailbox's ID but not the epoch, such as an ex-member, a
+squatted key, a network member outside a secret channel or query, or a TLS-terminating proxy
+that saw a write, can't post there. A signed payload that is already live in the mailbox is
+not stored again (the answer is its seq), so nobody can fill a mailbox by replaying what they
+read, and a retried append is harmless.
+
+**Commit ordering (first *valid* commit wins).** The server doesn't know which entries are
+commits: members sign their commits and their messages with the same key, and fetches say
+nothing about an entry. Clients find commits by the MLS content type, which is in the clear
+inside the sealed envelope. They apply the lowest-seq commit that **validates** (§8.4a) and
+skip the rest, so every honest client converges on the same commit, and junk only costs a
+validation. Epoch mailboxes are per epoch, so this totally orders commits per group without
+the server learning about groups or epochs. The one cap is on entries signed with the join
+key, the external commits: a mailbox keeps up to **16** live ones, and past that a join append
+gets 409 `CommitConflict` (`commit_seq` = the first). Members' appends are limited only by the
+entry cap.
 
 ### 6.3 Auth
 
@@ -641,8 +684,8 @@ drops expired tickets, network keys past their grace, expired invite keys and id
   the server at `--listen` answers (container health checks). Every option can be set from
   the environment instead (`RAINSHADOW_LISTEN`, `RAINSHADOW_DB`, `RAINSHADOW_PUBLIC_URL`,
   `RAINSHADOW_TLS_CERT`, …). `:memory:` is for tests.
-* Caps: 16 live commits and 16384 live entries per mailbox; 4 MiB of payload per fetch or
-  fetch batch; 256 mailboxes per batch.
+* Caps: 16 live join-signed entries (external commits) and 16384 live entries per mailbox;
+  4 MiB of payload per fetch or fetch batch; 256 mailboxes per batch.
 * Request deadline 60 s (408). Two request pools, each shedding load (503) when full:
   `--max-in-flight` (256) for unauthenticated routes (reads, `/info`, `/networks`) and
   `--max-keyed-in-flight` (64) for routes that carry a network or invite key, so a flood of
@@ -701,6 +744,18 @@ made (`HttpTransport::new`), so links, stored networks and every client go throu
   `<db>.schema<N>-<unix time>.bak`; downgrading means stopping the server and restoring that
   copy. A database with a newer schema than the server knows is refused, never written.
   Released migrations are never edited, only appended.
+* **Signed epoch mailboxes** (0.2.84: API v3, schema 3) changed the API without an overlap
+  window, so clients and the server update together: a client refuses a server whose
+  `protocol` differs (above), and the server refuses the old commit flag. Schema 3 adds a
+  payload digest column to entries; stored entries, mailboxes and their seq counters stay as
+  they are, and the old epoch mailboxes go quiet and expire. A data dir saved by an older
+  client loads as it is: on open, each group's current epoch mailbox moves to the new ID,
+  derived from the MLS group, which is at that epoch; the old one is kept as `legacy`
+  (`GroupRec`) and read to its end once on the next sync, commits included, before the new
+  one, then forgotten. If it holds a commit, the group follows it, and what was posted in the
+  new mailbox of the same epoch is read as the previous epoch's late messages. Once a
+  channel's legacy mailbox is read, its members republish the join slot in the new format;
+  until then a joiner that finds the old format says so and waits.
 * A server that gets a new address (most often: it moved behind HTTPS) keeps its networks:
   `/server move <old url> <new url>` points a client's networks, pending joins and server list at
   the new URL, after checking that it answers as a rainshadow server and knows each network's
@@ -752,7 +807,7 @@ older/newer rainshadow". The link carries no server credential.
      member, §7.3). A KeyPackage whose capabilities lack the devices flag (§3.2) is refused
      with a notice to the op: that client would reject a member's second leaf and fork off.
      Every member also rejects a network Add of such a leaf;
-   * `add_members` → commit to the network epoch mailbox with `commit=true` (§8.4);
+   * `add_members` → commit to the network epoch mailbox (§8.4);
    * merge, then send a `StateSnapshot` as the **first app message of the new epoch**,
      followed by `ChannelMetaSnapshot` (§8.1a, if the directory has metadata) and
      `FormerMembersSnapshot` (§7.3, always);
@@ -833,7 +888,10 @@ retries with the newer key.
 
 The server can't check MLS, so it can't tell an honest rotation from a member registering a
 key of its own; the rules above choose availability (no member can lock the others out by
-registering first) over ex-members' writes (see "Key squatting", §14). One more case: an
+registering first) over ex-members' writes (see "Key squatting", §14). Signed epoch mailboxes
+(§6.2) don't change this: the epoch keys the server could check a rotation against are those
+of the epoch the removal commit is posted in, which the removed member holds, and nothing the
+server sees says which later epoch follows that commit. One more case: an
 insider can register a successor *without* any removal, which would let everyone's current
 key expire. So clients ask for their key's status every 30 s
 (`GET /v2/n/key` → `KeyStatus{valid, expires_in}`), and also whenever a write is
@@ -890,8 +948,9 @@ landed, like `/kick`. You can't kick yourself (`/network leave`).
 
 * **Create** (`/join #new` when it's not in the directory): new MLS group. Its
   `join_secret` is derived from the current `network_secret` and the group ID (§4), so it
-  moves with every rotation (§7.4). Publish `JoinInfo{group_info, epoch, epoch_mailbox,
-  epoch_seal}` to the join slot, then send `ChannelAnnounce{name, topic:"", created_by,
+  moves with every rotation (§7.4). Publish `EpochJoinInfo{group_info, epoch, member_key,
+  join_key, epoch_seal}` to the join slot: the epoch's public member key, the seed of its join
+  key (§4) and its seal key. Then send `ChannelAnnounce{name, topic:"", created_by,
   group_id}` in the network group.
 * **Join** (`/join #existing`; a bare `#name` always means the open channel, even while I'm in
   secret channels of that name, §8.2a): read the join slot. Every network member can overwrite it, so
@@ -901,15 +960,20 @@ landed, like `/kick`. You can't kick yourself (`/network leave`).
   keeps the label of its first name (§8.1a), and the check never added anything, since
   whoever can forge a group with the directory's group ID also chooses its label. Refuse
   up front if the entry is invite-only, and refuse a GroupInfo whose group carries the
-  invite-only lock (§8.1a): its members would reject the join. Build the external
-  commit (OpenMLS adds a Remove of my own old leaf if I was already in, "resync"), seal it
-  with `epoch_seal`, append it to `epoch_mailbox` with `commit=true`.
-  * Earlier commits in the mailbox (`first_commit_seq` < mine): the joiner can't decrypt
-    them, so it rules out junk (bad seal, not MLS, wrong group ID or epoch in the clear
-    header) and treats anything else as a lost race: drop the group, refetch the slot, retry
-    (up to 5 times, with backoff). Same on 409.
-  * Otherwise: I'm at the next epoch. Republish `JoinInfo`.
-* **Republish rule:** whoever authors a commit to an open channel republishes `JoinInfo`
+  invite-only lock (§8.1a): its members would reject the join. A slot that still holds
+  `JoinInfo` from a release before 0.2.84 is refused with a message that a member must come
+  online first (they republish it, §6.7). Build the external commit (OpenMLS adds a Remove of
+  my own old leaf if I was already in, "resync"), seal it with `epoch_seal`, and append it to
+  the epoch mailbox the two keys name, signed with the join key (§6.2).
+  * Earlier entries in the mailbox (any seq below mine): the joiner can't decrypt them, but it
+    can open their envelopes and read the MLS content type. It skips what isn't a commit, rules
+    out junk (bad seal, not MLS, wrong group ID or epoch in the clear header), and treats any
+    other commit as a lost race: drop the group, refetch the slot, retry (up to 5 times, with
+    backoff). Same on 409 (the mailbox's external-commit cap). Since only holders of the
+    epoch's keys can post there, a junk commit that makes a joiner back off can only come
+    from a member of the channel or another network member (§14, H2-residual).
+  * Otherwise: I'm at the next epoch. Republish the join info.
+* **Republish rule:** whoever authors a commit to an open channel republishes the join info
   right after the merge.
 * **Membership check:** members validate an external join *before* merging it (§8.4a): the
   group must not carry the invite-only lock (§8.1a), the joiner must be a bound network
@@ -1170,15 +1234,18 @@ reached through the old one until one side opens a new group with a lower ID.
 
 1. Sync, then build the commit at epoch *e* (pending). **Check it against §8.4a first**; a
    commit honest peers would reject is never sent (it would fork us off the group).
-2. `append(mailbox(e), seal(Mls(commit)), commit=true)`.
-3. **Appended, no earlier commit** (`first_commit_seq == seq`): `merge_pending_commit` and
-   switch to mailbox(e+1). Then publish follow-ups: `JoinInfo`, Welcome delivery,
+2. `append(mailbox(e), seal(Mls(commit)))`, signed with the epoch's member key (§6.2), like
+   every other append of mine to the mailbox.
+3. **Appended right after what I synced** (`seq` = my cursor + 1): `merge_pending_commit` and
+   switch to mailbox(e+1). Then publish follow-ups: join info, Welcome delivery,
    `StateSnapshot`.
-4. **Appended, earlier commits exist:** process mailbox(e) up to my seq. If one of them is
-   valid it won: it gets merged (which discards my pending commit), and I rebuild and retry.
-   If none is valid, mine is the first valid commit: merge it as in 3.
-5. **409** (commit cap reached): `clear_pending_commit`, back off, retry. Give up after 5
-   attempts with an error.
+4. **Appended after entries I haven't read:** the server doesn't say whether any is a commit,
+   so process mailbox(e) up to my seq. If one of them is a valid commit it won: it gets
+   merged (which discards my pending commit), and I rebuild and retry. If none is, mine is
+   the first valid commit: merge it as in 3.
+5. **409**: only join-signed appends are capped, so a member doesn't get one; if a server
+   answers 409 anyway, `clear_pending_commit`, back off, retry. Give up after 5 attempts with
+   an error.
 
 ### 8.4a Authorization rules (checked before merging any commit)
 
@@ -1238,7 +1305,8 @@ I posted to.
 
 **Network before channel commits.** Channel and query commits are judged against the network
 (binding, ops, and since v3 who is still a member). Before processing a channel or query page
-that holds a commit, a client must have read the network log to its end **at a time after
+that holds a commit (by the MLS content type inside the envelope; the server doesn't flag
+commits), a client must have read the network log to its end **at a time after
 that page was fetched**; if it hasn't, it reads the network again first. A cascade commit is
 appended after the network removal it follows, so every validator has seen that removal.
 
@@ -1738,7 +1806,10 @@ opened and unlocked. Nothing is fetched in the background.
 ## 13. What the server learns (POC)
 
 * That a mailbox, slot or KP store with some 32-byte ID exists; its entry count, bucketed
-  sizes, commit flags and timing.
+  sizes and timing. For an epoch mailbox (§6.2), its two public epoch keys, and which entries
+  were signed with the join key: the external commits to an open channel. Members' commits
+  and messages carry the same key and no flag, so only their size tells them apart: a commit
+  usually lands in a larger bucket than a chat line.
 * **Which client reads and writes which mailboxes.** Each client polls all of its mailboxes
   every 2 s, in a fixed order, from one IP and usually one connection: the current and
   previous epoch mailbox of every group, its own KP store and Welcome inbox. So the server
@@ -2231,6 +2302,39 @@ apps update together; existing data dirs load as they are):
   request path or query carries an ID (`ids_never_appear_in_request_paths`), so the row is
   gone.
 
+Fixes in release 0.2.84 (2026-12-14; server API v3 and database schema 3: clients and the
+server update together, and existing data dirs and databases migrate on open, §6.7):
+* **Junk commits (H2-residual, Medium, #11).** Anyone holding the network key and an epoch
+  mailbox's ID could fill its 16-commit cap with junk and block membership changes and
+  external joins for that epoch. Epoch mailboxes are now signed (§4, §6.2): the ID is bound to
+  two keys derived from the epoch, and the server takes only appends signed by one of them,
+  refuses replays, and caps only the external commits. Ex-members, squatted keys, network
+  members outside a group and a proxy that saw a write can't post there at all. A network
+  member can still fill an open channel's external-commit cap, which blocks external joins
+  until the next member commit, and members can still spam their own group; the row below
+  is narrowed to that. Tests: `junk_commits_without_the_epoch_key_are_refused` (core and
+  server), `member_commits_survive_a_full_join_cap`, `join_signed_appends_are_capped`,
+  `concurrent_commits_get_a_total_order`.
+* **Ghost member (Low, #13).** A joiner that backed off from a plausible junk commit left a
+  leaf that members had accepted. Outsiders can no longer post anything ahead of a joiner,
+  and the joiner skips entries that aren't commits for its group and epoch (it reads the
+  content type inside the envelope). What's left needs a network member who crafts a
+  well-formed external commit that members reject; it is part of the H2-residual row. Test:
+  `external_join_survives_outsider_junk`.
+* **Commit flag (L7, Low, #10).** The client-set commit flag is gone from appends and fetches;
+  the server refuses it. Members sign commits and messages with the same key, so the server
+  no longer knows which of their entries are commits, except by size. It does see which
+  entries are external commits. Narrowed row below. Test:
+  `junk_commits_without_the_epoch_key_are_refused` (server; fetches carry no flag).
+* **Key squatting (#5): not fixed.** Server-verifiable rotation can't work while the server
+  can't read MLS: the epoch keys it could check a rotation against belong to the epoch the
+  removal commit is posted in, which the removed member holds, and nothing it sees says which
+  epoch follows that commit. The row stays, with that reason.
+* **Existing state.** A data dir from an older client loads: each group's current epoch
+  mailbox moves to its new ID, and the old one is read once, commits included (§6.7). Server
+  schema 3 keeps every stored entry. Tests: `state_from_before_signed_epochs_keeps_working`,
+  `schema_2_database_migrates_to_signed_epochs`, `the_commit_flag_is_refused`.
+
 Still open, by design or because the fix is a redesign. Each row is a GitHub issue labelled
 `known-limitation` (https://github.com/vfilby/rainshadow/issues?q=label%3Aknown-limitation):
 
@@ -2238,12 +2342,11 @@ Still open, by design or because the fix is a redesign. Each row is a GitHub iss
 |---|---|---|
 | M1-residual | Current members still see that a member received *an* invitation, when, how many, and its group-size bucket (§13.1). Ex-members no longer do (v3). | Per-network-epoch Welcome inbox and KP store IDs; pad Welcomes to one bucket per size class or a fixed size; decoy Welcomes. |
 | M2 | KP stores are addressed by `network_secret` + member ID. Any current member can **drain** a victim's KPs (they can't be invited or queried until they top up) or **plant junk** (claims skip up to 4 bad KPs, but enough junk still blocks), and the unauthenticated `/v2/kp/count` lets them watch when the victim is invited. Ex-members can't since v3 (rotation). | Per-epoch store IDs, claim tokens handed out inside the network group. |
-| Key squatting | Any holder of a still-valid network key may register a successor (§7.4), because the server can't verify MLS. A removed member running a modified client can do so during the 300 s grace and keep **write** access to the network's scope: storage abuse within that network. They can't compute any current object ID, so they read nothing and can't touch the network's real mailboxes. The same holds for 7 days after the grace (the rekey window), which exists so honest members can't be locked out. A current member can also register a successor at any time, which makes every member rekey (a network commit) within about a minute: a nuisance, like H2-residual, not a lockout. Only if every honest member stays offline for the whole 7-day window after such a registration does the network become unwritable. Write revocation therefore holds against stock clients, and is bounded (storage, 7 days to start) against modified ones. | Server-verifiable rotation (the server checks a signature by a key bound to the MLS epoch), per-network quotas; Privacy Pass-style tokens. |
+| Key squatting | Any holder of a still-valid network key may register a successor (§7.4), because the server can't verify MLS. A removed member running a modified client can do so during the 300 s grace and keep **write** access to the network's scope: storage abuse within that network. They can't compute any current object ID, so they read nothing and can't touch the network's real mailboxes. The same holds for 7 days after the grace (the rekey window), which exists so honest members can't be locked out. A current member can also register a successor at any time, which makes every member rekey (a network commit) within about a minute: a nuisance, like H2-residual, not a lockout. Only if every honest member stays offline for the whole 7-day window after such a registration does the network become unwritable. Write revocation therefore holds against stock clients, and is bounded (storage, 7 days to start) against modified ones. Since 0.2.84 such a key can't write to any epoch mailbox either (§6.2). Server-verifiable rotation doesn't help: the epoch keys the server could check belong to the epoch the removal is posted in, which the removed member holds (§7.4). | Per-network quotas; Privacy Pass-style tokens; a rotation the server accepts only when more than one current member's device confirms it, which needs the server to count members it can't see. |
 | M6 | Polling pattern reveals the group membership graph to the server (§13). Poll timing is jittered (§11), which only blurs timing. | One OHTTP request per mailbox fetch, random order and jitter, decoy fetches; batch-free PIR later. |
 | L5 | Members never compare epoch authenticators, so a server that forks a group or withholds messages goes unnoticed. | Gossip the epoch authenticator in app messages and alert on mismatch. |
-| L7 | The `commit` flag plus size buckets let the server tell KPs, Welcomes, GroupInfo, commits and chat apart. | Uniform bucket for control traffic; drop the plaintext flag (needs server-verifiable commits). |
-| H2-residual | First-valid-commit-wins stops a *single* junk commit, but anyone holding the network key and an epoch mailbox ID (any member of the group; any network member for open channels) can fill the 16-commit cap with junk and block membership changes for that epoch. They can also block **external joins**: a joiner can't decrypt other commits, so a plausible-looking junk commit (right group ID and epoch in the clear header) makes it back off. Members can still invite via Welcome. | Server-verifiable commits: mailbox ID = H(epoch-derived verification key); the server accepts only commits signed by the matching key (insiders can still spam, but outsiders and ex-members can't), plus rate-limited anonymous tokens. |
-| Ghost member | If a joiner backs off because of a plausible junk commit but members accepted its join, members see a leaf the joiner doesn't have. The joiner's next join resyncs (replaces its old leaf), but until then the ghost holds a leaf. | Same as H2-residual; or peer confirmation of external joins. |
+| L7 | Size buckets still let the server tell members' commits (usually a larger bucket) from chat in an epoch mailbox, and it sees which entries are external commits (signed with the join key) and each mailbox's two public epoch keys. Routes tell KP stores and slots (GroupInfo, file chunks) from append logs. The commit flag is gone (0.2.84). | Pad handshake messages and chat to shared buckets, with decoy traffic. |
+| H2-residual | Since 0.2.84 only holders of an epoch's keys can post to its mailbox. Every network member can read an open channel's join key, so one can fill the epoch's 16 external-commit slots with junk, which blocks external joins until a member's next commit moves the channel to a new mailbox (members can still invite). One can also post a well-formed external commit that members reject (a bad confirmation tag, say), which makes a joiner back off; if members accepted the joiner's commit, its leaf stays as a ghost until it joins again (a join resyncs its leaf). Members of a group hold its member key and can spam it, as any insider can disrupt their own group. | Peer confirmation of external joins (a member acknowledges the join in the new epoch, and the joiner waits for it before backing off); rate-limited anonymous tokens per member. |
 | Push metadata | With notifications on, the relay (with Apple, or with the rainshadow server) can link devices woken together, and so learn likely co-membership tied to device tokens (§13.2). | OHTTP for wakes, wider batching and decoy wakes at the relay; users who need more turn notifications off. |
 | Preview spoofing | A preview isn't signed: any member of a group (they all hold my cap and notify key) can post a wake whose preview names any sender and says anything, and my lock screen shows it. The app shows only what really arrived. Not an issue at the default `Activity` tier. | Previews signed with the sender's MLS signature key, checked by the extension against a per-group roster the app keeps in the shared keychain. |
 | Secrets in app runtimes | While the passcode is typed, the iOS and Android text fields hold it as a platform `String` the app can't wipe, and the JVM may move or copy byte arrays before the app clears them. Everything after the field (the bridge body, Rust's copies) is wiped, except what serde and the webview make on the desktop (§9.1). | A custom text field that keeps its input in a wipeable buffer; keep the review of app-side copies per release. |

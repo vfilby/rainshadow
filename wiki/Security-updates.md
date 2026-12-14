@@ -15,6 +15,40 @@ Report security problems privately through the repository's
 [security advisories](https://github.com/vfilby/rainshadow/security/advisories/new), not in a
 public issue.
 
+## 0.2.84 (2026-12-14): signed group mailboxes
+
+Server API v3 and database schema 3, so the server and every client update together. Existing
+data directories and server databases carry over on their own: each group's mailbox moves to
+its new address, and the old one is read once. Tests live in the core's
+`signed_epoch_tests.rs`, the server's `tests/api.rs` and `tests/ops.rs`, and the proto crate's
+`epoch.rs`.
+
+- **Junk commits (Medium).** Anyone with the network key and a group mailbox's address, such as
+  an ex-member, a network member outside the group, or a proxy that saw a write, could fill the
+  mailbox's 16-commit limit with junk and block membership changes and external joins for that
+  epoch. Each epoch now has a member key and a join key derived from it, the mailbox address is
+  bound to both, and the server stores a write only if one of them signed it, and never the
+  same signed write twice. Only external commits are capped. A network member can still stall
+  external joins to an open channel until the next member commit, and members can spam their
+  own group; **H2-residual** stays listed for that (#11). Tests:
+  `junk_commits_without_the_epoch_key_are_refused`, `member_commits_survive_a_full_join_cap`,
+  `join_signed_appends_are_capped`.
+- **Ghost member (Low).** A joiner that backed off from a plausible junk commit left a leaf
+  that members had accepted. Outsiders can't post ahead of a joiner any more, and the joiner
+  skips anything that isn't a commit for its group and epoch. What's left needs a network
+  member who crafts a bad external commit; it is part of **H2-residual** (#13). Test:
+  `external_join_survives_outsider_junk`.
+- **Commit flag (Low).** Clients no longer tell the server which writes are commits, and fetches
+  don't say. Members sign commits and messages with the same key, so only sizes tell them
+  apart; the server still sees which writes are external commits. **L7** stays listed,
+  narrowed (#10). Test: `junk_commits_without_the_epoch_key_are_refused` (server).
+- **Key squatting: not fixed.** Checking key rotations against the epoch keys doesn't work: the
+  removed member holds the keys of the epoch the removal is posted in, and the server can't
+  tell which epoch follows it. A squatted key can no longer write to any group's mailbox.
+  **Key squatting** stays listed (#5).
+- **Existing state.** Tests: `state_from_before_signed_epochs_keeps_working`,
+  `schema_2_database_migrates_to_signed_epochs`, `the_commit_flag_is_refused`.
+
 ## 0.2.81 (2026-12-14): per-sender wake limits, secrets as bytes, device link codes
 
 No protocol bump, but wake caps, wake requests, device links and the phone apps' bridge calls

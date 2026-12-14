@@ -37,7 +37,8 @@ The protocol is built around five properties that later changes aren't allowed t
 1. **End-to-end encryption, always.** Every message, membership change, nick, channel name, and
    topic is inside MLS, the outer envelope, or both. There's no unencrypted mode.
 1. **No user identifiers on the server.** The server sees random-looking 32-byte mailbox IDs,
-   sealed blobs of bucketed sizes, a commit flag, and timing. It never sees nicks, names,
+   sealed blobs of bucketed sizes, which appends are external commits, and timing. It never
+   sees nicks, names,
    member lists, MLS group IDs, or epochs.
 1. **Post-quantum confidentiality.** Key agreement uses a hybrid of a classical and a
    post-quantum algorithm, so recorded traffic stays confidential even if one of them breaks.
@@ -161,7 +162,10 @@ change; random secrets supply the rest.
 ```
 MLS epoch of any group
   └─ export_secret("rainshadow/v1/epoch") = E
-       ├─ HKDF-Expand(E, "rainshadow/v1/mailbox/msg")   → epoch mailbox ID
+       ├─ HKDF-Expand(E, "rainshadow/v4/sign/member")   → member key seed (Ed25519)
+       ├─ HKDF-Expand(E, "rainshadow/v4/sign/join")     → join key seed (Ed25519)
+       │    └─ SHA-256("rainshadow/v4/mailbox/epoch" ‖ member public key ‖ join public key)
+       │                                                → epoch mailbox ID
        └─ HKDF-Expand(E, "rainshadow/v1/seal/msg")      → epoch seal key
 
 MLS epoch of the network group that starts a generation
@@ -210,6 +214,15 @@ write key for one network can't produce or touch another network's objects.
 The server has three kinds of object, in separate namespaces: append logs (epoch mailboxes,
 Welcome inboxes, invite mailboxes), overwritable slots (join slots, file chunks), and KeyPackage
 stores, where claiming a KeyPackage removes it.
+
+**Epoch mailboxes are signed.** An epoch mailbox's ID is a hash of the epoch's two public keys,
+so the server can check who writes there without learning anything about the group. Members
+sign everything they post with the member key, which only that epoch's members can derive. An
+external joiner signs its commit with the join key, which an open channel publishes in its join
+slot for network members. The server stores an append only if it's signed by one of the two
+keys, and doesn't store the same signed payload twice. So someone with the network's write key
+but not the epoch, such as an ex-member, a network member outside the group, or a proxy that
+saw a write, can't post there.
 
 ## The outer envelope
 
@@ -337,10 +350,12 @@ name.
 
 ## Commit ordering
 
-The server can't tell a real commit from junk, so it can't let the first writer win. Instead,
-each epoch mailbox keeps up to 16 commits in order, and every client applies the **lowest
-numbered commit that passes validation** and skips the rest. Every honest client converges on
-the same commit. A junk commit costs a validation, and nothing more.
+The server can't tell a real commit from junk, and doesn't know which entries are commits at
+all: members sign commits and messages with the same key, and nothing flags them. Clients read
+the MLS content type inside each envelope. Every client applies the **lowest numbered commit
+that passes validation** and skips the rest, so every honest client converges on the same
+commit, and a junk commit costs a validation and nothing more. The server caps only external
+commits, at 16 per epoch mailbox, since every network member can sign those.
 
 Before a client sends a commit, it checks the commit against the same rules other clients will
 apply. A commit that honest peers would reject would fork the sender off the group, so it's
@@ -506,7 +521,11 @@ was introduced, not the current protocol version.
 | `rainshadow/v1/epoch` | MLS exporter: the epoch root `E` |
 | `rainshadow/v3/rotate` | MLS exporter: the generation root `R` |
 | `rainshadow/v1/static` | HKDF-Extract salt for random static secrets |
-| `rainshadow/v1/mailbox/msg`, `…/seal/msg` | Epoch mailbox and seal key |
+| `rainshadow/v1/mailbox/msg` | Epoch mailbox before 0.2.84 (read once after an upgrade) |
+| `rainshadow/v1/seal/msg` | Epoch seal key |
+| `rainshadow/v4/sign/member`, `rainshadow/v4/sign/join` | Epoch signing key seeds |
+| `rainshadow/v4/mailbox/epoch` | Epoch mailbox ID, from the two public keys |
+| `rainshadow/v4/append` | What an epoch mailbox append signature covers |
 | `rainshadow/v1/mailbox/join`, `…/seal/join` | Open-channel join slot |
 | `rainshadow/v1/mailbox/invite`, `…/seal/invite` | Invite mailbox |
 | `rainshadow/v1/mailbox/kp`, `…/seal/kp` | Member KeyPackage store |

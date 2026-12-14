@@ -286,6 +286,12 @@ Since 0.2.30, a network's own write takes back a mailbox that an invite key regi
 the sweep had forgotten it, a mailbox a network is writing to can't be registered as an invite
 mailbox, and invite mailboxes hold at most 64 entries of 64 KiB each.
 
+Release 0.2.84 introduced schema 3 and client API v3 (signed group mailboxes). Update the
+server and every client together: a client refuses a server that speaks another API version,
+and the server refuses commits from clients older than 0.2.84. The migration keeps every
+stored message, and clients carry their networks over on their own. To roll back past 0.2.84,
+roll back the clients too.
+
 If a release changes the client API, clients that can't talk to the server say so and keep
 their messages queued until one side is updated.
 

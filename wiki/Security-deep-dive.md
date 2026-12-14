@@ -70,8 +70,10 @@ The server is a dead drop. Clients post sealed blobs to derived 32-byte addresse
 
 ### What the server stores
 
-- Objects under opaque 32-byte outer IDs: sealed blobs, their bucketed sizes, a commit flag, a
-  sequence number, and an expiry time. Nothing records which network an object belongs to.
+- Objects under opaque 32-byte outer IDs: sealed blobs, their bucketed sizes, a sequence
+  number, and an expiry time. Nothing records which network an object belongs to. For a
+  group's epoch mailbox, also its two public epoch keys, a hash of each entry, and which
+  entries are external commits.
 - Hashes of unused network creation tickets.
 - For each network: a random 16-byte network ID, the hashes of its write keys with their expiry,
   and the day it was last written to (no finer).
@@ -89,8 +91,10 @@ It stores no accounts, IP addresses, request logs, member lists, or names. Objec
   This is the biggest metadata weakness today (M6 in [Known limitations](#known-limitations)).
 - **Which network a write is for.** Since writes need the network's key, the server knows the
   network ID while handling a write. It doesn't store it next to the object.
-- **Message volume and size buckets.** The commit flag and sizes let it tell control traffic
-  (KeyPackages, Welcomes, commits) from chat (L7).
+- **Message volume and size buckets.** Sizes let it tell members' commits, which are usually
+  bigger, from chat, and it sees which entries are external commits (joins to an open
+  channel). It can tell KeyPackages and slots from messages by the request (L7). It no
+  longer gets a commit flag.
 - **Shared files.** A burst of 768 KiB uploads into one network from one client, then downloads
   of the same slots by others. It can estimate the file's size and who downloaded it, but not
   its name, type, or content.
@@ -156,9 +160,11 @@ Welcome is readable only with *X*'s KeyPackage private key.
 - **Drain or poison KeyPackages.** Any member can claim all of another member's KeyPackages, so
   nobody can invite them until their client tops up, or plant junk KeyPackages that block
   invitations (M2).
-- **Block membership changes for an epoch** by filling a mailbox's 16-commit limit with junk,
-  and stop external joins to an open channel with a plausible-looking junk commit
-  (H2-residual).
+- **Stall external joins to an open channel.** Every network member can read a channel's join
+  key, so one can fill an epoch's 16 slots for external commits with junk until a member's next
+  commit moves the channel on, or make a joiner back off with a well-formed external commit
+  that members reject (H2-residual). They can't touch the mailboxes of groups they're not in:
+  the server takes only appends signed with keys from that group's current epoch.
 - **Register a new write key**, which forces every member's client to rekey within about a
   minute. It's a nuisance, not a lockout (key squatting).
 - **Spam notifications, a little.** Any member of a group can trigger wake-ups for the others'
@@ -215,7 +221,9 @@ Two gaps remain:
   client can register a write key of their own during the 300-second grace period, or during
   the following 7-day rekey window. That lets them write junk into the network's storage. They
   still can't compute any current address, so they can't read anything or touch the network's
-  real mailboxes.
+  real mailboxes, and group mailboxes need the current epoch's keys anyway. The server can't
+  check a rotation against the epoch keys: at the epoch of the removal, the removed member
+  still holds them.
 
 ## Your devices
 
@@ -372,10 +380,9 @@ with the proposed fix in it.
 | L5 | A server that forks a group or withholds messages goes unnoticed. | Members compare epoch authenticators and alert on a mismatch. |
 | M1-residual | Network members see that someone received an invitation, when, how many, and roughly how big the group is. | Rotate inbox addresses every epoch, pad Welcomes to fixed sizes, add decoys. |
 | M2 | Network members can drain or poison another member's KeyPackages and watch when they're invited. | Rotate store addresses every epoch, and hand out claim tokens inside the network group. |
-| H2-residual | Anyone who can write to a group's mailbox can fill its 16-commit limit with junk and block membership changes for that epoch, or block external joins to an open channel. | The server accepts only commits signed by a key bound to the epoch. |
-| Key squatting | A removed member with a modified client can keep write access to the network's storage for up to about 7 days. They can't read anything. | Server-verifiable rotation and per-network quotas. |
-| L7 | Size buckets and the commit flag let the server tell control traffic from chat. | One bucket for control traffic, and server-verifiable commits. |
-| Ghost member | A joiner who backed off from a junk commit may still hold a leaf that other members accepted, until their next join. | Same fix as H2-residual. |
+| H2-residual | Only holders of a group's current epoch keys can post to its mailbox, but every network member holds an open channel's join key. One can stall external joins to the channel until a member's next commit, or make a joiner back off with a well-formed bad commit, leaving the joiner's leaf behind until its next join. Members can spam their own group. | Members confirm external joins in the new epoch; rate-limited anonymous tokens. |
+| Key squatting | A removed member with a modified client can keep write access to the network's storage for up to about 7 days. They can't read anything or write to any group's mailbox. | Per-network quotas. The server can't check a rotation against epoch keys, because the removed member holds the keys of the epoch the removal is posted in. |
+| L7 | Size buckets let the server tell members' commits from chat, and it sees which entries are external commits. | Pad commits and chat to shared sizes, with decoy traffic. |
 | Any device is you | A stolen unlocked device holds your keys: it reads and sends as you until you remove it. This is inherent. With a recovery key and gating on it can't remove your other devices, and the key takes the identity back. Someone who skipped recovery is as before, and a first recovery binding is taken from any of the member's devices. | None for reading and sending; encryption at rest covers a locked device. Binding the first recovery key with more than one device's say-so. |
 | Preview spoofing | Notification previews aren't signed. | Sign previews with the sender's MLS key. |
 | Push metadata | The push relay, with Apple or the rainshadow server, can link devices woken together. | Oblivious HTTP for wake-ups, wider batching, decoy wake-ups. |

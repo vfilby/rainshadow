@@ -8,6 +8,16 @@ release lists its commits.
 
 ## Unreleased
 
+### Signed group mailboxes: no junk commits from outside a group
+
+Server API v3 and database schema 3. Update the server and every client together: a client refuses a server with another API version, and the server refuses commits from older clients. Existing data directories and server databases carry over on their own.
+
+- Each epoch of a group now has two signing keys derived from it: a member key only the group's members hold, and a join key an open channel publishes for joiners. A group's mailbox address is bound to both, and the server takes a write there only with a signature by one of them. Ex-members, network members outside the group and anyone who saw a write in transit can no longer post junk commits that block membership changes or external joins (#11).
+- The server no longer flags commits and can't tell members' commits from their messages, except by size. It caps only external commits, at 16 per epoch, and doesn't store the same signed write twice (#10, narrowed).
+- A joiner skips anything ahead of its join that isn't a commit for its group, so junk from outside can't make it back off and leave its leaf behind (#13). A network member can still stall external joins to an open channel until a member's next commit; that stays listed.
+- Key squatting (#5) is not fixed: the server can't tell which epoch follows a removal, so it has nothing to check a key rotation against. Its write access no longer reaches any group's mailbox.
+- After the update, each group's current mailbox moves to its new address on the client's first start, the old one is read once (messages and commits), and open channels republish their join info in the new format. Until a member of a channel has been online with the update, joining it says so and waits.
+
 ### Per-sender wake limits, secrets as bytes, device link codes, recovery at first use
 
 Wake caps, wake requests, device links and the phone apps' bridge calls changed shape. Update every client, the push relay and the apps together. Existing data directories load as they are.
