@@ -1,32 +1,43 @@
 //! HTTP API between clients and `rainshadow-server` (SPEC.md §6). JSON bodies; all byte
-//! fields are base64url (no padding) via [`B64`]; IDs in paths are base64url.
+//! fields are base64url (no padding) via [`B64`].
 //!
-//! `{net}` = [`ServerNetId`]; `{id}` = a 32-byte [`MailboxId`]: the **inner** ID under
-//! `/n/{net}/…` (the server stores `kdf::scoped_id(net, inner)`), the stored (outer) ID on
-//! reads, the raw invite mailbox ID under `/invite/…`.
+//! Object and network IDs travel in headers, never in the URL path (SPEC §6.2): `{net}` =
+//! [`ServerNetId`] in [`NET_HEADER`]; `{id}` = a 32-byte [`MailboxId`] in [`ID_HEADER`]: the
+//! **inner** ID on `/v2/n/…` writes (the server stores `kdf::scoped_id(net, inner)`), the
+//! stored (outer) ID on reads, the raw invite mailbox ID on `/v2/invite`. Proxies log
+//! request lines by default, not these headers. Servers that do this list
+//! [`FEATURE_IDS_IN_HEADERS`] in [`ServerInfo::features`].
 //!
-//! | Method | Path                          | Auth        | Body → Response                                  |
-//! |--------|-------------------------------|-------------|--------------------------------------------------|
-//! | GET    | `/v2/info`                    | –           | → [`ServerInfo`]                                 |
-//! | POST   | `/v2/networks`                | ticket      | [`CreateNetworkRequest`] → [`CreateNetworkResponse`] / 403 bad_ticket |
-//! | GET    | `/v2/n/{net}/key`             | network key | → [`KeyStatus`]                                  |
-//! | POST   | `/v2/n/{net}/key`             | network key | [`RotateKeyRequest`] → 204                       |
-//! | POST   | `/v2/n/{net}/key/probe`       | –           | [`KeyProbeRequest`] → 200 [`KeyProbeResponse`]   |
-//! | POST   | `/v2/n/{net}/mailbox/{id}`    | network key | [`AppendRequest`] → 200 [`AppendResponse`] / 409 [`CommitConflict`] / 507 mailbox_full |
-//! | PUT    | `/v2/n/{net}/slot/{id}`       | network key | [`SlotBody`] → 204                               |
-//! | POST   | `/v2/n/{net}/kp/{id}`         | network key | [`KpDepositRequest`] → 200 [`KpCountResponse`]   |
-//! | POST   | `/v2/n/{net}/kp/{id}/claim`   | network key | → 200 [`SlotBody`] (entry removed) / 404         |
-//! | PUT    | `/v2/n/{net}/invite/{id}`     | network key | [`RegisterInviteRequest`] → 204                  |
-//! | POST   | `/v2/invite/{id}`             | invite key  | [`AppendRequest`] (no commits) → 200 [`AppendResponse`] |
-//! | DELETE | `/v2/invite/{id}`             | invite key  | → 204                                            |
-//! | POST   | `/v2/fetch`                   | –           | [`FetchBatchRequest`] → 200 [`FetchBatchResponse`] (pages for a prefix of the request) |
-//! | GET    | `/v2/mailbox/{id}?after=&limit=` | –        | → 200 [`FetchResponse`] (unknown mailbox = empty) |
-//! | GET    | `/v2/slot/{id}`               | –           | → 200 [`SlotBody`] / 404                         |
-//! | GET    | `/v2/kp/{id}/count`           | –           | → 200 [`KpCountResponse`]                        |
+//! | Method | Path               | Headers     | Auth        | Body → Response                                  |
+//! |--------|--------------------|-------------|-------------|--------------------------------------------------|
+//! | GET    | `/v2/info`         |             | –           | → [`ServerInfo`]                                 |
+//! | POST   | `/v2/networks`     |             | ticket      | [`CreateNetworkRequest`] → [`CreateNetworkResponse`] / 403 bad_ticket |
+//! | GET    | `/v2/n/key`        | net         | network key | → [`KeyStatus`]                                  |
+//! | POST   | `/v2/n/key`        | net         | network key | [`RotateKeyRequest`] → 204                       |
+//! | POST   | `/v2/n/key/probe`  | net         | –           | [`KeyProbeRequest`] → 200 [`KeyProbeResponse`]   |
+//! | POST   | `/v2/n/mailbox`    | net, id     | network key | [`AppendRequest`] → 200 [`AppendResponse`] / 409 [`CommitConflict`] / 507 mailbox_full |
+//! | PUT    | `/v2/n/slot`       | net, id     | network key | [`SlotBody`] → 204                               |
+//! | POST   | `/v2/n/kp`         | net, id     | network key | [`KpDepositRequest`] → 200 [`KpCountResponse`]   |
+//! | POST   | `/v2/n/kp/claim`   | net, id     | network key | → 200 [`SlotBody`] (entry removed) / 404         |
+//! | PUT    | `/v2/n/invite`     | net, id     | network key | [`RegisterInviteRequest`] → 204                  |
+//! | POST   | `/v2/invite`       | id          | invite key  | [`AppendRequest`] (no commits) → 200 [`AppendResponse`] |
+//! | DELETE | `/v2/invite`       | id          | invite key  | → 204                                            |
+//! | POST   | `/v2/fetch`        |             | –           | [`FetchBatchRequest`] → 200 [`FetchBatchResponse`] (pages for a prefix of the request) |
+//! | GET    | `/v2/mailbox?after=&limit=` | id | –         | → 200 [`FetchResponse`] (unknown mailbox = empty) |
+//! | GET    | `/v2/slot`         | id          | –           | → 200 [`SlotBody`] / 404                         |
+//! | GET    | `/v2/kp/count`     | id          | –           | → 200 [`KpCountResponse`]                        |
 //!
-//! Errors other than 409 use [`ErrorBody`] with status 400 (bad id/body), 401 (missing, bad,
-//! expired or foreign key), 403 (bad ticket), 413 (payload > [`MAX_PAYLOAD`]), 507 (mailbox
-//! holds [`MAX_ENTRIES_PER_MAILBOX`] live entries).
+//! **Legacy routes** (deprecated; servers keep answering them for clients from before
+//! [`FEATURE_IDS_IN_HEADERS`]): the same operations with the IDs as base64url path segments
+//! instead of headers: `/v2/n/{net}/key`, `/v2/n/{net}/key/probe`,
+//! `/v2/n/{net}/mailbox/{id}`, `/v2/n/{net}/slot/{id}`, `/v2/n/{net}/kp/{id}`,
+//! `/v2/n/{net}/kp/{id}/claim`, `/v2/n/{net}/invite/{id}`, `/v2/invite/{id}`,
+//! `/v2/mailbox/{id}`, `/v2/slot/{id}`, `/v2/kp/{id}/count`. Clients use them only with a
+//! server whose [`ServerInfo`] lacks the feature.
+//!
+//! Errors other than 409 use [`ErrorBody`] with status 400 (bad or missing id/network,
+//! bad body), 401 (missing, bad, expired or foreign key), 403 (bad ticket), 413 (payload >
+//! [`MAX_PAYLOAD`]), 507 (mailbox holds [`MAX_ENTRIES_PER_MAILBOX`] live entries).
 
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +45,15 @@ use crate::b64::B64;
 use crate::ids::{MailboxId, ServerNetId};
 
 pub const API_PREFIX: &str = "/v2";
+/// Header carrying the network ID ([`ServerNetId`], base64url) on `/v2/n/…` routes.
+pub const NET_HEADER: &str = "x-rainshadow-net";
+/// Header carrying the object ID ([`MailboxId`], base64url): inner on `/v2/n/…` writes,
+/// stored on reads, raw on `/v2/invite`.
+pub const ID_HEADER: &str = "x-rainshadow-id";
+/// [`ServerInfo::features`] entry: the server answers the ID-free routes, with IDs in
+/// [`NET_HEADER`] and [`ID_HEADER`] (SPEC §6.2). Clients use the legacy path routes
+/// with a server that doesn't list it.
+pub const FEATURE_IDS_IN_HEADERS: &str = "ids-in-headers";
 /// `Authorization: Bearer <key b64>`: a network's write key or an invite key (SPEC §6.3).
 pub const AUTH_SCHEME: &str = "Bearer";
 /// A rotated-out key keeps writing this long (writes already in flight; SPEC §7.4).
@@ -77,6 +97,10 @@ pub struct ServerInfo {
     /// Retention for entries, slots and key packages, in seconds.
     pub ttl_secs: u64,
     pub max_payload: u64,
+    /// Optional capabilities, such as [`FEATURE_IDS_IN_HEADERS`]. Absent from older
+    /// servers; clients ignore entries they don't know.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,20 +260,56 @@ pub struct ErrorBody {
     pub error: String,
 }
 
+/// ID-free routes (IDs in [`NET_HEADER`] and [`ID_HEADER`]); see the table above.
+pub const KEY_PATH: &str = "/v2/n/key";
+pub const KEY_PROBE_PATH: &str = "/v2/n/key/probe";
+pub const NET_MAILBOX_PATH: &str = "/v2/n/mailbox";
+pub const NET_SLOT_PATH: &str = "/v2/n/slot";
+pub const NET_KP_PATH: &str = "/v2/n/kp";
+pub const NET_KP_CLAIM_PATH: &str = "/v2/n/kp/claim";
+pub const NET_INVITE_PATH: &str = "/v2/n/invite";
+pub const INVITE_PATH: &str = "/v2/invite";
+pub const MAILBOX_PATH: &str = "/v2/mailbox";
+pub const SLOT_PATH: &str = "/v2/slot";
+pub const KP_COUNT_PATH: &str = "/v2/kp/count";
+pub const INFO_PATH: &str = "/v2/info";
+pub const NETWORKS_PATH: &str = "/v2/networks";
+pub const FETCH_PATH: &str = "/v2/fetch";
+
+/// Every path a current client sends: none carries an ID.
+pub const ID_FREE_PATHS: &[&str] = &[
+    INFO_PATH,
+    NETWORKS_PATH,
+    FETCH_PATH,
+    KEY_PATH,
+    KEY_PROBE_PATH,
+    NET_MAILBOX_PATH,
+    NET_SLOT_PATH,
+    NET_KP_PATH,
+    NET_KP_CLAIM_PATH,
+    NET_INVITE_PATH,
+    INVITE_PATH,
+    MAILBOX_PATH,
+    SLOT_PATH,
+    KP_COUNT_PATH,
+];
+
 pub fn info_path() -> String {
     format!("{API_PREFIX}/info")
 }
 pub fn networks_path() -> String {
     format!("{API_PREFIX}/networks")
 }
-pub fn key_path(net: &ServerNetId) -> String {
-    format!("{API_PREFIX}/n/{}/key", net.to_b64())
-}
 /// Batched reads; IDs go in the body.
 pub fn fetch_batch_path() -> String {
     format!("{API_PREFIX}/fetch")
 }
 
+// Legacy path routes (IDs in the path), for servers without [`FEATURE_IDS_IN_HEADERS`].
+
+pub fn key_path(net: &ServerNetId) -> String {
+    format!("{API_PREFIX}/n/{}/key", net.to_b64())
+}
 pub fn key_probe_path(net: &ServerNetId) -> String {
     format!("{API_PREFIX}/n/{}/key/probe", net.to_b64())
 }

@@ -524,29 +524,62 @@ No IPs, no request logs (§6.5), no mapping from objects to networks, no member 
 
 ### 6.2 HTTP API (JSON, bytes as base64url without padding)
 
-Types and paths: `rainshadow_proto::api`. `{net}` is the server network ID (16 bytes, b64),
-`{id}` a mailbox ID (32 bytes, b64): inner under `/n/{net}/…`, outer (or raw) elsewhere.
+Types and paths: `rainshadow_proto::api`. IDs travel in request headers, never in the URL
+path: `X-Rainshadow-Net` holds the server network ID (16 bytes, b64, written `{net}` below)
+and `X-Rainshadow-Id` a mailbox ID (32 bytes, b64, written `{id}`): the inner ID on
+`/v2/n/…` writes, the outer (or raw) ID elsewhere. Reverse proxies log request lines by
+default and headers only when configured to, so the paths below name an operation and nothing
+else (§6.6). The Headers column lists which of the two a route needs; a missing or malformed
+one is 400 `bad_network` or `bad_id`.
 
-| Method | Path | Auth | Request → Response |
-|---|---|---|---|
-| GET | `/v2/info` | – | → `ServerInfo{software:"rainshadow", protocol:"v2", ttl_secs, max_payload}` |
-| POST | `/v2/networks` | ticket in body | `CreateNetworkRequest{ticket, key_hash}` → `CreateNetworkResponse{network}` / 403 `bad_ticket` |
-| GET | `/v2/n/{net}/key` | network key (also in its rekey window) | → `KeyStatus{valid, expires_in?}` (§7.4) |
-| POST | `/v2/n/{net}/key` | network key (also in its rekey window) | `RotateKeyRequest{next_hash}` → 204 (§7.4) |
-| POST | `/v2/n/{net}/key/probe` | – | `KeyProbeRequest{probe}` → `KeyProbeResponse{known}`: whether the network has a key (writing or in its rekey window) whose `SHA-256("rainshadow/v3/key-probe" ‖ stored hash)` is `probe`. `false` alike for an unknown key or network. Read-only; `/server move` uses it (§6.7) |
-| POST | `/v2/n/{net}/mailbox/{id}` | network key | `AppendRequest{payload, commit}` → 200 `AppendResponse{seq, first_commit_seq?}` / **409** `CommitConflict` / **507** `mailbox_full` |
-| PUT | `/v2/n/{net}/slot/{id}` | network key | `SlotBody{payload}` → 204 |
-| POST | `/v2/n/{net}/kp/{id}` | network key | `KpDepositRequest{payloads}` (≤32) → `KpCountResponse{count}` |
-| POST | `/v2/n/{net}/kp/{id}/claim` | network key | → 200 `SlotBody` (removed atomically) / 404 |
-| PUT | `/v2/n/{net}/invite/{id}` | network key | `RegisterInviteRequest{key_hash, ttl_secs}` → 204: the invite key may append to mailbox `{id}` (raw) / **409** `invite_taken` if another key is registered there and hasn't expired (the same key may re-register) |
-| POST | `/v2/invite/{id}` | invite key | `AppendRequest` (`commit` must be false) → 200 `AppendResponse` |
-| DELETE | `/v2/invite/{id}` | invite key | → 204 (the key stops working; entries stay until TTL) |
-| POST | `/v2/fetch` | – | `FetchBatchRequest{mailboxes:[{id, after, limit?}]}` (1–256 stored IDs) → `FetchBatchResponse{pages:[FetchResponse]}`: one page per mailbox, in order, for a **prefix** of the request. All pages share one 4 MiB payload budget; the server stops after the page that spends it (always answering the first mailbox) and the client asks again for the rest. The poller's normal read: one request per server per pass, and no IDs in the path (§14, L6) |
-| GET | `/v2/mailbox/{id}?after=N&limit=M` | – | → `FetchResponse{entries:[Entry{seq,payload,commit}], more}` (seq > after, ascending, limit default 100, max 500, at most 4 MiB of payload but always ≥ 1 entry). Kept for single reads and older clients |
-| GET | `/v2/slot/{id}` | – | → 200 `SlotBody` / 404 |
-| GET | `/v2/kp/{id}/count` | – | → `KpCountResponse` |
+| Method | Path | Headers | Auth | Request → Response |
+|---|---|---|---|---|
+| GET | `/v2/info` | – | – | → `ServerInfo{software:"rainshadow", version?, protocol:"v2", ttl_secs, max_payload, features?}`. `features` lists optional capabilities; `"ids-in-headers"` means the server answers the routes below |
+| POST | `/v2/networks` | – | ticket in body | `CreateNetworkRequest{ticket, key_hash}` → `CreateNetworkResponse{network}` / 403 `bad_ticket` |
+| GET | `/v2/n/key` | net | network key (also in its rekey window) | → `KeyStatus{valid, expires_in?}` (§7.4) |
+| POST | `/v2/n/key` | net | network key (also in its rekey window) | `RotateKeyRequest{next_hash}` → 204 (§7.4) |
+| POST | `/v2/n/key/probe` | net | – | `KeyProbeRequest{probe}` → `KeyProbeResponse{known}`: whether the network has a key (writing or in its rekey window) whose `SHA-256("rainshadow/v3/key-probe" ‖ stored hash)` is `probe`. `false` alike for an unknown key or network. Read-only; `/server move` uses it (§6.7) |
+| POST | `/v2/n/mailbox` | net, id | network key | `AppendRequest{payload, commit}` → 200 `AppendResponse{seq, first_commit_seq?}` / **409** `CommitConflict` / **507** `mailbox_full` |
+| PUT | `/v2/n/slot` | net, id | network key | `SlotBody{payload}` → 204 |
+| POST | `/v2/n/kp` | net, id | network key | `KpDepositRequest{payloads}` (≤32) → `KpCountResponse{count}` |
+| POST | `/v2/n/kp/claim` | net, id | network key | → 200 `SlotBody` (removed atomically) / 404 |
+| PUT | `/v2/n/invite` | net, id | network key | `RegisterInviteRequest{key_hash, ttl_secs}` → 204: the invite key may append to mailbox `{id}` (raw) / **409** `invite_taken` if another key is registered there and hasn't expired (the same key may re-register) |
+| POST | `/v2/invite` | id | invite key | `AppendRequest` (`commit` must be false) → 200 `AppendResponse` |
+| DELETE | `/v2/invite` | id | invite key | → 204 (the key stops working; entries stay until TTL) |
+| POST | `/v2/fetch` | – | – | `FetchBatchRequest{mailboxes:[{id, after, limit?}]}` (1–256 stored IDs) → `FetchBatchResponse{pages:[FetchResponse]}`: one page per mailbox, in order, for a **prefix** of the request. All pages share one 4 MiB payload budget; the server stops after the page that spends it (always answering the first mailbox) and the client asks again for the rest. The poller's normal read: one request per server per pass, with the IDs in the body (§14, L6) |
+| GET | `/v2/mailbox?after=N&limit=M` | id | – | → `FetchResponse{entries:[Entry{seq,payload,commit}], more}` (seq > after, ascending, limit default 100, max 500, at most 4 MiB of payload but always ≥ 1 entry). For single reads |
+| GET | `/v2/slot` | id | – | → 200 `SlotBody` / 404 |
+| GET | `/v2/kp/count` | id | – | → `KpCountResponse` |
 
-Errors other than 409 return `ErrorBody{error}` with status 400 (bad ID or body), 401 (no or
+**Legacy path routes (deprecated).** Servers without `"ids-in-headers"` take the IDs as path segments.
+Current servers still answer those routes, unchanged, so older clients keep working through
+the overlap; they will be removed in a later protocol version. Each runs the same handler,
+limits and pool as its header form:
+
+| Method | Legacy path | Current form |
+|---|---|---|
+| GET, POST | `/v2/n/{net}/key` | `/v2/n/key` |
+| POST | `/v2/n/{net}/key/probe` | `/v2/n/key/probe` |
+| POST | `/v2/n/{net}/mailbox/{id}` | `/v2/n/mailbox` |
+| PUT | `/v2/n/{net}/slot/{id}` | `/v2/n/slot` |
+| POST | `/v2/n/{net}/kp/{id}` | `/v2/n/kp` |
+| POST | `/v2/n/{net}/kp/{id}/claim` | `/v2/n/kp/claim` |
+| PUT | `/v2/n/{net}/invite/{id}` | `/v2/n/invite` |
+| POST, DELETE | `/v2/invite/{id}` | `/v2/invite` |
+| GET | `/v2/mailbox/{id}?after=N&limit=M` | `/v2/mailbox?after=N&limit=M` |
+| GET | `/v2/slot/{id}` | `/v2/slot` |
+| GET | `/v2/kp/{id}/count` | `/v2/kp/count` |
+
+A client learns which form a server takes from `/v2/info` and remembers it per server: the
+header routes when `features` has `"ids-in-headers"`, the legacy paths otherwise. It reads
+`/v2/info` before its first ID-bearing request to a server, and if that read fails the
+request fails too; it never falls back to a path with IDs because the answer is unknown. If a
+header route answers 404 (the server was replaced by an older release), the client reads
+`/v2/info` again and retries once in whichever form the server now takes. Slot reads and KP
+claims answer 404 for "nothing there", so they aren't retried; the next request that is
+notices the downgrade.
+
+Errors other than 409 return `ErrorBody{error}` with status 400 (bad or missing ID, or bad body), 401 (no or
 wrong key, or a key for another network), 403 (bad ticket), 413 (payload > 1 MiB, or a body
 over its route's cap), or 507 (the mailbox holds 16384 live entries).
 
@@ -573,11 +606,11 @@ someone who knows the inner ID, i.e. a member who holds the secret it's derived 
   (§7.1); the server keeps only the ticket's hash, not who it was given to. Redeeming it
   registers the founder's write-key hash and returns a fresh random network ID. The two are
   linked only by timing.
-* **Network writes** go to `/v2/n/{net}/…` with that network's key, which every current
-  member holds and nobody else does once removals have rotated it (§7.4). The server computes
-  the outer ID from `{net}` and the inner ID, stores under it, and keeps neither. A key for
-  one network is refused under another's `{net}`, and can't produce another network's outer
-  IDs, so it can't write into another network at all.
+* **Network writes** go to `/v2/n/…` with that network's ID in `X-Rainshadow-Net` and its
+  key, which every current member holds and nobody else does once removals have rotated it
+  (§7.4). The server computes the outer ID from `{net}` and the inner ID, stores under it,
+  and keeps neither. A key for one network is refused under another's `{net}`, and can't
+  produce another network's outer IDs, so it can't write into another network at all.
 * **Invite mailboxes** take writes only with the invite key registered for them (by a
   network member, with the network key), so a leaked or used link is worthless once revoked
   or expired, and is never a write capability for the network.
@@ -640,8 +673,10 @@ made (`HttpTransport::new`), so links, stored networks and every client go throu
 * The server may terminate TLS itself (`--tls-cert/--tls-key`, the same TLS 1.3 settings,
   certificates reloaded when the files change) or sit behind something that does (Tailscale
   serve, a reverse proxy, a tunnel). With a TLS-terminating proxy, see L6 (§14) about access
-  logs: the proxy must not log request paths (Caddy and nginx settings in the wiki's Run a
-  server page, "Keep request paths out of proxy logs").
+  logs. Current clients put no IDs in request paths (§6.2), but older clients still use the
+  legacy path routes, so the proxy should not log request paths, and must not log the
+  `X-Rainshadow-Net`, `X-Rainshadow-Id` or `Authorization` headers (Caddy and nginx settings
+  in the wiki's Run a server page, "Keep request paths out of proxy logs").
 
 ### 6.7 Versions and upgrades
 
@@ -663,11 +698,11 @@ made (`HttpTransport::new`), so links, stored networks and every client go throu
   `/server move <old url> <new url>` points a client's networks, pending joins and server list at
   the new URL, after checking that it answers as a rainshadow server and knows each network's
   write key (so it is the same server, not a typo or another one). Nothing has verified the new
-  URL at that point, so the check never sends a key: the client asks `POST /v2/n/{net}/key/probe`
+  URL at that point, so the check never sends a key: the client asks `POST /v2/n/key/probe`
   with `kdf::key_probe(kdf::key_hash(key))`, a hash of the hash the server stores (§6.2), and a
   wrong or hostile host learns only that 32-byte probe. A server from before the probe (404)
   is refused with an error naming `--force`; `/server move <old> <new> --force` accepts
-  the older check, `GET /v2/n/{net}/key` with the live key, for that one command.
+  the older check, `GET /v2/n/key` with the live key, for that one command.
 * Releases are semver tags (`vX.Y.Z`); container images are tagged `X.Y.Z`, `X.Y` and `latest`
   (docker/README.md).
 
@@ -699,7 +734,7 @@ rainshadow://<host[:port]>/join?v=3&tls=<0|1>&s=<invite_secret b64>&fp=<op finge
 older/newer rainshadow". The link carries no server credential.
 
 1. **Op:** generate `invite_secret`, derive the invite mailbox and the invite key (§4), and
-   register the key for that mailbox with the network key (`PUT /v2/n/{net}/invite/{id}`,
+   register the key for that mailbox with the network key (`PUT /v2/n/invite`,
    7 days). Store the invite locally (single-use) and poll that mailbox.
 2. **Joiner:** parse the link and create a member ID, signature key and a **last-resort**
    KeyPackage (so staging a bogus Welcome doesn't consume it). Append
@@ -717,7 +752,7 @@ older/newer rainshadow". The link carries no server credential.
      followed by `ChannelMetaSnapshot` (§8.1a, if the directory has metadata) and
      `FormerMembersSnapshot` (§7.3, always);
    * append `JoinAccept{welcome, network}` to the invite mailbox, mark the invite used and
-     revoke its key on the server (`DELETE /v2/invite/{id}`).
+     revoke its key on the server (`DELETE /v2/invite`).
    Later requests are ignored. Expired invites (7 days) are dropped.
 4. **Joiner:** on `JoinAccept`, stage the Welcome and **check that
    `fingerprint(welcome_sender().signature_key) == fp`** from the link and that the group
@@ -782,7 +817,7 @@ derivation *is* the distribution, and the removed member, not being in the new e
 do it.
 
 **Key rotation on the server.** Every member that merges such a commit (committer first,
-right after its append won) calls `POST /v2/n/{net}/key {next_hash}` with the *previous* key.
+right after its append won) calls `POST /v2/n/key {next_hash}` with the *previous* key.
 The server adds the new key hash (if new) and, the first time the previous key gets a
 successor, starts that key's grace period (300 s, for writes already in flight); repeating
 the call is harmless, and more successors may be added later. After the grace the previous
@@ -796,7 +831,7 @@ key of its own; the rules above choose availability (no member can lock the othe
 registering first) over ex-members' writes (see "Key squatting", §14). One more case: an
 insider can register a successor *without* any removal, which would let everyone's current
 key expire. So clients ask for their key's status every 30 s
-(`GET /v2/n/{net}/key` → `KeyStatus{valid, expires_in}`), and also whenever a write is
+(`GET /v2/n/key` → `KeyStatus{valid, expires_in}`), and also whenever a write is
 refused. If the current key is in grace or expired and the client knows of no newer
 generation (after syncing the network log), it waits a random 0–10 s, checks again, and
 commits a **rekey** (a network self-update), which starts a new generation for everyone; it
@@ -1609,7 +1644,7 @@ on the wire. `Client::dev_info(network)` returns, for one network:
   previous epoch mailbox, join slot for open channels.
 
 `Client::dev_check_key(network)` asks the server whether the write key is valid
-(`GET /v2/n/{net}/key`). The TUI prints all this with `/dev` and adds group ID and epoch to
+(`GET /v2/n/key`). The TUI prints all this with `/dev` and adds group ID and epoch to
 the title bar; the desktop app adds a Dev panel (network, this buffer, members) and shows
 fingerprints in the nick list. Secrets (network secret, write key, seal keys, invite secrets)
 are never shown.

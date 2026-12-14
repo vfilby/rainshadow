@@ -71,8 +71,9 @@ Leave the profile off and put TLS in front of `127.0.0.1:7878`: a reverse proxy 
 Traefik) or a tunnel. Then:
 
 * Set `RAINSHADOW_PUBLIC_URL` to the https URL it serves.
-* Turn off its access log for this site, or at least don't keep paths: mailbox IDs are in
-  request paths (SPEC §14, L6). Caddy logs nothing unless asked; if you add a `log`, use
+* Turn off its access log for this site, or at least don't keep paths: older clients put
+  mailbox IDs in request paths, and current ones put them in the `X-Rainshadow-Id` and
+  `X-Rainshadow-Net` headers, which must not be logged either (SPEC §6.2, §14 L6). Caddy logs nothing unless asked; if you add a `log`, use
   `format filter { request>uri delete }`. nginx logs `$request` by default: use `access_log
   off;` or a `log_format` without `$request`, `$request_uri`, `$uri` or `$args`. Cloudflare
   keeps paths in its own logs. Config examples: the wiki's

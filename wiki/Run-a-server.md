@@ -105,14 +105,21 @@ rainshadow clients aren't browsers.
 
 ### Keep request paths out of proxy logs
 
-Mailbox IDs and network IDs are part of request paths, for example
-`/v2/mailbox/<id>?after=12`. The server itself never logs them: its request handling has no
-access log, and object IDs appear only at debug level behind `--debug-log-ids`. Whatever
-terminates TLS in front of it is a different matter. A default access log records the full
-path next to the client's IP address and the time, which is exactly the pairing the design
-avoids (SPEC §6.5). Until clients move the IDs out of the path (tracked as
-[issue #9](https://github.com/vfilby/rainshadow/issues/9)), configure the proxy so that it
-keeps no paths.
+Current clients send mailbox IDs and network IDs in the `X-Rainshadow-Id` and
+`X-Rainshadow-Net` request headers, so their request paths name only the operation, for
+example `/v2/mailbox?after=12` (SPEC §6.2). Older clients still put the IDs in the path, for
+example `/v2/mailbox/<id>?after=12`, and the server keeps answering those routes so that
+they keep working. Clients use the header routes only with a server that supports them, so
+update the server first.
+
+The server itself never logs IDs: its request handling has no access log, and object IDs
+appear only at debug level behind `--debug-log-ids`. Whatever terminates TLS in front of it
+is a different matter. A default access log records the full path next to the client's IP
+address and the time, which is exactly the pairing the design avoids (SPEC §6.5). While any
+member might run an older client, configure the proxy so that it keeps no paths. Never log
+the `X-Rainshadow-Id`, `X-Rainshadow-Net` or `Authorization` headers: most proxies leave
+request headers out of their logs by default, but a "log all headers" option puts the IDs and
+write keys back in.
 
 **Caddy.** Caddy has no access log unless you turn one on, so the simplest option is not to.
 If you want a log for errors and status codes, delete the request URI from it:
@@ -125,13 +132,16 @@ rainshadow.example.net {
         format filter {
             request>uri delete
             request>headers>Authorization delete
+            request>headers>X-Rainshadow-Id delete
+            request>headers>X-Rainshadow-Net delete
         }
     }
 }
 ```
 
 **nginx.** nginx logs `$request` (method, path and query) by default. Either turn the log off
-for this server block, or use a format without `$request`, `$request_uri`, `$uri` or `$args`:
+for this server block, or use a format without `$request`, `$request_uri`, `$uri` or `$args`,
+and without `$http_x_rainshadow_id`, `$http_x_rainshadow_net` or `$http_authorization`:
 
 ```nginx
 log_format rainshadow_nopath '$remote_addr $time_local $status $request_method $body_bytes_sent';
@@ -150,8 +160,10 @@ server {
 
 **Cloudflare.** Cloudflare records request paths in its own logs (Logpush, Instant Logs, the
 dashboard's analytics and security events) by default, and you don't control that retention
-the way you control a local log file. If you front the server with a Cloudflare tunnel, treat
-Cloudflare as a party that sees which mailbox each client IP polls and when.
+the way you control a local log file. Current clients keep IDs out of those paths, but
+Cloudflare terminates TLS, so it still receives the headers that carry them. If you front the
+server with a Cloudflare tunnel, treat Cloudflare as a party that sees which mailbox each
+client IP polls and when.
 
 ## Run the server without Docker
 

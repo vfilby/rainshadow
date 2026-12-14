@@ -3,22 +3,29 @@
 //! Request bodies are read by hand (not with axum's `Json`) so every error, including
 //! oversize bodies and bad JSON, comes back as an `ErrorBody`.
 //!
-//! Writes in a network's scope (`/v2/n/{net}/…`) carry the network ID and an inner object
-//! ID; the handler checks the key, computes the stored ID `kdf::scoped_id(net, inner)` and
-//! keeps neither input (SPEC §6.3).
+//! Writes in a network's scope (`/v2/n/…`) carry the network ID and an inner object ID; the
+//! handler checks the key, computes the stored ID `kdf::scoped_id(net, inner)` and keeps
+//! neither input (SPEC §6.3).
+//!
+//! Every ID-bearing operation has two routes (SPEC §6.2): the current one, with the IDs in
+//! the `X-Rainshadow-Net` and `X-Rainshadow-Id` headers so they stay out of proxies' request
+//! logs, and the legacy one with the IDs as path segments, kept for older clients. Both run
+//! the same handler; the [`Net`] and [`Obj`] extractors read the path segment when there is
+//! one and the header otherwise.
 
 use axum::BoxError;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::error_handling::HandleErrorLayer;
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{FromRequestParts, Query, RawPathParams, Request, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use rainshadow_proto::api::{
-    AUTH_SCHEME, AppendRequest, AppendResponse, CommitConflict, CreateNetworkRequest,
+    self, AUTH_SCHEME, AppendRequest, AppendResponse, CommitConflict, CreateNetworkRequest,
     CreateNetworkResponse,
     DEFAULT_FETCH_LIMIT,
     Entry,
@@ -37,7 +44,7 @@ use rainshadow_proto::api::{
     MAX_FETCH_LIMIT,
     MAX_INVITE_TTL_SECS,
     MAX_KP_PER_DEPOSIT, MAX_PAYLOAD, RegisterInviteRequest, RotateKeyRequest, ServerInfo,
-    SlotBody,
+    SlotBody, FEATURE_IDS_IN_HEADERS, ID_HEADER, NET_HEADER,
 };
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::ids::{MailboxId, ServerNetId};
@@ -127,22 +134,36 @@ fn common(app: Router, timeout: Duration) -> Router {
 
 /// Routes anyone may call: reads by stored ID, `/info`, network creation (its ticket is
 /// checked inside, after a [`SMALL_BODY`] read) and the key probe, which carries a hash of a
-/// key's stored hash, never a key (SPEC §6.7).
+/// key's stored hash, never a key (SPEC §6.7). Each ID-bearing operation is listed twice:
+/// IDs in headers, then the legacy form with IDs in the path.
 fn anon_routes(state: AppState) -> Router {
     Router::new()
-        .route("/v2/info", get(info))
-        .route("/v2/networks", post(create_network))
+        .route(api::INFO_PATH, get(info))
+        .route(api::NETWORKS_PATH, post(create_network))
+        .route(api::FETCH_PATH, post(fetch_batch))
+        .route(api::KEY_PROBE_PATH, post(key_probe))
+        .route(api::MAILBOX_PATH, get(fetch))
+        .route(api::SLOT_PATH, get(slot_get))
+        .route(api::KP_COUNT_PATH, get(kp_count))
+        // legacy
         .route("/v2/n/{net}/key/probe", post(key_probe))
-        .route("/v2/fetch", post(fetch_batch))
         .route("/v2/mailbox/{id}", get(fetch))
         .route("/v2/slot/{id}", get(slot_get))
         .route("/v2/kp/{id}/count", get(kp_count))
         .with_state(state)
 }
 
-/// Routes that need a network key or an invite key.
+/// Routes that need a network key or an invite key, in the same two forms.
 fn keyed_routes(state: AppState) -> Router {
     Router::new()
+        .route(api::KEY_PATH, get(key_status).post(key_rotate))
+        .route(api::NET_MAILBOX_PATH, post(net_append))
+        .route(api::NET_SLOT_PATH, put(net_slot_put))
+        .route(api::NET_KP_PATH, post(net_kp_deposit))
+        .route(api::NET_KP_CLAIM_PATH, post(net_kp_claim))
+        .route(api::NET_INVITE_PATH, put(net_invite_register))
+        .route(api::INVITE_PATH, post(invite_append).delete(invite_revoke))
+        // legacy
         .route("/v2/n/{net}/key", get(key_status).post(key_rotate))
         .route("/v2/n/{net}/mailbox/{id}", post(net_append))
         .route("/v2/n/{net}/slot/{id}", put(net_slot_put))
@@ -217,6 +238,50 @@ fn parse_id(s: &str) -> ApiResult<MailboxId> {
 
 fn parse_net(s: &str) -> ApiResult<ServerNetId> {
     ServerNetId::from_b64(s).map_err(|_| ApiError::BadRequest("bad_network"))
+}
+
+/// The `{param}` segment of a legacy path, else the `header` value (SPEC §6.2).
+async fn path_or_header(parts: &mut Parts, param: &str, header: &str) -> Option<String> {
+    if let Ok(params) = RawPathParams::from_request_parts(parts, &()).await
+        && let Some((_, v)) = params.iter().find(|(k, _)| *k == param)
+    {
+        return Some(v.to_string());
+    }
+    parts
+        .headers
+        .get(header)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().to_string())
+}
+
+/// The network a request names: `{net}` in a legacy path, else the `X-Rainshadow-Net`
+/// header. Missing or malformed is 400 `bad_network`.
+struct Net(ServerNetId);
+
+impl<S: Send + Sync> FromRequestParts<S> for Net {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> ApiResult<Self> {
+        let s = path_or_header(parts, "net", NET_HEADER)
+            .await
+            .ok_or(ApiError::BadRequest("bad_network"))?;
+        parse_net(&s).map(Net)
+    }
+}
+
+/// The object (mailbox, slot, KP store or invite mailbox) a request names: `{id}` in a
+/// legacy path, else the `X-Rainshadow-Id` header. Missing or malformed is 400 `bad_id`.
+struct Obj(MailboxId);
+
+impl<S: Send + Sync> FromRequestParts<S> for Obj {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> ApiResult<Self> {
+        let s = path_or_header(parts, "id", ID_HEADER)
+            .await
+            .ok_or(ApiError::BadRequest("bad_id"))?;
+        parse_id(&s).map(Obj)
+    }
 }
 
 fn hash32(b: &B64) -> ApiResult<[u8; 32]> {
@@ -310,6 +375,7 @@ async fn info(State(state): State<AppState>) -> axum::Json<ServerInfo> {
         protocol: rainshadow_proto::PROTOCOL_VERSION.into(),
         ttl_secs: state.ttl_secs(),
         max_payload: MAX_PAYLOAD as u64,
+        features: vec![FEATURE_IDS_IN_HEADERS.into()],
     })
 }
 
@@ -340,10 +406,9 @@ async fn create_network(
 
 async fn key_status(
     State(state): State<AppState>,
-    Path(net): Path<String>,
+    Net(net): Net,
     headers: HeaderMap,
 ) -> ApiResult<axum::Json<KeyStatus>> {
-    let net = parse_net(&net)?;
     let h = bearer_hash(&headers)?;
     let (st, now) = with_db(&state, move |db, now, _| {
         Ok((db.key_state(net.as_bytes(), &h, now)?, now))
@@ -369,10 +434,9 @@ async fn key_status(
 /// so there is nothing to enumerate.
 async fn key_probe(
     State(state): State<AppState>,
-    Path(net): Path<String>,
+    Net(net): Net,
     body: Body,
 ) -> ApiResult<axum::Json<KeyProbeResponse>> {
-    let net = parse_net(&net)?;
     let req: KeyProbeRequest = read_json(body).await?;
     let probe = hash32(&req.probe)?;
     let hashes = with_db(&state, move |db, now, _| db.live_key_hashes(net.as_bytes(), now)).await?;
@@ -382,11 +446,10 @@ async fn key_probe(
 
 async fn key_rotate(
     State(state): State<AppState>,
-    Path(net): Path<String>,
+    Net(net): Net,
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<StatusCode> {
-    let net = parse_net(&net)?;
     let h = bearer_hash(&headers)?;
     let req: RotateKeyRequest = read_json_capped(body, SMALL_BODY).await?;
     let next = hash32(&req.next_hash)?;
@@ -434,12 +497,11 @@ async fn do_append(
 
 async fn net_append(
     State(state): State<AppState>,
-    Path((net, id)): Path<(String, String)>,
+    Net(net): Net,
+    Obj(id): Obj,
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<axum::Json<AppendResponse>> {
-    let net = parse_net(&net)?;
-    let id = parse_id(&id)?;
     require_net_key(&state, &headers, net).await?;
     let req: AppendRequest = read_json(body).await?;
     do_append(&state, kdf::scoped_id(&net, &id), req, MailboxKind::Scoped).await
@@ -447,12 +509,11 @@ async fn net_append(
 
 async fn net_slot_put(
     State(state): State<AppState>,
-    Path((net, id)): Path<(String, String)>,
+    Net(net): Net,
+    Obj(id): Obj,
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<StatusCode> {
-    let net = parse_net(&net)?;
-    let id = parse_id(&id)?;
     require_net_key(&state, &headers, net).await?;
     let req: SlotBody = read_json(body).await?;
     check_payload(&req.payload)?;
@@ -467,12 +528,11 @@ async fn net_slot_put(
 
 async fn net_kp_deposit(
     State(state): State<AppState>,
-    Path((net, id)): Path<(String, String)>,
+    Net(net): Net,
+    Obj(id): Obj,
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<axum::Json<KpCountResponse>> {
-    let net = parse_net(&net)?;
-    let id = parse_id(&id)?;
     require_net_key(&state, &headers, net).await?;
     let req: KpDepositRequest = read_json(body).await?;
     if req.payloads.is_empty() || req.payloads.len() > MAX_KP_PER_DEPOSIT {
@@ -493,11 +553,10 @@ async fn net_kp_deposit(
 
 async fn net_kp_claim(
     State(state): State<AppState>,
-    Path((net, id)): Path<(String, String)>,
+    Net(net): Net,
+    Obj(id): Obj,
     headers: HeaderMap,
 ) -> ApiResult<axum::Json<SlotBody>> {
-    let net = parse_net(&net)?;
-    let id = parse_id(&id)?;
     require_net_key(&state, &headers, net).await?;
     let id = kdf::scoped_id(&net, &id);
     log_id(&state, "kp_claim", &id);
@@ -513,12 +572,11 @@ async fn net_kp_claim(
 
 async fn net_invite_register(
     State(state): State<AppState>,
-    Path((net, id)): Path<(String, String)>,
+    Net(net): Net,
+    Obj(id): Obj,
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<StatusCode> {
-    let net = parse_net(&net)?;
-    let id = parse_id(&id)?;
     require_net_key(&state, &headers, net).await?;
     let req: RegisterInviteRequest = read_json_capped(body, SMALL_BODY).await?;
     let h = hash32(&req.key_hash)?;
@@ -543,11 +601,10 @@ async fn require_invite_key(state: &AppState, headers: &HeaderMap, id: MailboxId
 
 async fn invite_append(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Obj(id): Obj,
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<axum::Json<AppendResponse>> {
-    let id = parse_id(&id)?;
     require_invite_key(&state, &headers, id).await?;
     let req: AppendRequest = read_json(body).await?;
     if req.commit {
@@ -563,10 +620,9 @@ async fn invite_append(
 
 async fn invite_revoke(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Obj(id): Obj,
     headers: HeaderMap,
 ) -> ApiResult<StatusCode> {
-    let id = parse_id(&id)?;
     require_invite_key(&state, &headers, id).await?;
     with_db(&state, move |db, _, _| db.invite_revoke(id.as_bytes())).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -578,10 +634,9 @@ async fn invite_revoke(
 
 async fn fetch(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Obj(id): Obj,
     query: Result<Query<FetchQuery>, QueryRejection>,
 ) -> ApiResult<axum::Json<FetchResponse>> {
-    let id = parse_id(&id)?;
     let Query(q) = query.map_err(|_| ApiError::BadRequest("bad_query"))?;
     let limit = q
         .limit
@@ -654,9 +709,8 @@ async fn fetch_batch(
 
 async fn slot_get(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Obj(id): Obj,
 ) -> ApiResult<axum::Json<SlotBody>> {
-    let id = parse_id(&id)?;
     log_id(&state, "slot_get", &id);
     with_db(&state, move |db, now, ttl| db.slot_get(id.as_bytes(), now, ttl))
         .await?
@@ -666,9 +720,8 @@ async fn slot_get(
 
 async fn kp_count(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Obj(id): Obj,
 ) -> ApiResult<axum::Json<KpCountResponse>> {
-    let id = parse_id(&id)?;
     log_id(&state, "kp_count", &id);
     let count = with_db(&state, move |db, now, ttl| db.kp_count(id.as_bytes(), now, ttl)).await?;
     Ok(axum::Json(KpCountResponse { count }))
