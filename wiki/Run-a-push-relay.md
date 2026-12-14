@@ -139,6 +139,10 @@ can cost:
   refused.
 - At most 64 caps are folded into one pending push per device.
 - Wake-ups are rate-limited to one per 30 seconds per cap and one per 10 seconds per device.
+- Pushes leave in batches, in random order, so devices woken together are harder to link by
+  timing. A push waits a random 0 to 3 seconds for its batch, at most 6
+  (`--batch-window`, or `batch_window` in the config file; seconds, 0 to 60; 0 sends each
+  push at once).
 - The rate table holds at most 16384 devices (`--max-tokens`, or `max_tokens` in the config
   file), about 56 MiB when every entry holds the most it can, so minted caps can't grow it
   past the container's 128 MiB.

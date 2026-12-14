@@ -15,6 +15,32 @@ Report security problems privately through the repository's
 [security advisories](https://github.com/vfilby/rainshadow/security/advisories/new), not in a
 public issue.
 
+## 0.2.87 (2026-12-14): epoch gossip, push batching, accepted limitations
+
+No protocol bump: older clients skip the new gossip message, and the push relay's API is
+unchanged. Existing data directories load as they are.
+
+- **Forks and withholding (L5, narrowed).** A server could show members different histories of
+  a group, or hold one member back, and nobody would notice. Members now gossip epoch
+  authenticators between the network group and open channels: after a channel moves to a new
+  epoch, each member says so in the network group, and after the network group moves, in each
+  open channel. A member whose copy differs, or who hasn't caught up after 5 minutes, sees a
+  warning in that conversation. Secret and invite-only channels and private conversations
+  aren't covered, because gossiping them would show every network member who shares them.
+  Tests: `a_forked_open_channel_is_noticed_in_the_network_group`,
+  `matching_authenticators_raise_nothing`, `secret_channels_are_never_gossiped`,
+  `a_member_held_back_is_warned_after_the_grace` in the core's `gossip_tests.rs`.
+- **Push metadata (accepted).** The push relay sends pushes in batches, every few seconds, in
+  random order (`--batch-window`, default 3 seconds), so devices woken together are harder to
+  link by timing. The relay and Apple can still link devices woken in the same batch; that is
+  accepted, and Oblivious HTTP for wake-ups is the hoster's option. Test:
+  `wakes_are_released_in_batches` in the relay's `src/tests.rs`.
+- **Accepted limitations.** M6 (polling reveals the membership graph), Secrets in app runtimes,
+  and Any device is you are closed as accepted: they can't be prevented, or they're how the
+  design works. They're listed under [Known limitations](Security-deep-dive#known-limitations)
+  with the reasons. [Run a server](Run-a-server) now explains how to hide client IP addresses
+  with an Oblivious HTTP relay.
+
 ## 0.2.84 (2026-12-14): signed group mailboxes
 
 Server API v3 and database schema 3, so the server and every client update together. Existing

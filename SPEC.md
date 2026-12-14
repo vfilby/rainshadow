@@ -1321,6 +1321,8 @@ appended after the network removal it follows, so every validator has seen that 
 * `Part{reason}`: sent before leaving.
 * `File(FileShare)`: a shared file (§8.8); appended after v2.
 * `WakeCap(WakeCap)`: any group; wake me for this group, or stop (§8.9). Appended after v2.
+* `EpochSeen(Vec<EpochSeen>)`: network group and open channels only; the epochs the sender is
+  at in the other groups the recipients can check (§8.11). Appended last.
 * Network-only: `Nick`, `ChannelAnnounce`, `ChannelRetire`, `Op`, `StateSnapshot`,
   `ChannelUpdate`, `ChannelMetaSnapshot` (§8.1a), `FormerMembersSnapshot` (§7.3; appended
   after v3), and for recovery (§3.3) `RecoveryCapable`, `RecoveryBinding`, `RecoveryAuth`,
@@ -1483,8 +1485,12 @@ client wakes others. Design and threat analysis: `docs/design/proposals/notify/P
   (`sender_window`); later ones are dropped, not folded, so one member can neither spend a
   cap's pushes nor overwrite another member's preview (tracked slots are bounded by
   `max_senders`, default 65 536). Per device token, at most one push per cap per 30 s and one
-  per token per 10 s, each after a further 0-2 s; accepted wakes inside the window fold into
-  the scheduled push (latest preview wins). Rate state is in memory and forgotten 5 minutes
+  per token per 10 s; accepted wakes inside the window fold into the scheduled push (latest
+  preview wins). **Batching** (`--batch-window`, default 3 s; 0 sends each push when it is
+  ready): a push that is ready joins the first pending batch due within two windows, or opens
+  one a random 0 to 1 window later and at least half a window after the batch before it. A
+  batch leaves at once, in random order. So a push waits at most two windows, and devices
+  woken a moment apart leave together, which makes them harder to link by timing. Rate state is in memory and forgotten 5 minutes
   after a device's last push; nothing about tokens, caps, IPs or timing is logged.
   The APNs push is an alert ("New activity", `mutable-content`, one constant collapse ID,
   1 h expiration) with the sealed preview, if any, as `p`.
@@ -1542,6 +1548,38 @@ App messages in my devices group (§3.2), appended to `AppBody` (`rainshadow_pro
   network's upload is done and ask before it is closed or the app quits while one is still
   owed; otherwise the new device waits for a bundle that never comes. A sent or failed answer
   is also a notice in the network buffer.
+
+### 8.11 Epoch gossip (`engine/gossip.rs`)
+
+A server can fork a group, showing members different commits, or withhold a commit from
+some of them. Each side then sits in its own epoch mailbox (§4), so nothing said inside the
+group reaches the other side. Another group the same members share does. Members gossip
+across groups, but only between the network group and **open** channels (listed, not
+invite-only by the directory or by the lock, §8.1a): every network member can already see who
+is in an open channel, while naming a secret or invite-only channel or a query in the network
+group would tell every network member who shares it (§13.1).
+
+* **Saying.** After each poll of a network, a client reads the epoch and the first 16 bytes of
+  the epoch authenticator (RFC 9420 §8.7) of the network group and each of its open
+  channels. For each open channel that moved to a new epoch since it last said so, it sends
+  `EpochSeen{group, epoch, auth}` in the network group (one message, at most 64 entries).
+  When the network group moved, it sends the network's entry in each of its open channels.
+  Nothing is sent while nothing moves.
+* **Checking.** A receiver keeps an entry only if the group may carry it (open channels of
+  mine in the network group; the network group in an open channel of mine) and checks it
+  after the pass's syncs. Same epoch: the authenticator must match mine. An epoch I've
+  passed: it must match the one I noted then (the last 8 epochs per group are kept). An
+  epoch I haven't reached: it waits 5 minutes (`BEHIND_GRACE_MS`), then counts as a
+  warning that I'm behind. Entries about groups I left, or that stopped being open, are
+  dropped.
+* **Warning.** A `!!` notice in the group's buffer and an `Event::Error`, once per group and
+  epoch: "*nick* sees a different history of #chan than this device does: the server may be
+  showing members different histories of #chan", or, when behind, that the server may be
+  withholding messages.
+* **Limits.** Secret and invite-only channels and queries aren't covered. A member can make
+  others warn by claiming an authenticator it doesn't have; the warning names it. Claims
+  waiting per network are capped at 256, warnings remembered at 64. State lives in
+  `NetworkRec::epoch_gossip` and defaults to empty in older data dirs.
 
 ## 9. Client local storage
 
@@ -1798,7 +1836,7 @@ opened and unlocked. Nothing is fetched in the background.
 | Shared files (§8.8): whole file in memory, no resumable or background transfer, no progress beyond "uploading"; a file's chunks are uploaded in one burst (size and timing visible, §13); the local file cache has no size limit and isn't cleared when leaving a network; no thumbnails, so an image is fetched in full to show it | Streamed, resumable transfers with progress; uniform chunk padding and decoy traffic; cache limits and cleanup on leave; small encrypted thumbnails in the message |
 | Ed25519 signatures | Hybrid ML-DSA when OpenMLS supports it for 0x004D-like suites |
 | Wakes go to the push relay over plain HTTPS, so the relay sees the sender's IP next to the recipient's token (§8.9) | OHTTP through a gateway run by someone other than the relay's operator |
-| At low traffic the relay can tell from timing which devices are woken together, i.e. likely co-membership (§13.2) | Wider batching windows, decoy wakes, mixing at scale |
+| The relay batches pushes (§8.9), but it and Apple can still tell which devices are woken in the same batch, i.e. likely co-membership (§13.2) | Decoy wakes, mixing at scale; OHTTP for wakes is the hoster's option |
 | One wake request per recipient per message: O(N) in big channels | Relay-side fan-out (careful: a fan-out token is a membership list) |
 | Caps are republished on every membership change, so a join or leave in a big channel makes every member with notifications send a `WakeCap` | Batch republishing; caps derived per epoch instead of sent |
 | Notifications only on iOS (APNs) | FCM through the same relay |
@@ -1894,7 +1932,8 @@ The rainshadow server learns nothing new: caps travel inside MLS and wakes go el
 * **The push relay** sees device tokens and when each is woken; how many caps a token has
   (one per group, distinct `cap_id`s); preview sizes (padded); and, until OHTTP, the IP of
   each sender. From timing it can infer which devices are woken together, i.e. who is likely
-  in a group with whom. When a device retracts a cap (§8.9) the relay also sees that
+  in a group with whom. Pushes leave in jittered batches (§8.9), so this narrows to devices
+  woken in the same batch, but it doesn't go away. When a device retracts a cap (§8.9) the relay also sees that
   device's IP next to its token, once per republish. It never sees groups, mailboxes, names,
   text or which server.
 * **Apple** sees that the app on a device it can tie to an Apple ID got pushes, and when.
@@ -2335,6 +2374,23 @@ server update together, and existing data dirs and databases migrate on open, §
   schema 3 keeps every stored entry. Tests: `state_from_before_signed_epochs_keeps_working`,
   `schema_2_database_migrates_to_signed_epochs`, `the_commit_flag_is_refused`.
 
+Fixes in release 0.2.87 (2026-12-14; no protocol bump: older clients skip `EpochSeen`, and the
+relay's API is unchanged):
+* **Forks and withholding (L5, #8), narrowed.** Members gossip epoch authenticators between
+  the network group and open channels (§8.11). A member at the same epoch of the same group
+  with a different authenticator, or still short of an epoch another member reached after 5
+  minutes, is warned in that group's buffer. Secret and invite-only channels and queries are
+  left out, because gossiping them would reveal who shares them; the row below is narrowed to
+  that. Tests: `a_forked_open_channel_is_noticed_in_the_network_group`,
+  `matching_authenticators_raise_nothing`, `secret_channels_are_never_gossiped`,
+  `a_member_held_back_is_warned_after_the_grace`.
+* **Push metadata (#15), accepted.** The relay sends pushes in jittered batches, in random
+  order, with a window of `--batch-window` (default 3 s, §8.9), so devices woken together
+  are harder to link by timing. What's left is accepted (below). Test:
+  `wakes_are_released_in_batches`.
+* **Accepted by design:** M6 (#7), Secrets in app runtimes (#20) and Any device is you (#24)
+  moved from the table to the accepted list below it.
+
 Still open, by design or because the fix is a redesign. Each row is a GitHub issue labelled
 `known-limitation` (https://github.com/vfilby/rainshadow/issues?q=label%3Aknown-limitation):
 
@@ -2343,13 +2399,27 @@ Still open, by design or because the fix is a redesign. Each row is a GitHub iss
 | M1-residual | Current members still see that a member received *an* invitation, when, how many, and its group-size bucket (§13.1). Ex-members no longer do (v3). | Per-network-epoch Welcome inbox and KP store IDs; pad Welcomes to one bucket per size class or a fixed size; decoy Welcomes. |
 | M2 | KP stores are addressed by `network_secret` + member ID. Any current member can **drain** a victim's KPs (they can't be invited or queried until they top up) or **plant junk** (claims skip up to 4 bad KPs, but enough junk still blocks), and the unauthenticated `/v2/kp/count` lets them watch when the victim is invited. Ex-members can't since v3 (rotation). | Per-epoch store IDs, claim tokens handed out inside the network group. |
 | Key squatting | Any holder of a still-valid network key may register a successor (§7.4), because the server can't verify MLS. A removed member running a modified client can do so during the 300 s grace and keep **write** access to the network's scope: storage abuse within that network. They can't compute any current object ID, so they read nothing and can't touch the network's real mailboxes. The same holds for 7 days after the grace (the rekey window), which exists so honest members can't be locked out. A current member can also register a successor at any time, which makes every member rekey (a network commit) within about a minute: a nuisance, like H2-residual, not a lockout. Only if every honest member stays offline for the whole 7-day window after such a registration does the network become unwritable. Write revocation therefore holds against stock clients, and is bounded (storage, 7 days to start) against modified ones. Since 0.2.84 such a key can't write to any epoch mailbox either (§6.2). Server-verifiable rotation doesn't help: the epoch keys the server could check belong to the epoch the removal is posted in, which the removed member holds (§7.4). | Per-network quotas; Privacy Pass-style tokens; a rotation the server accepts only when more than one current member's device confirms it, which needs the server to count members it can't see. |
-| M6 | Polling pattern reveals the group membership graph to the server (§13). Poll timing is jittered (§11), which only blurs timing. | One OHTTP request per mailbox fetch, random order and jitter, decoy fetches; batch-free PIR later. |
-| L5 | Members never compare epoch authenticators, so a server that forks a group or withholds messages goes unnoticed. | Gossip the epoch authenticator in app messages and alert on mismatch. |
+| L5 | Epoch gossip (§8.11) covers the network group and open channels only. A server that forks or withholds a secret or invite-only channel or a query goes unnoticed, because naming those in the network group would tell every network member who shares them. A member can also make others warn by lying about an authenticator (the warning names it). | Compare authenticators of shared secret groups pairwise in each pair's query, or out of band. |
 | L7 | Size buckets still let the server tell members' commits (usually a larger bucket) from chat in an epoch mailbox, and it sees which entries are external commits (signed with the join key) and each mailbox's two public epoch keys. Routes tell KP stores and slots (GroupInfo, file chunks) from append logs. The commit flag is gone (0.2.84). | Pad handshake messages and chat to shared buckets, with decoy traffic. |
 | H2-residual | Since 0.2.84 only holders of an epoch's keys can post to its mailbox. Every network member can read an open channel's join key, so one can fill the epoch's 16 external-commit slots with junk, which blocks external joins until a member's next commit moves the channel to a new mailbox (members can still invite). One can also post a well-formed external commit that members reject (a bad confirmation tag, say), which makes a joiner back off; if members accepted the joiner's commit, its leaf stays as a ghost until it joins again (a join resyncs its leaf). Members of a group hold its member key and can spam it, as any insider can disrupt their own group. | Peer confirmation of external joins (a member acknowledges the join in the new epoch, and the joiner waits for it before backing off); rate-limited anonymous tokens per member. |
-| Push metadata | With notifications on, the relay (with Apple, or with the rainshadow server) can link devices woken together, and so learn likely co-membership tied to device tokens (§13.2). | OHTTP for wakes, wider batching and decoy wakes at the relay; users who need more turn notifications off. |
 | Preview spoofing | A preview isn't signed: any member of a group (they all hold my cap and notify key) can post a wake whose preview names any sender and says anything, and my lock screen shows it. The app shows only what really arrived. Not an issue at the default `Activity` tier. | Previews signed with the sender's MLS signature key, checked by the extension against a per-group roster the app keeps in the shared keychain. |
-| Secrets in app runtimes | While the passcode is typed, the iOS and Android text fields hold it as a platform `String` the app can't wipe, and the JVM may move or copy byte arrays before the app clears them. Everything after the field (the bridge body, Rust's copies) is wiped, except what serde and the webview make on the desktop (§9.1). | A custom text field that keeps its input in a wipeable buffer; keep the review of app-side copies per release. |
-| Any device is you | A stolen, unlocked device holds my keys: it reads and sends as me until one of my other devices (or my recovery key, §3.3) removes it, which every member sees. This is inherent. With a recovery key and gating on, it can't remove my other devices, and the key takes the identity back on a new device. A member who skipped recovery is as before recovery existed, and a first binding is taken from any of the member's devices. Device links need their confirmation code (§3.2), so a leaked link alone adds nobody. | None for reading and sending (inherent; encryption at rest, on by default, covers a locked or powered-off device). Binding the first recovery key with more than one device's say-so. |
 | Pinned crypto deps | openmls 0.9 pins `libcrux-kem 0.0.9` and `libcrux-hmac-drbg 0.0.1` (panics on malformed or odd-length input, RUSTSEC-2026-0329/0330/0331) and, through its optional sqlite storage's `links = sqlite3`, `rusqlite 0.37` (bundled SQLite with CVE-2026-119375). The client never hands libcrux an unchecked key length (treecheck) and the server only binds client bytes as blobs. `.cargo/audit.toml` lists each ignored advisory with its reason; CI runs `cargo audit`. | Move to openmls 0.10 / `openmls_libcrux_crypto` 0.5 when released, then drop the ignores. |
 | At rest | Encryption at rest (§9.1) is on by default for new data dirs (but can be declined, and older dirs stay as they were); when on, an attacker who can *write* the data dir can roll a file back to an older encrypted version, or remove the vault and plant a plaintext dir; plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. | Remember "this dir is encrypted" outside the dir (Keychain) and refuse plaintext; a monotonic counter in the vault, bound into each file's AAD. |
+
+Accepted limitations. These issues are closed: they can't be prevented, or they are how the
+design works.
+* **M6 (#7).** The server can infer the group membership graph from which client polls which
+  mailboxes (§13); jittered polling only blurs timing. Batched fetches link a client's
+  mailboxes anyway. Hiding the client's IP address is the hoster's choice: front the server
+  with an OHTTP relay run by another party.
+* **Push metadata (#15).** The relay batches pushes (§8.9), but it and Apple can still link
+  devices woken in the same batch, and so learn likely co-membership tied to device tokens
+  (§13.2). OHTTP for wakes is the hoster's option. Users who need more turn notifications
+  off.
+* **Secrets in app runtimes (#20).** While the passcode is typed, the iOS and Android text
+  fields hold it as a platform `String` the app can't wipe, and the JVM may copy byte arrays
+  before the app clears them. Everything after the field is wiped (§9.1).
+* **Any device is you (#24).** A stolen, unlocked device holds my keys and reads and sends as
+  me until another of my devices or my recovery key (§3.3) removes it. This is inherent;
+  encryption at rest covers a locked or powered-off device, and device links need their
+  confirmation code (§3.2).

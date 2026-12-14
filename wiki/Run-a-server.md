@@ -157,6 +157,14 @@ Cloudflare terminates TLS, so it still receives the headers that carry them. If 
 server with a Cloudflare tunnel, treat Cloudflare as a party that sees which mailbox each
 client IP polls and when.
 
+### Hide client IP addresses with Oblivious HTTP
+
+The server sees which IP address polls which mailboxes, and so can infer who shares a group
+with whom. If that matters to you, front the server, and the push relay if you run one, with
+an Oblivious HTTP (OHTTP) relay run by a different party. The relay sees client IP addresses
+but not requests; your server sees requests but only the relay's address. Neither alone can
+link the two. Rainshadow doesn't ship an OHTTP relay or gateway; this is the hoster's choice.
+
 ## Run the server without Docker
 
 Docker is the recommended setup. Without it, you can run the same binary directly.

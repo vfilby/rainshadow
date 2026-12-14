@@ -8,6 +8,14 @@ release lists its commits.
 
 ## Unreleased
 
+### Epoch gossip, push batching, accepted limitations
+
+No protocol bump: older clients skip the new gossip message. Existing data directories load as they are.
+
+- Members compare epoch authenticators between the network group and open channels. A member whose copy of a group differs from another member's, or who hasn't caught up 5 minutes after someone else moved on, sees a warning in that conversation: the server may be showing members different histories. Secret and invite-only channels and queries aren't gossiped, so they stay unchecked (#8, narrowed).
+- The push relay sends pushes in batches, in random order, at a jittered interval. New `--batch-window` flag (`batch_window`, `RAINSHADOW_PUSH_BATCH_WINDOW`; seconds, default 3, 0 turns batching off). A push waits at most two windows (#15).
+- M6 (#7), push metadata (#15), secrets in app runtimes (#20) and any device is you (#24) are accepted limitations, listed after the known-limitations tables with the reasons. The server guide explains how to front the server with an Oblivious HTTP relay.
+
 ### Signed group mailboxes: no junk commits from outside a group
 
 Server API v3 and database schema 3. Update the server and every client together: a client refuses a server with another API version, and the server refuses commits from older clients. Existing data directories and server databases carry over on their own.

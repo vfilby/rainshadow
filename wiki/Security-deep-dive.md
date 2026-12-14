@@ -88,7 +88,9 @@ It stores no accounts, IP addresses, request logs, member lists, or names. Objec
   random jitter), from one IP address and usually one connection. A logging server could link a
   client's mailboxes, follow them from one epoch to the next, and see which clients poll the
   same mailbox. That reveals **who shares a group with whom**, by IP address, without names.
-  This is the biggest metadata weakness today (M6 in [Known limitations](#known-limitations)).
+  This is the biggest metadata weakness today, and an accepted one (M6 in
+  [Known limitations](#known-limitations)). A hoster who cares can front the server with an
+  Oblivious HTTP relay run by someone else; see [Run a server](Run-a-server).
 - **Which network a write is for.** Since writes need the network's key, the server knows the
   network ID while handling a write. It doesn't store it next to the object.
 - **Message volume and size buckets.** Sizes let it tell members' commits, which are usually
@@ -108,8 +110,10 @@ IDs; see [Run a server](Run-a-server) for how to turn that off.
 ### What a malicious server can do
 
 - **Withhold, delay, or drop messages**, for everyone or for some clients.
-- **Fork a group**, showing different members different commits. Members don't yet compare
-  epoch authenticators, so this goes unnoticed (L5).
+- **Fork a group**, showing different members different commits. For the network group and
+  open channels, members compare epoch authenticators across the two, and a member whose copy
+  differs, or who stays behind for 5 minutes, sees a warning. A fork of a secret or invite-only
+  channel or a query still goes unnoticed (L5).
 - **Refuse service** or delete everything.
 - **Correlate metadata** as described in the previous section, and share it with others.
 
@@ -333,7 +337,8 @@ With notifications on:
   tier. They don't see your device token.
 - **The push relay** sees device tokens and when each is woken, and the IP address of each
   sender. From timing, it can infer which devices are woken together, which suggests who shares
-  a group. It sees which slot of a wake permission each wake-up uses, a number that means
+  a group. The relay sends pushes in batches every few seconds, in random order, so this
+  narrows to devices woken in the same batch. It sees which slot of a wake permission each wake-up uses, a number that means
   nothing outside that permission.
 - **Apple** sees that your app received pushes, and when.
 - **The push relay and the rainshadow server together** could match a message at one time with
@@ -376,20 +381,34 @@ with the proposed fix in it.
 
 | ID | Limitation | Planned fix |
 |---|---|---|
-| M6 | The server can infer the membership graph of every group from which IP addresses poll which mailboxes. | Fetch each mailbox through Oblivious HTTP, in random order, with decoy fetches. |
-| L5 | A server that forks a group or withholds messages goes unnoticed. | Members compare epoch authenticators and alert on a mismatch. |
+| L5 | Members compare epoch authenticators for the network group and open channels only. A server that forks or withholds a secret or invite-only channel or a query goes unnoticed, because comparing those in the network group would show everyone who shares them. | Compare authenticators of a shared secret group in each pair's private conversation, or out of band. |
 | M1-residual | Network members see that someone received an invitation, when, how many, and roughly how big the group is. | Rotate inbox addresses every epoch, pad Welcomes to fixed sizes, add decoys. |
 | M2 | Network members can drain or poison another member's KeyPackages and watch when they're invited. | Rotate store addresses every epoch, and hand out claim tokens inside the network group. |
 | H2-residual | Only holders of a group's current epoch keys can post to its mailbox, but every network member holds an open channel's join key. One can stall external joins to the channel until a member's next commit, or make a joiner back off with a well-formed bad commit, leaving the joiner's leaf behind until its next join. Members can spam their own group. | Members confirm external joins in the new epoch; rate-limited anonymous tokens. |
 | Key squatting | A removed member with a modified client can keep write access to the network's storage for up to about 7 days. They can't read anything or write to any group's mailbox. | Per-network quotas. The server can't check a rotation against epoch keys, because the removed member holds the keys of the epoch the removal is posted in. |
 | L7 | Size buckets let the server tell members' commits from chat, and it sees which entries are external commits. | Pad commits and chat to shared sizes, with decoy traffic. |
-| Any device is you | A stolen unlocked device holds your keys: it reads and sends as you until you remove it. This is inherent. With a recovery key and gating on it can't remove your other devices, and the key takes the identity back. Someone who skipped recovery is as before, and a first recovery binding is taken from any of the member's devices. | None for reading and sending; encryption at rest covers a locked device. Binding the first recovery key with more than one device's say-so. |
 | Preview spoofing | Notification previews aren't signed. | Sign previews with the sender's MLS key. |
-| Push metadata | The push relay, with Apple or the rainshadow server, can link devices woken together. | Oblivious HTTP for wake-ups, wider batching, decoy wake-ups. |
-| Secrets in app runtimes | While you type the passcode, the phone apps' text field holds it as a string the app can't wipe. Everything after the field is wiped. | A text field that keeps its input in a wipeable buffer; review app-side copies each release. |
 | At rest | No rollback protection; plaintext from before encryption can survive in snapshots and backups; file sizes and counts show. | Remember encryption outside the directory, and add a monotonic counter. |
 | Signatures | MLS signatures are classical Ed25519. | Hybrid ML-DSA signatures when OpenMLS supports them. |
 | Pinned dependencies | OpenMLS 0.9 pins a libcrux KEM and DRBG with known panics on malformed input, and a SQLite build with a known CVE. Clients length-check every key before libcrux sees it, and the server only ever binds client bytes as values. `cargo audit` runs in CI; `.cargo/audit.toml` lists each accepted advisory with its reason. | Move to OpenMLS 0.10 and its libcrux backend when released. |
+
+These are accepted: they can't be prevented, or they're how the design works. Their issues
+are closed.
+
+- **M6 ([#7](https://github.com/vfilby/rainshadow/issues/7)).** The server can infer the
+  membership graph of every group from which IP addresses poll which mailboxes. Batched
+  fetches link a client's mailboxes anyway. Hiding IP addresses is the hoster's choice: an
+  Oblivious HTTP relay run by someone else, in front of the server.
+- **Push metadata ([#15](https://github.com/vfilby/rainshadow/issues/15)).** The relay
+  batches pushes, but it and Apple can still link devices woken in the same batch. Oblivious
+  HTTP for wake-ups is the hoster's option. If that's too much, turn notifications off.
+- **Secrets in app runtimes ([#20](https://github.com/vfilby/rainshadow/issues/20)).** While
+  you type the passcode, the phone apps' text field holds it as a string the app can't wipe.
+  Everything after the field is wiped.
+- **Any device is you ([#24](https://github.com/vfilby/rainshadow/issues/24)).** A stolen
+  unlocked device holds your keys: it reads and sends as you until you remove it. With a
+  recovery key and gating on, it can't remove your other devices, and the key takes the
+  identity back. Encryption at rest covers a locked device.
 
 The protocol also has deliberate prototype shortcuts, such as invites that need the op online
 and history for new devices coming from one other device. They're listed in
