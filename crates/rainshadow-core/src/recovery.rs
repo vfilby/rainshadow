@@ -711,7 +711,7 @@ impl Engine {
         let p = Payload::RecoveryOffer { binding };
         let mut cursor = MailboxCursor::new(k.clone());
         if let AppendOutcome::Appended { seq, .. } =
-            il.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await?
+            il.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?).await?
         {
             cursor.my_seqs.insert(seq);
         }
@@ -793,7 +793,7 @@ impl Engine {
         let il = self.invite_link(&url, &link.secret)?;
         let mut cursor = MailboxCursor::new(k.clone());
         if let AppendOutcome::Appended { seq, .. } =
-            il.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await?
+            il.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?).await?
         {
             cursor.my_seqs.insert(seq);
         }
@@ -906,7 +906,7 @@ impl Engine {
             welcome: to_bytes(&welcome)?,
             network: server_net.ok_or_else(|| ClientError::Invalid("network not ready".into()))?,
         };
-        let seq = match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await? {
+        let seq = match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?).await? {
             AppendOutcome::Appended { seq, .. } => seq,
             AppendOutcome::CommitConflict { .. } => 0,
         };

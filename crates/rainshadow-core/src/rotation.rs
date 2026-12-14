@@ -164,28 +164,40 @@ impl Engine {
     }
 
     /// After a rotation each open channel's join slot moved: publish where nobody has.
+    /// Also after an upgrade to signed epoch mailboxes, once the channel's legacy mailbox
+    /// is read (a commit there would make the join info stale at once).
     async fn republish_joins(&mut self, net: NetworkId) -> Result<()> {
         let n = self.net(net)?;
         let Some(ns) = n.network_secret.clone() else {
             return Ok(());
         };
-        let chans: Vec<(ChannelId, Vec<u8>)> = n
+        let chans: Vec<(ChannelId, Vec<u8>, bool)> = n
             .channels
             .iter()
             .filter(|c| !c.closed)
-            .map(|c| (cid(c), c.group.group_id.0.clone()))
+            .map(|c| (cid(c), c.group.group_id.0.clone(), c.group.legacy.is_some()))
             .collect();
-        for (c, gid) in chans {
+        let mut later = false;
+        for (c, gid, legacy) in chans {
             if self.dir_meta(net, &gid).invite_only {
+                continue;
+            }
+            if legacy {
+                later = true;
                 continue;
             }
             let k = kdf::join_keys(&kdf::channel_join_secret(&ns, &gid));
             let t = self.transport_for_net(net)?;
-            if t.get_slot(&k.mailbox).await?.is_none() {
+            // Empty, or join info from a release before signed epoch mailboxes, which no
+            // joiner can use any more (SPEC §6.7).
+            let current = t.get_slot(&k.mailbox).await?.is_some_and(|s| {
+                matches!(seal::open(&k.seal, &k.mailbox, &s), Ok(Payload::EpochJoinInfo { .. }))
+            });
+            if !current {
                 self.publish_join_info(&GroupRef::Channel(net, c)).await?;
             }
         }
-        self.net_mut(net)?.republish_joins = false;
+        self.net_mut(net)?.republish_joins = later;
         self.dirty = true;
         Ok(())
     }

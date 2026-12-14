@@ -18,6 +18,7 @@ pub mod api;
 pub mod app;
 pub mod b64;
 pub mod chantag;
+pub mod epoch;
 pub mod files;
 pub mod ids;
 pub mod invite;
@@ -29,10 +30,12 @@ pub mod seal;
 pub mod wake;
 pub mod wire;
 
-/// Server API version: the `/v2/...` paths and `ServerInfo::protocol`. v2 (with client
-/// protocol v3): per-network write keys and scoped objects. The derivation labels kept their
-/// own versions (`rainshadow/v1/...`, `rainshadow/v3/...`).
-pub const PROTOCOL_VERSION: &str = "v2";
+/// Server API version: `ServerInfo::protocol` (the paths stayed `/v2/...`). v2 (with client
+/// protocol v3): per-network write keys and scoped objects. v3: signed epoch mailboxes
+/// (`epoch`): appends to them carry a signature by an epoch key, commits are no longer
+/// flagged, and the server refuses the old commit flag. The derivation labels kept their
+/// own versions (`rainshadow/v1/...`, `rainshadow/v3/...`, `rainshadow/v4/...`).
+pub const PROTOCOL_VERSION: &str = "v3";
 
 /// Client-to-client protocol revision (SPEC.md, top). Invite links carry `v=<this>` and
 /// local state records it; anything else is refused with a clear error. v2: group labels

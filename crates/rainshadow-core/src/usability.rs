@@ -315,7 +315,7 @@ impl Engine {
         if group.members().count() > 1 {
             let prop = group.leave_group(&self.provider, &signer).map_err(mls)?;
             let sealed = seal::seal(&rec.cur.seal, &rec.cur.mailbox, &Payload::Mls(to_bytes(&prop)?))?;
-            t.append(&rec.cur.mailbox, sealed, false).await?;
+            t.append_epoch(&rec.cur, sealed).await?;
         }
         Ok(())
     }
@@ -660,7 +660,6 @@ mod fetch_group_tests {
             entries: vec![FetchedEntry {
                 seq,
                 sealed: vec![seq as u8],
-                commit: false,
             }],
             more: false,
         }
@@ -689,7 +688,7 @@ mod fetch_group_tests {
         async fn revoke_invite(&self, _: &MailboxId, _: &Secret32) -> Result<(), TransportError> {
             unreachable!()
         }
-        async fn append(&self, _: &WriteAuth, _: &MailboxId, _: Vec<u8>, _: bool) -> Result<AppendOutcome, TransportError> {
+        async fn append(&self, _: &WriteAuth, _: &MailboxId, _: Vec<u8>, _: Option<rainshadow_proto::api::EpochSignature>) -> Result<AppendOutcome, TransportError> {
             unreachable!()
         }
         async fn fetch(&self, stored: &MailboxId, after: u64, _: u32) -> Result<FetchPage, TransportError> {

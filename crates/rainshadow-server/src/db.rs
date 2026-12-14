@@ -11,17 +11,18 @@
 use std::sync::Mutex;
 
 use rainshadow_proto::api::{
-    KEY_GRACE_SECS, MAX_COMMITS_PER_MAILBOX, MAX_ENTRIES_PER_MAILBOX, MAX_FETCH_BYTES, MAX_INVITE_ENTRIES,
+    KEY_GRACE_SECS, MAX_ENTRIES_PER_MAILBOX, MAX_FETCH_BYTES, MAX_INVITE_ENTRIES, MAX_JOINS_PER_MAILBOX,
     REKEY_WINDOW_SECS,
 };
 use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
 
 /// Schema migrations, in order; `PRAGMA user_version` counts how many have run. Released
 /// entries are never edited or reordered: a schema change is a new entry at the end.
 ///
 /// The first is the schema as it stood before versioning, written idempotently so it also
 /// adopts databases from those servers (their `user_version` is 0).
-const MIGRATIONS: &[&str] = &[SCHEMA_1, SCHEMA_2];
+const MIGRATIONS: &[&str] = &[SCHEMA_1, SCHEMA_2, SCHEMA_3];
 
 /// The schema version this server writes.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -98,24 +99,48 @@ const SCHEMA_2: &str = "
 ALTER TABLE mailboxes ADD COLUMN kind INTEGER;
 ";
 
-/// Which write path an append comes through. A mailbox keeps the kind of its first append;
-/// an invite append to a scoped mailbox is refused, while a scoped append to an invite
-/// mailbox takes it over (a scoped stored ID is a hash nobody can pick, so the invite
-/// registration under it can only be a squat, made after the sweep forgot the mailbox).
+/// Signed epoch mailboxes (SPEC §6.2). `digest` is SHA-256 of a signed entry's payload, so
+/// nobody who can read the mailbox can replay its entries; NULL for every other entry.
+/// `is_commit` keeps its name but now marks entries signed with the join key (external
+/// commits), the only ones the server caps; the commit flag of older entries stays as it
+/// was, in mailboxes that no signed append can reach.
+const SCHEMA_3: &str = "
+ALTER TABLE entries ADD COLUMN digest BLOB;
+CREATE INDEX IF NOT EXISTS entries_digest ON entries (mailbox, digest) WHERE digest IS NOT NULL;
+";
+
+/// Which write path an append comes through. A mailbox keeps the kind of its first append.
+/// An invite append to a scoped or signed mailbox is refused, and so is an unsigned append
+/// to a signed one. A scoped append takes over an invite mailbox and a signed append takes
+/// over an invite or scoped one, deleting what is there: the IDs of both are hashes nobody
+/// can pick (a signed one of keys only an epoch's members or joiners hold), so an earlier
+/// write of another kind under them can only be a squat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailboxKind {
-    /// `POST /v2/n/{net}/mailbox/{id}` with the network key (stored under the outer ID).
+    /// `POST /v2/n/mailbox` with the network key (stored under the outer ID).
     Scoped = 0,
-    /// `POST /v2/invite/{id}` with the invite key registered for that raw ID.
+    /// `POST /v2/invite` with the invite key registered for that raw ID.
     Invite = 1,
+    /// `POST /v2/n/mailbox` with the network key and an epoch signature: an epoch mailbox.
+    Signed = 2,
 }
 
 impl MailboxKind {
     /// Live entries a mailbox of this kind holds.
     pub fn max_entries(self) -> u64 {
         match self {
-            MailboxKind::Scoped => MAX_ENTRIES_PER_MAILBOX,
+            MailboxKind::Scoped | MailboxKind::Signed => MAX_ENTRIES_PER_MAILBOX,
             MailboxKind::Invite => MAX_INVITE_ENTRIES,
+        }
+    }
+
+    /// Whether an append of this kind takes over a mailbox of kind `have`, rather than
+    /// being refused.
+    fn takes_over(self, have: i64) -> bool {
+        match self {
+            MailboxKind::Invite => false,
+            MailboxKind::Scoped => have == MailboxKind::Invite as i64,
+            MailboxKind::Signed => true,
         }
     }
 }
@@ -200,11 +225,10 @@ pub enum KeyState {
 /// Result of [`Db::append`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppendOutcome {
-    /// `first_commit_seq` is set for commit appends: the lowest live commit seq in the
-    /// mailbox, possibly `seq` itself.
-    Appended { seq: u64, first_commit_seq: Option<u64> },
-    /// `commit: true` but the mailbox already holds [`MAX_COMMITS_PER_MAILBOX`] live
-    /// commits; `commit_seq` is the first of them.
+    /// Stored at `seq`, or a signed payload already live in the mailbox, at `seq`.
+    Appended { seq: u64 },
+    /// A join-signed append, but the mailbox already holds [`MAX_JOINS_PER_MAILBOX`] live
+    /// ones; `commit_seq` is the first of them.
     Conflict { commit_seq: u64 },
     /// The mailbox holds [`MAX_ENTRIES_PER_MAILBOX`] live entries.
     Full,
@@ -216,7 +240,6 @@ pub enum AppendOutcome {
 pub struct StoredEntry {
     pub seq: u64,
     pub payload: Vec<u8>,
-    pub commit: bool,
 }
 
 /// Rows removed by one [`Db::sweep`].
@@ -318,15 +341,17 @@ impl Db {
         Ok(())
     }
 
-    /// Appends to a mailbox. Commit entries are capped at [`MAX_COMMITS_PER_MAILBOX`] live
-    /// ones per mailbox and all entries at [`MAX_ENTRIES_PER_MAILBOX`]. The checks, the seq
-    /// bump and the insert happen in one transaction under the connection lock, so
-    /// concurrent appends get dense, unique seqs and the commit order is total.
+    /// Appends to a mailbox (SPEC §6.2). In a [`MailboxKind::Signed`] mailbox, entries
+    /// signed with the join key (`join`) are capped at [`MAX_JOINS_PER_MAILBOX`] live ones,
+    /// and a payload already live there isn't stored twice (its seq is the answer); every
+    /// mailbox holds at most [`MailboxKind::max_entries`]. The checks, the seq bump and the
+    /// insert happen in one transaction under the connection lock, so concurrent appends
+    /// get dense, unique seqs and the order is total.
     pub fn append(
         &self,
         id: &[u8; 32],
         payload: &[u8],
-        commit: bool,
+        join: bool,
         kind: MailboxKind,
         now: u64,
         ttl: u64,
@@ -343,19 +368,31 @@ impl Db {
         if let Some((_, Some(k))) = existing
             && k != kind as i64
         {
-            match kind {
-                // An invite key never writes into a network's mailbox.
-                MailboxKind::Invite => return Ok(AppendOutcome::WrongKind),
-                // The network takes back a mailbox that an invite key squatted while the
-                // sweep had forgotten it (see `MailboxKind`): junk and registration go.
-                MailboxKind::Scoped => {
-                    tx.execute("DELETE FROM entries WHERE mailbox = ?1", [&id[..]])?;
-                    tx.execute("DELETE FROM invites WHERE mailbox = ?1", [&id[..]])?;
-                    tx.execute(
-                        "UPDATE mailboxes SET kind = ?2 WHERE id = ?1",
-                        params![&id[..], kind as i64],
-                    )?;
-                }
+            if !kind.takes_over(k) {
+                return Ok(AppendOutcome::WrongKind);
+            }
+            // Take back a mailbox that was squatted under another kind (see
+            // `MailboxKind`): junk and any invite registration go.
+            tx.execute("DELETE FROM entries WHERE mailbox = ?1", [&id[..]])?;
+            tx.execute("DELETE FROM invites WHERE mailbox = ?1", [&id[..]])?;
+            tx.execute(
+                "UPDATE mailboxes SET kind = ?2 WHERE id = ?1",
+                params![&id[..], kind as i64],
+            )?;
+        }
+        let signed = kind == MailboxKind::Signed;
+        let digest: Option<[u8; 32]> = signed.then(|| Sha256::digest(payload).into());
+        if let Some(d) = &digest {
+            // A replay (or a retry of a write that went through) is answered, not stored.
+            let had: Option<i64> = tx
+                .query_row(
+                    "SELECT seq FROM entries WHERE mailbox = ?1 AND digest = ?2 AND created > ?3",
+                    params![&id[..], &d[..], cutoff(now, ttl)],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(seq) = had {
+                return Ok(AppendOutcome::Appended { seq: seq as u64 });
             }
         }
         let live: i64 = tx.query_row(
@@ -366,20 +403,19 @@ impl Db {
         if live as u64 >= kind.max_entries() {
             return Ok(AppendOutcome::Full);
         }
-        let mut first_commit_seq = None;
-        if commit {
+        let join = join && signed;
+        if join {
             let (n, first): (i64, Option<i64>) = tx.query_row(
                 "SELECT COUNT(*), MIN(seq) FROM entries
                  WHERE mailbox = ?1 AND is_commit = 1 AND created > ?2",
                 params![&id[..], cutoff(now, ttl)],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            if n as u64 >= MAX_COMMITS_PER_MAILBOX {
+            if n as u64 >= MAX_JOINS_PER_MAILBOX {
                 return Ok(AppendOutcome::Conflict {
                     commit_seq: first.unwrap_or(0) as u64,
                 });
             }
-            first_commit_seq = first.map(|s| s as u64);
         }
         let seq = existing.map(|(last, _)| last).unwrap_or(0) + 1;
         let now = clamp_i64(now);
@@ -392,16 +428,12 @@ impl Db {
             params![&id[..], seq, now, kind as i64],
         )?;
         tx.execute(
-            "INSERT INTO entries (mailbox, seq, payload, is_commit, created)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![&id[..], seq, payload, commit, now],
+            "INSERT INTO entries (mailbox, seq, payload, is_commit, created, digest)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![&id[..], seq, payload, join, now, digest.as_ref().map(|d| &d[..])],
         )?;
         tx.commit()?;
-        let seq = seq as u64;
-        Ok(AppendOutcome::Appended {
-            seq,
-            first_commit_seq: commit.then(|| first_commit_seq.unwrap_or(seq)),
-        })
+        Ok(AppendOutcome::Appended { seq: seq as u64 })
     }
 
     /// Live entries with `seq > after`, ascending, at most `limit` entries and at most
@@ -431,7 +463,7 @@ impl Db {
     ) -> rusqlite::Result<(Vec<StoredEntry>, bool)> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
-            "SELECT seq, payload, is_commit FROM entries
+            "SELECT seq, payload FROM entries
              WHERE mailbox = ?1 AND seq > ?2 AND created > ?3
              ORDER BY seq LIMIT ?4",
         )?;
@@ -442,7 +474,6 @@ impl Db {
                     Ok(StoredEntry {
                         seq: r.get::<_, i64>(0)? as u64,
                         payload: r.get(1)?,
-                        commit: r.get(2)?,
                     })
                 },
             )?
@@ -743,8 +774,8 @@ impl Db {
         // A mailbox a network writes through its scope is not up for registration.
         let scoped = tx
             .query_row(
-                "SELECT 1 FROM mailboxes WHERE id = ?1 AND kind = ?2",
-                params![&mailbox[..], MailboxKind::Scoped as i64],
+                "SELECT 1 FROM mailboxes WHERE id = ?1 AND kind IN (?2, ?3)",
+                params![&mailbox[..], MailboxKind::Scoped as i64, MailboxKind::Signed as i64],
                 |_| Ok(()),
             )
             .optional()?

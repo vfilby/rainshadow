@@ -43,7 +43,7 @@ use rainshadow_proto::api::{
     MAX_FETCH_LIMIT,
     MAX_INVITE_TTL_SECS,
     MAX_KP_PER_DEPOSIT, MAX_PAYLOAD, RegisterInviteRequest, RotateKeyRequest, ServerInfo,
-    SlotBody, FEATURE_IDS_IN_HEADERS, ID_HEADER, NET_HEADER,
+    Signer, SlotBody, FEATURE_IDS_IN_HEADERS, ID_HEADER, NET_HEADER,
 };
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::ids::{MailboxId, ServerNetId};
@@ -174,6 +174,9 @@ enum ApiError {
     BadRequest(&'static str),
     Unauthorized,
     BadTicket,
+    /// An epoch mailbox append whose signature is missing, malformed, for another mailbox
+    /// or wrong.
+    BadSignature,
     NotFound,
     TooLarge,
     Conflict(u64),
@@ -189,6 +192,7 @@ impl IntoResponse for ApiError {
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
             ApiError::BadTicket => (StatusCode::FORBIDDEN, "bad_ticket"),
+            ApiError::BadSignature => (StatusCode::FORBIDDEN, "bad_signature"),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             ApiError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
             ApiError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
@@ -447,30 +451,29 @@ async fn key_rotate(
 async fn do_append(
     state: &AppState,
     id: MailboxId,
-    req: AppendRequest,
+    payload: B64,
+    join: bool,
     kind: MailboxKind,
 ) -> ApiResult<axum::Json<AppendResponse>> {
-    check_payload(&req.payload)?;
+    check_payload(&payload)?;
     log_id(state, "append", &id);
     let outcome = with_db(state, move |db, now, ttl| {
-        db.append(id.as_bytes(), &req.payload.0, req.commit, kind, now, ttl)
+        db.append(id.as_bytes(), &payload.0, join, kind, now, ttl)
     })
     .await?;
     match outcome {
-        AppendOutcome::Appended {
-            seq,
-            first_commit_seq,
-        } => Ok(axum::Json(AppendResponse {
-            seq,
-            first_commit_seq,
-        })),
+        AppendOutcome::Appended { seq } => Ok(axum::Json(AppendResponse { seq })),
         AppendOutcome::Conflict { commit_seq } => Err(ApiError::Conflict(commit_seq)),
         AppendOutcome::Full => Err(ApiError::Full),
-        // The key is good for the other write path, not for this mailbox.
+        // The key is good for the other write path, not for this mailbox; or an unsigned
+        // append to an epoch mailbox.
         AppendOutcome::WrongKind => Err(ApiError::Unauthorized),
     }
 }
 
+/// An append in a network's scope. With an epoch signature (SPEC §6.2) the inner ID must
+/// be the one the signature's two keys name, and the signature must verify: then the
+/// mailbox is an epoch mailbox, which takes no unsigned appends.
 async fn net_append(
     State(state): State<AppState>,
     Net(net): Net,
@@ -480,7 +483,18 @@ async fn net_append(
 ) -> ApiResult<axum::Json<AppendResponse>> {
     require_net_key(&state, &headers, net).await?;
     let req: AppendRequest = read_json(body).await?;
-    do_append(&state, kdf::scoped_id(&net, &id), req, MailboxKind::Scoped).await
+    if req.commit {
+        return Err(ApiError::BadRequest("commit_flag_retired"));
+    }
+    let Some(sig) = &req.signed else {
+        return do_append(&state, kdf::scoped_id(&net, &id), req.payload, false, MailboxKind::Scoped).await;
+    };
+    check_payload(&req.payload)?;
+    if rainshadow_proto::epoch::verify(sig, &req.payload.0) != Some(id) {
+        return Err(ApiError::BadSignature);
+    }
+    let join = sig.by == Signer::Join;
+    do_append(&state, kdf::scoped_id(&net, &id), req.payload, join, MailboxKind::Signed).await
 }
 
 async fn net_slot_put(
@@ -583,7 +597,7 @@ async fn invite_append(
 ) -> ApiResult<axum::Json<AppendResponse>> {
     require_invite_key(&state, &headers, id).await?;
     let req: AppendRequest = read_json(body).await?;
-    if req.commit {
+    if req.commit || req.signed.is_some() {
         return Err(ApiError::BadRequest("no_commits_here"));
     }
     // Invite mailboxes carry JoinRequests, not a group's traffic: a smaller payload cap than
@@ -591,7 +605,7 @@ async fn invite_append(
     if req.payload.0.len() > rainshadow_proto::api::MAX_INVITE_PAYLOAD {
         return Err(ApiError::TooLarge);
     }
-    do_append(&state, id, req, MailboxKind::Invite).await
+    do_append(&state, id, req.payload, false, MailboxKind::Invite).await
 }
 
 async fn invite_revoke(
@@ -633,7 +647,6 @@ fn page(entries: Vec<crate::db::StoredEntry>, more: bool) -> FetchResponse {
             .map(|e| Entry {
                 seq: e.seq,
                 payload: B64(e.payload),
-                commit: e.commit,
             })
             .collect(),
         more,

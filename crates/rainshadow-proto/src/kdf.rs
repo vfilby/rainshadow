@@ -85,9 +85,17 @@ pub fn static_pair(secret: &Secret32, mb: &[u8], seal: &[u8], suffix: &[u8]) -> 
     pair(&static_prk(secret), mb, seal, suffix)
 }
 
-/// Per-epoch message mailbox of any MLS group (network, channel, query).
-/// `epoch_secret` = MLS `export_secret(EXPORTER_LABEL, b"", 32)` in that epoch.
+/// Per-epoch message mailbox of any MLS group (network, channel, query): the inner ID is
+/// bound to the epoch's signing keys (`crate::epoch`, SPEC §4). `epoch_secret` = MLS
+/// `export_secret(EXPORTER_LABEL, b"", 32)` in that epoch.
 pub fn epoch_keys(epoch_secret: &[u8; 32]) -> MailboxKeys {
+    crate::epoch::EpochKeys::derive(epoch_secret).keys
+}
+
+/// The epoch mailbox as releases before signed epoch mailboxes derived it (same seal key,
+/// inner ID from [`INFO_MAILBOX_MSG`]). A client reads it once after upgrading, for what
+/// was posted there before (SPEC §6.7); nothing writes to it any more.
+pub fn legacy_epoch_keys(epoch_secret: &[u8; 32]) -> MailboxKeys {
     let prk = Hkdf::<Sha256>::from_prk(epoch_secret).expect("32-byte PRK is valid");
     pair(&prk, INFO_MAILBOX_MSG, INFO_SEAL_MSG, &[])
 }
@@ -248,6 +256,10 @@ mod tests {
             SCOPE_DOMAIN,
             KEY_HASH_DOMAIN,
             KEY_PROBE_DOMAIN,
+            crate::epoch::INFO_SIGN_MEMBER,
+            crate::epoch::INFO_SIGN_JOIN,
+            crate::epoch::MAILBOX_DOMAIN,
+            crate::epoch::APPEND_DOMAIN,
             MSGID_DOMAIN,
             FINGERPRINT_DOMAIN,
         ];
@@ -276,6 +288,7 @@ mod tests {
             welcome_keys(&s, &m),
             kp_device_keys(&s, &m, b"key"),
             epoch_keys(&[7u8; 32]),
+            legacy_epoch_keys(&[7u8; 32]),
         ];
         for i in 0..all.len() {
             assert_ne!(all[i].mailbox.0, all[i].seal.0);

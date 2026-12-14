@@ -12,11 +12,13 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use rainshadow_proto::api::{
-    self, AppendResponse, CommitConflict, FetchResponse, KpCountResponse,
-    MAX_COMMITS_PER_MAILBOX, MAX_ENTRIES_PER_MAILBOX, MAX_FETCH_BYTES, MAX_FETCH_LIMIT,
+    self, AppendRequest, AppendResponse, CommitConflict, EpochSignature, FetchResponse, KpCountResponse,
+    MAX_ENTRIES_PER_MAILBOX, MAX_FETCH_BYTES, MAX_FETCH_LIMIT, MAX_JOINS_PER_MAILBOX,
     MAX_KP_PER_DEPOSIT, MAX_PAYLOAD, ServerInfo, SlotBody,
 };
 use rainshadow_proto::b64;
+use rainshadow_proto::b64::B64;
+use rainshadow_proto::epoch::{EpochKeys, EpochWriter};
 use rainshadow_proto::ids::{MailboxId, ServerNetId};
 use rainshadow_proto::kdf;
 use rainshadow_server::db::MailboxKind;
@@ -126,6 +128,36 @@ async fn append(app: &Router, id: &MailboxId, payload: &[u8], commit: bool) -> R
     .await
 }
 
+/// An epoch's keys (SPEC §4), from a made-up epoch secret.
+fn epoch(n: u8) -> EpochKeys {
+    EpochKeys::derive(&[n; 32])
+}
+
+fn member(n: u8) -> EpochWriter {
+    EpochWriter::member(&epoch(n))
+}
+
+fn joiner(n: u8) -> EpochWriter {
+    let k = epoch(n);
+    EpochWriter::joiner(k.member_pub(), k.join.clone())
+}
+
+/// An append to inner ID `id` carrying `sig` (or none).
+async fn append_with(app: &Router, id: &MailboxId, payload: &[u8], sig: Option<EpochSignature>) -> Resp {
+    let body = serde_json::to_string(&AppendRequest {
+        payload: B64(payload.to_vec()),
+        commit: false,
+        signed: sig,
+    })
+    .unwrap();
+    call_h(app, Method::POST, api::NET_MAILBOX_PATH, Some(&NET), Some(id), Some(TOKEN), Some(body)).await
+}
+
+/// A signed append to `w`'s epoch mailbox.
+async fn append_signed(app: &Router, w: &EpochWriter, payload: &[u8]) -> Resp {
+    append_with(app, &w.mailbox(), payload, Some(w.sign(payload))).await
+}
+
 async fn fetch(app: &Router, id: &MailboxId, after: u64, limit: Option<u32>) -> FetchResponse {
     let mut uri = format!("{}?after={after}", api::MAILBOX_PATH);
     if let Some(l) = limit {
@@ -168,7 +200,7 @@ async fn info() {
     assert_eq!(r.status, StatusCode::OK);
     let i: ServerInfo = r.json();
     assert_eq!(i.software, "rainshadow");
-    assert_eq!(i.protocol, "v2");
+    assert_eq!(i.protocol, "v3");
     assert_eq!(i.ttl_secs, TTL);
     assert_eq!(i.max_payload, MAX_PAYLOAD as u64);
 }
@@ -187,7 +219,6 @@ async fn append_and_fetch() {
     let seqs: Vec<u64> = all.entries.iter().map(|e| e.seq).collect();
     assert_eq!(seqs, vec![1, 2, 3]);
     assert_eq!(all.entries[1].payload.0, b"two");
-    assert!(all.entries.iter().all(|e| !e.commit));
 
     let page = fetch(&s.app, &id, 0, Some(2)).await;
     assert_eq!(page.entries.len(), 2);
@@ -233,54 +264,86 @@ async fn unknown_ids_behave_as_empty() {
     assert_eq!(kp_count(&s.app, &id).await, 0);
 }
 
-/// v1 (security review H2): later commits are stored too, so a junk "commit" can't
-/// squat the slot; each commit append reports the first commit's seq.
+/// The commit flag is retired: an older client's commit append is refused rather than
+/// stored as something it would then merge on its own.
 #[tokio::test]
-async fn later_commits_are_kept_and_report_the_first() {
+async fn the_commit_flag_is_refused() {
     let s = server();
-    let id = mid(4);
-    assert_eq!(append(&s.app, &id, b"app", false).await.status, StatusCode::OK);
-    let c1 = append(&s.app, &id, b"commit-a", true).await;
-    assert_eq!(c1.status, StatusCode::OK);
-    let r1 = c1.json::<AppendResponse>();
-    assert_eq!((r1.seq, r1.first_commit_seq), (2, Some(2)));
-
-    let c2 = append(&s.app, &id, b"commit-b", true).await;
-    assert_eq!(c2.status, StatusCode::OK);
-    let r2 = c2.json::<AppendResponse>();
-    assert_eq!((r2.seq, r2.first_commit_seq), (3, Some(2)));
-
-    // Plain appends don't carry the field.
-    let a = append(&s.app, &id, b"app2", false).await;
-    let ra = a.json::<AppendResponse>();
-    assert_eq!((ra.seq, ra.first_commit_seq), (4, None));
-    assert!(!String::from_utf8_lossy(&a.body).contains("first_commit_seq"));
-
-    let f = fetch(&s.app, &id, 0, None).await;
-    let commits: Vec<(u64, Vec<u8>)> = f
-        .entries
-        .iter()
-        .filter(|e| e.commit)
-        .map(|e| (e.seq, e.payload.0.clone()))
-        .collect();
-    assert_eq!(commits, vec![(2, b"commit-a".to_vec()), (3, b"commit-b".to_vec())]);
+    let r = append(&s.app, &mid(4), b"commit", true).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(r.error(), "commit_flag_retired");
+    assert!(fetch(&s.app, &mid(4), 0, None).await.entries.is_empty());
 }
 
+/// Security review H2-residual (#11): an epoch mailbox takes only appends signed by one of
+/// the epoch keys its ID is bound to. A network key holder without them (an ex-member, a
+/// squatted key, a network member outside the group) can't post junk commits there, and
+/// can't replay what it reads.
 #[tokio::test]
-async fn commits_per_mailbox_are_capped() {
+async fn junk_commits_without_the_epoch_key_are_refused() {
     let s = server();
-    let id = mid(41);
-    for i in 0..MAX_COMMITS_PER_MAILBOX {
-        let r = append(&s.app, &id, format!("c{i}").as_bytes(), true).await;
+    let m = member(1);
+    let id = m.mailbox();
+
+    // Before anyone in the epoch writes, an unsigned squat under its ID...
+    assert_eq!(append(&s.app, &id, b"squat", false).await.status, StatusCode::OK);
+    // ...is swept away by the first signed append.
+    let r = append_signed(&s.app, &m, b"commit-a").await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json::<AppendResponse>().seq, 2);
+    let f = fetch(&s.app, &id, 0, None).await;
+    assert_eq!(f.entries.iter().map(|e| e.payload.0.clone()).collect::<Vec<_>>(), vec![b"commit-a".to_vec()]);
+
+    // No signature: refused once the mailbox is an epoch mailbox.
+    let r = append(&s.app, &id, b"junk", false).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    // Another epoch's key, claiming to be this one's.
+    let other = member(2);
+    let forged = EpochWriter { member_pub: m.member_pub, join_pub: m.join_pub, ..other.clone() };
+    let r = append_signed(&s.app, &forged, b"junk").await;
+    assert_eq!((r.status, r.error()), (StatusCode::FORBIDDEN, "bad_signature".into()));
+    // A good signature, for another mailbox.
+    let r = append_with(&s.app, &id, b"junk", Some(other.sign(b"junk"))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    // A signature over other bytes.
+    let r = append_with(&s.app, &id, b"junk", Some(m.sign(b"commit-a"))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    // Malformed keys.
+    let mut bad = m.sign(b"junk");
+    bad.member = B64(vec![1; 31]);
+    assert_eq!(append_with(&s.app, &id, b"junk", Some(bad)).await.status, StatusCode::FORBIDDEN);
+
+    // A replay of what anyone can read there is answered with the seq it has, not stored.
+    let r = append_with(&s.app, &id, b"commit-a", Some(m.sign(b"commit-a"))).await;
+    assert_eq!(r.json::<AppendResponse>().seq, 2);
+    // Members' entries aren't capped and carry no flag (SPEC §14, L7).
+    for i in 0..(MAX_JOINS_PER_MAILBOX + 4) {
+        assert_eq!(append_signed(&s.app, &m, format!("m{i}").as_bytes()).await.status, StatusCode::OK);
+    }
+    let f = fetch(&s.app, &id, 0, Some(MAX_FETCH_LIMIT)).await;
+    assert_eq!(f.entries.len() as u64, 1 + MAX_JOINS_PER_MAILBOX + 4);
+    let raw = String::from_utf8_lossy(&call_h(&s.app, Method::GET, api::MAILBOX_PATH, None, Some(&outer(&id)), None, None).await.body).to_string();
+    assert!(!raw.contains("commit"), "{raw}");
+}
+
+/// Every network member can read an open channel's join key, so join-signed appends
+/// (external commits) are capped per epoch mailbox; members' appends aren't.
+#[tokio::test]
+async fn join_signed_appends_are_capped() {
+    let s = server();
+    let (m, j) = (member(41), joiner(41));
+    assert_eq!(append_signed(&s.app, &m, b"app").await.status, StatusCode::OK);
+    for i in 0..MAX_JOINS_PER_MAILBOX {
+        let r = append_signed(&s.app, &j, format!("c{i}").as_bytes()).await;
         assert_eq!(r.status, StatusCode::OK);
     }
-    let r = append(&s.app, &id, b"one too many", true).await;
+    let r = append_signed(&s.app, &j, b"one too many").await;
     assert_eq!(r.status, StatusCode::CONFLICT);
     let cc: CommitConflict = r.json();
     assert_eq!(cc.error, "commit_conflict");
-    assert_eq!(cc.commit_seq, 1);
-    // App messages still go through.
-    assert_eq!(append(&s.app, &id, b"app", false).await.status, StatusCode::OK);
+    assert_eq!(cc.commit_seq, 2);
+    // Members still get through, commits included.
+    assert_eq!(append_signed(&s.app, &m, b"member commit").await.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -323,15 +386,16 @@ async fn fetch_is_capped_by_bytes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn concurrent_commits_get_a_total_order() {
     let s = server();
-    let id = mid(5);
+    let id = member(5).mailbox();
     let n = 48;
     let mut tasks = Vec::new();
     for i in 0..n {
         let app = s.app.clone();
         tasks.push(tokio::spawn(async move {
-            // Interleave plain appends with the commits.
+            // Interleave members' appends with external commits.
             let commit = i % 4 != 0;
-            let r = append(&app, &id, format!("p{i}").as_bytes(), commit).await;
+            let w = if commit { joiner(5) } else { member(5) };
+            let r = append_signed(&app, &w, format!("p{i}").as_bytes()).await;
             (commit, r.status, r.body)
         }));
     }
@@ -348,19 +412,18 @@ async fn concurrent_commits_get_a_total_order() {
             other => panic!("unexpected {other:?}"),
         }
     }
-    // 36 commits race; exactly MAX_COMMITS_PER_MAILBOX are stored, the rest are refused.
-    assert_eq!(stored.len() as u64, MAX_COMMITS_PER_MAILBOX);
-    assert_eq!(capped.len() as u64, 36 - MAX_COMMITS_PER_MAILBOX);
+    // 36 external commits race; exactly MAX_JOINS_PER_MAILBOX are stored, the rest are
+    // refused.
+    assert_eq!(stored.len() as u64, MAX_JOINS_PER_MAILBOX);
+    assert_eq!(capped.len() as u64, 36 - MAX_JOINS_PER_MAILBOX);
     assert_eq!(plain, 12);
-    // Everyone agrees on which commit came first.
+    // Everyone agrees on which one came first.
     let first = stored.iter().map(|r| r.seq).min().unwrap();
-    assert!(stored.iter().all(|r| r.first_commit_seq == Some(first)));
     assert!(capped.iter().all(|&s| s == first));
 
     let f = fetch(&s.app, &id, 0, None).await;
-    let total = 12 + MAX_COMMITS_PER_MAILBOX;
+    let total = 12 + MAX_JOINS_PER_MAILBOX;
     assert_eq!(f.entries.len() as u64, total);
-    assert_eq!(f.entries.iter().filter(|e| e.commit).count() as u64, MAX_COMMITS_PER_MAILBOX);
     let seqs: Vec<u64> = f.entries.iter().map(|e| e.seq).collect();
     assert_eq!(seqs, (1..=total).collect::<Vec<_>>(), "seqs are dense and ascending");
 }
@@ -644,14 +707,16 @@ async fn seq_counter_survives_entry_expiry() {
 #[tokio::test]
 async fn expired_commits_do_not_count() {
     let s = server();
-    let id = mid(31);
-    append(&s.app, &id, b"c", true).await;
+    let j = joiner(31);
+    for i in 0..MAX_JOINS_PER_MAILBOX {
+        append_signed(&s.app, &j, &[i as u8]).await;
+    }
+    assert_eq!(append_signed(&s.app, &j, b"c").await.status, StatusCode::CONFLICT);
     s.clock.advance(TTL);
-    // The expired commit is invisible: the next one is reported as the first.
-    let r = append(&s.app, &id, b"c2", true).await;
+    // The expired ones are gone from the cap, and from the replay check.
+    let r = append_signed(&s.app, &j, &[0]).await;
     assert_eq!(r.status, StatusCode::OK);
-    let r = r.json::<AppendResponse>();
-    assert_eq!((r.seq, r.first_commit_seq), (2, Some(2)));
+    assert_eq!(r.json::<AppendResponse>().seq, MAX_JOINS_PER_MAILBOX + 1);
 }
 
 #[tokio::test]
@@ -662,8 +727,9 @@ async fn state_persists_across_restart() {
     let id = mid(40);
     {
         let s = server_with_db(Db::open(&p).unwrap());
-        append(&s.app, &id, b"a", true).await;
+        append(&s.app, &id, b"a", false).await;
         append(&s.app, &id, b"b", false).await;
+        append_signed(&s.app, &member(40), b"e").await;
         slot_put(&s.app, &id, b"slot").await;
         kp_deposit(&s.app, &id, &[b"kp"]).await;
         s.state.db().meta_set("note", "persisted").unwrap();
@@ -674,9 +740,11 @@ async fn state_persists_across_restart() {
         // The network and its key survived too: writes still work.
         let s = server_with_db(db);
         assert_eq!(fetch(&s.app, &id, 0, None).await.entries.len(), 2);
-        let c = append(&s.app, &id, b"c", true).await.json::<AppendResponse>();
-        assert_eq!((c.seq, c.first_commit_seq), (3, Some(1)));
-        assert_eq!(append(&s.app, &id, b"d", false).await.json::<AppendResponse>().seq, 4);
+        assert_eq!(append(&s.app, &id, b"c", false).await.json::<AppendResponse>().seq, 3);
+        // The epoch mailbox is still one: no unsigned appends, replays answered.
+        let e = member(40);
+        assert_eq!(append(&s.app, &e.mailbox(), b"x", false).await.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(append_signed(&s.app, &e, b"e").await.json::<AppendResponse>().seq, 1);
         assert_eq!(slot_get(&s.app, &id).await.json::<SlotBody>().payload.0, b"slot");
         assert_eq!(kp_count(&s.app, &id).await, 1);
     }
@@ -1192,7 +1260,7 @@ async fn fetch_batch_answers_each_mailbox_in_order() {
     for i in 0..3u8 {
         assert_eq!(append(&s.app, &mid(1), &[i], false).await.status, StatusCode::OK);
     }
-    assert_eq!(append(&s.app, &mid(2), b"two", true).await.status, StatusCode::OK);
+    assert_eq!(append(&s.app, &mid(2), b"two", false).await.status, StatusCode::OK);
 
     let a = outer(&mid(1));
     let b = outer(&mid(2));
@@ -1205,7 +1273,6 @@ async fn fetch_batch_answers_each_mailbox_in_order() {
     assert_eq!(pages[0].entries[0].payload.0, vec![1]);
     assert!(pages[1].entries.is_empty() && !pages[1].more);
     assert_eq!(pages[2].entries.len(), 1);
-    assert!(pages[2].entries[0].commit);
     // The same pages the single read gives.
     assert_eq!(pages[0], fetch(&s.app, &mid(1), 1, None).await);
     assert_eq!(pages[2], fetch(&s.app, &mid(2), 0, None).await);
@@ -1441,17 +1508,19 @@ async fn id_free_routes_take_ids_in_headers() {
     let n = Some(&NET);
     let id = mid(1);
 
-    // Mailbox: append (plain and commit), read.
+    // Mailbox: append (plain and signed), read.
     let r = call_h(app, Method::POST, api::NET_MAILBOX_PATH, n, Some(&id), Some(TOKEN), Some(append_body(b"a", false))).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.json::<AppendResponse>().seq, 1);
-    let r = call_h(app, Method::POST, api::NET_MAILBOX_PATH, n, Some(&id), Some(TOKEN), Some(append_body(b"c", true))).await;
-    assert_eq!(r.json::<AppendResponse>().first_commit_seq, Some(2));
+    let r = call_h(app, Method::POST, api::NET_MAILBOX_PATH, n, Some(&id), Some(TOKEN), Some(append_body(b"c", false))).await;
+    assert_eq!(r.json::<AppendResponse>().seq, 2);
     let r = call_h(app, Method::GET, &format!("{}?after=1&limit=5", api::MAILBOX_PATH), None, Some(&outer(&id)), None, None).await;
     let page: FetchResponse = r.json();
     assert_eq!(page.entries.len(), 1);
     assert_eq!(page.entries[0].payload.0, b"c");
-    assert!(page.entries[0].commit);
+    let e = member(1);
+    assert_eq!(append_signed(app, &e, b"s").await.json::<AppendResponse>().seq, 1);
+    assert_eq!(fetch(app, &e.mailbox(), 0, None).await.entries[0].payload.0, b"s");
 
     // Slot.
     let body = json!({ "payload": b64::encode(b"slot") }).to_string();

@@ -222,7 +222,7 @@ impl Engine {
         name: &str,
         signer: &SignatureKeyPair,
         cred: CredentialWithKey,
-    ) -> (MlsGroup, MailboxKeys) {
+    ) -> (MlsGroup, MailboxCursor) {
         let ann = self
             .net(net)
             .unwrap()
@@ -234,15 +234,18 @@ impl Engine {
         let t = self.transport_for_net(net).unwrap();
         let k = self.t_join_keys(net, &ann.group_id);
         let sealed = t.get_slot(&k.mailbox).await.unwrap().unwrap();
-        let Payload::JoinInfo {
+        let Payload::EpochJoinInfo {
             group_info,
-            epoch_mailbox,
+            member_key,
+            join_key,
             epoch_seal,
             ..
         } = seal::open(&k.seal, &k.mailbox, &sealed).unwrap()
         else {
             panic!("join slot")
         };
+        let writer = EpochWriter::joiner(member_key, join_key);
+        let epoch_mailbox = writer.mailbox();
         let MlsMessageBodyIn::GroupInfo(vgi) = parse_msg(&group_info).unwrap().extract() else {
             panic!("gi")
         };
@@ -263,10 +266,10 @@ impl Engine {
             .unwrap();
         let (commit, _, _) = bundle.into_contents();
         let p = Payload::Mls(to_bytes(&commit).unwrap());
-        t.append(&epoch_mailbox, seal::seal(&epoch_seal, &epoch_mailbox, &p).unwrap(), true)
+        t.append_signed(&writer, seal::seal(&epoch_seal, &epoch_mailbox, &p).unwrap())
             .await
             .unwrap();
-        let keys = epoch_keys(&group, &self.provider).unwrap();
+        let keys = MailboxCursor::for_epoch(epoch_secret(&group, &self.provider).unwrap());
         (group, keys)
     }
 
@@ -276,23 +279,24 @@ impl Engine {
         net: NetworkId,
         group: &mut MlsGroup,
         signer: &SignatureKeyPair,
-        keys: MailboxKeys,
+        keys: MailboxCursor,
         body: AppBody,
     ) {
         let t = self.transport_for_net(net).unwrap();
         let bytes = AppMessage::new(body).encode();
         let out = group.create_message(&self.provider, signer, &bytes).unwrap();
         let p = Payload::Mls(to_bytes(&out).unwrap());
-        t.append(&keys.mailbox, seal::seal(&keys.seal, &keys.mailbox, &p).unwrap(), false)
+        t.append_epoch(&keys, seal::seal(&keys.seal, &keys.mailbox, &p).unwrap())
             .await
             .unwrap();
     }
 
-    /// Append raw bytes (sealed or not) to a group's current epoch mailbox.
-    async fn t_append_raw(&mut self, g: &GroupRef, bytes: Vec<u8>, commit: bool) {
+    /// Append raw bytes (sealed or not) to a group's current epoch mailbox, as a member of
+    /// it (signed with the epoch's member key).
+    async fn t_append_raw(&mut self, g: &GroupRef, bytes: Vec<u8>) {
         let rec = self.grec(g).unwrap().clone();
         let t = self.transport_for_net(g.net()).unwrap();
-        t.append(&rec.cur.mailbox, bytes, commit).await.unwrap();
+        t.append_epoch(&rec.cur, bytes).await.unwrap();
     }
 
     fn t_group_id(&self, g: &GroupRef) -> Option<Vec<u8>> {
@@ -448,7 +452,7 @@ async fn h5_duplicate_member_id_via_invite_is_rejected() {
             nick: "alicenick".into(),
         };
         let t = e.transport_for_net(n.net).unwrap();
-        t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap(), false)
+        t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap())
             .await
             .unwrap();
     }
@@ -492,7 +496,6 @@ async fn c1d_credential_switch_by_update_is_rejected() {
         e.t_append_raw(
             &g,
             seal::seal(&rec.cur.seal, &rec.cur.mailbox, &Payload::Mls(commit)).unwrap(),
-            true,
         )
         .await;
     }
@@ -533,7 +536,7 @@ async fn h1_non_op_cannot_add_to_network() {
         let sealed =
             seal::seal(&rec.cur.seal, &rec.cur.mailbox, &Payload::Mls(to_bytes(&c).unwrap()))
                 .unwrap();
-        e.t_append_raw(&g, sealed, true).await;
+        e.t_append_raw(&g, sealed).await;
         // carol's own client also refuses it, once it's no longer pending.
         assert!(
             e.commit_with(&g, |g, p, sg| {
@@ -568,7 +571,6 @@ async fn h1_foreign_remove_proposal_is_not_committed() {
             &g,
             seal::seal(&rec.cur.seal, &rec.cur.mailbox, &Payload::Mls(to_bytes(&prop).unwrap()))
                 .unwrap(),
-            false,
         )
         .await;
     }
@@ -599,7 +601,7 @@ async fn h2_squatted_commit_slot_does_not_freeze_member_commits() {
             &Payload::Mls(vec![0x00, 0x01, 0x02, 0x03]),
         )
         .unwrap();
-        e.t_append_raw(&g, junk, true).await;
+        e.t_append_raw(&g, junk).await;
     }
     n.bob.invite(&ch, "alicenick").await.expect("invite despite squatted slot");
     poll_all(&[&n.alice, &n.bob, &n.carol]).await;
@@ -621,7 +623,7 @@ async fn h2_squatted_commit_slot_does_not_block_external_join() {
     {
         let mut e = n.bob.inner.engine.lock().await;
         let g = e.t_chan(n.net, "#general");
-        e.t_append_raw(&g, b"not even sealed".to_vec(), true).await;
+        e.t_append_raw(&g, b"not even sealed".to_vec()).await;
     }
     n.alice
         .join_channel(n.net, "#general")
@@ -704,13 +706,7 @@ async fn plant_fake_join_info(e: &mut Engine, net: NetworkId, name: &str, gid: O
         .find(|c| c.name == name)
         .cloned()
         .unwrap();
-    let keys = epoch_keys(&g, &e.provider).unwrap();
-    let p = Payload::JoinInfo {
-        group_info: to_bytes(&gi).unwrap(),
-        epoch: g.epoch().as_u64(),
-        epoch_mailbox: keys.mailbox,
-        epoch_seal: keys.seal,
-    };
+    let p = e.t_join_payload(&g, to_bytes(&gi).unwrap());
     let k = e.t_join_keys(net, &ann.group_id);
     let t = e.transport_for_net(net).unwrap();
     t.put_slot(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap())
@@ -858,7 +854,7 @@ async fn l1_bogus_join_accept_does_not_abort_join() {
             welcome: to_bytes(&w).unwrap(),
             network: e.net(n.net).unwrap().server_net.unwrap(),
         };
-        t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap(), false)
+        t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap())
             .await
             .unwrap();
     }
@@ -966,7 +962,7 @@ impl Transport for Spinner {
         a: &crate::transport::WriteAuth,
         m: &MailboxId,
         s: Vec<u8>,
-        c: bool,
+        c: Option<rainshadow_proto::api::EpochSignature>,
     ) -> std::result::Result<AppendOutcome, TransportError> {
         self.0.append(a, m, s, c).await
     }
@@ -1414,14 +1410,8 @@ async fn m1_join_info_with_wrong_label_is_rejected() {
             let mut g = e.t_group(&signer, cred, Some(real.clone()), CS, Some(label.encode()));
             let gi = g.export_group_info(e.provider.crypto(), &signer, true).unwrap();
             let ann = e.net(n.net).unwrap().directory[0].clone();
-            let keys = epoch_keys(&g, &e.provider).unwrap();
+            let p = e.t_join_payload(&g, to_bytes(&gi).unwrap());
             g.delete(e.provider.storage()).unwrap(); // the next round reuses the group ID
-            let p = Payload::JoinInfo {
-                group_info: to_bytes(&gi).unwrap(),
-                epoch: g.epoch().as_u64(),
-                epoch_mailbox: keys.mailbox,
-                epoch_seal: keys.seal,
-            };
             let k = e.t_join_keys(n.net, &ann.group_id);
             let t = e.transport_for_net(n.net).unwrap();
             t.put_slot(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap())
@@ -1489,7 +1479,7 @@ async fn join_slot_epoch(e: &mut Engine, net: NetworkId, gid: &[u8]) -> u64 {
     let k = e.t_join_keys(net, &ann.group_id);
     let t = e.transport_for_net(net).unwrap();
     let sealed = t.get_slot(&k.mailbox).await.unwrap().unwrap();
-    let Payload::JoinInfo { epoch, .. } = seal::open(&k.seal, &k.mailbox, &sealed).unwrap() else {
+    let Payload::EpochJoinInfo { epoch, .. } = seal::open(&k.seal, &k.mailbox, &sealed).unwrap() else {
         panic!("join slot")
     };
     epoch

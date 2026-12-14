@@ -48,9 +48,70 @@ impl TempDb {
     /// `user_version` 0 and none of the columns later migrations add.
     fn make_unversioned(&self) {
         let c = rusqlite::Connection::open(&self.path).unwrap();
-        c.execute_batch("ALTER TABLE mailboxes DROP COLUMN kind").unwrap();
+        c.execute_batch(
+            "DROP INDEX entries_digest; ALTER TABLE entries DROP COLUMN digest;
+             ALTER TABLE mailboxes DROP COLUMN kind",
+        )
+        .unwrap();
         c.pragma_update(None, "user_version", 0u32).unwrap();
     }
+
+    /// Turn a current database into what a server at schema 2 (before signed epoch
+    /// mailboxes) wrote.
+    fn make_schema_2(&self) {
+        let c = rusqlite::Connection::open(&self.path).unwrap();
+        c.execute_batch("DROP INDEX entries_digest; ALTER TABLE entries DROP COLUMN digest")
+            .unwrap();
+        c.pragma_update(None, "user_version", 2u32).unwrap();
+    }
+}
+
+/// A database from before signed epoch mailboxes (schema 2) keeps everything: its
+/// mailboxes, their seq counters, and entries flagged as commits, which stay readable but
+/// count toward nothing.
+#[test]
+fn schema_2_database_migrates_to_signed_epochs() {
+    use rainshadow_proto::api::MAX_JOINS_PER_MAILBOX;
+    use rainshadow_server::db::{AppendOutcome, MailboxKind};
+    let t = TempDb::new();
+    let (old, now, ttl) = ([1u8; 32], 1_000, 100);
+    {
+        // An app message and a commit, as a schema-2 server stored them.
+        let db = Db::open(&t.path).unwrap();
+        db.append(&old, b"app", false, MailboxKind::Scoped, now, ttl).unwrap();
+        db.raw_execute(
+            "INSERT INTO entries (mailbox, seq, payload, is_commit, created) VALUES (?1, 2, ?2, 1, ?3)",
+            &[&&old[..], &&b"commit"[..], &(now as i64)],
+        )
+        .unwrap();
+        db.raw_execute("UPDATE mailboxes SET last_seq = 2", &[]).unwrap();
+    }
+    t.make_schema_2();
+
+    let db = Db::open(&t.path).unwrap();
+    assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+    assert!(t.backups()[0].starts_with("s.db.schema2-"), "{:?}", t.backups());
+    let (entries, _) = db.fetch(&old, 0, 10, now, ttl).unwrap();
+    assert_eq!(entries.iter().map(|e| e.payload.clone()).collect::<Vec<_>>(), vec![b"app".to_vec(), b"commit".to_vec()]);
+    // The legacy mailbox goes on as a plain one.
+    assert_eq!(
+        db.append(&old, b"more", false, MailboxKind::Scoped, now, ttl).unwrap(),
+        AppendOutcome::Appended { seq: 3 }
+    );
+    // Signed mailboxes work, the join cap ignores old commit flags, replays are answered.
+    let new = [2u8; 32];
+    for i in 0..MAX_JOINS_PER_MAILBOX {
+        let r = db.append(&new, &[i as u8], true, MailboxKind::Signed, now, ttl).unwrap();
+        assert_eq!(r, AppendOutcome::Appended { seq: i + 1 });
+    }
+    assert!(matches!(
+        db.append(&new, b"x", true, MailboxKind::Signed, now, ttl).unwrap(),
+        AppendOutcome::Conflict { commit_seq: 1 }
+    ));
+    assert_eq!(
+        db.append(&new, &[0], false, MailboxKind::Signed, now, ttl).unwrap(),
+        AppendOutcome::Appended { seq: 1 }
+    );
 }
 
 #[test]
@@ -162,7 +223,7 @@ async fn responses_are_uncacheable_and_report_the_release() {
 #[test]
 fn old_server_info_without_version_still_parses() {
     let info: ServerInfo = serde_json::from_str(
-        r#"{"software":"rainshadow","protocol":"v2","ttl_secs":1,"max_payload":1}"#,
+        r#"{"software":"rainshadow","protocol":"v3","ttl_secs":1,"max_payload":1}"#,
     )
     .unwrap();
     assert_eq!(info.version, None);

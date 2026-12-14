@@ -86,10 +86,10 @@ async fn network_kick_rotates_cascades_and_cuts_the_ex_member_off() {
             key: Some(old_key),
         },
     };
-    assert!(old.append(&MailboxId::random(), vec![1], false).await.is_ok(), "grace");
+    assert!(old.append(&MailboxId::random(), vec![1]).await.is_ok(), "grace");
     n.t.advance(rainshadow_proto::api::KEY_GRACE_SECS);
     assert!(matches!(
-        old.append(&MailboxId::random(), vec![1], false).await,
+        old.append(&MailboxId::random(), vec![1]).await,
         Err(TransportError::Unauthorized)
     ));
     // Members write with the new key.
@@ -226,9 +226,9 @@ async fn a_kick_removes_the_member_from_shared_channels_in_the_same_pass() {
         .filter(|e| !carol_mb.my_seqs.contains(&e.seq))
         .collect();
     assert_eq!(new.len(), 1, "{new:?}");
-    assert!(new[0].commit, "only the cascade commit");
+    assert!(is_commit(&carol_mb, new[0]), "only the cascade commit");
     let page = link.fetch(&alice_mb.mailbox, 0, FETCH_LIMIT).await.unwrap();
-    assert!(page.entries.iter().any(|e| !e.commit), "the message is in the new mailbox");
+    assert!(page.entries.iter().any(|e| !is_commit(&alice_mb, e)), "the message is in the new mailbox");
 
     // Bob's delayed cascade finds nothing to do; he still gets the seam from the commit.
     poll_all(&[&n.alice, &n.bob]).await;

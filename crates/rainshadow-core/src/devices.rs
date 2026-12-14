@@ -284,7 +284,7 @@ impl Engine {
         let t = self.invite_link(&url, &link.secret)?;
         let mut cursor = MailboxCursor::new(k.clone());
         if let AppendOutcome::Appended { seq, .. } =
-            t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await?
+            t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?).await?
         {
             cursor.my_seqs.insert(seq);
         }
@@ -354,7 +354,7 @@ impl Engine {
         let url = self.net(net)?.server_url.clone();
         let t = self.invite_link(&url, secret)?;
         let p = Payload::LinkChallenge { key: leaf.sig.clone(), nonce: nonce.0 };
-        let seq = match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await? {
+        let seq = match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?).await? {
             AppendOutcome::Appended { seq, .. } => Some(seq),
             AppendOutcome::CommitConflict { .. } => None,
         };
@@ -533,7 +533,7 @@ impl Engine {
             welcome: to_bytes(&welcome)?,
             network: server_net.ok_or_else(|| ClientError::Invalid("network not ready".into()))?,
         };
-        let seq = match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await? {
+        let seq = match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?).await? {
             AppendOutcome::Appended { seq, .. } => seq,
             AppendOutcome::CommitConflict { .. } => 0,
         };
@@ -841,12 +841,13 @@ impl Engine {
             self.drop_group_quiet(&g)?;
         }
         let group = self.keep_if_tree_ok(staged.into_group(&self.provider).map_err(mls)?)?;
-        let keys = epoch_keys(&group, &self.provider)?;
+        let keys = epoch_secret(&group, &self.provider)?;
         self.net_mut(net)?.devices = Some(GroupRec {
             group_id: B64(gid),
-            cur: MailboxCursor::new(keys),
+            cur: MailboxCursor::for_epoch(keys),
             prev: None,
             prev_until_ms: 0,
+            legacy: None,
             wake: Default::default(),
         });
         self.dirty = true;

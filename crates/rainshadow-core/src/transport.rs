@@ -18,6 +18,7 @@ use async_trait::async_trait;
 use rainshadow_proto::api::{
     self, AppendRequest, AppendResponse, CommitConflict, CreateNetworkRequest,
     CreateNetworkResponse,
+    EpochSignature,
     FetchBatchRequest,
     FetchBatchResponse,
     FetchItem,
@@ -35,6 +36,7 @@ use rainshadow_proto::api::{
 };
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::ids::{MailboxId, Secret32, ServerNetId};
+use rainshadow_proto::epoch::EpochWriter;
 use rainshadow_proto::kdf;
 
 #[derive(Clone, Debug, thiserror::Error)]
@@ -65,11 +67,11 @@ pub enum TransportError {
 /// Result of [`Transport::append`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppendOutcome {
-    /// Stored at `seq`. For commit appends `first_commit_seq` is the mailbox's lowest
-    /// commit seq (possibly `seq`): if it is lower, earlier commits exist and the first
-    /// *valid* one wins (SPEC §8.4).
-    Appended { seq: u64, first_commit_seq: Option<u64> },
-    /// `commit = true` and the mailbox is at its commit cap; `commit_seq` is the first.
+    /// Stored at `seq` (or, for a signed payload the mailbox already holds, found there).
+    /// Earlier entries may hold a commit: the first *valid* one wins (SPEC §8.4).
+    Appended { seq: u64 },
+    /// A join-signed append, and the epoch mailbox is at its cap for those
+    /// ([`api::MAX_JOINS_PER_MAILBOX`]); `commit_seq` is the first.
     CommitConflict { commit_seq: u64 },
 }
 
@@ -78,7 +80,6 @@ pub enum AppendOutcome {
 pub struct FetchedEntry {
     pub seq: u64,
     pub sealed: Vec<u8>,
-    pub commit: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -120,13 +121,14 @@ pub trait Transport: Send + Sync {
         ttl_secs: u64,
     ) -> Result<(), TransportError>;
     async fn revoke_invite(&self, mailbox: &MailboxId, invite_key: &Secret32) -> Result<(), TransportError>;
-    /// `id` is inner for [`WriteAuth::Network`], raw for [`WriteAuth::Invite`].
+    /// `id` is inner for [`WriteAuth::Network`], raw for [`WriteAuth::Invite`]. `signed` is
+    /// required for an epoch mailbox and absent everywhere else (SPEC §6.2).
     async fn append(
         &self,
         auth: &WriteAuth,
         id: &MailboxId,
         sealed: Vec<u8>,
-        commit: bool,
+        signed: Option<EpochSignature>,
     ) -> Result<AppendOutcome, TransportError>;
     /// Reads take the stored ID.
     async fn fetch(&self, stored: &MailboxId, after: u64, limit: u32) -> Result<FetchPage, TransportError>;
@@ -204,8 +206,21 @@ impl Link {
         }
     }
 
-    pub async fn append(&self, id: &MailboxId, sealed: Vec<u8>, commit: bool) -> Result<AppendOutcome, TransportError> {
-        self.t.append(&self.auth()?, id, sealed, commit).await
+    /// An append to any log but an epoch mailbox.
+    pub async fn append(&self, id: &MailboxId, sealed: Vec<u8>) -> Result<AppendOutcome, TransportError> {
+        self.t.append(&self.auth()?, id, sealed, None).await
+    }
+    /// An append to an epoch mailbox, signed by `w` (SPEC §6.2).
+    pub async fn append_signed(&self, w: &EpochWriter, sealed: Vec<u8>) -> Result<AppendOutcome, TransportError> {
+        let sig = w.sign(&sealed);
+        self.t.append(&self.auth()?, &w.mailbox(), sealed, Some(sig)).await
+    }
+    /// An append to the epoch mailbox `cur`, as a member of that epoch.
+    pub async fn append_epoch(&self, cur: &crate::store::MailboxCursor, sealed: Vec<u8>) -> Result<AppendOutcome, TransportError> {
+        let w = cur.writer().ok_or_else(|| {
+            TransportError::Protocol("this group's mailbox predates signed epoch mailboxes".into())
+        })?;
+        self.append_signed(&w, sealed).await
     }
     pub async fn fetch(&self, id: &MailboxId, after: u64, limit: u32) -> Result<FetchPage, TransportError> {
         self.t.fetch(&self.stored(id), after, limit).await
@@ -396,7 +411,6 @@ fn page_from(r: FetchResponse) -> FetchPage {
             .map(|e| FetchedEntry {
                 seq: e.seq,
                 sealed: e.payload.0,
-                commit: e.commit,
             })
             .collect(),
         more: r.more,
@@ -672,11 +686,12 @@ impl Transport for HttpTransport {
         auth: &WriteAuth,
         id: &MailboxId,
         sealed: Vec<u8>,
-        commit: bool,
+        signed: Option<EpochSignature>,
     ) -> Result<AppendOutcome, TransportError> {
         let body = AppendRequest {
             payload: B64(sealed),
-            commit,
+            commit: false,
+            signed,
         };
         let resp = self
             .send_ids(
@@ -699,10 +714,7 @@ impl Transport for HttpTransport {
         match resp.status().as_u16() {
             200 | 201 => {
                 let r: AppendResponse = read_json(resp).await?;
-                Ok(AppendOutcome::Appended {
-                    seq: r.seq,
-                    first_commit_seq: r.first_commit_seq,
-                })
+                Ok(AppendOutcome::Appended { seq: r.seq })
             }
             409 => {
                 let c: CommitConflict = read_json(resp).await?;
@@ -871,7 +883,15 @@ impl Transport for HttpTransport {
 #[derive(Default)]
 struct MemLog {
     next_seq: u64,
-    entries: Vec<FetchedEntry>,
+    /// Like the server's mailbox kind: an epoch mailbox (signed appends only) or not.
+    signed: Option<bool>,
+    entries: Vec<MemEntry>,
+}
+
+struct MemEntry {
+    e: FetchedEntry,
+    /// Signed with the join key (capped per mailbox).
+    join: bool,
 }
 
 #[derive(Default)]
@@ -887,10 +907,10 @@ struct MemState {
     invites: HashMap<MailboxId, ([u8; 32], u64)>,
 }
 
-/// In-memory transport with the same semantics as the server: seq numbering, commit and
-/// entry caps per mailbox, byte-capped fetches, slot overwrite, KP claim-deletes, and the
-/// v2 admission and auth rules (tickets, scoped writes, key grace and rekey window, invite
-/// keys). No TTL for objects. Its clock is the wall clock plus [`MemTransport::advance`].
+/// In-memory transport with the same semantics as the server: seq numbering, signed epoch
+/// mailboxes (signature check, join cap, no replays, no unsigned appends), entry caps per
+/// mailbox, byte-capped fetches, slot overwrite, KP claim-deletes, and the admission and
+/// auth rules (tickets, scoped writes, key grace and rekey window, invite keys). No TTL for objects. Its clock is the wall clock plus [`MemTransport::advance`].
 /// For core unit/integration tests: share one `Arc<MemTransport>` between several
 /// `Client`s to simulate a server.
 #[derive(Default)]
@@ -946,7 +966,7 @@ impl MemTransport {
         let mut out = Vec::new();
         for (id, log) in &s.logs {
             out.push(id.0.to_vec());
-            out.extend(log.entries.iter().map(|e| e.sealed.clone()));
+            out.extend(log.entries.iter().map(|e| e.e.sealed.clone()));
         }
         for (id, v) in &s.slots {
             out.push(id.0.to_vec());
@@ -1018,31 +1038,41 @@ impl MemTransport {
         }
     }
 
-    fn append_in(s: &mut MemState, id: MailboxId, sealed: Vec<u8>, commit: bool) -> Result<AppendOutcome, TransportError> {
+    /// `signed`: `None` for an unsigned append, else whether the join key signed it.
+    fn append_in(s: &mut MemState, id: MailboxId, sealed: Vec<u8>, signed: Option<bool>) -> Result<AppendOutcome, TransportError> {
         let log = s.logs.entry(id).or_default();
+        match (log.signed, signed) {
+            (Some(true), None) => return Err(TransportError::Unauthorized),
+            // A signed append takes over a squatted mailbox, like the server's.
+            (Some(false), Some(_)) => log.entries.clear(),
+            _ => {}
+        }
+        log.signed = Some(signed.is_some());
+        if signed.is_some()
+            && let Some(had) = log.entries.iter().find(|e| e.e.sealed == sealed)
+        {
+            return Ok(AppendOutcome::Appended { seq: had.e.seq });
+        }
         if log.entries.len() as u64 >= api::MAX_ENTRIES_PER_MAILBOX {
             return Err(TransportError::Server {
                 status: 507,
                 message: "mailbox_full".into(),
             });
         }
-        let first = log.entries.iter().find(|e| e.commit).map(|e| e.seq);
-        if commit && log.entries.iter().filter(|e| e.commit).count() as u64 >= api::MAX_COMMITS_PER_MAILBOX {
+        let join = signed == Some(true);
+        let first = log.entries.iter().find(|e| e.join).map(|e| e.e.seq);
+        if join && log.entries.iter().filter(|e| e.join).count() as u64 >= api::MAX_JOINS_PER_MAILBOX {
             return Ok(AppendOutcome::CommitConflict {
                 commit_seq: first.unwrap_or(0),
             });
         }
         log.next_seq += 1;
         let seq = log.next_seq;
-        log.entries.push(FetchedEntry {
-            seq,
-            sealed,
-            commit,
+        log.entries.push(MemEntry {
+            e: FetchedEntry { seq, sealed },
+            join,
         });
-        Ok(AppendOutcome::Appended {
-            seq,
-            first_commit_seq: commit.then(|| first.unwrap_or(seq)),
-        })
+        Ok(AppendOutcome::Appended { seq })
     }
 }
 
@@ -1164,7 +1194,7 @@ impl Transport for MemTransport {
         auth: &WriteAuth,
         id: &MailboxId,
         sealed: Vec<u8>,
-        commit: bool,
+        signed: Option<EpochSignature>,
     ) -> Result<AppendOutcome, TransportError> {
         tokio::task::yield_now().await;
         self.check_up()?;
@@ -1180,7 +1210,7 @@ impl Transport for MemTransport {
                     Some((h, exp)) if *h == kdf::key_hash(&key.0) && *exp > self.now() => {}
                     _ => return Err(TransportError::Unauthorized),
                 }
-                if commit {
+                if signed.is_some() {
                     return Err(TransportError::Server {
                         status: 400,
                         message: "no_commits_here".into(),
@@ -1189,7 +1219,19 @@ impl Transport for MemTransport {
                 *id
             }
         };
-        Self::append_in(&mut s, stored, sealed, commit)
+        let signed = match &signed {
+            None => None,
+            Some(sig) => {
+                if rainshadow_proto::epoch::verify(sig, &sealed) != Some(*id) {
+                    return Err(TransportError::Server {
+                        status: 403,
+                        message: "bad_signature".into(),
+                    });
+                }
+                Some(sig.by == api::Signer::Join)
+            }
+        };
+        Self::append_in(&mut s, stored, sealed, signed)
     }
 
     async fn fetch(&self, stored: &MailboxId, after: u64, limit: u32) -> Result<FetchPage, TransportError> {
@@ -1200,7 +1242,7 @@ impl Transport for MemTransport {
         let Some(log) = s.logs.get(stored) else {
             return Ok(FetchPage::default());
         };
-        let rest: Vec<&FetchedEntry> = log.entries.iter().filter(|e| e.seq > after).collect();
+        let rest: Vec<&FetchedEntry> = log.entries.iter().map(|e| &e.e).filter(|e| e.seq > after).collect();
         let mut entries = Vec::new();
         let mut bytes = 0usize;
         for e in rest.iter().take(limit) {
@@ -1309,33 +1351,35 @@ mod tests {
             scope: Scope::Net { net, key: Some(k) },
         };
         let m = MailboxId([1; 32]);
-        assert_eq!(
-            l.append(&m, vec![1], false).await.unwrap(),
-            AppendOutcome::Appended { seq: 1, first_commit_seq: None }
-        );
-        assert_eq!(
-            l.append(&m, vec![2], true).await.unwrap(),
-            AppendOutcome::Appended { seq: 2, first_commit_seq: Some(2) }
-        );
-        assert_eq!(
-            l.append(&m, vec![3], true).await.unwrap(),
-            AppendOutcome::Appended { seq: 3, first_commit_seq: Some(2) }
-        );
-        assert_eq!(
-            l.append(&m, vec![4], false).await.unwrap(),
-            AppendOutcome::Appended { seq: 4, first_commit_seq: None }
-        );
-        for i in 2..api::MAX_COMMITS_PER_MAILBOX {
-            l.append(&m, vec![i as u8], true).await.unwrap();
-        }
-        assert_eq!(
-            l.append(&m, vec![9], true).await.unwrap(),
-            AppendOutcome::CommitConflict { commit_seq: 2 }
-        );
+        assert_eq!(l.append(&m, vec![1]).await.unwrap(), AppendOutcome::Appended { seq: 1 });
+        assert_eq!(l.append(&m, vec![2]).await.unwrap(), AppendOutcome::Appended { seq: 2 });
         let p = l.fetch(&m, 1, 1).await.unwrap();
         assert_eq!(p.entries.len(), 1);
         assert_eq!(p.entries[0].seq, 2);
-        assert!(p.more);
+        assert!(!p.more);
+
+        // An epoch mailbox: signed appends only, the join key capped, no replays.
+        let ek = rainshadow_proto::epoch::EpochKeys::derive(&[3; 32]);
+        let member = EpochWriter::member(&ek);
+        let joiner = EpochWriter::joiner(ek.member_pub(), ek.join.clone());
+        let e = member.mailbox();
+        assert_eq!(l.append_signed(&member, vec![1]).await.unwrap(), AppendOutcome::Appended { seq: 1 });
+        assert_eq!(l.append_signed(&member, vec![1]).await.unwrap(), AppendOutcome::Appended { seq: 1 });
+        assert!(matches!(l.append(&e, vec![2]).await, Err(TransportError::Unauthorized)));
+        for i in 0..api::MAX_JOINS_PER_MAILBOX {
+            l.append_signed(&joiner, vec![10 + i as u8]).await.unwrap();
+        }
+        assert_eq!(
+            l.append_signed(&joiner, vec![99]).await.unwrap(),
+            AppendOutcome::CommitConflict { commit_seq: 2 }
+        );
+        assert!(matches!(l.append_signed(&member, vec![99]).await, Ok(AppendOutcome::Appended { .. })));
+        let other = EpochWriter::member(&rainshadow_proto::epoch::EpochKeys::derive(&[4; 32]));
+        let forged = other.sign(&[5]);
+        assert!(matches!(
+            t.append(&l.auth().unwrap(), &e, vec![5], Some(forged)).await,
+            Err(TransportError::Server { status: 403, .. })
+        ));
         assert!(l.fetch(&MailboxId([9; 32]), 0, 10).await.unwrap().entries.is_empty());
         // Stored under the scoped ID only.
         assert!(t.fetch(&m, 0, 10).await.unwrap().entries.is_empty());
@@ -1356,12 +1400,12 @@ mod tests {
             t: t.clone(),
             scope: Scope::Net { net, key: Some(Secret32([8; 32])) },
         };
-        assert!(matches!(bad.append(&m, vec![1], false).await, Err(TransportError::Unauthorized)));
+        assert!(matches!(bad.append(&m, vec![1]).await, Err(TransportError::Unauthorized)));
         let none = Link {
             t: t.clone(),
             scope: Scope::Net { net, key: None },
         };
-        assert!(matches!(none.append(&m, vec![1], false).await, Err(TransportError::NoKey)));
+        assert!(matches!(none.append(&m, vec![1]).await, Err(TransportError::NoKey)));
         assert!(matches!(t.create_network("nope", [0; 32]).await, Err(TransportError::BadTicket)));
     }
 
@@ -1376,10 +1420,10 @@ mod tests {
         };
         let m = MailboxId([1; 32]);
         t.rotate_key(&net, &k1, kdf::key_hash(&k2.0)).await.unwrap();
-        assert!(link(k1.clone()).append(&m, vec![1], false).await.is_ok(), "grace");
+        assert!(link(k1.clone()).append(&m, vec![1]).await.is_ok(), "grace");
         t.advance(api::KEY_GRACE_SECS);
-        assert!(link(k1.clone()).append(&m, vec![1], false).await.is_err());
-        assert!(link(k2.clone()).append(&m, vec![1], false).await.is_ok());
+        assert!(link(k1.clone()).append(&m, vec![1]).await.is_err());
+        assert!(link(k2.clone()).append(&m, vec![1]).await.is_ok());
         let st = t.key_status(&net, &k1).await.unwrap();
         assert!(!st.valid);
 
@@ -1390,10 +1434,10 @@ mod tests {
             t: t.clone(),
             scope: Scope::Invite { key: ik.clone() },
         };
-        assert!(il.append(&inv, vec![1], false).await.is_ok());
-        assert!(il.append(&MailboxId([5; 32]), vec![1], false).await.is_err());
+        assert!(il.append(&inv, vec![1]).await.is_ok());
+        assert!(il.append(&MailboxId([5; 32]), vec![1]).await.is_err());
         assert_eq!(il.fetch(&inv, 0, 10).await.unwrap().entries.len(), 1);
         t.revoke_invite(&inv, &ik).await.unwrap();
-        assert!(il.append(&inv, vec![1], false).await.is_err());
+        assert!(il.append(&inv, vec![1]).await.is_err());
     }
 }

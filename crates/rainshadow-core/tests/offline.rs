@@ -86,12 +86,12 @@ impl Transport for Cut {
         }
         self.inner.revoke_invite(mb, key).await
     }
-    async fn append(&self, auth: &WriteAuth, mb: &MailboxId, sealed: Vec<u8>, commit: bool) -> Result<AppendOutcome, TransportError> {
+    async fn append(&self, auth: &WriteAuth, mb: &MailboxId, sealed: Vec<u8>, signed: Option<rainshadow_proto::api::EpochSignature>) -> Result<AppendOutcome, TransportError> {
         self.check()?;
         if self.unauth.load(Ordering::SeqCst) {
             return Err(TransportError::Unauthorized);
         }
-        self.inner.append(auth, mb, sealed, commit).await
+        self.inner.append(auth, mb, sealed, signed).await
     }
     async fn fetch(&self, mb: &MailboxId, after: u64, limit: u32) -> Result<FetchPage, TransportError> {
         self.check()?;
@@ -490,7 +490,7 @@ async fn refused_key_is_reported_once_not_per_buffer() {
         async fn revoke_invite(&self, _: &MailboxId, _: &Secret32) -> Result<(), TransportError> {
             Err(TransportError::Unauthorized)
         }
-        async fn append(&self, _: &WriteAuth, _: &MailboxId, _: Vec<u8>, _: bool) -> Result<AppendOutcome, TransportError> {
+        async fn append(&self, _: &WriteAuth, _: &MailboxId, _: Vec<u8>, _: Option<rainshadow_proto::api::EpochSignature>) -> Result<AppendOutcome, TransportError> {
             Err(TransportError::Unauthorized)
         }
         async fn fetch(&self, _: &MailboxId, _: u64, _: u32) -> Result<FetchPage, TransportError> {

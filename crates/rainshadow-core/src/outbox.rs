@@ -354,7 +354,7 @@ impl Engine {
             .create_message(&self.provider, &signer, &bytes)
             .map_err(mls)?;
         let sealed = seal::seal(&rec.cur.seal, &rec.cur.mailbox, &Payload::Mls(to_bytes(&out)?))?;
-        match t.append(&rec.cur.mailbox, sealed, false).await? {
+        match t.append_epoch(&rec.cur, sealed).await? {
             AppendOutcome::Appended { seq, .. } => {
                 self.grec_mut(g)?.cur.my_seqs.insert(seq);
                 self.dirty = true;

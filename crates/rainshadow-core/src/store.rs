@@ -154,6 +154,11 @@ pub struct MailboxCursor {
     /// Seqs of my own appends not yet passed by `cursor` (skipped when fetched).
     #[serde(default)]
     pub my_seqs: BTreeSet<u64>,
+    /// An epoch mailbox I may write to: that epoch's secret `E`, from which its signing
+    /// keys come (SPEC §4). `None` for every other mailbox, and for epoch mailboxes saved
+    /// by releases before signed epoch mailboxes (see [`GroupRec::legacy`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<Secret32>,
 }
 
 impl MailboxCursor {
@@ -163,7 +168,23 @@ impl MailboxCursor {
             seal: keys.seal,
             cursor: 0,
             my_seqs: BTreeSet::new(),
+            epoch: None,
         }
+    }
+
+    /// The mailbox of the epoch whose secret is `epoch` (SPEC §4), as one of its members.
+    pub fn for_epoch(epoch: Secret32) -> Self {
+        let keys = rainshadow_proto::epoch::EpochKeys::derive(epoch.as_bytes()).keys;
+        Self {
+            epoch: Some(epoch),
+            ..Self::new(keys)
+        }
+    }
+
+    /// How I sign appends here, if this is an epoch mailbox I'm a member of.
+    pub fn writer(&self) -> Option<rainshadow_proto::epoch::EpochWriter> {
+        let k = rainshadow_proto::epoch::EpochKeys::derive(self.epoch.as_ref()?.as_bytes());
+        Some(rainshadow_proto::epoch::EpochWriter::member(&k))
     }
 
     /// Advance the cursor, forgetting own seqs that are now behind it.
@@ -185,6 +206,11 @@ pub struct GroupRec {
     pub prev: Option<MailboxCursor>,
     #[serde(default)]
     pub prev_until_ms: u64,
+    /// The current epoch's mailbox under the ID releases before signed epoch mailboxes
+    /// gave it, when this state was saved by one of them (SPEC §6.7). Read to its end once,
+    /// commits included, before `cur`; then dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy: Option<MailboxCursor>,
     /// Notifications (SPEC §8.9): my cap here and the other members'.
     #[serde(default)]
     pub wake: GroupWake,

@@ -192,7 +192,7 @@ async fn transport_walk(server: &Server) {
     let id = MailboxId::random();
     let stored = kdf::scoped_id(&net, &id);
     let r = t
-        .append(&auth, &id, b"entry".to_vec(), false)
+        .append(&auth, &id, b"entry".to_vec(), None)
         .await
         .unwrap();
     assert!(matches!(r, AppendOutcome::Appended { seq: 1, .. }), "{r:?}");
@@ -224,7 +224,7 @@ async fn transport_walk(server: &Server) {
             &WriteAuth::Invite { key: ik.clone() },
             &inv,
             b"join".to_vec(),
-            false,
+            None,
         )
         .await
         .unwrap();
@@ -296,7 +296,7 @@ async fn clients_refuse_servers_without_ids_in_headers() {
         key: key.clone(),
     };
     too_old(
-        t.append(&auth, &MailboxId::random(), b"x".to_vec(), false)
+        t.append(&auth, &MailboxId::random(), b"x".to_vec(), None)
             .await
             .unwrap_err(),
     );
@@ -337,14 +337,14 @@ async fn a_downgraded_server_gets_no_ids_in_paths() {
         key: key.clone(),
     };
     let id = MailboxId::random();
-    t.append(&auth, &id, b"one".to_vec(), false).await.unwrap();
+    t.append(&auth, &id, b"one".to_vec(), None).await.unwrap();
 
     server.seen.old.store(true, Ordering::Relaxed);
     server.seen.clear();
-    let e = t.append(&auth, &id, b"two".to_vec(), false).await.unwrap_err();
+    let e = t.append(&auth, &id, b"two".to_vec(), None).await.unwrap_err();
     assert!(matches!(e, TransportError::Server { status: 404, .. }), "{e:?}");
     t.info().await.unwrap();
-    let e = t.append(&auth, &id, b"three".to_vec(), false).await.unwrap_err();
+    let e = t.append(&auth, &id, b"three".to_vec(), None).await.unwrap_err();
     assert!(matches!(&e, TransportError::Protocol(m) if m.contains("too old")), "{e:?}");
     let seen: Vec<String> = server
         .seen

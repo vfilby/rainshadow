@@ -11,7 +11,7 @@ import { Here, backupExamples, here, isMac, notifier } from "../platform";
 /** Client-to-client protocol (`rainshadow_proto::CLIENT_PROTOCOL`) this copy describes. */
 export const COPY_CLIENT_PROTOCOL = 3;
 /** Server API (`rainshadow_proto::PROTOCOL_VERSION`) this copy describes. */
-export const COPY_SERVER_API = "v2";
+export const COPY_SERVER_API = "v3";
 /** Shown under every trust surface. */
 export const COPY_BASIS = "Based on SPEC §13 for this version of rainshadow";
 

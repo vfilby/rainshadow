@@ -254,11 +254,7 @@ async fn truncated_init_key_in_a_join_request_is_ignored() {
             nick: "davenick".into(),
         };
         let t = e.invite_link(&l.server_url(), &l.invite_secret).unwrap();
-        t.append(
-            &k.mailbox,
-            seal::seal(&k.seal, &k.mailbox, &p).unwrap(),
-            false,
-        )
+        t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap())
         .await
         .unwrap();
     }
@@ -496,7 +492,7 @@ async fn kicked_member_cannot_kick_in_channel(bob_is_op: bool) {
         let sealed = seal::seal(&rec.cur.seal, &rec.cur.mailbox, &p).unwrap();
         // His old key still writes during the grace (SPEC §7.5).
         let t = e.transport_for_net(n.net).unwrap();
-        t.append(&rec.cur.mailbox, sealed, true).await.unwrap();
+        t.append_epoch(&rec.cur, sealed).await.unwrap();
     }
     poll_all(&[&n.alice, &n.carol]).await;
     for c in [&n.alice, &n.carol] {
@@ -592,7 +588,7 @@ async fn late_message_from_a_removed_leaf_is_not_attributed_to_its_new_holder() 
         let g = e.t_chan(n.net, "#general");
         let rec = e.grec(&g).unwrap().clone();
         let sealed = seal::seal(&rec.cur.seal, &rec.cur.mailbox, &Payload::Mls(ct)).unwrap();
-        e.t_append_raw(&g, sealed, false).await;
+        e.t_append_raw(&g, sealed).await;
     }
     poll_all(&[&n.alice, &n.bob, &dave]).await;
     for c in [&n.alice, &n.bob, &dave] {
@@ -964,9 +960,9 @@ async fn an_op_cannot_resurrect_a_kicked_member_id() {
             .unwrap();
         let p = Payload::Mls(to_bytes(&commit).unwrap());
         let sealed = seal::seal(&rec.cur.seal, &rec.cur.mailbox, &p).unwrap();
-        e.t_append_raw(&g, sealed, true).await;
+        e.t_append_raw(&g, sealed).await;
         grp.merge_pending_commit(&e.provider).unwrap();
-        let keys = epoch_keys(&grp, &e.provider).unwrap();
+        let keys = MailboxCursor::for_epoch(epoch_secret(&grp, &e.provider).unwrap());
         (welcome, keys)
     };
     poll_all(&[&n.carol, &dave]).await;
@@ -1004,7 +1000,7 @@ async fn an_op_cannot_resurrect_a_kicked_member_id() {
         let mut e = n.alice.inner.engine.lock().await;
         let t = e.transport_for_net(n.net).unwrap();
         let sealed = seal::seal(&new_keys.seal, &new_keys.mailbox, &Payload::Mls(ct)).unwrap();
-        t.append(&new_keys.mailbox, sealed, false).await.unwrap();
+        t.append_epoch(&new_keys, sealed).await.unwrap();
     }
     poll_all(&[&n.carol, &dave]).await;
     let line = n
@@ -1056,7 +1052,7 @@ impl Engine {
             nick: nick.into(),
         };
         let t = self.invite_link(&l.server_url(), &l.invite_secret).unwrap();
-        t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap(), false)
+        t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap())
             .await
             .unwrap();
     }
@@ -1304,7 +1300,7 @@ impl Transport for Decoy {
     async fn revoke_invite(&self, m: &MailboxId, k: &Secret32) -> std::result::Result<(), TransportError> {
         self.inner.revoke_invite(m, k).await
     }
-    async fn append(&self, a: &crate::transport::WriteAuth, id: &MailboxId, s: Vec<u8>, c: bool) -> std::result::Result<crate::transport::AppendOutcome, TransportError> {
+    async fn append(&self, a: &crate::transport::WriteAuth, id: &MailboxId, s: Vec<u8>, c: Option<rainshadow_proto::api::EpochSignature>) -> std::result::Result<crate::transport::AppendOutcome, TransportError> {
         self.inner.append(a, id, s, c).await
     }
     async fn fetch(&self, id: &MailboxId, after: u64, limit: u32) -> std::result::Result<FetchPage, TransportError> {

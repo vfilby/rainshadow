@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use openmls::prelude::tls_codec::Deserialize as _;
 use openmls::prelude::{
-    BasicCredential, Capabilities, Ciphersuite, Credential, CredentialWithKey, Extension,
+    BasicCredential, Capabilities, Ciphersuite, ContentType, Credential, CredentialWithKey, Extension,
     ExtensionType, Extensions, GroupContext, GroupId, KeyPackage, KeyPackageIn,
     LeafNodeIndex, LeafNodeParameters, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig,
     MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessageContent, ProcessedWelcome,
@@ -23,6 +23,7 @@ use rainshadow_proto::app::{
 };
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::chantag;
+use rainshadow_proto::epoch::EpochWriter;
 use rainshadow_proto::ids::{Fingerprint, MailboxId, MemberId, MsgId, Secret32, ServerNetId};
 use rainshadow_proto::api::ServerInfo;
 use rainshadow_proto::invite::{CreateLink, InviteLink};
@@ -392,7 +393,9 @@ fn leaf_of(g: &MlsGroup, m: &MemberId) -> Option<LeafNodeIndex> {
         .map(|x| x.index)
 }
 
-fn epoch_keys(g: &MlsGroup, p: &RProvider) -> Result<MailboxKeys> {
+/// The group's current epoch secret `E` (SPEC §4): its mailbox, seal key and signing keys
+/// all come from it.
+fn epoch_secret(g: &MlsGroup, p: &RProvider) -> Result<Secret32> {
     let s = g
         .export_secret(p.crypto(), kdf::EXPORTER_LABEL, b"", 32)
         .map_err(mls)?;
@@ -400,7 +403,24 @@ fn epoch_keys(g: &MlsGroup, p: &RProvider) -> Result<MailboxKeys> {
         .as_slice()
         .try_into()
         .map_err(|_| ClientError::Mls("exporter length".into()))?;
-    Ok(kdf::epoch_keys(&arr))
+    Ok(Secret32(arr))
+}
+
+/// The group's current epoch mailbox and everything it signs with.
+fn epoch_keys_full(g: &MlsGroup, p: &RProvider) -> Result<rainshadow_proto::epoch::EpochKeys> {
+    Ok(rainshadow_proto::epoch::EpochKeys::derive(epoch_secret(g, p)?.as_bytes()))
+}
+
+/// Whether a fetched epoch mailbox entry is an MLS commit for the group. The server
+/// doesn't say (SPEC §6.2); the content type is in the clear inside the envelope, for
+/// whoever holds the seal key. Junk counts as no commit.
+fn is_commit(cur: &MailboxCursor, e: &FetchedEntry) -> bool {
+    let Ok(Payload::Mls(bytes)) = seal::open(&cur.seal, &cur.mailbox, &e.sealed) else {
+        return false;
+    };
+    parse_msg(&bytes)
+        .and_then(|m| m.try_into_protocol_message().map_err(mls))
+        .is_ok_and(|pm| pm.content_type() == ContentType::Commit)
 }
 
 /// A generation's network secret and write key, from the network group's current epoch
@@ -484,7 +504,8 @@ impl GroupRef {
 
 enum Outcome {
     Normal,
-    Advanced(MailboxKeys),
+    /// To the epoch with this secret.
+    Advanced(Secret32),
     Removed,
     /// Undecryptable, malformed or unauthorized: ignored (SPEC §8.4a). Never an error
     /// event, since anyone holding a mailbox's seal key can append junk.
@@ -632,7 +653,7 @@ impl Engine {
             .wake_sink
             .clone()
             .unwrap_or_else(|| Arc::new(crate::push::HttpWakeSink::default()));
-        Ok(Self {
+        let mut engine = Self {
             cfg,
             wake_sink,
             paths,
@@ -673,7 +694,50 @@ impl Engine {
             #[cfg(test)]
             t_admit_pre_devices: false,
             recovery_cache: None,
-        })
+        };
+        engine.adopt_signed_epochs();
+        Ok(engine)
+    }
+
+    /// State saved by a release before signed epoch mailboxes (SPEC §6.7): every group's
+    /// current epoch mailbox has the old ID and no signing keys. The MLS group is at that
+    /// epoch, so derive the new mailbox from it, and keep the old one as `legacy`, read to
+    /// its end on the next sync. Open channels' join slots get the new join info too.
+    fn adopt_signed_epochs(&mut self) {
+        let mut changed = false;
+        for i in 0..self.state.networks.len() {
+            let n = &self.state.networks[i];
+            let mut gids: Vec<Vec<u8>> = vec![n.group.group_id.0.clone()];
+            gids.extend(n.devices.iter().map(|d| d.group_id.0.clone()));
+            gids.extend(n.channels.iter().map(|c| c.group.group_id.0.clone()));
+            gids.extend(n.queries.iter().map(|q| q.group.group_id.0.clone()));
+            let mut any = false;
+            for gid in gids {
+                let Ok(group) = self.load_group(&gid) else { continue };
+                let Ok(secret) = epoch_secret(&group, &self.provider) else { continue };
+                let n = &mut self.state.networks[i];
+                let rec = std::iter::once(&mut n.group)
+                    .chain(n.devices.iter_mut())
+                    .chain(n.channels.iter_mut().map(|c| &mut c.group))
+                    .chain(n.queries.iter_mut().map(|q| &mut q.group))
+                    .find(|r| r.group_id.0 == gid);
+                if let Some(rec) = rec
+                    && rec.cur.epoch.is_none()
+                {
+                    let old = std::mem::replace(&mut rec.cur, MailboxCursor::for_epoch(secret));
+                    rec.legacy = Some(old);
+                    any = true;
+                }
+            }
+            if any {
+                self.state.networks[i].republish_joins = true;
+                changed = true;
+            }
+        }
+        if changed {
+            tracing::info!(target: "rainshadow", "moved groups to signed epoch mailboxes");
+            self.dirty = true;
+        }
     }
 
     pub fn save(&mut self) -> Result<()> {
@@ -1401,12 +1465,13 @@ impl Engine {
             cred,
         )
         .map_err(mls)?;
-        let keys = epoch_keys(&group, &self.provider)?;
+        let keys = epoch_secret(&group, &self.provider)?;
         Ok(GroupRec {
             group_id: B64(gid),
-            cur: MailboxCursor::new(keys),
+            cur: MailboxCursor::for_epoch(keys),
             prev: None,
             prev_until_ms: 0,
+            legacy: None,
             wake: Default::default(),
         })
     }
@@ -1480,14 +1545,12 @@ impl Engine {
             }
             let sealed =
                 seal::seal(&rec.cur.seal, &rec.cur.mailbox, &Payload::Mls(to_bytes(&commit)?))?;
-            match t.append(&rec.cur.mailbox, sealed, true).await? {
-                AppendOutcome::Appended {
-                    seq,
-                    first_commit_seq,
-                } => {
-                    if first_commit_seq.is_some_and(|f| f < seq) {
-                        // Earlier commits exist: the first valid one wins (SPEC §8.4).
-                        // Our pending commit stays in storage while we look.
+            match t.append_epoch(&rec.cur, sealed).await? {
+                AppendOutcome::Appended { seq } => {
+                    if seq > rec.cur.cursor + 1 {
+                        // Entries landed since the sync, and the server doesn't say which
+                        // are commits: the first valid commit wins (SPEC §8.4), so read
+                        // them. Our pending commit stays in storage while we look.
                         drop(group);
                         if self.process_before(g, seq).await? {
                             tokio::time::sleep(Duration::from_millis(20 * (1 << attempt))).await;
@@ -1508,14 +1571,14 @@ impl Engine {
                         self.prune_ops(net, &group);
                     }
                     let after = member_ids(&group);
-                    let keys = epoch_keys(&group, &self.provider)?;
+                    let keys = epoch_secret(&group, &self.provider)?;
                     {
                         let gr = self.grec_mut(g)?;
                         let mut old = gr.cur.clone();
                         old.my_seqs.insert(seq);
                         gr.prev = Some(old);
                         gr.prev_until_ms = now_ms() + PREV_WINDOW_MS;
-                        gr.cur = MailboxCursor::new(keys);
+                        gr.cur = MailboxCursor::for_epoch(keys);
                     }
                     self.dirty = true;
                     self.membership_notices(g, &before, &after, Some(me), &kicks);
@@ -1539,7 +1602,8 @@ impl Engine {
                     return Ok(Some(welcome));
                 }
                 AppendOutcome::CommitConflict { .. } => {
-                    // The mailbox is at its commit cap. Process what's there and retry.
+                    // Only join-signed appends are capped (SPEC §6.2), so a member never gets here;
+                    // if a server says so anyway, back off and retry.
                     group
                         .clear_pending_commit(self.provider.storage())
                         .map_err(mls)?;
@@ -1560,7 +1624,7 @@ impl Engine {
         let mut cur = self.grec(g)?.cur.clone();
         'pages: for _ in 0..MAX_PAGES {
             let page = t.fetch(&cur.mailbox, cur.cursor, FETCH_LIMIT).await?;
-            if !matches!(g, GroupRef::Network(_)) && page.entries.iter().any(|e| e.commit) {
+            if !matches!(g, GroupRef::Network(_)) && page.entries.iter().any(|e| is_commit(&cur, e)) {
                 self.network_seen_after(g.net(), now_ms()).await?;
                 if self.grec(g).is_err() {
                     return Ok(true);
@@ -1585,7 +1649,7 @@ impl Engine {
                         let gr = self.grec_mut(g)?;
                         gr.prev = Some(cur);
                         gr.prev_until_ms = now_ms() + PREV_WINDOW_MS;
-                        gr.cur = MailboxCursor::new(keys);
+                        gr.cur = MailboxCursor::for_epoch(keys);
                         return Ok(true);
                     }
                 }
@@ -1635,6 +1699,9 @@ impl Engine {
             }
         }
         let t = self.transport_for_net(net)?;
+        if !self.drain_legacy(g, &t).await? {
+            return Ok(());
+        }
         let is_net = matches!(g, GroupRef::Network(_));
         let mut seen_from = u64::MAX;
         loop {
@@ -1644,7 +1711,7 @@ impl Engine {
                 let (page, lo, hi) = self.fetch_page(&t, &cur.mailbox, cur.cursor).await?;
                 if is_net {
                     seen_from = lo;
-                } else if page.entries.iter().any(|e| e.commit) {
+                } else if page.entries.iter().any(|e| is_commit(&cur, e)) {
                     // SPEC §8.5: judge channel commits against a network log read after
                     // this page was fetched.
                     self.network_seen_after(net, hi).await?;
@@ -1679,7 +1746,7 @@ impl Engine {
                     let gr = self.grec_mut(g)?;
                     gr.prev = Some(cur);
                     gr.prev_until_ms = now_ms() + PREV_WINDOW_MS;
-                    gr.cur = MailboxCursor::new(keys);
+                    gr.cur = MailboxCursor::for_epoch(keys);
                     continue;
                 }
                 _ => {
@@ -1706,7 +1773,7 @@ impl Engine {
                     let mine = prev.my_seqs.contains(&e.seq);
                     prev.advance(e.seq);
                     self.dirty = true;
-                    if mine || e.commit {
+                    if mine || is_commit(&prev, &e) {
                         continue;
                     }
                     match self.process_entry(g, &prev, &e)? {
@@ -1734,28 +1801,97 @@ impl Engine {
     async fn prescan_snapshot(&mut self, net: NetworkId) -> Result<()> {
         let g = GroupRef::Network(net);
         let t = self.transport_for_net(net)?;
-        let mut cur = self.grec(&g)?.cur.clone();
-        let mut after = cur.cursor;
-        for _ in 0..MAX_PAGES {
-            let page = t.fetch(&cur.mailbox, after, FETCH_LIMIT).await?;
+        // A join that was under way when this client upgraded: the snapshot may be in the
+        // epoch's legacy mailbox (SPEC §6.7).
+        for legacy in [true, false] {
+            let rec = self.grec(&g)?;
+            let Some(mut cur) = (if legacy { rec.legacy.clone() } else { Some(rec.cur.clone()) }) else {
+                continue;
+            };
+            let mut after = cur.cursor;
+            for _ in 0..MAX_PAGES {
+                let page = t.fetch(&cur.mailbox, after, FETCH_LIMIT).await?;
+                let more = page.more && !page.entries.is_empty();
+                for e in page.entries {
+                    after = e.seq;
+                    if cur.my_seqs.contains(&e.seq) || is_commit(&cur, &e) {
+                        continue;
+                    }
+                    cur.my_seqs.insert(e.seq);
+                    if let Outcome::Invalid(why) = self.process_entry(&g, &cur, &e)? {
+                        self.ignored(&g, &why);
+                    }
+                }
+                if !more {
+                    break;
+                }
+            }
+            let gr = self.grec_mut(&g)?;
+            match (legacy, gr.legacy.as_mut()) {
+                (true, Some(l)) => l.my_seqs = cur.my_seqs,
+                (true, None) => {}
+                (false, _) => gr.cur.my_seqs = cur.my_seqs,
+            }
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// State saved by a release before signed epoch mailboxes names the current epoch's
+    /// mailbox the old way (SPEC §6.7). Read that mailbox to its end, commits included, as
+    /// the first part of the epoch, then forget it: nothing can append there any more. If it
+    /// holds a commit, the group advances, and what members who upgraded first posted in the
+    /// epoch's new mailbox is read as the previous epoch's late messages. Returns false if
+    /// the group is gone.
+    async fn drain_legacy(&mut self, g: &GroupRef, t: &Link) -> Result<bool> {
+        let Some(mut leg) = self.grec(g)?.legacy.clone() else {
+            return Ok(true);
+        };
+        let mut outcome = Outcome::Normal;
+        let mut done = false;
+        'pages: for _ in 0..MAX_PAGES {
+            let (page, _, hi) = self.fetch_page(t, &leg.mailbox, leg.cursor).await?;
+            if !matches!(g, GroupRef::Network(_)) && page.entries.iter().any(|e| is_commit(&leg, e)) {
+                self.network_seen_after(g.net(), hi).await?;
+                if self.grec(g).is_err() {
+                    return Ok(false);
+                }
+            }
             let more = page.more && !page.entries.is_empty();
             for e in page.entries {
-                after = e.seq;
-                if e.commit || cur.my_seqs.contains(&e.seq) {
+                let mine = leg.my_seqs.contains(&e.seq);
+                leg.advance(e.seq);
+                self.dirty = true;
+                if mine {
                     continue;
                 }
-                cur.my_seqs.insert(e.seq);
-                if let Outcome::Invalid(why) = self.process_entry(&g, &cur, &e)? {
-                    self.ignored(&g, &why);
+                match self.process_entry(g, &leg, &e)? {
+                    Outcome::Normal => {}
+                    Outcome::Invalid(why) => self.ignored(g, &why),
+                    o => {
+                        outcome = o;
+                        break 'pages;
+                    }
                 }
             }
             if !more {
+                done = true;
                 break;
             }
         }
-        self.grec_mut(&g)?.cur.my_seqs = cur.my_seqs;
+        match outcome {
+            Outcome::Removed => return Ok(false),
+            Outcome::Advanced(secret) => {
+                let gr = self.grec_mut(g)?;
+                let same = std::mem::replace(&mut gr.cur, MailboxCursor::for_epoch(secret));
+                gr.prev = Some(same);
+                gr.prev_until_ms = now_ms() + PREV_WINDOW_MS;
+                gr.legacy = None;
+            }
+            _ => self.grec_mut(g)?.legacy = (!done).then_some(leg),
+        }
         self.dirty = true;
-        Ok(())
+        Ok(true)
     }
 
     /// Identity binding of a network: member ID → signature key of its current leaves.
@@ -2063,7 +2199,7 @@ impl Engine {
                     self.note_departures(net, &before, &group);
                     self.settle_recovery(net, &leaves(&group));
                 }
-                Ok(Outcome::Advanced(epoch_keys(&group, &self.provider)?))
+                Ok(Outcome::Advanced(epoch_secret(&group, &self.provider)?))
             }
             _ => Ok(Outcome::Normal),
         }
@@ -2275,11 +2411,15 @@ impl Engine {
         let gi = group
             .export_group_info(self.provider.crypto(), &signer, true)
             .map_err(mls)?;
-        let p = Payload::JoinInfo {
+        // The epoch's join key goes with it (SPEC §8.1): the joiner signs its external
+        // commit with it. The member key stays with the members.
+        let ek = epoch_keys_full(&group, &self.provider)?;
+        let p = Payload::EpochJoinInfo {
             group_info: to_bytes(&gi)?,
             epoch: group.epoch().as_u64(),
-            epoch_mailbox: ch.group.cur.mailbox,
-            epoch_seal: ch.group.cur.seal,
+            member_key: ek.member_pub(),
+            join_key: ek.join.clone(),
+            epoch_seal: ek.keys.seal.clone(),
         };
         let k = kdf::join_keys(&js);
         t.put_slot(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?)
@@ -2338,7 +2478,7 @@ impl Engine {
             welcome: to_bytes(welcome)?,
         };
         let t = self.transport_for_net(net)?;
-        t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false)
+        t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?)
             .await?;
         Ok(())
     }
@@ -3254,7 +3394,7 @@ impl Engine {
             welcome: to_bytes(&welcome)?,
             network: server_net.ok_or_else(|| ClientError::Invalid("network not ready".into()))?,
         };
-        let seq = match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await? {
+        let seq = match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?).await? {
             AppendOutcome::Appended { seq, .. } => seq,
             AppendOutcome::CommitConflict { .. } => 0,
         };
@@ -3415,7 +3555,7 @@ impl Engine {
         if self.net_idx(id).is_ok() {
             return Ok(());
         }
-        let keys = epoch_keys(&group, &self.provider)?;
+        let keys = epoch_secret(&group, &self.provider)?;
         self.state.networks.push(NetworkRec {
             id: id.into(),
             name: j.name,
@@ -3440,9 +3580,10 @@ impl Engine {
             directory: vec![],
             group: GroupRec {
                 group_id: B64(gid),
-                cur: MailboxCursor::new(keys),
+                cur: MailboxCursor::for_epoch(keys),
                 prev: None,
                 prev_until_ms: 0,
+                legacy: None,
                 wake: Default::default(),
             },
             channels: vec![],
@@ -3678,14 +3819,15 @@ impl Engine {
                     }
                 };
                 let group = self.keep_if_tree_ok(staged.into_group(&self.provider).map_err(mls)?)?;
-                let keys = epoch_keys(&group, &self.provider)?;
+                let keys = epoch_secret(&group, &self.provider)?;
                 self.net_mut(net)?.channels.push(ChannelRec {
                     name: name.clone(),
                     group: GroupRec {
                         group_id: B64(gid),
-                        cur: MailboxCursor::new(keys),
+                        cur: MailboxCursor::for_epoch(keys),
                         prev: None,
                         prev_until_ms: 0,
+                        legacy: None,
                         wake: Default::default(),
                     },
                     closed,
@@ -3751,14 +3893,15 @@ impl Engine {
                     self.net_mut(net)?.queries.retain(|q| q.peer != peer);
                 }
                 let group = self.keep_if_tree_ok(staged.into_group(&self.provider).map_err(mls)?)?;
-                let keys = epoch_keys(&group, &self.provider)?;
+                let keys = epoch_secret(&group, &self.provider)?;
                 self.net_mut(net)?.queries.push(QueryRec {
                     peer,
                     group: GroupRec {
                         group_id: B64(gid),
-                        cur: MailboxCursor::new(keys),
+                        cur: MailboxCursor::for_epoch(keys),
                         prev: None,
                         prev_until_ms: 0,
+                        legacy: None,
                         wake: Default::default(),
                     },
                     topic: String::new(),
@@ -4132,7 +4275,7 @@ impl Engine {
         };
         let t = self.invite_link(&url, &link.invite_secret)?;
         let mut cursor = MailboxCursor::new(k.clone());
-        match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?, false).await? {
+        match t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?).await? {
             AppendOutcome::Appended { seq, .. } => {
                 cursor.my_seqs.insert(seq);
             }
@@ -4414,15 +4557,23 @@ impl Engine {
                 .get_slot(&k.mailbox)
                 .await?
                 .ok_or_else(|| ClientError::Invalid(format!("{name} has no join info yet")))?;
-            let Payload::JoinInfo {
-                group_info,
-                epoch_mailbox,
-                epoch_seal,
-                ..
-            } = seal::open(&k.seal, &k.mailbox, &sealed)?
-            else {
-                return Err(ClientError::Mls("unexpected join slot payload".into()));
+            let (group_info, writer, epoch_seal) = match seal::open(&k.seal, &k.mailbox, &sealed)? {
+                Payload::EpochJoinInfo {
+                    group_info,
+                    member_key,
+                    join_key,
+                    epoch_seal,
+                    ..
+                } => (group_info, EpochWriter::joiner(member_key, join_key), epoch_seal),
+                Payload::JoinInfo { .. } => {
+                    return Err(ClientError::Invalid(format!(
+                        "{name}'s join info is from an older release; try again once someone \
+                         in it has been online with this one"
+                    )));
+                }
+                _ => return Err(ClientError::Mls("unexpected join slot payload".into())),
             };
+            let epoch_mailbox = writer.mailbox();
             let MlsMessageBodyIn::GroupInfo(vgi) = parse_msg(&group_info)?.extract() else {
                 return Err(ClientError::Mls("join slot has no group info".into()));
             };
@@ -4505,14 +4656,11 @@ impl Engine {
             let (commit, _, _) = bundle.into_contents();
             let p = Payload::Mls(to_bytes(&commit)?);
             let lost = match t
-                .append(&epoch_mailbox, seal::seal(&epoch_seal, &epoch_mailbox, &p)?, true)
+                .append_signed(&writer, seal::seal(&epoch_seal, &epoch_mailbox, &p)?)
                 .await?
             {
-                AppendOutcome::Appended {
-                    seq,
-                    first_commit_seq,
-                } => {
-                    if first_commit_seq.is_some_and(|f| f < seq)
+                AppendOutcome::Appended { seq } => {
+                    if seq > 1
                         && self
                             .earlier_commit_plausible(
                                 &t,
@@ -4536,7 +4684,7 @@ impl Engine {
                 tokio::time::sleep(Duration::from_millis(50 * (1 << attempt))).await;
                 continue;
             };
-            let keys = epoch_keys(&group, &self.provider)?;
+            let keys = epoch_secret(&group, &self.provider)?;
             let mut prev = MailboxCursor::new(MailboxKeys {
                 mailbox: epoch_mailbox,
                 seal: epoch_seal,
@@ -4546,9 +4694,10 @@ impl Engine {
                 name: name.clone(),
                 group: GroupRec {
                     group_id: B64(group.group_id().as_slice().to_vec()),
-                    cur: MailboxCursor::new(keys),
+                    cur: MailboxCursor::for_epoch(keys),
                     prev: Some(prev),
                     prev_until_ms: now_ms() + PREV_WINDOW_MS,
+                    legacy: None,
                     wake: Default::default(),
                 },
                 closed: false,
@@ -4584,8 +4733,10 @@ impl Engine {
     }
 
     /// An external joiner can't decrypt the epoch's other commits, so it can't tell whether
-    /// an earlier one is valid. It rules out obvious junk (bad seal, not MLS, wrong group or
-    /// epoch) and treats anything else as a lost race (SPEC §8.1).
+    /// an earlier one is valid. Only holders of the epoch's keys can post there (SPEC §6.2),
+    /// and the content type is in the clear: it skips what isn't a commit, rules out junk
+    /// (bad seal, not MLS, wrong group or epoch) and treats any other commit as a lost race
+    /// (SPEC §8.1).
     async fn earlier_commit_plausible(
         &self,
         t: &Link,
@@ -4604,9 +4755,6 @@ impl Engine {
                     return Ok(false);
                 }
                 after = e.seq;
-                if !e.commit {
-                    continue;
-                }
                 let Ok(Payload::Mls(bytes)) = seal::open(seal_key, mb, &e.sealed) else {
                     continue;
                 };
@@ -4615,7 +4763,10 @@ impl Engine {
                 else {
                     continue;
                 };
-                if pm.group_id().as_slice() == gid && pm.epoch().as_u64() == epoch {
+                if pm.content_type() == ContentType::Commit
+                    && pm.group_id().as_slice() == gid
+                    && pm.epoch().as_u64() == epoch
+                {
                     return Ok(true);
                 }
             }
@@ -4840,7 +4991,7 @@ impl Engine {
                         &rec.cur.mailbox,
                         &Payload::Mls(to_bytes(&prop)?),
                     )?;
-                    t.append(&rec.cur.mailbox, sealed, false).await?;
+                    t.append_epoch(&rec.cur, sealed).await?;
                 }
                 self.drop_group_quiet(&g)?;
                 let me = self.my_member(net)?;
@@ -5367,16 +5518,22 @@ impl Engine {
         (to_bytes(&gi).unwrap(), signer)
     }
 
+    /// What a member of `g` publishes in its join slot, with `group_info`.
+    pub(crate) fn t_join_payload(&self, g: &MlsGroup, group_info: Vec<u8>) -> Payload {
+        let ek = epoch_keys_full(g, &self.provider).unwrap();
+        Payload::EpochJoinInfo {
+            group_info,
+            epoch: g.epoch().as_u64(),
+            member_key: ek.member_pub(),
+            join_key: ek.join.clone(),
+            epoch_seal: ek.keys.seal.clone(),
+        }
+    }
+
     /// Put `group_info` in the join slot of the open channel `gid`, as its members do.
     pub(crate) async fn t_put_join_info(&mut self, net: NetworkId, gid: &[u8], group_info: Vec<u8>) {
         let g = self.load_group(gid).unwrap();
-        let keys = epoch_keys(&g, &self.provider).unwrap();
-        let p = Payload::JoinInfo {
-            group_info,
-            epoch: g.epoch().as_u64(),
-            epoch_mailbox: keys.mailbox,
-            epoch_seal: keys.seal,
-        };
+        let p = self.t_join_payload(&g, group_info);
         let k = self.t_join_keys(net, gid);
         let t = self.transport_for_net(net).unwrap();
         t.put_slot(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p).unwrap())

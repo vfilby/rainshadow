@@ -5,7 +5,7 @@
 //! | Mailbox / slot                        | Variants                                   |
 //! |---------------------------------------|--------------------------------------------|
 //! | epoch message mailbox (append)        | `Mls` (PrivateMessage, or external-commit PublicMessage) |
-//! | channel join slot (slot)              | `JoinInfo`                                 |
+//! | channel join slot (slot)              | `EpochJoinInfo` (`JoinInfo` from older releases) |
 //! | invite mailbox (append)               | `JoinRequest` (joiner), `JoinAccept` (inviter) |
 //! | recovery link mailbox (append)        | `RecoveryOffer` (issuer), `RecoveryRequest` (recovering device), `JoinAccept` (issuer) |
 //! | member KeyPackage store (kp deposit)  | `KeyPackage`                               |
@@ -14,7 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{MailboxId, SealKey, ServerNetId};
+use crate::ids::{MailboxId, SealKey, Secret32, ServerNetId};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Payload {
@@ -22,9 +22,10 @@ pub enum Payload {
     /// PublicMessage only for external commits).
     Mls(Vec<u8>),
 
-    /// Contents of an open channel's join slot: everything a *network member* needs to
-    /// join the channel by MLS external commit without anyone being online.
-    /// Republished (slot overwrite) by whoever authors each commit to the channel.
+    /// Contents of an open channel's join slot before signed epoch mailboxes: everything a
+    /// *network member* needed to join the channel by MLS external commit without anyone
+    /// being online. Read only, to tell a joiner that the slot predates its release;
+    /// clients now publish [`Payload::EpochJoinInfo`].
     JoinInfo {
         /// TLS-serialized `MLSMessage(GroupInfo)` with the ratchet_tree extension.
         group_info: Vec<u8>,
@@ -89,4 +90,20 @@ pub enum Payload {
     /// confirmation code from it ([`crate::invite::device_link_code`]). Not authenticated:
     /// a forged one only makes the codes differ, and nobody is admitted.
     LinkChallenge { key: Vec<u8>, nonce: [u8; 32] },
+
+    /// What an open channel's join slot holds since signed epoch mailboxes (SPEC §8.1),
+    /// replacing [`Payload::JoinInfo`]: the joiner also needs the epoch's join key to sign
+    /// its external commit, and the member key's public half to name the mailbox
+    /// (`epoch::mailbox_id(member_key, public key of join_key)`).
+    EpochJoinInfo {
+        /// TLS-serialized `MLSMessage(GroupInfo)` with the ratchet_tree extension.
+        group_info: Vec<u8>,
+        /// MLS epoch the GroupInfo describes.
+        epoch: u64,
+        /// The epoch's public member key.
+        member_key: [u8; 32],
+        /// Seed of the epoch's join key.
+        join_key: Secret32,
+        epoch_seal: SealKey,
+    },
 }

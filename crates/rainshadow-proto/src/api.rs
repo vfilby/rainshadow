@@ -32,8 +32,9 @@
 //! [`FEATURE_IDS_IN_HEADERS`].
 //!
 //! Errors other than 409 use [`ErrorBody`] with status 400 (bad or missing id/network,
-//! bad body), 401 (missing, bad, expired or foreign key), 403 (bad ticket), 413 (payload >
-//! [`MAX_PAYLOAD`]), 507 (mailbox holds [`MAX_ENTRIES_PER_MAILBOX`] live entries).
+//! bad body), 401 (missing, bad, expired or foreign key), 403 (bad ticket, or an epoch
+//! mailbox append without a valid [`EpochSignature`]), 413 (payload > [`MAX_PAYLOAD`]),
+//! 507 (mailbox holds [`MAX_ENTRIES_PER_MAILBOX`] live entries).
 
 use serde::{Deserialize, Serialize};
 
@@ -64,9 +65,11 @@ pub const MAX_FETCH_LIMIT: u32 = 500;
 pub const MAX_PAYLOAD: usize = crate::seal::MAX_SEALED_LEN;
 /// Max key packages per deposit request.
 pub const MAX_KP_PER_DEPOSIT: usize = 32;
-/// Max commit entries one mailbox accepts (SPEC §6.2 "first valid commit wins"). Bounds how
-/// much junk a squatter can make every member validate per epoch.
-pub const MAX_COMMITS_PER_MAILBOX: u64 = 16;
+/// Max entries signed with the join key ([`Signer::Join`]: external commits) one epoch
+/// mailbox accepts (SPEC §6.2). Every network member can read an open channel's join key,
+/// so this bounds how much junk one of them can make the channel's members validate per
+/// epoch. Member-signed entries have no cap of their own.
+pub const MAX_JOINS_PER_MAILBOX: u64 = 16;
 /// Max live entries per mailbox; appends beyond it get 507 `mailbox_full`.
 pub const MAX_ENTRIES_PER_MAILBOX: u64 = 16384;
 /// Live entries an invite mailbox holds: a handful of JoinRequests and their answers (SPEC
@@ -155,32 +158,57 @@ pub struct RegisterInviteRequest {
 pub struct AppendRequest {
     /// Sealed envelope.
     pub payload: B64,
-    /// True for MLS commits. The server keeps up to [`MAX_COMMITS_PER_MAILBOX`] commit
-    /// entries per mailbox, in seq order; clients apply the **first valid** one (SPEC
-    /// §8.4), so junk can't freeze a group. Past the cap the server answers 409. Because
-    /// epoch mailboxes rotate every epoch, this orders commits per group without the server
-    /// knowing anything about groups or epochs.
-    #[serde(default)]
+    /// Retired: releases before signed epoch mailboxes set this on MLS commits. Servers
+    /// refuse `true` (400 `commit_flag_retired`), so an older client can't post an unsigned
+    /// commit that it would then merge on its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub commit: bool,
+    /// Required for an epoch mailbox, absent for every other append log (SPEC §6.2): the
+    /// mailbox's two public keys and a signature over the append by one of them. The
+    /// inner ID in [`ID_HEADER`] must be `epoch::mailbox_id` of the two keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed: Option<EpochSignature>,
+}
+
+/// Which epoch key signed an append (`crate::epoch`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Signer {
+    /// The member key: anything a member of the epoch posts.
+    Member,
+    /// The join key: an external commit to an open channel. At most
+    /// [`MAX_JOINS_PER_MAILBOX`] per mailbox.
+    Join,
+}
+
+/// An append's proof that its writer holds one of the epoch mailbox's keys.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpochSignature {
+    /// Ed25519 public member key (32 bytes).
+    pub member: B64,
+    /// Ed25519 public join key (32 bytes).
+    pub join: B64,
+    pub by: Signer,
+    /// Ed25519 signature (64 bytes) over `epoch::APPEND_DOMAIN || inner ID || payload` by
+    /// the key `by` names.
+    pub sig: B64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppendResponse {
-    /// Per-mailbox sequence number assigned to this entry (starts at 1).
+    /// Per-mailbox sequence number assigned to this entry (starts at 1). A signed append
+    /// whose payload is already in the mailbox isn't stored again: the answer is the seq
+    /// it has.
     pub seq: u64,
-    /// For commit appends: seq of the mailbox's lowest live commit entry (possibly this
-    /// one). If it is lower than `seq`, earlier commits exist and the client must check
-    /// whether one of them is valid before merging its own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub first_commit_seq: Option<u64>,
 }
 
-/// 409 body: the mailbox already holds [`MAX_COMMITS_PER_MAILBOX`] commits.
+/// 409 body: the epoch mailbox already holds [`MAX_JOINS_PER_MAILBOX`] entries signed
+/// with its join key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitConflict {
     /// Always "commit_conflict".
     pub error: String,
-    /// Seq of the mailbox's first commit entry; fetch from `after = commit_seq - 1`.
+    /// Seq of the mailbox's first join-signed entry.
     pub commit_seq: u64,
 }
 
@@ -192,11 +220,12 @@ pub struct FetchQuery {
     pub limit: Option<u32>,
 }
 
+/// One entry of an append log. Nothing says what it is: the server doesn't flag commits
+/// (SPEC §14, L7); a reader that holds the seal key finds out by opening it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub seq: u64,
     pub payload: B64,
-    pub commit: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,12 +338,25 @@ mod tests {
     fn json_uses_base64() {
         let r = AppendRequest {
             payload: B64(vec![0xff, 0x00]),
-            commit: true,
+            commit: false,
+            signed: None,
         };
         let j = serde_json::to_string(&r).unwrap();
-        assert_eq!(j, r#"{"payload":"_wA","commit":true}"#);
+        assert_eq!(j, r#"{"payload":"_wA"}"#);
         assert_eq!(serde_json::from_str::<AppendRequest>(&j).unwrap(), r);
-        let d: AppendRequest = serde_json::from_str(r#"{"payload":""}"#).unwrap();
-        assert!(!d.commit);
+        // What an older client sends on a commit still parses, so the server can refuse it.
+        let d: AppendRequest = serde_json::from_str(r#"{"payload":"","commit":true}"#).unwrap();
+        assert!(d.commit);
+        let s = AppendRequest {
+            signed: Some(EpochSignature {
+                member: B64(vec![1]),
+                join: B64(vec![2]),
+                by: Signer::Join,
+                sig: B64(vec![3]),
+            }),
+            ..r
+        };
+        let j = serde_json::to_string(&s).unwrap();
+        assert_eq!(j, r#"{"payload":"_wA","signed":{"member":"AQ","join":"Ag","by":"join","sig":"Aw"}}"#);
     }
 }

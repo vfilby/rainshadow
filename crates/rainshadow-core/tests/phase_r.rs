@@ -63,9 +63,9 @@ impl Transport for Flaky {
         self.check()?;
         self.inner.revoke_invite(mb, key).await
     }
-    async fn append(&self, auth: &WriteAuth, mb: &MailboxId, sealed: Vec<u8>, commit: bool) -> Result<AppendOutcome, TransportError> {
+    async fn append(&self, auth: &WriteAuth, mb: &MailboxId, sealed: Vec<u8>, signed: Option<rainshadow_proto::api::EpochSignature>) -> Result<AppendOutcome, TransportError> {
         self.check()?;
-        self.inner.append(auth, mb, sealed, commit).await
+        self.inner.append(auth, mb, sealed, signed).await
     }
     async fn fetch(&self, mb: &MailboxId, after: u64, limit: u32) -> Result<FetchPage, TransportError> {
         self.check()?;
