@@ -1628,3 +1628,6 @@ mod hardening_tests;
 
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
+
+#[path = "signed_epoch_tests.rs"]
+mod signed_epoch_tests;
