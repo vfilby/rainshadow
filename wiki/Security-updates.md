@@ -15,7 +15,7 @@ Report security problems privately through the repository's
 [security advisories](https://github.com/vfilby/rainshadow/security/advisories/new), not in a
 public issue.
 
-## 0.2.98 (2026-12-14): pairwise checks for secret channels, self-healing join slots
+## 0.2.99 (2026-12-14): pairwise checks for secret channels, self-healing join slots
 
 No protocol bump and no server change. This release is compatible with 0.2.94: clients and
 servers of both releases can be mixed. Existing data directories load as they are.
