@@ -399,6 +399,8 @@ fn to_layout0(
     }
     let out = serde_json::to_vec_pretty(&st).unwrap();
     atrest::write_file(dir, STATE_FILE, key, &out).unwrap();
+    // That build kept no rollback counters (#28).
+    let _ = std::fs::remove_file(dir.join(atrest::COUNTERS_FILE));
 }
 
 /// (g) A data dir from before (channels keyed by name) opens with its history and outbox
@@ -502,6 +504,7 @@ async fn layout0_data_dir_is_migrated() {
 async fn newer_layout_is_refused() {
     let n = setup().await;
     let paths = Paths {
+        rollback: None,
         dir: n.dirs[0].path().to_path_buf(),
         key: None,
         poisoned: false,

@@ -903,6 +903,8 @@ pub struct Paths {
     /// too (SPEC §9.1): `key` may no longer match the disk, so every write is refused until
     /// the client restarts and `Client::open` finishes the migration. Sticky on purpose.
     pub poisoned: bool,
+    /// Rollback counters of an encrypted dir (#28); `None` for a plaintext one.
+    pub rollback: Option<std::sync::Mutex<crate::atrest::Rollback>>,
 }
 
 /// What every refused write says while [`Paths::poisoned`] is set.
@@ -922,9 +924,13 @@ impl Paths {
         self.dir.join(crate::atrest::disk_rel(self.key.as_ref(), &Self::history_rel(b)))
     }
 
-    /// Read a private file (decrypted if the dir is encrypted); `None` if it's missing.
+    /// Read a private file (decrypted if the dir is encrypted); `None` if it's missing. In
+    /// an encrypted dir, a version older than the last one written is refused (#28).
     pub fn read(&self, rel: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
-        crate::atrest::read_file(&self.dir, rel, self.key.as_ref())
+        match (&self.key, &self.rollback) {
+            (Some(k), Some(rb)) => rb.lock().expect("rollback lock").read(&self.dir, rel, k),
+            _ => crate::atrest::read_file(&self.dir, rel, self.key.as_ref()),
+        }
     }
 
     /// Write a private file atomically (encrypted if the dir is encrypted). Refused while
@@ -933,7 +939,21 @@ impl Paths {
         if self.poisoned {
             return Err(ClientError::Storage(POISONED_MSG.into()));
         }
-        crate::atrest::write_file(&self.dir, rel, self.key.as_ref(), plain)
+        match (&self.key, &self.rollback) {
+            (Some(k), Some(rb)) => rb.lock().expect("rollback lock").write(&self.dir, rel, k, plain),
+            _ => crate::atrest::write_file(&self.dir, rel, self.key.as_ref(), plain),
+        }
+    }
+
+    /// After a save: record the rollback counters (#28).
+    pub fn flush(&self) -> Result<()> {
+        if self.poisoned {
+            return Err(ClientError::Storage(POISONED_MSG.into()));
+        }
+        match (&self.key, &self.rollback) {
+            (Some(k), Some(rb)) => rb.lock().expect("rollback lock").flush(&self.dir, k),
+            _ => Ok(()),
+        }
     }
 
     pub fn load_state(&self) -> Result<State> {

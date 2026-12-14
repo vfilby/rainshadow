@@ -173,6 +173,8 @@ impl AppState {
         let mut cfg = ClientConfig::new(dir);
         cfg.poll_interval = Duration::from_millis(self.poll_ms());
         cfg.data_key = key;
+        // Shared with the terminal client, which may open the same data dir (#28).
+        cfg.at_rest_anchor = atrest::default_anchor();
         match Client::open(cfg).await {
             Ok(client) => {
                 *self.locked.lock().expect("locked lock") = None;

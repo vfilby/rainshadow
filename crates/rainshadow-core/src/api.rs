@@ -63,6 +63,10 @@ pub struct ClientConfig {
     pub wake_jitter: Duration,
     /// Test hook; `None` = [`crate::push::HttpWakeSink`].
     pub wake_sink: Option<Arc<dyn crate::push::WakeSink>>,
+    /// Where to remember, outside the data dir, that it is encrypted and how far its
+    /// rollback counter got (SPEC §9.1, #28). `None`: a whole-dir rollback or a planted
+    /// plaintext dir isn't caught. Apps pass the Keychain or a [`crate::atrest::FileAnchor`].
+    pub at_rest_anchor: Option<Arc<dyn crate::atrest::AtRestAnchor>>,
 }
 
 impl ClientConfig {
@@ -83,6 +87,7 @@ impl ClientConfig {
             push_relays: crate::push::relays_from_env(),
             wake_jitter: Duration::from_secs(3),
             wake_sink: None,
+            at_rest_anchor: None,
         }
     }
 }

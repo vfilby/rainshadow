@@ -82,6 +82,22 @@ impl State {
         }
     }
 
+    /// Where this device remembers that the data dir is encrypted and how far its rollback
+    /// counter got (SPEC §9.1, #28): the Keychain on iOS; on Android a file beside the data
+    /// dir in the app's no-backup storage; nothing in host tests.
+    fn at_rest_anchor(&self) -> Option<std::sync::Arc<dyn rainshadow_core::atrest::AtRestAnchor>> {
+        #[cfg(target_os = "ios")]
+        return Some(std::sync::Arc::new(crate::keychain::Anchor));
+        #[cfg(target_os = "android")]
+        return self.data_dir.parent().map(|p| {
+            let a: std::sync::Arc<dyn rainshadow_core::atrest::AtRestAnchor> =
+                std::sync::Arc::new(atrest::FileAnchor::new(p.join("rainshadow-at-rest")));
+            a
+        });
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        None
+    }
+
     pub fn set_push_relays(&self, relays: Vec<String>) {
         *self.push_relays.lock().expect("relays lock") = relays;
     }
@@ -284,6 +300,7 @@ impl State {
         cfg.data_key = key;
         cfg.kdf_params = self.kdf;
         cfg.push_relays.extend(self.push_relays.lock().expect("relays lock").iter().cloned());
+        cfg.at_rest_anchor = self.at_rest_anchor();
         match Client::open(cfg).await {
             Ok(client) => {
                 self.forward_events(&client);

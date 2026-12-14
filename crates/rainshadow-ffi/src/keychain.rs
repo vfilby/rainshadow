@@ -106,6 +106,49 @@ mod imp {
     pub fn delete(_account: &str) {}
 }
 
+/// The at-rest anchor on iOS (#28): per data dir, a small record (not secret) saying it is
+/// encrypted and how far its rollback counter got, in the Keychain, this device only,
+/// readable after first unlock. Outside the app's files, so restoring or replacing them
+/// doesn't change it.
+#[cfg(target_os = "ios")]
+pub struct Anchor;
+
+#[cfg(target_os = "ios")]
+impl rainshadow_core::atrest::AtRestAnchor for Anchor {
+    fn load(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
+        match security_framework::passwords::generic_password(anchor_opts(id)) {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if e.code() == -25300 => Ok(None),
+            Err(e) => Err(format!("Keychain error {}: {e}", e.code())),
+        }
+    }
+
+    fn store(&self, id: &str, value: &[u8]) -> Result<(), String> {
+        use security_framework::access_control::{ProtectionMode, SecAccessControl};
+        let ac = SecAccessControl::create_with_protection(Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly), 0)
+            .map_err(|e| format!("Keychain error {}: {e}", e.code()))?;
+        let mut o = anchor_opts(id);
+        o.set_access_control(ac);
+        o.set_access_synchronized(Some(false));
+        security_framework::passwords::set_generic_password_options(value, o)
+            .map_err(|e| format!("Keychain error {}: {e}", e.code()))
+    }
+
+    fn remove(&self, id: &str) -> Result<(), String> {
+        match security_framework::passwords::delete_generic_password_options(anchor_opts(id)) {
+            Err(e) if e.code() != -25300 => Err(format!("Keychain error {}: {e}", e.code())),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn anchor_opts(id: &str) -> security_framework::passwords::PasswordOptions {
+    let mut o = security_framework::passwords::PasswordOptions::new_generic_password("rainshadow at-rest", id);
+    o.use_protected_keychain();
+    o
+}
+
 /// Probed once per process (the answer doesn't change while running, except for enrolment,
 /// which only matters when storing; `store` reports that itself).
 #[cfg(target_os = "ios")]

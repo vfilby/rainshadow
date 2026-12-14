@@ -626,10 +626,23 @@ impl Engine {
         // SPEC §9.1: finish or undo an interrupted encrypt/decrypt, then check the key.
         crate::atrest::recover(&cfg.data_dir)?;
         crate::atrest::check_key(&cfg.data_dir, cfg.data_key.as_ref())?;
+        // #28: not rolled back, and not a plaintext dir planted where an encrypted one was.
+        let rollback = match &cfg.data_key {
+            Some(k) => Some(std::sync::Mutex::new(crate::atrest::Rollback::open(
+                &cfg.data_dir,
+                k,
+                cfg.at_rest_anchor.clone(),
+            )?)),
+            None => {
+                crate::atrest::check_plaintext(&cfg.data_dir, cfg.at_rest_anchor.as_deref())?;
+                None
+            }
+        };
         let paths = Paths {
             dir: cfg.data_dir.clone(),
             key: cfg.data_key.clone(),
             poisoned: false,
+            rollback,
         };
         let provider = RProvider::load(paths.read(crate::store::OPENMLS_FILE)?.as_deref().map(|v| &v[..]))?;
         let mut state = paths.load_state()?;
@@ -750,7 +763,8 @@ impl Engine {
             self.dirty = false;
         }
         self.paths.save_histories(&mut self.hist)?;
-        self.save_local()
+        self.save_local()?;
+        self.paths.flush()
     }
 
     /// Save, reporting failures as events instead of returning them.

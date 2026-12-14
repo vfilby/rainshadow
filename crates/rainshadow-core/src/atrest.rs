@@ -18,8 +18,17 @@
 //!   (before the commit) or finished (after it) by the next [`inspect`] / `Client::open`,
 //!   so the dir is never left in a mixed state that can't be read.
 //!
+//! * **Rollback** (#28). Every encrypted file carries a counter in its header, bound by the
+//!   AAD. `counters.json` (encrypted too) holds the highest counter and the latest one per
+//!   file; a file older than its entry is refused ([`Rollback`]). The highest counter is
+//!   also remembered outside the data dir ([`AtRestAnchor`]: the Keychain, or a file in the
+//!   config dir), so rolling back the whole dir, `counters.json` included, is refused too;
+//!   and so is a plaintext dir with data where an encrypted one was ([`check_plaintext`]).
+//!   Dirs from before counters get them on their first open ([`Rollback::open`]).
+//!
 //! There is no recovery: forget the passcode (and lose Touch ID) and the data is gone.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -39,13 +48,20 @@ use crate::store::{storage_err, write_atomic};
 
 /// First bytes of every encrypted file. Plaintext files start with `{`, `[` or a letter.
 pub const MAGIC: &[u8; 4] = b"RSAR";
-/// File format version (the byte after [`MAGIC`]).
-pub const FILE_VERSION: u8 = 1;
+/// File format version (the byte after [`MAGIC`]). Version 2 adds the counter; version 1
+/// files (no counter, read as 0) are still read.
+pub const FILE_VERSION: u8 = 2;
+const FILE_VERSION_1: u8 = 1;
 const NONCE_LEN: usize = 24;
-const HEADER_LEN: usize = MAGIC.len() + 1 + NONCE_LEN;
+const COUNTER_LEN: usize = 8;
+const HEADER_LEN_1: usize = MAGIC.len() + 1 + NONCE_LEN;
+/// `MAGIC ‖ version ‖ counter (u64, big-endian) ‖ nonce`.
+const HEADER_LEN: usize = MAGIC.len() + 1 + COUNTER_LEN + NONCE_LEN;
 
 pub const VAULT_FILE: &str = "vault.json";
 const MIGRATION_FILE: &str = "migration.json";
+/// Rollback counters (#28), encrypted; only in an encrypted dir.
+pub const COUNTERS_FILE: &str = "counters.json";
 const MIGRATING_EXT: &str = "migrating";
 
 /// Files in the data dir (relative paths) that hold private data, besides those in
@@ -178,13 +194,20 @@ pub fn is_encrypted(bytes: &[u8]) -> bool {
     bytes.starts_with(MAGIC)
 }
 
-/// Encrypt the contents of `rel` (path relative to the data dir, `/`-separated).
+/// Encrypt the contents of `rel` (path relative to the data dir, `/`-separated), with no
+/// rollback counter (0). Files the engine writes carry one ([`Rollback`]).
 pub fn seal_file(key: &DataKey, rel: &str, plain: &[u8]) -> Result<Vec<u8>> {
+    seal_file_at(key, rel, 0, plain)
+}
+
+/// [`seal_file`] with rollback counter `counter` in the header (bound by the AAD).
+fn seal_file_at(key: &DataKey, rel: &str, counter: u64, plain: &[u8]) -> Result<Vec<u8>> {
     let mut nonce = [0u8; NONCE_LEN];
     rand::rngs::OsRng.fill_bytes(&mut nonce);
     let mut out = Vec::with_capacity(HEADER_LEN + plain.len() + 16);
     out.extend_from_slice(MAGIC);
     out.push(FILE_VERSION);
+    out.extend_from_slice(&counter.to_be_bytes());
     out.extend_from_slice(&nonce);
     let aad = file_aad(&out, rel);
     let ct = key
@@ -204,27 +227,44 @@ pub fn seal_file(key: &DataKey, rel: &str, plain: &[u8]) -> Result<Vec<u8>> {
 /// Decrypt a file written by [`seal_file`] for the same `rel`. Any change to the header,
 /// ciphertext or name, or the wrong key, is an error.
 pub fn open_file(key: &DataKey, rel: &str, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    open_file_at(key, rel, bytes).map(|(plain, _)| plain)
+}
+
+/// [`open_file`], and the file's rollback counter (0 for a version 1 file).
+fn open_file_at(key: &DataKey, rel: &str, bytes: &[u8]) -> Result<(Zeroizing<Vec<u8>>, u64)> {
     let bad = |why: &str| ClientError::Storage(format!("{rel}: {why}"));
     if !is_encrypted(bytes) {
         return Err(bad(
             "not encrypted, but this data dir is (was it replaced?)",
         ));
     }
-    if bytes.len() < HEADER_LEN + 16 {
+    let header_len = match bytes.get(MAGIC.len()) {
+        Some(&FILE_VERSION) => HEADER_LEN,
+        Some(&FILE_VERSION_1) => HEADER_LEN_1,
+        Some(_) => {
+            return Err(bad(
+                "unknown encrypted file version (made by a newer rainshadow?)",
+            ));
+        }
+        None => return Err(bad("encrypted file is truncated")),
+    };
+    if bytes.len() < header_len + 16 {
         return Err(bad("encrypted file is truncated"));
     }
-    if bytes[MAGIC.len()] != FILE_VERSION {
-        return Err(bad(
-            "unknown encrypted file version (made by a newer rainshadow?)",
-        ));
-    }
-    let (header, ct) = bytes.split_at(HEADER_LEN);
-    let nonce = &header[MAGIC.len() + 1..];
+    let (header, ct) = bytes.split_at(header_len);
+    let counter = if header_len == HEADER_LEN {
+        u64::from_be_bytes(header[MAGIC.len() + 1..][..COUNTER_LEN].try_into().expect("8 bytes"))
+    } else {
+        0
+    };
+    let nonce = &header[header_len - NONCE_LEN..];
     let aad = file_aad(header, rel);
-    key.file_cipher()
+    let plain = key
+        .file_cipher()
         .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad: &aad })
         .map(Zeroizing::new)
-        .map_err(|_| bad("can't decrypt (damaged, tampered with, or moved from another file)"))
+        .map_err(|_| bad("can't decrypt (damaged, tampered with, or moved from another file)"))?;
+    Ok((plain, counter))
 }
 
 /// Read a private file; `Ok(None)` if it doesn't exist. With a key the file must be
@@ -645,6 +685,30 @@ pub(crate) fn new_key() -> DataKey {
     DataKey::generate()
 }
 
+/// Tests only: make `dir` look like an encrypted dir from before rollback counters (#28):
+/// every encrypted file rewritten in the version 1 format, `counters.json` removed.
+#[doc(hidden)]
+pub fn downgrade_to_v1_for_tests(dir: &Path, key: &DataKey) -> Result<()> {
+    for disk in private_files(dir)? {
+        let rel = logical_rel(Some(key), &disk);
+        let Some(plain) = read_file(dir, &rel, Some(key))? else { continue };
+        let mut nonce = [0u8; NONCE_LEN];
+        rand::rngs::OsRng.fill_bytes(&mut nonce);
+        let mut out = MAGIC.to_vec();
+        out.push(FILE_VERSION_1);
+        out.extend_from_slice(&nonce);
+        let aad = file_aad(&out, &rel);
+        let ct = key
+            .file_cipher()
+            .encrypt(XNonce::from_slice(&nonce), Payload { msg: &plain, aad: &aad })
+            .map_err(|_| ClientError::Storage("encryption failed".into()))?;
+        out.extend_from_slice(&ct);
+        write_atomic(&dir.join(&disk), &out)?;
+    }
+    let _ = std::fs::remove_file(dir.join(COUNTERS_FILE));
+    Ok(())
+}
+
 /// A random key for other crates' tests (real keys come from [`unlock`]).
 #[doc(hidden)]
 pub fn random_key_for_tests() -> DataKey {
@@ -899,11 +963,16 @@ fn migrate(dir: &Path, from: Option<&DataKey>, to: Option<(&DataKey, &Vault)>) -
     };
     // 1. New versions next to the old ones. Nothing the next open reads has changed yet.
     //    History files change name too (`disk_rel`); the old names are removed last.
+    //    Encrypted files start at counter 1, recorded in a new `counters.json` (#28).
+    let mut counters = Counters { g: 1, files: BTreeMap::new() };
     for disk in private_files(dir)? {
         let rel = logical_rel(from, &disk);
         let plain = read_file(dir, &rel, from)?.unwrap_or_default();
         let out = match to_key {
-            Some(k) => seal_file(k, &rel, &plain)?,
+            Some(k) => {
+                counters.files.insert(rel.clone(), 1);
+                seal_file_at(k, &rel, 1, &plain)?
+            }
             None => plain.to_vec(),
         };
         let new_disk = disk_rel(to_key, &rel);
@@ -914,11 +983,16 @@ fn migrate(dir: &Path, from: Option<&DataKey>, to: Option<(&DataKey, &Vault)>) -
         m.files.push(new_disk);
     }
     match to {
-        Some((_, vault)) => {
+        Some((key, vault)) => {
+            crate::store::write_new_private(&migrating(dir, COUNTERS_FILE), &counters.seal(key)?)?;
+            m.files.push(COUNTERS_FILE.into());
             crate::store::write_new_private(&migrating(dir, VAULT_FILE), &vault.bytes()?)?;
             m.files.push(VAULT_FILE.into());
         }
-        None => m.remove.push(VAULT_FILE.into()),
+        None => {
+            m.remove.push(COUNTERS_FILE.into());
+            m.remove.push(VAULT_FILE.into());
+        }
     }
     sync_private_dirs(dir);
     sync_dir(dir);
@@ -933,6 +1007,292 @@ fn migrate(dir: &Path, from: Option<&DataKey>, to: Option<(&DataKey, &Vault)>) -
     // 3. Swap them in. The renames unlink the old versions (see SPEC §9.1 on snapshots
     //    and backups that may still hold them).
     roll_forward(dir, &m)
+}
+
+// ---------------------------------------------------------------------------------------
+// rollback (#28)
+// ---------------------------------------------------------------------------------------
+
+/// Somewhere outside the data dir to remember, per data dir, that it is encrypted and how
+/// far its rollback counter got (#28): the Keychain on Apple platforms, a file in the
+/// platform config dir elsewhere ([`FileAnchor`]). Apps pass one in
+/// `ClientConfig::at_rest_anchor`; without one, single files can't be rolled back but the
+/// whole dir can. `id` is [`anchor_id`]; values are small JSON records.
+pub trait AtRestAnchor: Send + Sync {
+    fn load(&self, id: &str) -> std::result::Result<Option<Vec<u8>>, String>;
+    fn store(&self, id: &str, value: &[u8]) -> std::result::Result<(), String>;
+    fn remove(&self, id: &str) -> std::result::Result<(), String>;
+}
+
+/// [`AtRestAnchor`] as files (`<dir>/<id>.json`, 0600) in a directory that must not be in
+/// the data dir: the platform config dir, or on Android the app's no-backup dir.
+pub struct FileAnchor {
+    dir: PathBuf,
+}
+
+impl FileAnchor {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    fn path(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{id}.json"))
+    }
+}
+
+impl AtRestAnchor for FileAnchor {
+    fn load(&self, id: &str) -> std::result::Result<Option<Vec<u8>>, String> {
+        match std::fs::read(self.path(id)) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn store(&self, id: &str, value: &[u8]) -> std::result::Result<(), String> {
+        write_atomic(&self.path(id), value).map_err(|e| e.to_string())
+    }
+
+    fn remove(&self, id: &str) -> std::result::Result<(), String> {
+        match std::fs::remove_file(self.path(id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The anchor the desktop app and the terminal client share (they share the default data
+/// dir): files in `rainshadow-at-rest` in the platform's preferences dir
+/// (`~/Library/Preferences` on macOS, `~/.config` on Linux, `AppData\Roaming` on Windows),
+/// beside, never inside, the data dir.
+pub fn default_anchor() -> Option<Arc<dyn AtRestAnchor>> {
+    let dir = dirs::preference_dir()?.join("rainshadow-at-rest");
+    Some(Arc::new(FileAnchor::new(dir)))
+}
+
+/// Which data dir an anchor record is for: a hash of its canonical path.
+pub fn anchor_id(dir: &Path) -> String {
+    use sha2::Digest;
+    let path = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut h = Sha256::new();
+    h.update(b"rainshadow/v1/at-rest-anchor\0");
+    h.update(path.to_string_lossy().as_bytes());
+    crate::store::hex(&h.finalize()[..16])
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AnchorState {
+    Encrypted,
+    /// Being decrypted on purpose (the passcode was given): a plaintext dir is expected.
+    Disabling,
+}
+
+/// What an anchor remembers about one data dir.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct AnchorRecord {
+    v: u32,
+    state: AnchorState,
+    /// The vault's random ID: a new vault at the same path is a new dir, not a rollback.
+    vault: B64,
+    /// The highest counter written to `counters.json`.
+    counter: u64,
+}
+
+fn anchor_err(e: String) -> ClientError {
+    ClientError::Storage(format!("the at-rest record outside the data dir: {e}"))
+}
+
+fn load_record(a: &dyn AtRestAnchor, id: &str) -> Result<Option<AnchorRecord>> {
+    match a.load(id).map_err(anchor_err)? {
+        None => Ok(None),
+        Some(b) => serde_json::from_slice(&b)
+            .map(Some)
+            .map_err(|e| anchor_err(e.to_string())),
+    }
+}
+
+fn store_record(a: &dyn AtRestAnchor, id: &str, r: &AnchorRecord) -> Result<()> {
+    let b = serde_json::to_vec(r).map_err(|e| anchor_err(e.to_string()))?;
+    a.store(id, &b).map_err(anchor_err)
+}
+
+/// Before opening a plaintext data dir: refuse one that this device remembers as encrypted
+/// and that holds data, i.e. a vault removed or a plaintext dir planted in its place (#28).
+/// An empty dir is a fresh start (the user deleted theirs): the old record goes.
+pub(crate) fn check_plaintext(dir: &Path, anchor: Option<&dyn AtRestAnchor>) -> Result<()> {
+    let Some(a) = anchor else { return Ok(()) };
+    let id = anchor_id(dir);
+    let Some(rec) = load_record(a, &id)? else { return Ok(()) };
+    if rec.state == AnchorState::Encrypted && !private_files(dir)?.is_empty() {
+        return Err(ClientError::Storage(format!(
+            "{} was encrypted on this device and now holds plaintext data: it may have been \
+             replaced. rainshadow won't open it. Restore the encrypted data dir, or move this \
+             one away to start over",
+            dir.display()
+        )));
+    }
+    a.remove(&id).map_err(anchor_err)
+}
+
+/// About to decrypt `dir` on purpose: a plaintext dir is expected from now on.
+pub(crate) fn anchor_disabling(dir: &Path, anchor: Option<&dyn AtRestAnchor>) -> Result<()> {
+    let Some(a) = anchor else { return Ok(()) };
+    let id = anchor_id(dir);
+    if let Some(mut rec) = load_record(a, &id)? {
+        rec.state = AnchorState::Disabling;
+        store_record(a, &id, &rec)?;
+    }
+    Ok(())
+}
+
+/// `dir` is plaintext now (decrypted on purpose): forget its record.
+pub(crate) fn anchor_forget(dir: &Path, anchor: Option<&dyn AtRestAnchor>) -> Result<()> {
+    match anchor {
+        Some(a) => a.remove(&anchor_id(dir)).map_err(anchor_err),
+        None => Ok(()),
+    }
+}
+
+/// `counters.json`: the highest counter given out, and the latest counter of each file.
+#[derive(Default, Serialize, Deserialize)]
+struct Counters {
+    g: u64,
+    files: BTreeMap<String, u64>,
+}
+
+impl Counters {
+    fn seal(&self, key: &DataKey) -> Result<Vec<u8>> {
+        let b = Zeroizing::new(serde_json::to_vec(self).map_err(|e| ClientError::Storage(e.to_string()))?);
+        seal_file_at(key, COUNTERS_FILE, self.g, &b)
+    }
+}
+
+/// Files that must be there once written: without them the client would start over as a
+/// new identity, so a deleted one is a rollback too.
+const MUST_STAY: &[&str] = &["state.json", "openmls.json"];
+
+/// Rollback protection for an open, encrypted data dir (#28). The engine reads and writes
+/// private files through it ([`crate::store::Paths`]) and calls [`Rollback::flush`] after
+/// each save: `counters.json`, then the anchor.
+pub struct Rollback {
+    anchor: Option<Arc<dyn AtRestAnchor>>,
+    id: String,
+    vault: Vec<u8>,
+    c: Counters,
+    dirty: bool,
+}
+
+impl Rollback {
+    /// Check `dir` (encrypted with `key`) against the anchor and load its counters. A dir from
+    /// before counters gets them now: every private file is rewritten with one. Refuses a
+    /// dir whose counters are behind what the anchor remembers, or are missing when the
+    /// anchor says they were written. Records the dir in the anchor.
+    pub(crate) fn open(dir: &Path, key: &DataKey, anchor: Option<Arc<dyn AtRestAnchor>>) -> Result<Rollback> {
+        let vault = Vault::load(dir)?
+            .ok_or_else(|| ClientError::Invalid(format!("{} isn't encrypted", dir.display())))?
+            .id
+            .0;
+        let id = anchor_id(dir);
+        // A record for another vault is a dir someone replaced on purpose (a fresh one at
+        // the same path); this one is recorded from now on.
+        let rec = match &anchor {
+            Some(a) => load_record(a.as_ref(), &id)?.filter(|r| r.vault.0 == vault),
+            None => None,
+        };
+        let rolled_back = || {
+            ClientError::Storage(format!(
+                "{} is older than the last state this device saved: it may have been rolled \
+                 back to an earlier copy. rainshadow won't open it",
+                dir.display()
+            ))
+        };
+        let mut rb = Rollback { anchor, id, vault, c: Counters::default(), dirty: true };
+        match read_file(dir, COUNTERS_FILE, Some(key))? {
+            Some(b) => {
+                rb.c = serde_json::from_slice(&b).map_err(|e| ClientError::Storage(format!("{COUNTERS_FILE}: {e}")))?;
+                if rec.as_ref().is_some_and(|r| rb.c.g < r.counter) {
+                    return Err(rolled_back());
+                }
+            }
+            None if rec.as_ref().is_some_and(|r| r.counter > 0) => return Err(rolled_back()),
+            None => {
+                // First open since counters: give every file one. A file that doesn't open
+                // is left as it is, to fail when it is read, as before.
+                for disk in private_files(dir)? {
+                    let rel = logical_rel(Some(key), &disk);
+                    if let Ok(Some(plain)) = read_file(dir, &rel, Some(key)) {
+                        rb.write(dir, &rel, key, &plain)?;
+                    }
+                }
+            }
+        }
+        // A counter from a write that landed before a crash, but after the last
+        // `counters.json`, is never given out again.
+        rb.c.g += 1;
+        rb.flush(dir, key)?;
+        Ok(rb)
+    }
+
+    /// Read a private file, refusing a version older than the last one written.
+    pub(crate) fn read(&mut self, dir: &Path, rel: &str, key: &DataKey) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        let bytes = match std::fs::read(dir.join(disk_rel(Some(key), rel))) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if MUST_STAY.contains(&rel) && self.c.files.contains_key(rel) {
+                    return Err(ClientError::Storage(format!(
+                        "{rel} is missing from {}, but this device wrote it: it may have been \
+                         removed or rolled back. rainshadow won't start over in its place",
+                        dir.display()
+                    )));
+                }
+                return Ok(None);
+            }
+            Err(e) => return Err(storage_err(e)),
+        };
+        let (plain, c) = open_file_at(key, rel, &bytes)?;
+        match self.c.files.get(rel) {
+            Some(&want) if c < want => {
+                return Err(ClientError::Storage(format!(
+                    "{rel}: an older version than the last one this device wrote (rolled back?)"
+                )));
+            }
+            Some(&want) if c == want => {}
+            // Written by a save that crashed before `counters.json` caught up: newer is fine.
+            _ if c > 0 => {
+                self.c.files.insert(rel.to_string(), c);
+                self.c.g = self.c.g.max(c);
+                self.dirty = true;
+            }
+            _ => {}
+        }
+        Ok(Some(plain))
+    }
+
+    /// Write a private file with the next counter.
+    pub(crate) fn write(&mut self, dir: &Path, rel: &str, key: &DataKey, plain: &[u8]) -> Result<()> {
+        let c = self.c.g + 1;
+        write_atomic(&dir.join(disk_rel(Some(key), rel)), &seal_file_at(key, rel, c, plain)?)?;
+        self.c.g = c;
+        self.c.files.insert(rel.to_string(), c);
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Save `counters.json`, then tell the anchor how far it got. In that order: the anchor
+    /// is never ahead of the dir.
+    pub(crate) fn flush(&mut self, dir: &Path, key: &DataKey) -> Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+        write_atomic(&dir.join(COUNTERS_FILE), &self.c.seal(key)?)?;
+        if let Some(a) = &self.anchor {
+            let rec = AnchorRecord { v: 1, state: AnchorState::Encrypted, vault: B64(self.vault.clone()), counter: self.c.g };
+            store_record(a.as_ref(), &self.id, &rec)?;
+        }
+        self.dirty = false;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

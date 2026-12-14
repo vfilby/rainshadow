@@ -24,7 +24,20 @@ impl Engine {
     fn follow_disk(&mut self, outcome: Result<()>, candidate: Option<DataKey>) -> Result<()> {
         match Self::key_on_disk(&self.paths.dir, candidate) {
             Ok(key) => {
+                // #28: rollback counters (and the record outside the dir) follow the disk.
+                let anchor = self.cfg.at_rest_anchor.clone();
+                let followed = match &key {
+                    Some(k) => atrest::Rollback::open(&self.paths.dir, k, anchor).map(|rb| Some(std::sync::Mutex::new(rb))),
+                    None => atrest::anchor_forget(&self.paths.dir, anchor.as_deref()).map(|()| None),
+                };
                 self.paths.key = key;
+                match followed {
+                    Ok(rb) => self.paths.rollback = rb,
+                    Err(e) => {
+                        self.paths.rollback = None;
+                        return outcome.and(Err(e));
+                    }
+                }
                 outcome
             }
             Err(e) => {
@@ -79,6 +92,8 @@ impl Engine {
         };
         self.dirty = true;
         self.save()?;
+        // A plaintext dir is expected from here on, even if this is interrupted (#28).
+        atrest::anchor_disabling(&self.paths.dir, self.cfg.at_rest_anchor.as_deref())?;
         let r = atrest::disable(&self.paths.dir, &key, passcode);
         let account = r.as_ref().ok().cloned().flatten();
         self.follow_disk(r.map(|_| ()), Some(key))?;

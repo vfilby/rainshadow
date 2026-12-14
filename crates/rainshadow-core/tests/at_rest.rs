@@ -18,6 +18,36 @@ const TOPIC: &str = "the topic is the pod says";
 const PASS: &str = "correct horse battery";
 const FILE_BODY: &[u8] = b"whistle-ledger: the contents of a shared file";
 
+/// [`cfg`] with a [`atrest::FileAnchor`] in `anchor` (outside the data dir), as the apps set up.
+fn anchored(t: &Arc<MemTransport>, dir: &Path, key: Option<atrest::DataKey>, anchor: &Path) -> ClientConfig {
+    let mut c = cfg(t, dir, key);
+    c.at_rest_anchor = Some(Arc::new(atrest::FileAnchor::new(anchor)));
+    c
+}
+
+/// Copy every file of `from` into `to` (created), like a backup or an older snapshot.
+fn copy_dir(from: &Path, to: &Path) {
+    for (rel, bytes) in files(from) {
+        if rel == "lock" {
+            continue;
+        }
+        let p = to.join(&rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+}
+
+/// Open, do `f`, close.
+async fn session<F, Fut>(c: ClientConfig, f: F)
+where
+    F: FnOnce(Client) -> Fut,
+    Fut: std::future::Future<Output = Client>,
+{
+    let c = f(Client::open(c).await.unwrap()).await;
+    c.shutdown().await.unwrap();
+    drop(c);
+}
+
 fn cfg(t: &Arc<MemTransport>, dir: &Path, key: Option<atrest::DataKey>) -> ClientConfig {
     let mut c = ClientConfig::new(dir.to_path_buf());
     let t2 = t.clone();
@@ -455,4 +485,155 @@ async fn plaintext_local_json_in_an_encrypted_dir_is_replaced() {
         String::from_utf8_lossy(&on_disk)
     );
     assert!(atrest::read_file(d.path(), "local.json", Some(&k)).unwrap().is_some());
+}
+
+/// #28: someone who can write the data dir puts back an older encrypted state.json (or the
+/// whole dir from an earlier snapshot). Both decrypt fine with the key; both are refused.
+#[tokio::test]
+async fn a_rolled_back_file_is_refused() {
+    let t = Arc::new(MemTransport::new());
+    let d = tempfile::tempdir().unwrap();
+    let anchor = tempfile::tempdir().unwrap();
+    let (dir, a) = (d.path(), anchor.path());
+    let link = t.creation_link(URL);
+    session(anchored(&t, dir, None, a), |c| async move {
+        c.enable_encryption(PASS).await.unwrap();
+        c.create_network(&link, NETWORK, "orca").await.unwrap();
+        c
+    })
+    .await;
+    let k = atrest::unlock(dir, PASS).unwrap();
+    let old_state = std::fs::read(dir.join("state.json")).unwrap();
+    let snapshot = tempfile::tempdir().unwrap();
+    copy_dir(dir, snapshot.path());
+
+    // Later: a channel, so state.json changes.
+    session(anchored(&t, dir, Some(k.clone()), a), |c| async move {
+        let net = c.networks().await[0].id;
+        c.create_channel(net, CHANNEL, false).await.unwrap();
+        c
+    })
+    .await;
+    let new_state = std::fs::read(dir.join("state.json")).unwrap();
+
+    // One file rolled back: refused, with or without the record outside the dir.
+    std::fs::write(dir.join("state.json"), &old_state).unwrap();
+    for c in [cfg(&t, dir, Some(k.clone())), anchored(&t, dir, Some(k.clone()), a)] {
+        let e = Client::open(c).await.err().expect("refused");
+        assert!(e.to_string().contains("older version"), "{e}");
+    }
+    std::fs::write(dir.join("state.json"), &new_state).unwrap();
+    session(anchored(&t, dir, Some(k.clone()), a), |c| async move { c }).await;
+
+    // The whole dir from the snapshot, counters and all: only the record outside the dir
+    // can tell, and it does.
+    for (rel, _) in files(dir) {
+        if rel != "lock" {
+            std::fs::remove_file(dir.join(rel)).unwrap();
+        }
+    }
+    copy_dir(snapshot.path(), dir);
+    let e = Client::open(anchored(&t, dir, Some(k.clone()), a)).await.err().expect("refused");
+    assert!(e.to_string().contains("rolled back"), "{e}");
+    // A state.json older than counters.json can't be passed off by deleting it either.
+    std::fs::remove_file(dir.join("state.json")).unwrap();
+    assert!(Client::open(cfg(&t, dir, Some(k))).await.is_err());
+}
+
+/// #28: someone removes the vault and leaves a plaintext dir with data of their choosing.
+/// The device remembers the dir was encrypted and won't open it as plaintext. An empty dir
+/// is a fresh start, and decrypting on purpose is not a plant.
+#[tokio::test]
+async fn a_planted_plaintext_dir_is_refused() {
+    let t = Arc::new(MemTransport::new());
+    let d = tempfile::tempdir().unwrap();
+    let anchor = tempfile::tempdir().unwrap();
+    let (dir, a) = (d.path(), anchor.path());
+    let link = t.creation_link(URL);
+    session(anchored(&t, dir, None, a), |c| async move {
+        c.enable_encryption(PASS).await.unwrap();
+        c.create_network(&link, NETWORK, "orca").await.unwrap();
+        c
+    })
+    .await;
+    // The attacker's plaintext dir, made by another client, in its place.
+    let planted = tempfile::tempdir().unwrap();
+    let link = t.creation_link(URL);
+    session(cfg(&t, planted.path(), None), |c| async move {
+        c.create_network(&link, "not-yours", "mallory").await.unwrap();
+        c
+    })
+    .await;
+    for (rel, _) in files(dir) {
+        if rel != "lock" {
+            std::fs::remove_file(dir.join(rel)).unwrap();
+        }
+    }
+    copy_dir(planted.path(), dir);
+    assert_eq!(atrest::inspect(dir).unwrap(), AtRest::Plaintext);
+    let e = Client::open(anchored(&t, dir, None, a)).await.err().expect("refused");
+    assert!(e.to_string().contains("was encrypted on this device"), "{e}");
+
+    // Emptied instead: a fresh start, and the old record goes.
+    for (rel, _) in files(dir) {
+        if rel != "lock" {
+            std::fs::remove_file(dir.join(rel)).unwrap();
+        }
+    }
+    let link = t.creation_link(URL);
+    session(anchored(&t, dir, None, a), |c| async move {
+        c.create_network(&link, NETWORK, "orca").await.unwrap();
+        c.enable_encryption(PASS).await.unwrap();
+        // Decrypting on purpose: the plaintext dir opens afterwards.
+        c.disable_encryption(PASS).await.unwrap();
+        c
+    })
+    .await;
+    session(anchored(&t, dir, None, a), |c| async move { c }).await;
+}
+
+/// #28: an encrypted dir from before counters (version 1 files, no counters.json) opens as
+/// before, gets counters on that first open, and is protected from then on.
+#[tokio::test]
+async fn an_encrypted_dir_from_before_counters_migrates() {
+    let t = Arc::new(MemTransport::new());
+    let d = tempfile::tempdir().unwrap();
+    let anchor = tempfile::tempdir().unwrap();
+    let (dir, a) = (d.path(), anchor.path());
+    let link = t.creation_link(URL);
+    session(cfg(&t, dir, None), |c| async move {
+        c.enable_encryption(PASS).await.unwrap();
+        let net = c.create_network(&link, NETWORK, "orca").await.unwrap();
+        let ch = c.create_channel(net, CHANNEL, false).await.unwrap();
+        c.send(&ch, TOPIC, None).await.unwrap();
+        c
+    })
+    .await;
+    let k = atrest::unlock(dir, PASS).unwrap();
+    atrest::downgrade_to_v1_for_tests(dir, &k).unwrap();
+    let v1_state = std::fs::read(dir.join("state.json")).unwrap();
+    assert_eq!(v1_state[4], 1, "version 1 file");
+    assert!(!dir.join(atrest::COUNTERS_FILE).exists());
+
+    // First open after the upgrade: everything is there, and every file has a counter.
+    session(anchored(&t, dir, Some(k.clone()), a), |c| async move {
+        let ch = c.buffers().await.into_iter().find(|b| b.title == CHANNEL).expect("channel kept").id;
+        assert!(c.history(&ch, 10).await.unwrap().iter().any(|l| l.text == TOPIC), "history kept");
+        c
+    })
+    .await;
+    assert!(dir.join(atrest::COUNTERS_FILE).exists());
+    for (rel, bytes) in files(dir) {
+        if bytes.starts_with(atrest::MAGIC) {
+            assert_eq!(bytes[4], atrest::FILE_VERSION, "{rel} rewritten with a counter");
+        }
+    }
+    // The old version 1 state.json is now a rollback.
+    std::fs::write(dir.join("state.json"), &v1_state).unwrap();
+    assert!(Client::open(anchored(&t, dir, Some(k.clone()), a)).await.is_err());
+    // And so is the whole pre-upgrade dir without counters.json, once the device has
+    // recorded them.
+    std::fs::remove_file(dir.join(atrest::COUNTERS_FILE)).unwrap();
+    let e = Client::open(anchored(&t, dir, Some(k), a)).await.err().expect("refused");
+    assert!(e.to_string().contains("rolled back"), "{e}");
 }

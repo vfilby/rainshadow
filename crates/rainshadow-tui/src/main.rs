@@ -151,6 +151,7 @@ async fn main() -> anyhow::Result<()> {
         let mut cfg = ClientConfig::new(dir.clone());
         cfg.poll_interval = Duration::from_millis(args.poll_ms);
         cfg.data_key = data_key.clone();
+        cfg.at_rest_anchor = rainshadow_core::atrest::default_anchor();
         let client = Client::open(cfg).await.unwrap_or_else(|e| fail(e));
         if let Some(m) = args.maintenance() {
             let r = unlock::run(m, &client, &dir, passcode.as_ref(), args.new_passcode_cmd.as_deref()).await;
