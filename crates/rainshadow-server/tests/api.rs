@@ -1393,3 +1393,218 @@ async fn keyed_requests_without_a_bearer_never_reach_the_pool() {
     let info = call(&s.app, Method::GET, &api::info_path(), None, None).await;
     assert_eq!(info.status, StatusCode::OK);
 }
+
+// ---------------------------------------------------------------------------------------
+// IDs in headers, not paths (SPEC §6.2, issue #9)
+// ---------------------------------------------------------------------------------------
+
+/// `call` with the network and object IDs in the `X-Rainshadow-Net` / `X-Rainshadow-Id`
+/// headers instead of the path. Panics on a path that isn't one of the ID-free routes.
+async fn call_h(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    net: Option<&ServerNetId>,
+    id: Option<&MailboxId>,
+    token: Option<&str>,
+    body: Option<String>,
+) -> Resp {
+    assert!(api::ID_FREE_PATHS.contains(&uri.split('?').next().unwrap()), "{uri}");
+    let mut b = Request::builder().method(method).uri(uri);
+    if let Some(n) = net {
+        b = b.header(api::NET_HEADER, n.to_b64());
+    }
+    if let Some(i) = id {
+        b = b.header(api::ID_HEADER, i.to_b64());
+    }
+    if let Some(t) = token {
+        b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    let req = match body {
+        Some(s) => b
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(s))
+            .unwrap(),
+        None => b.body(Body::empty()).unwrap(),
+    };
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    Resp { status, body }
+}
+
+/// Every ID-bearing operation works on its ID-free route with the IDs in headers, and the
+/// server says so in `/v2/info`.
+#[tokio::test]
+async fn id_free_routes_take_ids_in_headers() {
+    let s = server();
+    let app = &s.app;
+    let i: ServerInfo = call(app, Method::GET, api::INFO_PATH, None, None).await.json();
+    assert!(i.features.iter().any(|f| f == api::FEATURE_IDS_IN_HEADERS));
+    let n = Some(&NET);
+    let id = mid(1);
+
+    // Mailbox: append (plain and commit), read.
+    let r = call_h(app, Method::POST, api::NET_MAILBOX_PATH, n, Some(&id), Some(TOKEN), Some(append_body(b"a", false))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json::<AppendResponse>().seq, 1);
+    let r = call_h(app, Method::POST, api::NET_MAILBOX_PATH, n, Some(&id), Some(TOKEN), Some(append_body(b"c", true))).await;
+    assert_eq!(r.json::<AppendResponse>().first_commit_seq, Some(2));
+    let r = call_h(app, Method::GET, &format!("{}?after=1&limit=5", api::MAILBOX_PATH), None, Some(&outer(&id)), None, None).await;
+    let page: FetchResponse = r.json();
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].payload.0, b"c");
+    assert!(page.entries[0].commit);
+
+    // Slot.
+    let body = json!({ "payload": b64::encode(b"slot") }).to_string();
+    let r = call_h(app, Method::PUT, api::NET_SLOT_PATH, n, Some(&id), Some(TOKEN), Some(body)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r = call_h(app, Method::GET, api::SLOT_PATH, None, Some(&outer(&id)), None, None).await;
+    assert_eq!(r.json::<SlotBody>().payload.0, b"slot");
+    let r = call_h(app, Method::GET, api::SLOT_PATH, None, Some(&outer(&mid(2))), None, None).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // Key packages.
+    let body = json!({ "payloads": [b64::encode(b"kp1"), b64::encode(b"kp2")] }).to_string();
+    let r = call_h(app, Method::POST, api::NET_KP_PATH, n, Some(&id), Some(TOKEN), Some(body)).await;
+    assert_eq!(r.json::<KpCountResponse>().count, 2);
+    let r = call_h(app, Method::GET, api::KP_COUNT_PATH, None, Some(&outer(&id)), None, None).await;
+    assert_eq!(r.json::<KpCountResponse>().count, 2);
+    let r = call_h(app, Method::POST, api::NET_KP_CLAIM_PATH, n, Some(&id), Some(TOKEN), None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(kp_count(app, &id).await, 1);
+
+    // Invites: register, append, revoke.
+    let inv = mid(80);
+    let ik = [5u8; 32];
+    let body = json!({ "key_hash": b64::encode(&kdf::key_hash(&ik)), "ttl_secs": 3600 }).to_string();
+    let r = call_h(app, Method::PUT, api::NET_INVITE_PATH, n, Some(&inv), Some(TOKEN), Some(body)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let ikb = key_b64(&ik);
+    let r = call_h(app, Method::POST, api::INVITE_PATH, None, Some(&inv), Some(&ikb), Some(append_body(b"join", false))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let r = call_h(app, Method::POST, api::INVITE_PATH, None, Some(&inv), Some(&ikb), Some(append_body(b"join", true))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "no commits");
+    let r = call_h(app, Method::DELETE, api::INVITE_PATH, None, Some(&inv), Some(&ikb), None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r = call_h(app, Method::POST, api::INVITE_PATH, None, Some(&inv), Some(&ikb), Some(append_body(b"join", false))).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "revoked");
+
+    // Keys: status, probe, rotate.
+    let r = call_h(app, Method::GET, api::KEY_PATH, n, None, Some(TOKEN), None).await;
+    assert!(r.json::<api::KeyStatus>().valid);
+    let p = kdf::key_probe(&kdf::key_hash(&KEY));
+    let body = json!({ "probe": b64::encode(&p) }).to_string();
+    let r = call_h(app, Method::POST, api::KEY_PROBE_PATH, n, None, None, Some(body)).await;
+    assert!(r.json::<api::KeyProbeResponse>().known);
+    let k2 = [2u8; 32];
+    let body = json!({ "next_hash": b64::encode(&kdf::key_hash(&k2)) }).to_string();
+    let r = call_h(app, Method::POST, api::KEY_PATH, n, None, Some(TOKEN), Some(body)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r = call_h(app, Method::GET, api::KEY_PATH, n, None, Some(TOKEN), None).await;
+    assert_eq!(r.json::<api::KeyStatus>().expires_in, Some(api::KEY_GRACE_SECS));
+}
+
+/// Old clients keep working next to new ones: what one form writes, the other reads.
+#[tokio::test]
+async fn legacy_path_routes_and_header_routes_share_state() {
+    let s = server();
+    let app = &s.app;
+    // Legacy write, header read.
+    assert_eq!(append(app, &mid(1), b"old", false).await.status, StatusCode::OK);
+    let r = call_h(app, Method::GET, api::MAILBOX_PATH, None, Some(&outer(&mid(1))), None, None).await;
+    assert_eq!(r.json::<FetchResponse>().entries[0].payload.0, b"old");
+    // Header write, legacy read.
+    let r = call_h(app, Method::POST, api::NET_MAILBOX_PATH, Some(&NET), Some(&mid(1)), Some(TOKEN), Some(append_body(b"new", false))).await;
+    assert_eq!(r.json::<AppendResponse>().seq, 2);
+    let page = fetch(app, &mid(1), 0, None).await;
+    let got: Vec<&[u8]> = page.entries.iter().map(|e| e.payload.0.as_slice()).collect();
+    assert_eq!(got, [b"old".as_slice(), b"new"]);
+    let body = json!({ "payload": b64::encode(b"s") }).to_string();
+    let r = call_h(app, Method::PUT, api::NET_SLOT_PATH, Some(&NET), Some(&mid(2)), Some(TOKEN), Some(body)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert_eq!(slot_get(app, &mid(2)).await.json::<SlotBody>().payload.0, b"s");
+    assert_eq!(kp_deposit(app, &mid(3), &[b"k"]).await.status, StatusCode::OK);
+    let r = call_h(app, Method::GET, api::KP_COUNT_PATH, None, Some(&outer(&mid(3))), None, None).await;
+    assert_eq!(r.json::<KpCountResponse>().count, 1);
+    assert_eq!(key_status(&s, &NET, &KEY).await.status, StatusCode::OK);
+}
+
+/// Legacy paths whose ID segments start like an ID-free route's next segment (`key…`,
+/// `kp…`, `count…`) still reach the legacy handler, not a 404 or the wrong route.
+#[tokio::test]
+async fn legacy_routes_resolve_ids_that_look_like_route_names() {
+    let s = server();
+    let app = &s.app;
+    for (n, prefix) in ["key", "kp", "mailbox", "slot", "invite"].into_iter().enumerate() {
+        let net = ServerNetId::from_b64(&format!("{prefix:A<22}")).unwrap();
+        let k = [40 + n as u8; 32];
+        // The server picks network IDs; plant this one directly.
+        let t = kdf::key_hash(prefix.as_bytes());
+        s.state.db().ticket_add(&t, T0).unwrap();
+        assert!(s.state.db().network_create(&t, &kdf::key_hash(&k), net.as_bytes(), T0).unwrap());
+        let r = call(app, Method::GET, &api::key_path(&net), Some(&key_b64(&k)), None).await;
+        assert_eq!(r.status, StatusCode::OK, "{prefix}: {}", String::from_utf8_lossy(&r.body));
+        let p = kdf::key_probe(&kdf::key_hash(&k));
+        let body = json!({ "probe": b64::encode(&p) }).to_string();
+        let r = call(app, Method::POST, &api::key_probe_path(&net), None, Some(body)).await;
+        assert!(r.json::<api::KeyProbeResponse>().known, "{prefix}");
+        let id = MailboxId::from_b64(&format!("{prefix:A<43}")).unwrap();
+        assert_eq!(net_append(&s, &net, &k, &id).await, StatusCode::OK, "{prefix}");
+        let body = json!({ "payloads": [b64::encode(b"kp")] }).to_string();
+        let r = call(app, Method::POST, &api::net_kp_path(&net, &id), Some(&key_b64(&k)), Some(body)).await;
+        assert_eq!(r.status, StatusCode::OK, "{prefix}");
+        let r = call(app, Method::POST, &api::net_kp_claim_path(&net, &id), Some(&key_b64(&k)), None).await;
+        assert_eq!(r.status, StatusCode::OK, "{prefix}");
+    }
+    for prefix in ["count", "kp"] {
+        let id = MailboxId::from_b64(&format!("{prefix:A<43}")).unwrap();
+        let r = call(app, Method::GET, &api::kp_count_path(&id), None, None).await;
+        assert_eq!(r.status, StatusCode::OK, "{prefix}");
+    }
+}
+
+/// An ID-free route without its header, or with a malformed one, is a 400 naming the
+/// missing ID. Keyed ones still need a bearer key first (401), and the per-route body caps
+/// still apply.
+#[tokio::test]
+async fn id_free_routes_check_headers_auth_and_body_caps() {
+    let s = server();
+    let app = &s.app;
+    let ab = || Some(append_body(b"x", false));
+    let r = call_h(app, Method::POST, api::NET_MAILBOX_PATH, None, Some(&mid(1)), Some(TOKEN), ab()).await;
+    assert_eq!((r.status, r.error().as_str()), (StatusCode::BAD_REQUEST, "bad_network"));
+    let r = call_h(app, Method::POST, api::NET_MAILBOX_PATH, Some(&NET), None, Some(TOKEN), ab()).await;
+    assert_eq!((r.status, r.error().as_str()), (StatusCode::BAD_REQUEST, "bad_id"));
+    let r = call_h(app, Method::GET, api::MAILBOX_PATH, None, None, None, None).await;
+    assert_eq!((r.status, r.error().as_str()), (StatusCode::BAD_REQUEST, "bad_id"));
+    let r = call_h(app, Method::POST, api::KEY_PROBE_PATH, None, None, None, Some("{}".into())).await;
+    assert_eq!((r.status, r.error().as_str()), (StatusCode::BAD_REQUEST, "bad_network"));
+    let bad = Request::builder()
+        .method(Method::GET)
+        .uri(api::SLOT_PATH)
+        .header(api::ID_HEADER, "not-an-id")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(bad).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // No key: 401 from the keyed pool's gate, whatever the headers say.
+    let r = call_h(app, Method::POST, api::NET_MAILBOX_PATH, Some(&NET), Some(&mid(1)), None, ab()).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let other = ServerNetId([1; 16]);
+    let r = call_h(app, Method::POST, api::NET_MAILBOX_PATH, Some(&other), Some(&mid(1)), Some(TOKEN), ab()).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "another network's scope");
+
+    // Body caps: a body far over the payload cap, SMALL_BODY on invite registration and rotation.
+    let huge = "a".repeat(3 * MAX_PAYLOAD);
+    let r = call_h(app, Method::POST, api::NET_MAILBOX_PATH, Some(&NET), Some(&mid(1)), Some(TOKEN), Some(huge)).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let padded = json!({ "key_hash": b64::encode(&[1; 32]), "ttl_secs": 60, "pad": "x".repeat(rainshadow_server::SMALL_BODY) }).to_string();
+    let r = call_h(app, Method::PUT, api::NET_INVITE_PATH, Some(&NET), Some(&mid(5)), Some(TOKEN), Some(padded)).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let padded = json!({ "next_hash": b64::encode(&[1; 32]), "pad": "x".repeat(rainshadow_server::SMALL_BODY) }).to_string();
+    let r = call_h(app, Method::POST, api::KEY_PATH, Some(&NET), None, Some(TOKEN), Some(padded)).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
