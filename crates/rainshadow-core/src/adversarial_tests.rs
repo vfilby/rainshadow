@@ -1631,3 +1631,6 @@ mod recovery_tests;
 
 #[path = "signed_epoch_tests.rs"]
 mod signed_epoch_tests;
+
+#[path = "gossip_tests.rs"]
+mod gossip_tests;

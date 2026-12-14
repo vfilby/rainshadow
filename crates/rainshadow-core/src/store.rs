@@ -499,6 +499,34 @@ pub struct NetworkRec {
     /// When this device last tried to publish my binding here (ms).
     #[serde(default)]
     pub recovery_bind_ms: u64,
+    /// Cross-group epoch gossip (SPEC §8.11).
+    #[serde(default)]
+    pub epoch_gossip: EpochGossip,
+}
+
+/// What I said and heard about the epochs of a network's group and open channels
+/// (SPEC §8.11). Every list is bounded.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct EpochGossip {
+    /// By group ID: the last epoch I told the other members about.
+    pub said: Vec<(B64, u64)>,
+    /// Authenticator prefixes of my groups' recent epochs (group ID, epoch, prefix), to
+    /// check claims about an epoch I have since left.
+    pub seen: Vec<(B64, u64, [u8; 16])>,
+    /// Claims not checked yet: I haven't reached their epoch.
+    pub pending: Vec<EpochClaim>,
+    /// (group ID, epoch) I already warned about: one warning each.
+    pub warned: Vec<(B64, u64)>,
+}
+
+/// Another member's `EpochSeen` entry, waiting for me to reach its epoch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpochClaim {
+    pub group: B64,
+    pub epoch: u64,
+    pub auth: [u8; 16],
+    pub from: MemberId,
+    pub heard_ms: u64,
 }
 
 /// A network one of my devices offered me (SPEC §3.2 "Account-wide devices"): the

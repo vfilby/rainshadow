@@ -167,6 +167,28 @@ pub enum AppBody {
     /// wake them. Said once per group, and again when a cap made after that arrives
     /// without a slot for it (its publisher joined since).
     WakeSender { pk: [u8; 32] },
+
+    // ---- epoch gossip (SPEC §8.11) ----
+    /// Network group and open channels only: the epochs the sender's device is at in other
+    /// groups the recipients can check. In the network group, the sender's open channels;
+    /// in an open channel, the network group. Sent when one of those moves to a new epoch;
+    /// at most [`MAX_EPOCH_CLAIMS`] entries. Older clients skip it.
+    EpochSeen(Vec<EpochSeen>),
+}
+
+/// Entries in one [`AppBody::EpochSeen`].
+pub const MAX_EPOCH_CLAIMS: usize = 64;
+/// Bytes of the epoch authenticator an [`EpochSeen`] carries.
+pub const EPOCH_AUTH_PREFIX: usize = 16;
+
+/// One group's epoch and the start of its epoch authenticator (RFC 9420 §8.7) as the
+/// sender's device sees them (SPEC §8.11). Two members at the same epoch of the same group
+/// have the same authenticator unless the server showed them different commits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpochSeen {
+    pub group: Vec<u8>,
+    pub epoch: u64,
+    pub auth: [u8; EPOCH_AUTH_PREFIX],
 }
 
 /// A buffer named the same way on all of a member's devices: a channel is its group, a

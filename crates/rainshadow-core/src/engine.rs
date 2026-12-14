@@ -2511,6 +2511,7 @@ impl Engine {
             (GroupRef::Devices(_), body) => self.apply_devices_body(net, &sender.sig, msg.ts_ms, body),
             (_, AppBody::WakeCap(c)) => self.apply_wake_cap(g, sender.member, Some(&sender.sig), msg.ts_ms, c),
             (_, AppBody::WakeSender { pk }) => self.apply_wake_sender(g, sender, pk),
+            (_, AppBody::EpochSeen(claims)) => self.hear_epochs(g, sender.member, claims),
             (_, body) => {
                 let id = kdf::msg_id(gid, &sender.member, bytes);
                 // From another of my devices: mine too (SPEC §3.2).
@@ -3154,6 +3155,11 @@ impl Engine {
         if self.net(net).is_ok()
             && let Err(e) = self.sweep_siblings(net).await
         {
+            self.report(nb.clone(), &e);
+        }
+        if self.net(net).is_ok()
+            && let Err(e) = self.epoch_gossip_upkeep(net).await
+        {
             self.report(nb, &e);
         }
     }
@@ -3619,6 +3625,7 @@ impl Engine {
             rc_announced: false,
             recovery_snapshot_open: false,
             recovery_bind_ms: 0,
+            epoch_gossip: Default::default(),
         });
         self.dirty = true;
         if j.recover {
@@ -4166,6 +4173,7 @@ impl Engine {
             rc_announced: false,
             recovery_snapshot_open: false,
             recovery_bind_ms: 0,
+            epoch_gossip: Default::default(),
         });
         self.dirty = true;
         let g = GroupRef::Network(id);
@@ -5498,6 +5506,8 @@ pub(crate) mod rotation;
 
 #[path = "invite_only.rs"]
 mod invite_only;
+#[path = "gossip.rs"]
+mod gossip;
 
 #[cfg(test)]
 impl Engine {
