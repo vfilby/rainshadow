@@ -8,8 +8,8 @@
 //! | channel join slot (slot)              | `EpochJoinInfo` (`JoinInfo` from older releases) |
 //! | invite mailbox (append)               | `JoinRequest` (joiner), `JoinAccept` (inviter) |
 //! | recovery link mailbox (append)        | `RecoveryOffer` (issuer), `RecoveryRequest` (recovering device), `JoinAccept` (issuer) |
-//! | member KeyPackage store (kp deposit)  | `KeyPackage`                               |
-//! | member Welcome inbox (append)         | `GroupWelcome`                             |
+//! | device KeyPackage store (kp deposit)  | `OwnedKeyPackage` (`KeyPackage` in stores from before owner-bound ones) |
+//! | Welcome inbox (append)                | `GroupWelcome`                             |
 //! | file chunk slot (slot)                | `FileChunk`                                |
 
 use serde::{Deserialize, Serialize};
@@ -106,4 +106,10 @@ pub enum Payload {
         join_key: Secret32,
         epoch_seal: SealKey,
     },
+
+    /// A KeyPackage in an owner-bound store (`crate::kpstore`, SPEC §4), with the secret of
+    /// the Welcome inbox its owner reads for it ([`crate::kdf::inbox_keys`]): whoever claims
+    /// it posts the Welcome there. Other members don't learn the inbox unless they claim a
+    /// KeyPackage that names it (issue #3).
+    OwnedKeyPackage { key_package: Vec<u8>, inbox: Secret32 },
 }

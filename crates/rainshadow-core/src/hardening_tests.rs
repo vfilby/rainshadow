@@ -135,7 +135,7 @@ async fn truncated_init_key_in_a_key_package_is_refused() {
         .unwrap();
     poll_all(&[&n.alice, &n.bob, &n.carol]).await;
     {
-        let mut e = n.carol.inner.engine.lock().await;
+        let e = n.carol.inner.engine.lock().await;
         let signer = e.signer(n.net).unwrap();
         let kp = e.t_kp(&signer, e.cred(n.net).unwrap());
         // Layout sanity: re-signing with the original key gives an accepted KeyPackage.
@@ -151,8 +151,7 @@ async fn truncated_init_key_in_a_key_package_is_refused() {
             "a 10-byte init key must be refused"
         );
         let me = e.my_member(n.net).unwrap();
-        assert!(e.t_drain_kps(n.net, me).await > 0);
-        e.t_deposit_kp(n.net, me, short).await;
+        assert!(e.t_plant_kp(&n.t, n.net, me, short, 1, None) > 0);
     }
     let r = n.alice.invite(&general, "carolnick").await;
     assert!(matches!(r, Err(ClientError::NoKeyPackages)), "{r:?}");
@@ -1181,16 +1180,14 @@ async fn an_unmatched_welcome_is_reported() {
     poll_all(&all).await;
     let nb = BufferId::Network(n.net);
     // One KeyPackage, in every store of bob's: what a server handing it out twice amounts to.
-    let (bob_id, dev_store) = {
-        let mut e = n.bob.inner.engine.lock().await;
+    let bob_id = {
+        let e = n.bob.inner.engine.lock().await;
         let me = e.my_member(n.net).unwrap();
         let signer = e.signer(n.net).unwrap();
         let kp = e.t_kp(&signer, e.cred(n.net).unwrap());
-        assert!(e.t_drain_kps(n.net, me).await > 0);
-        e.t_deposit_kp(n.net, me, kp).await;
-        let r = e.net(n.net).unwrap();
-        let dev = kdf::kp_device_keys(r.network_secret.as_ref().unwrap(), &me, &r.sig_pub.0);
-        (me, dev.mailbox)
+        let inbox = e.net(n.net).unwrap().kp.inboxes.last().unwrap().secret.clone();
+        assert!(e.t_plant_kp(&n.t, n.net, me, kp, 2, Some(inbox)) > 0);
+        me
     };
     // carol claims it and forges a query Welcome (C1a): bob stages it, which uses the
     // KeyPackage up, then rejects it.
@@ -1210,8 +1207,8 @@ async fn an_unmatched_welcome_is_reported() {
     {
         let mut e = n.bob.inner.engine.lock().await;
         assert_eq!(e.net(n.net).unwrap().unmatched_welcomes, 1);
-        let count = e.transport_for_net(n.net).unwrap().kp_count(&dev_store).await.unwrap();
-        assert!(count >= KP_LOW, "stores refilled: {count}");
+        let s = e.my_kp_status(n.net).await.unwrap();
+        assert!(s.count >= KP_LOW && s.last_resort, "stores refilled: {s:?}");
     }
     let notices: Vec<String> = n
         .bob
@@ -1312,14 +1309,14 @@ impl Transport for Decoy {
     async fn get_slot(&self, id: &MailboxId) -> std::result::Result<Option<Vec<u8>>, TransportError> {
         self.inner.get_slot(id).await
     }
-    async fn kp_deposit(&self, n: &ServerNetId, k: &Secret32, id: &MailboxId, s: Vec<Vec<u8>>) -> std::result::Result<u64, TransportError> {
+    async fn kp_deposit(&self, n: &ServerNetId, k: &Secret32, id: &MailboxId, s: rainshadow_proto::api::KpDepositRequest) -> std::result::Result<rainshadow_proto::api::KpCountResponse, TransportError> {
         self.inner.kp_deposit(n, k, id, s).await
     }
-    async fn kp_claim(&self, n: &ServerNetId, k: &Secret32, id: &MailboxId) -> std::result::Result<Option<Vec<u8>>, TransportError> {
-        self.inner.kp_claim(n, k, id).await
+    async fn kp_claim(&self, n: &ServerNetId, k: &Secret32, id: &MailboxId, tok: Option<&Secret32>) -> std::result::Result<Option<Vec<u8>>, TransportError> {
+        self.inner.kp_claim(n, k, id, tok).await
     }
-    async fn kp_count(&self, id: &MailboxId) -> std::result::Result<u64, TransportError> {
-        self.inner.kp_count(id).await
+    async fn kp_count(&self, cn: &ServerNetId, ck: &Secret32, id: &MailboxId, creq: rainshadow_proto::api::KpCountRequest) -> std::result::Result<rainshadow_proto::api::KpCountResponse, TransportError> {
+        self.inner.kp_count(cn, ck, id, creq).await
     }
 }
 
@@ -1586,9 +1583,8 @@ async fn the_invite_only_lock_waits_for_leaves_that_predate_it() {
         e.t_old_kp(&signer, cred)
     };
     {
-        let mut e = n.alice.inner.engine.lock().await;
-        e.t_drain_kps(n.net, carol_id).await;
-        e.t_deposit_kp(n.net, carol_id, old_kp).await;
+        let e = n.alice.inner.engine.lock().await;
+        e.t_plant_kp(&n.t, n.net, carol_id, old_kp, 1, None);
     }
     let err = n.alice.invite(&ch, "carolnick").await.unwrap_err().to_string();
     assert!(err.contains("predates the lock"), "{err}");

@@ -328,12 +328,14 @@ async fn a_device_brought_in_late_gets_what_it_missed() {
     link_device(&n, &n.alice, &phone).await;
     let all = [&n.alice, &phone, &n.bob, &n.carol];
     settle(&all).await;
-    // Use up the phone's KeyPackages, as if it had been closed for a long time.
+    // Empty the phone's store, last resort included, as if it had been closed for longer
+    // than the server keeps them.
     {
-        let mut e = n.alice.inner.engine.lock().await;
-        let me = e.net(n.net).unwrap().my_member;
-        let phone_key = e.my_device_keys(n.net).into_iter().find(|k| *k != e.net(n.net).unwrap().sig_pub.0).unwrap();
-        while !e.claim_kps(n.net, me, Some(std::slice::from_ref(&phone_key))).await.unwrap().is_empty() {}
+        let e = n.alice.inner.engine.lock().await;
+        let r = e.net(n.net).unwrap();
+        let phone_key = e.my_device_keys(n.net).into_iter().find(|k| *k != r.sig_pub.0).unwrap();
+        let s = rainshadow_proto::kpstore::Store::derive(r.network_secret.as_ref().unwrap(), &r.my_member, &phone_key).unwrap();
+        assert!(n.t.plant_kps(&kdf::scoped_id(&r.server_net.unwrap(), &s.keys.mailbox), vec![]) > 0);
     }
     // ...and the phone tops up on its next poll, not after the usual wait.
     phone.inner.engine.lock().await.net_mut(n.net).unwrap().last_kp_check_ms = 0;

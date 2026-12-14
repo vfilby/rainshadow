@@ -11,7 +11,7 @@
 use std::sync::Mutex;
 
 use rainshadow_proto::api::{
-    KEY_GRACE_SECS, MAX_ENTRIES_PER_MAILBOX, MAX_FETCH_BYTES, MAX_INVITE_ENTRIES, MAX_JOINS_PER_MAILBOX,
+    KEY_GRACE_SECS, KP_CLAIMS_PER_HOUR, MAX_ENTRIES_PER_MAILBOX, MAX_FETCH_BYTES, MAX_INVITE_ENTRIES, MAX_JOINS_PER_MAILBOX,
     REKEY_WINDOW_SECS,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 ///
 /// The first is the schema as it stood before versioning, written idempotently so it also
 /// adopts databases from those servers (their `user_version` is 0).
-const MIGRATIONS: &[&str] = &[SCHEMA_1, SCHEMA_2, SCHEMA_3];
+const MIGRATIONS: &[&str] = &[SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4];
 
 /// The schema version this server writes.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -108,6 +108,43 @@ const SCHEMA_3: &str = "
 ALTER TABLE entries ADD COLUMN digest BLOB;
 CREATE INDEX IF NOT EXISTS entries_digest ON entries (mailbox, digest) WHERE digest IS NOT NULL;
 ";
+
+/// Owner-bound KeyPackage stores (SPEC §6.1, issue #4): per store, the hash of the token
+/// claims must show, its last-resort KeyPackage, and how many one-time KeyPackages it
+/// handed out in the current hour. A row lives `ttl` after the owner's last deposit or
+/// count (`updated`). Stores without a row are from before: they take claims without a
+/// token, and nothing deposits into them any more, so they empty out within a ttl.
+const SCHEMA_4: &str = "
+CREATE TABLE IF NOT EXISTS kp_stores (
+    id               BLOB PRIMARY KEY,
+    claim_hash       BLOB NOT NULL,
+    last_resort      BLOB,
+    last_resort_used INTEGER NOT NULL DEFAULT 0,
+    claim_hour       INTEGER NOT NULL DEFAULT 0,
+    claims           INTEGER NOT NULL DEFAULT 0,
+    updated          INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS kp_stores_updated ON kp_stores (updated);
+";
+
+/// What a KeyPackage store holds, as its owner sees it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct KpStatus {
+    /// Live one-time KeyPackages.
+    pub count: u64,
+    pub last_resort: bool,
+    pub last_resort_used: bool,
+}
+
+/// The outcome of a claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KpClaim {
+    /// A one-time KeyPackage (now removed) or the last resort (kept).
+    Found(Vec<u8>),
+    Empty,
+    /// The store has a claim token and this wasn't it.
+    BadToken,
+}
 
 /// Which write path an append comes through. A mailbox keeps the kind of its first append.
 /// An invite append to a scoped or signed mailbox is refused, and so is an unsigned append
@@ -515,14 +552,18 @@ impl Db {
             .optional()
     }
 
-    /// Adds key packages to a store and returns its live count.
+    /// Adds one-time KeyPackages to an owner-bound store, replaces its last resort if one
+    /// is given, and sets the hash of its claim token. The caller has checked the owner's
+    /// signature.
     pub fn kp_deposit(
         &self,
         id: &[u8; 32],
         payloads: &[Vec<u8>],
+        last_resort: Option<&[u8]>,
+        claim_hash: &[u8; 32],
         now: u64,
         ttl: u64,
-    ) -> rusqlite::Result<u64> {
+    ) -> rusqlite::Result<KpStatus> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         {
@@ -533,41 +574,125 @@ impl Db {
                 ins.execute(params![&id[..], p, clamp_i64(now)])?;
             }
         }
-        let count = Self::kp_count_in(&tx, id, now, ttl)?;
+        // A row past its ttl starts over (its last resort is gone).
+        tx.execute(
+            "DELETE FROM kp_stores WHERE id = ?1 AND updated <= ?2",
+            params![&id[..], cutoff(now, ttl)],
+        )?;
+        tx.execute(
+            "INSERT INTO kp_stores (id, claim_hash, last_resort, updated) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (id) DO UPDATE SET
+                claim_hash = excluded.claim_hash,
+                updated = excluded.updated,
+                last_resort = COALESCE(excluded.last_resort, last_resort),
+                last_resort_used = CASE WHEN excluded.last_resort IS NULL THEN last_resort_used ELSE 0 END",
+            params![&id[..], &claim_hash[..], last_resort, clamp_i64(now)],
+        )?;
+        let status = Self::kp_status_in(&tx, id, now, ttl)?;
         tx.commit()?;
-        Ok(count)
+        Ok(status)
     }
 
-    /// Removes and returns the oldest live key package, atomically.
-    pub fn kp_claim(&self, id: &[u8; 32], now: u64, ttl: u64) -> rusqlite::Result<Option<Vec<u8>>> {
+    /// Hands out the oldest live one-time KeyPackage (removing it) while the store is under
+    /// [`KP_CLAIMS_PER_HOUR`] this hour, and otherwise its last resort (keeping it). An
+    /// owner-bound store needs `token_hash` to match; one from before takes any claim.
+    pub fn kp_claim(
+        &self,
+        id: &[u8; 32],
+        token_hash: Option<[u8; 32]>,
+        now: u64,
+        ttl: u64,
+    ) -> rusqlite::Result<KpClaim> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let row: Option<(i64, Vec<u8>)> = tx
+        // (claim hash, last resort, claim hour, claims in it)
+        type Row = (Vec<u8>, Option<Vec<u8>>, i64, i64);
+        let store: Option<Row> = tx
             .query_row(
-                "SELECT n, payload FROM kps WHERE store = ?1 AND created > ?2 ORDER BY n LIMIT 1",
+                "SELECT claim_hash, last_resort, claim_hour, claims FROM kp_stores
+                 WHERE id = ?1 AND updated > ?2",
                 params![&id[..], cutoff(now, ttl)],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((n, payload)) = row else {
-            return Ok(None);
+        let hour = (now / 3600) as i64;
+        let claims = match &store {
+            Some((hash, ..)) if token_hash.is_none_or(|t| t[..] != hash[..]) => {
+                return Ok(KpClaim::BadToken);
+            }
+            Some((_, _, h, n)) if *h == hour => *n as u64,
+            _ => 0,
         };
-        tx.execute("DELETE FROM kps WHERE n = ?1", [n])?;
+        if claims < KP_CLAIMS_PER_HOUR {
+            let row: Option<(i64, Vec<u8>)> = tx
+                .query_row(
+                    "SELECT n, payload FROM kps WHERE store = ?1 AND created > ?2 ORDER BY n LIMIT 1",
+                    params![&id[..], cutoff(now, ttl)],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((n, payload)) = row {
+                tx.execute("DELETE FROM kps WHERE n = ?1", [n])?;
+                if store.is_some() {
+                    tx.execute(
+                        "UPDATE kp_stores SET claim_hour = ?2, claims = ?3 WHERE id = ?1",
+                        params![&id[..], hour, (claims + 1) as i64],
+                    )?;
+                }
+                tx.commit()?;
+                return Ok(KpClaim::Found(payload));
+            }
+        }
+        let Some((_, Some(last_resort), ..)) = store else {
+            return Ok(KpClaim::Empty);
+        };
+        tx.execute("UPDATE kp_stores SET last_resort_used = 1 WHERE id = ?1", [&id[..]])?;
         tx.commit()?;
-        Ok(Some(payload))
+        Ok(KpClaim::Found(last_resort))
     }
 
-    pub fn kp_count(&self, id: &[u8; 32], now: u64, ttl: u64) -> rusqlite::Result<u64> {
-        Self::kp_count_in(&self.conn(), id, now, ttl)
+    /// Puts KeyPackages into a store the way servers before owner-bound stores did: no row
+    /// in `kp_stores`, so claims need no token (tests of what such stores still do).
+    #[doc(hidden)]
+    pub fn kp_deposit_legacy(&self, id: &[u8; 32], payloads: &[Vec<u8>], now: u64) -> rusqlite::Result<()> {
+        let conn = self.conn();
+        for p in payloads {
+            conn.execute(
+                "INSERT INTO kps (store, payload, created) VALUES (?1, ?2, ?3)",
+                params![&id[..], p, clamp_i64(now)],
+            )?;
+        }
+        Ok(())
     }
 
-    fn kp_count_in(conn: &Connection, id: &[u8; 32], now: u64, ttl: u64) -> rusqlite::Result<u64> {
-        conn.query_row(
-            "SELECT COUNT(*) FROM kps WHERE store = ?1 AND created > ?2",
-            params![&id[..], cutoff(now, ttl)],
-            |r| r.get::<_, i64>(0),
-        )
-        .map(|c| c as u64)
+    /// The store's status, for its owner; also keeps an owner-bound store's row alive.
+    pub fn kp_status(&self, id: &[u8; 32], now: u64, ttl: u64) -> rusqlite::Result<KpStatus> {
+        let conn = self.conn();
+        conn.execute(
+            "UPDATE kp_stores SET updated = ?2 WHERE id = ?1 AND updated > ?3",
+            params![&id[..], clamp_i64(now), cutoff(now, ttl)],
+        )?;
+        Self::kp_status_in(&conn, id, now, ttl)
+    }
+
+    fn kp_status_in(conn: &Connection, id: &[u8; 32], now: u64, ttl: u64) -> rusqlite::Result<KpStatus> {
+        let count = conn
+            .query_row(
+                "SELECT COUNT(*) FROM kps WHERE store = ?1 AND created > ?2",
+                params![&id[..], cutoff(now, ttl)],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|c| c as u64)?;
+        let lr: Option<(bool, bool)> = conn
+            .query_row(
+                "SELECT last_resort IS NOT NULL, last_resort_used FROM kp_stores
+                 WHERE id = ?1 AND updated > ?2",
+                params![&id[..], cutoff(now, ttl)],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
+            )
+            .optional()?;
+        let (last_resort, used) = lr.unwrap_or_default();
+        Ok(KpStatus { count, last_resort, last_resort_used: last_resort && used })
     }
 
     /// Deletes everything past its TTL. Mailbox seq counters go only after a second ttl
@@ -583,7 +708,8 @@ impl Db {
         let stats = SweepStats {
             entries: tx.execute("DELETE FROM entries WHERE created <= ?1", [c])?,
             slots: tx.execute("DELETE FROM slots WHERE updated <= ?1", [c])?,
-            kps: tx.execute("DELETE FROM kps WHERE created <= ?1", [c])?,
+            kps: tx.execute("DELETE FROM kps WHERE created <= ?1", [c])?
+                + tx.execute("DELETE FROM kp_stores WHERE updated <= ?1", [c])?,
             mailboxes: tx.execute(
                 "DELETE FROM mailboxes WHERE last_append <= ?1",
                 [cutoff(now, ttl.saturating_mul(2))],
@@ -828,6 +954,9 @@ impl Db {
             "SELECT id FROM mailboxes",
             "SELECT id FROM slots",
             "SELECT store FROM kps",
+            "SELECT id FROM kp_stores",
+            "SELECT claim_hash FROM kp_stores",
+            "SELECT last_resort FROM kp_stores WHERE last_resort IS NOT NULL",
             "SELECT hash FROM tickets",
             "SELECT id FROM networks",
             "SELECT network FROM net_keys",

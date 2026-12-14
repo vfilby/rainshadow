@@ -133,14 +133,9 @@ impl Engine {
                 }
             };
             // A joiner without the snapshot reads its network log live (prescan).
-            if let Some(secret) = n.network_secret.as_ref() {
+            if n.network_secret.is_some() {
                 group(&n.group, &mut cursors);
-                let k = kdf::welcome_keys(secret, &n.my_member);
-                cursors.push((k.mailbox, n.welcome_cursor));
-                if let Some(prev) = n.prev_secret.as_ref().filter(|_| now <= n.prev_secret_until_ms) {
-                    let k = kdf::welcome_keys(prev, &n.my_member);
-                    cursors.push((k.mailbox, n.prev_welcome_cursor));
-                }
+                cursors.extend(self.welcome_inboxes(net).into_iter().map(|(_, k, c)| (k.mailbox, c)));
             }
             for c in &n.channels {
                 group(&c.group, &mut cursors);
@@ -713,13 +708,13 @@ mod fetch_group_tests {
         async fn get_slot(&self, _: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
             unreachable!()
         }
-        async fn kp_deposit(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId, _: Vec<Vec<u8>>) -> Result<u64, TransportError> {
+        async fn kp_deposit(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId, _: rainshadow_proto::api::KpDepositRequest) -> Result<rainshadow_proto::api::KpCountResponse, TransportError> {
             unreachable!()
         }
-        async fn kp_claim(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+        async fn kp_claim(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId, _: Option<&Secret32>) -> Result<Option<Vec<u8>>, TransportError> {
             unreachable!()
         }
-        async fn kp_count(&self, _: &MailboxId) -> Result<u64, TransportError> {
+        async fn kp_count(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId, _: rainshadow_proto::api::KpCountRequest) -> Result<rainshadow_proto::api::KpCountResponse, TransportError> {
             unreachable!()
         }
     }

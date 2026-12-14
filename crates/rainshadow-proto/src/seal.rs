@@ -82,6 +82,17 @@ pub fn seal(key: &SealKey, mailbox: &MailboxId, payload: &Payload) -> Result<Vec
     seal_as(ENVELOPE_VERSION, key, mailbox, payload)
 }
 
+/// Least padded size of a sealed Welcome ([`seal_welcome`]): every group up to a few dozen
+/// members fits, so their Welcomes all look alike (SPEC §5, #3).
+pub const WELCOME_MIN_PADDED: usize = 65536;
+
+/// Seal a Welcome padded to at least [`WELCOME_MIN_PADDED`], then to the usual buckets
+/// (256 KiB, then multiples of it): a Welcome's size grows with its group's, and this
+/// leaves three or four size classes where the buckets alone leave seven.
+pub fn seal_welcome(key: &SealKey, mailbox: &MailboxId, payload: &Payload) -> Result<Vec<u8>> {
+    seal_min(ENVELOPE_VERSION, key, mailbox, payload, WELCOME_MIN_PADDED)
+}
+
 /// Seal with an explicit envelope version (0 or 1).
 pub fn seal_as(
     version: u8,
@@ -89,10 +100,14 @@ pub fn seal_as(
     mailbox: &MailboxId,
     payload: &Payload,
 ) -> Result<Vec<u8>> {
+    seal_min(version, key, mailbox, payload, 0)
+}
+
+fn seal_min(version: u8, key: &SealKey, mailbox: &MailboxId, payload: &Payload, min: usize) -> Result<Vec<u8>> {
     let aad = aad(version, mailbox).ok_or(ProtoError::EnvelopeVersion(version))?;
     let inner = postcard::to_stdvec(payload).map_err(|e| ProtoError::Encoding(e.to_string()))?;
     let framed_len = 4 + inner.len();
-    let total = padded_len(framed_len);
+    let total = padded_len(framed_len.max(min));
     if 1 + NONCE_LEN + total + TAG_LEN > MAX_SEALED_LEN {
         return Err(ProtoError::TooLarge);
     }

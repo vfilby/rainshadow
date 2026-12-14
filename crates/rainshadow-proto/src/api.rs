@@ -17,23 +17,24 @@
 //! | POST   | `/v2/n/key/probe`  | net         | –           | [`KeyProbeRequest`] → 200 [`KeyProbeResponse`]   |
 //! | POST   | `/v2/n/mailbox`    | net, id     | network key | [`AppendRequest`] → 200 [`AppendResponse`] / 409 [`CommitConflict`] / 507 mailbox_full |
 //! | PUT    | `/v2/n/slot`       | net, id     | network key | [`SlotBody`] → 204                               |
-//! | POST   | `/v2/n/kp`         | net, id     | network key | [`KpDepositRequest`] → 200 [`KpCountResponse`]   |
-//! | POST   | `/v2/n/kp/claim`   | net, id     | network key | → 200 [`SlotBody`] (entry removed) / 404         |
+//! | POST   | `/v2/n/kp`         | net, id     | network key + owner signature | [`KpDepositRequest`] → 200 [`KpCountResponse`] / 403 bad_signature |
+//! | POST   | `/v2/n/kp/claim`   | net, id     | network key + claim token | [`KpClaimRequest`] → 200 [`SlotBody`] (one-time KeyPackage removed; the last resort stays) / 404 / 403 bad_claim_token |
+//! | POST   | `/v2/n/kp/count`   | net, id     | network key + owner signature | [`KpCountRequest`] → 200 [`KpCountResponse`] / 403 bad_signature |
 //! | PUT    | `/v2/n/invite`     | net, id     | network key | [`RegisterInviteRequest`] → 204                  |
 //! | POST   | `/v2/invite`       | id          | invite key  | [`AppendRequest`] (no commits) → 200 [`AppendResponse`] |
 //! | DELETE | `/v2/invite`       | id          | invite key  | → 204                                            |
 //! | POST   | `/v2/fetch`        |             | –           | [`FetchBatchRequest`] → 200 [`FetchBatchResponse`] (pages for a prefix of the request) |
 //! | GET    | `/v2/mailbox?after=&limit=` | id | –         | → 200 [`FetchResponse`] (unknown mailbox = empty) |
 //! | GET    | `/v2/slot`         | id          | –           | → 200 [`SlotBody`] / 404                         |
-//! | GET    | `/v2/kp/count`     | id          | –           | → 200 [`KpCountResponse`]                        |
 //!
 //! Older releases also had routes with the IDs as path segments (`/v2/mailbox/{id}` and so
 //! on). Servers no longer answer them, and clients refuse a server without
 //! [`FEATURE_IDS_IN_HEADERS`].
 //!
 //! Errors other than 409 use [`ErrorBody`] with status 400 (bad or missing id/network,
-//! bad body), 401 (missing, bad, expired or foreign key), 403 (bad ticket, or an epoch
-//! mailbox append without a valid [`EpochSignature`]), 413 (payload > [`MAX_PAYLOAD`]),
+//! bad body), 401 (missing, bad, expired or foreign key), 403 (bad ticket, an epoch
+//! mailbox append without a valid [`EpochSignature`], a KeyPackage deposit or count without
+//! the owner's signature, or a claim without the claim token), 413 (payload > [`MAX_PAYLOAD`]),
 //! 507 (mailbox holds [`MAX_ENTRIES_PER_MAILBOX`] live entries).
 
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,10 @@ pub const MAX_FETCH_LIMIT: u32 = 500;
 pub const MAX_PAYLOAD: usize = crate::seal::MAX_SEALED_LEN;
 /// Max key packages per deposit request.
 pub const MAX_KP_PER_DEPOSIT: usize = 32;
+/// One-time KeyPackages a store hands out per hour (SPEC §6.2); past that, claims get its
+/// last-resort KeyPackage. Bounds how much work a member who keeps emptying a store makes
+/// its owner do.
+pub const KP_CLAIMS_PER_HOUR: u64 = 32;
 /// Max entries signed with the join key ([`Signer::Join`]: external commits) one epoch
 /// mailbox accepts (SPEC §6.2). Every network member can read an open channel's join key,
 /// so this bounds how much junk one of them can make the channel's members validate per
@@ -270,14 +275,57 @@ pub struct SlotBody {
     pub payload: B64,
 }
 
+/// The owner of a KeyPackage store and its signature (`crate::kpstore`): the store's inner
+/// ID must be `kpstore::store_id(key, tag)`, and `sig` an Ed25519 signature by `key`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KpOwner {
+    /// The device's Ed25519 signature key (32 bytes).
+    pub key: B64,
+    /// 32 bytes, from the network secret.
+    pub tag: B64,
+    /// 64 bytes.
+    pub sig: B64,
+}
+
+/// `POST /v2/n/kp`: one-time KeyPackages and, optionally, a last-resort one that replaces
+/// the store's (at least one of the two).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KpDepositRequest {
     pub payloads: Vec<B64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_resort: Option<B64>,
+    /// `kpstore::claim_hash` of the claim token claims must show (replaces the stored one).
+    pub claim_hash: B64,
+    /// Signs `kpstore::deposit_message`.
+    pub owner: KpOwner,
+}
+
+/// `POST /v2/n/kp/count`: only the owner reads the count.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KpCountRequest {
+    /// Signs `kpstore::count_message`.
+    pub owner: KpOwner,
+}
+
+/// `POST /v2/n/kp/claim`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KpClaimRequest {
+    /// The store's claim token (`kdf::kp_claim_token`). Stores from before owner-bound ones
+    /// have none and take claims without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<B64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KpCountResponse {
+    /// Live one-time KeyPackages.
     pub count: u64,
+    /// The store holds a last-resort KeyPackage.
+    #[serde(default)]
+    pub last_resort: bool,
+    /// It has been handed out since it was deposited.
+    #[serde(default)]
+    pub last_resort_used: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,11 +340,11 @@ pub const NET_MAILBOX_PATH: &str = "/v2/n/mailbox";
 pub const NET_SLOT_PATH: &str = "/v2/n/slot";
 pub const NET_KP_PATH: &str = "/v2/n/kp";
 pub const NET_KP_CLAIM_PATH: &str = "/v2/n/kp/claim";
+pub const NET_KP_COUNT_PATH: &str = "/v2/n/kp/count";
 pub const NET_INVITE_PATH: &str = "/v2/n/invite";
 pub const INVITE_PATH: &str = "/v2/invite";
 pub const MAILBOX_PATH: &str = "/v2/mailbox";
 pub const SLOT_PATH: &str = "/v2/slot";
-pub const KP_COUNT_PATH: &str = "/v2/kp/count";
 pub const INFO_PATH: &str = "/v2/info";
 pub const NETWORKS_PATH: &str = "/v2/networks";
 pub const FETCH_PATH: &str = "/v2/fetch";
@@ -312,11 +360,11 @@ pub const ID_FREE_PATHS: &[&str] = &[
     NET_SLOT_PATH,
     NET_KP_PATH,
     NET_KP_CLAIM_PATH,
+    NET_KP_COUNT_PATH,
     NET_INVITE_PATH,
     INVITE_PATH,
     MAILBOX_PATH,
     SLOT_PATH,
-    KP_COUNT_PATH,
 ];
 
 pub fn info_path() -> String {

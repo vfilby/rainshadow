@@ -36,6 +36,8 @@ use rainshadow_proto::api::{
     KeyProbeRequest,
     KeyProbeResponse,
     KeyStatus,
+    KpClaimRequest,
+    KpCountRequest,
     KpCountResponse,
     KpDepositRequest,
     MAX_FETCH_BATCH,
@@ -46,7 +48,7 @@ use rainshadow_proto::api::{
     Signer, SlotBody, FEATURE_IDS_IN_HEADERS, ID_HEADER, NET_HEADER,
 };
 use rainshadow_proto::b64::B64;
-use rainshadow_proto::ids::{MailboxId, ServerNetId};
+use rainshadow_proto::ids::{MailboxId, Secret32, ServerNetId};
 use rainshadow_proto::invite::ticket_ok;
 use rainshadow_proto::kdf;
 use serde::de::DeserializeOwned;
@@ -57,7 +59,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
 
 use crate::AppState;
-use crate::db::{AppendOutcome, Db, KeyState, MailboxKind};
+use crate::db::{AppendOutcome, Db, KeyState, KpClaim, KpStatus, MailboxKind};
 
 /// Largest accepted request body: one max-size payload as base64 (4/3) plus JSON framing.
 /// Also caps a whole KP deposit, which is far below this in practice (~8 KiB sealed each).
@@ -142,7 +144,6 @@ fn anon_routes(state: AppState) -> Router {
         .route(api::KEY_PROBE_PATH, post(key_probe))
         .route(api::MAILBOX_PATH, get(fetch))
         .route(api::SLOT_PATH, get(slot_get))
-        .route(api::KP_COUNT_PATH, get(kp_count))
         .with_state(state)
 }
 
@@ -154,6 +155,7 @@ fn keyed_routes(state: AppState) -> Router {
         .route(api::NET_SLOT_PATH, put(net_slot_put))
         .route(api::NET_KP_PATH, post(net_kp_deposit))
         .route(api::NET_KP_CLAIM_PATH, post(net_kp_claim))
+        .route(api::NET_KP_COUNT_PATH, post(net_kp_count))
         .route(api::NET_INVITE_PATH, put(net_invite_register))
         .route(api::INVITE_PATH, post(invite_append).delete(invite_revoke))
         .with_state(state)
@@ -174,9 +176,11 @@ enum ApiError {
     BadRequest(&'static str),
     Unauthorized,
     BadTicket,
-    /// An epoch mailbox append whose signature is missing, malformed, for another mailbox
-    /// or wrong.
+    /// An epoch mailbox append, or a KeyPackage deposit or count, whose signature is
+    /// missing, malformed, for another mailbox or wrong.
     BadSignature,
+    /// A claim on an owner-bound KeyPackage store without its claim token.
+    BadClaimToken,
     NotFound,
     TooLarge,
     Conflict(u64),
@@ -193,6 +197,7 @@ impl IntoResponse for ApiError {
             ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
             ApiError::BadTicket => (StatusCode::FORBIDDEN, "bad_ticket"),
             ApiError::BadSignature => (StatusCode::FORBIDDEN, "bad_signature"),
+            ApiError::BadClaimToken => (StatusCode::FORBIDDEN, "bad_claim_token"),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             ApiError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
             ApiError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
@@ -516,6 +521,16 @@ async fn net_slot_put(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn kp_response(s: KpStatus) -> axum::Json<KpCountResponse> {
+    axum::Json(KpCountResponse {
+        count: s.count,
+        last_resort: s.last_resort,
+        last_resort_used: s.last_resort_used,
+    })
+}
+
+/// Only the store's owner deposits: the request is signed by the key the store's ID names
+/// (SPEC §6.2, issue #4).
 async fn net_kp_deposit(
     State(state): State<AppState>,
     Net(net): Net,
@@ -525,20 +540,25 @@ async fn net_kp_deposit(
 ) -> ApiResult<axum::Json<KpCountResponse>> {
     require_net_key(&state, &headers, net).await?;
     let req: KpDepositRequest = read_json(body).await?;
-    if req.payloads.is_empty() || req.payloads.len() > MAX_KP_PER_DEPOSIT {
+    if req.payloads.len() > MAX_KP_PER_DEPOSIT || (req.payloads.is_empty() && req.last_resort.is_none()) {
         return Err(ApiError::BadRequest("bad_kp_count"));
     }
-    for p in &req.payloads {
+    for p in req.payloads.iter().chain(&req.last_resort) {
         check_payload(p)?;
     }
+    if rainshadow_proto::kpstore::verify_deposit(&req) != Some(id) {
+        return Err(ApiError::BadSignature);
+    }
+    let claim_hash: [u8; 32] = req.claim_hash.0.as_slice().try_into().map_err(|_| ApiError::BadSignature)?;
     let id = kdf::scoped_id(&net, &id);
     log_id(&state, "kp_deposit", &id);
     let payloads: Vec<Vec<u8>> = req.payloads.into_iter().map(|p| p.0).collect();
-    let count = with_db(&state, move |db, now, ttl| {
-        db.kp_deposit(id.as_bytes(), &payloads, now, ttl)
+    let last_resort = req.last_resort.map(|p| p.0);
+    let status = with_db(&state, move |db, now, ttl| {
+        db.kp_deposit(id.as_bytes(), &payloads, last_resort.as_deref(), &claim_hash, now, ttl)
     })
     .await?;
-    Ok(axum::Json(KpCountResponse { count }))
+    Ok(kp_response(status))
 }
 
 async fn net_kp_claim(
@@ -546,14 +566,44 @@ async fn net_kp_claim(
     Net(net): Net,
     Obj(id): Obj,
     headers: HeaderMap,
+    body: Body,
 ) -> ApiResult<axum::Json<SlotBody>> {
     require_net_key(&state, &headers, net).await?;
+    let req: KpClaimRequest = read_json_capped(body, SMALL_BODY).await?;
+    let token_hash = match req.token {
+        Some(t) => {
+            let t = Secret32(t.0.as_slice().try_into().map_err(|_| ApiError::BadClaimToken)?);
+            Some(rainshadow_proto::kpstore::claim_hash(&t))
+        }
+        None => None,
+    };
     let id = kdf::scoped_id(&net, &id);
     log_id(&state, "kp_claim", &id);
-    with_db(&state, move |db, now, ttl| db.kp_claim(id.as_bytes(), now, ttl))
-        .await?
-        .map(|p| axum::Json(SlotBody { payload: B64(p) }))
-        .ok_or(ApiError::NotFound)
+    match with_db(&state, move |db, now, ttl| db.kp_claim(id.as_bytes(), token_hash, now, ttl)).await? {
+        KpClaim::Found(p) => Ok(axum::Json(SlotBody { payload: B64(p) })),
+        KpClaim::Empty => Err(ApiError::NotFound),
+        KpClaim::BadToken => Err(ApiError::BadClaimToken),
+    }
+}
+
+/// Only the store's owner reads its count: anyone else could tell from it when the owner
+/// was added to a group (issue #4).
+async fn net_kp_count(
+    State(state): State<AppState>,
+    Net(net): Net,
+    Obj(id): Obj,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<axum::Json<KpCountResponse>> {
+    require_net_key(&state, &headers, net).await?;
+    let req: KpCountRequest = read_json_capped(body, SMALL_BODY).await?;
+    if rainshadow_proto::kpstore::verify_count(&req) != Some(id) {
+        return Err(ApiError::BadSignature);
+    }
+    let id = kdf::scoped_id(&net, &id);
+    log_id(&state, "kp_count", &id);
+    let status = with_db(&state, move |db, now, ttl| db.kp_status(id.as_bytes(), now, ttl)).await?;
+    Ok(kp_response(status))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -705,13 +755,4 @@ async fn slot_get(
         .await?
         .map(|p| axum::Json(SlotBody { payload: B64(p) }))
         .ok_or(ApiError::NotFound)
-}
-
-async fn kp_count(
-    State(state): State<AppState>,
-    Obj(id): Obj,
-) -> ApiResult<axum::Json<KpCountResponse>> {
-    log_id(&state, "kp_count", &id);
-    let count = with_db(&state, move |db, now, ttl| db.kp_count(id.as_bytes(), now, ttl)).await?;
-    Ok(axum::Json(KpCountResponse { count }))
 }

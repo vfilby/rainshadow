@@ -106,14 +106,14 @@ impl Engine {
     pub(super) fn lock_ready_kps(
         &self,
         g: &GroupRef,
-        kps: Vec<KeyPackage>,
-    ) -> Result<Vec<KeyPackage>> {
+        kps: Vec<Claimed>,
+    ) -> Result<Vec<Claimed>> {
         if !invite_locked(self.load_gref(g)?.extensions()) {
             return Ok(kps);
         }
         Ok(kps
             .into_iter()
-            .filter(|kp| lock_capable(kp.leaf_node()))
+            .filter(|c| lock_capable(c.kp.leaf_node()))
             .collect())
     }
 
@@ -164,37 +164,6 @@ impl Engine {
                 self.report(Some(g.buffer()), &e);
             }
         }
-        Ok(())
-    }
-
-    /// Once, in state from before the lock: empty my KeyPackage stores and fill them again,
-    /// so whoever invites me to a locked channel claims a KeyPackage MLS admits there.
-    /// The private keys of the ones taken out stay in storage, in case someone claimed one
-    /// at the same time and sends me a Welcome with it.
-    pub(super) async fn refresh_kps_for_lock(&mut self, net: NetworkId) -> Result<()> {
-        let rec = self.net(net)?;
-        let Some(secret) = rec.network_secret.clone() else {
-            return Ok(());
-        };
-        let dev = kdf::kp_device_keys(&secret, &rec.my_member, &rec.sig_pub.0);
-        let legacy = kdf::kp_keys(&secret, &rec.my_member);
-        let single = self.my_device_keys(net).len() <= 1;
-        let t = self.transport_for_net(net)?;
-        let mut stores = vec![(dev, false)];
-        if single {
-            stores.push((legacy, true));
-        }
-        for (k, is_legacy) in stores {
-            // Bounded: anyone holding the network secret can deposit into a store.
-            for _ in 0..4 * KP_TARGET {
-                if t.kp_claim(&k.mailbox).await?.is_none() {
-                    break;
-                }
-            }
-            self.deposit_device_kps(net, KP_TARGET, is_legacy).await?;
-        }
-        self.net_mut(net)?.kps_lock_capable = true;
-        self.dirty = true;
         Ok(())
     }
 }

@@ -563,18 +563,16 @@ impl Engine {
             network_mailbox: mb(&n.group.cur.mailbox, n.group.cur.cursor),
             prev_network_mailbox: n.group.prev.as_ref().map(|p| mb(&p.mailbox, p.cursor)),
             welcome_inbox: n
-                .network_secret
-                .as_ref()
-                .map(|s| mb(&kdf::welcome_keys(s, &n.my_member).mailbox, n.welcome_cursor)),
+                .kp
+                .inboxes
+                .last()
+                .map(|i| mb(&kdf::inbox_keys(&i.secret).mailbox, i.cursor)),
             prev_welcome_inbox: n
-                .prev_secret
-                .as_ref()
-                .filter(|_| now <= n.prev_secret_until_ms)
-                .map(|s| mb(&kdf::welcome_keys(s, &n.my_member).mailbox, n.prev_welcome_cursor)),
-            kp_store: n
                 .network_secret
                 .as_ref()
-                .map(|s| mb(&kdf::kp_keys(s, &n.my_member).mailbox, 0)),
+                .filter(|_| !n.kp.owned || now < n.kp.legacy_inbox_until_ms)
+                .map(|s| mb(&kdf::welcome_keys(s, &n.my_member).mailbox, n.welcome_cursor)),
+            kp_store: self.my_store_id(net).map(|id| mb(&id, 0)),
             invites: n
                 .invites
                 .iter()

@@ -502,6 +502,54 @@ pub struct NetworkRec {
     /// Cross-group epoch gossip (SPEC §8.11).
     #[serde(default)]
     pub epoch_gossip: EpochGossip,
+    /// My owner-bound KeyPackage store and the Welcome inboxes my KeyPackages name (SPEC §4,
+    /// issues #3, #4).
+    #[serde(default)]
+    pub kp: KpState,
+}
+
+/// My side of owner-bound KeyPackage stores (SPEC §3.2, §4).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct KpState {
+    /// This record has used owner-bound stores. False in state from before them: the first
+    /// pass then sets `legacy_inbox_until_ms` and fills the new store.
+    #[serde(default)]
+    pub owned: bool,
+    /// Until then (ms), also read the member-wide Welcome inbox of releases before (SPEC
+    /// §6.7): an inviter that claimed one of my KeyPackages from the old store posts there.
+    #[serde(default)]
+    pub legacy_inbox_until_ms: u64,
+    /// Welcome inboxes my KeyPackages name, oldest first. The last is the one new
+    /// KeyPackages name while it's young and of the current generation.
+    #[serde(default)]
+    pub inboxes: Vec<InboxRec>,
+    /// My last-resort KeyPackage in the current store: its hash reference, and when (ms)
+    /// it was deposited.
+    #[serde(default)]
+    pub last_resort: Option<B64>,
+    #[serde(default)]
+    pub last_resort_ms: u64,
+    /// Last-resort KeyPackages a newer one replaced, with when (ms). OpenMLS keeps a last
+    /// resort's private keys after a Welcome uses it; they are deleted once no Welcome can
+    /// come for them any more.
+    #[serde(default)]
+    pub retired_last_resorts: Vec<(B64, u64)>,
+}
+
+/// A Welcome inbox named in my KeyPackages (`kdf::inbox_keys`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InboxRec {
+    pub secret: Secret32,
+    /// The network generation it was made in: a new generation gets a new inbox.
+    pub generation: u32,
+    pub created_ms: u64,
+    /// Last time (ms) a KeyPackage naming it was deposited, or the last resort naming it
+    /// was replaced. Read until long after that.
+    pub used_ms: u64,
+    /// Named by my current last resort: read for as long as that is in the store.
+    #[serde(default)]
+    pub last_resort: bool,
+    pub cursor: u64,
 }
 
 /// What I said and heard about the epochs of a network's group and open channels

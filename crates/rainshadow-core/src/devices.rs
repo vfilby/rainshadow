@@ -556,122 +556,13 @@ impl Engine {
     }
 
     // ===================================================================================
-    // key packages, one store per device
-    // ===================================================================================
-
-    /// Claim one valid KeyPackage from `store`, signed by `want` (a device key of `target`).
-    async fn claim_from(
-        &mut self,
-        net: NetworkId,
-        store: MailboxKeys,
-        target: MemberId,
-        want: &[u8],
-    ) -> Result<Option<KeyPackage>> {
-        let t = self.transport_for_net(net)?;
-        // Anyone holding the network secret can write to a store, so skip key packages that
-        // aren't signed by the expected device key (forged or junk), a few at most.
-        for _ in 0..KP_CLAIM_TRIES {
-            let Some(sealed) = t.kp_claim(&store.mailbox).await? else {
-                return Ok(None);
-            };
-            let Ok(Payload::KeyPackage(bytes)) = seal::open(&store.seal, &store.mailbox, &sealed) else {
-                continue;
-            };
-            let Ok(kp) = self.parse_kp(&bytes) else { continue };
-            let ln = kp.leaf_node();
-            let ok = leaf_id(ln.credential(), ln.signature_key().as_slice())
-                .is_some_and(|l| l.member == target && l.sig == want);
-            if ok {
-                return Ok(Some(kp));
-            }
-        }
-        Ok(None)
-    }
-
-    /// One KeyPackage for each of `target`'s devices whose key is in `want` (all of them if
-    /// `None`). A member with one device may only have the member-wide store (an older
-    /// client). Devices with nothing to claim are left out; the caller decides whether
-    /// none is an error.
-    pub(super) async fn claim_kps(
-        &mut self,
-        net: NetworkId,
-        target: MemberId,
-        want: Option<&[Vec<u8>]>,
-    ) -> Result<Vec<KeyPackage>> {
-        let secret = self
-            .net(net)?
-            .network_secret
-            .clone()
-            .ok_or(ClientError::Invalid("network not ready".into()))?;
-        let devices = self.device_keys_of(net, &target);
-        let single = devices.len() == 1;
-        let mut out = Vec::new();
-        for key in devices {
-            if want.is_some_and(|w| !w.contains(&key)) {
-                continue;
-            }
-            let store = kdf::kp_device_keys(&secret, &target, &key);
-            let mut kp = self.claim_from(net, store, target, &key).await?;
-            if kp.is_none() && single {
-                let legacy = kdf::kp_keys(&secret, &target);
-                kp = self.claim_from(net, legacy, target, &key).await?;
-            }
-            out.extend(kp);
-        }
-        Ok(out)
-    }
-
-    /// Deposit `n` KeyPackages into my device's store, and into the member-wide store while
-    /// I'm my only device (so clients from before devices can still invite me).
-    pub(super) async fn deposit_device_kps(&mut self, net: NetworkId, n: u64, legacy: bool) -> Result<()> {
-        let rec = self.net(net)?;
-        let secret = rec.network_secret.clone().ok_or(ClientError::Invalid("network not ready".into()))?;
-        let k = if legacy {
-            kdf::kp_keys(&secret, &rec.my_member)
-        } else {
-            kdf::kp_device_keys(&secret, &rec.my_member, &rec.sig_pub.0)
-        };
-        let kps = self.make_kps(net, n)?;
-        let sealed = kps
-            .into_iter()
-            .map(|kp| seal::seal(&k.seal, &k.mailbox, &Payload::KeyPackage(kp)))
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let t = self.transport_for_net(net)?;
-        t.kp_deposit(&k.mailbox, sealed).await?;
-        self.dirty = true;
-        Ok(())
-    }
-
-    /// Keep my stores at `KP_LOW`..`KP_TARGET`: the device store always, the member-wide
-    /// one while I'm my only device.
-    pub(super) async fn top_up_kps(&mut self, net: NetworkId) -> Result<()> {
-        let rec = self.net(net)?;
-        let secret = rec.network_secret.clone().ok_or(ClientError::Invalid("network not ready".into()))?;
-        let dev = kdf::kp_device_keys(&secret, &rec.my_member, &rec.sig_pub.0);
-        let legacy = kdf::kp_keys(&secret, &rec.my_member);
-        let single = self.my_device_keys(net).len() <= 1;
-        let t = self.transport_for_net(net)?;
-        let count = t.kp_count(&dev.mailbox).await?;
-        if count < KP_LOW {
-            self.deposit_device_kps(net, KP_TARGET - count, false).await?;
-        }
-        if single {
-            let count = t.kp_count(&legacy.mailbox).await?;
-            if count < KP_LOW {
-                self.deposit_device_kps(net, KP_TARGET - count, true).await?;
-            }
-        }
-        Ok(())
-    }
-
-    // ===================================================================================
     // the sibling sweep (SPEC §3.2)
     // ===================================================================================
 
     /// Bring my other devices into every group I'm in that they're missing from: channels,
     /// queries and the devices group. One of my devices in the group does it (ranked by
     /// key, after a delay), claiming each missing device's KeyPackage and committing the
-    /// Adds; the Welcome goes to my inbox, which all my devices read.
+    /// Adds; the Welcome goes to the inbox each claimed KeyPackage names.
     pub(super) async fn sweep_siblings(&mut self, net: NetworkId) -> Result<()> {
         let n = self.net(net)?;
         if n.network_secret.is_none() || !n.bootstrapped {
@@ -752,7 +643,7 @@ impl Engine {
     }
 
     /// Claim a KeyPackage for each of my devices in `missing` and Add them in one commit;
-    /// the Welcome goes to my inbox, which all my devices read. False: nothing to claim.
+    /// the Welcome goes to the inbox each KeyPackage names. False: nothing to claim.
     async fn add_siblings(&mut self, g: &GroupRef, missing: &[Vec<u8>]) -> Result<bool> {
         let net = g.net();
         let me = self.my_member(net)?;
@@ -767,10 +658,11 @@ impl Engine {
         if kps.is_empty() {
             return Ok(true);
         }
+        let all: Vec<KeyPackage> = kps.iter().map(|c| c.kp.clone()).collect();
         let r = self
             .commit_with(g, move |grp, p, s| {
                 let have: Vec<Vec<u8>> = grp.members().map(|m| m.signature_key.clone()).collect();
-                let add: Vec<KeyPackage> = kps
+                let add: Vec<KeyPackage> = all
                     .iter()
                     .filter(|kp| !have.contains(&kp.leaf_node().signature_key().as_slice().to_vec()))
                     .cloned()
@@ -783,7 +675,7 @@ impl Engine {
             })
             .await?;
         if let Some(Some(w)) = r {
-            self.deliver_welcome(net, me, &w).await?;
+            self.deliver_welcome(net, &kps, &w).await?;
         }
         Ok(true)
     }

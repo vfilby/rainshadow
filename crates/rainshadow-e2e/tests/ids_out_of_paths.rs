@@ -206,14 +206,22 @@ async fn transport_walk(server: &Server) {
     t.put_slot(&net, &key, &id, b"slot".to_vec()).await.unwrap();
     assert_eq!(t.get_slot(&stored).await.unwrap().unwrap(), b"slot");
     assert_eq!(t.get_slot(&MailboxId::random()).await.unwrap(), None);
-    assert_eq!(
-        t.kp_deposit(&net, &key, &id, vec![b"kp1".to_vec(), b"kp2".to_vec()])
-            .await
-            .unwrap(),
-        2
-    );
-    assert_eq!(t.kp_count(&stored).await.unwrap(), 2);
-    assert!(t.kp_claim(&net, &key, &id).await.unwrap().is_some());
+    // KeyPackage stores are owner-bound (SPEC §6.2).
+    let seed = [3u8; 32];
+    let store = rainshadow_proto::kpstore::Store::derive(
+        &Secret32::random(),
+        &rainshadow_proto::ids::MemberId([1; 16]),
+        &rainshadow_proto::kpstore::public_key(&seed),
+    )
+    .unwrap();
+    let kid = store.keys.mailbox;
+    let kps = vec![b"kp1".to_vec(), b"kp2".to_vec()];
+    let sig = rainshadow_proto::kpstore::sign(&seed, &store.deposit_message(&kps, None));
+    let r = t.kp_deposit(&net, &key, &kid, store.deposit_request(kps, None, sig)).await.unwrap();
+    assert_eq!(r.count, 2);
+    let sig = rainshadow_proto::kpstore::sign(&seed, &store.count_message());
+    assert_eq!(t.kp_count(&net, &key, &kid, store.count_request(sig)).await.unwrap().count, 2);
+    assert!(t.kp_claim(&net, &key, &kid, Some(&store.claim)).await.unwrap().is_some());
     let inv = MailboxId::random();
     let ik = Secret32::random();
     t.register_invite(&net, &key, &inv, kdf::key_hash(ik.as_bytes()), 600)

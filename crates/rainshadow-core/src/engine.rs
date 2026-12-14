@@ -2446,20 +2446,6 @@ impl Engine {
 
     // ----- key packages -----
 
-    fn make_kps(&self, net: NetworkId, n: u64) -> Result<Vec<Vec<u8>>> {
-        let signer = self.signer(net)?;
-        let cred = self.cred(net)?;
-        let mut out = Vec::new();
-        for _ in 0..n {
-            let b = KeyPackage::builder()
-                .leaf_node_capabilities(capabilities(&[]))
-                .build(CS, &self.provider, &signer, cred.clone())
-                .map_err(mls)?;
-            out.push(to_bytes(&MlsMessageOut::from(b.key_package().clone()))?);
-        }
-        Ok(out)
-    }
-
     fn parse_kp(&self, bytes: &[u8]) -> Result<KeyPackage> {
         let kpin: KeyPackageIn = match parse_msg(bytes)?.extract() {
             MlsMessageBodyIn::KeyPackage(k) => k,
@@ -2476,28 +2462,6 @@ impl Engine {
             return Err(ClientError::Mls("key package carries a key of the wrong length".into()));
         }
         Ok(kp)
-    }
-
-    async fn deliver_welcome(
-        &mut self,
-        net: NetworkId,
-        target: MemberId,
-        welcome: &MlsMessageOut,
-    ) -> Result<()> {
-        let secret = self
-            .net(net)?
-            .network_secret
-            .clone()
-            .ok_or(ClientError::Invalid("network not ready".into()))?;
-        let k = kdf::welcome_keys(&secret, &target);
-        // No label out here: it's inside the Welcome (SPEC §8.2).
-        let p = Payload::GroupWelcome {
-            welcome: to_bytes(welcome)?,
-        };
-        let t = self.transport_for_net(net)?;
-        t.append(&k.mailbox, seal::seal(&k.seal, &k.mailbox, &p)?)
-            .await?;
-        Ok(())
     }
 
     fn snapshot(&self, net: NetworkId) -> Result<NetworkSnapshot> {
@@ -3241,10 +3205,7 @@ impl Engine {
             }
             self.announce_multi_device(net).await?;
             self.announce_recovery_capable(net).await?;
-            self.deposit_device_kps(net, KP_TARGET, false).await?;
-            if !linked {
-                self.deposit_device_kps(net, KP_TARGET, true).await?;
-            }
+            self.deposit_device_kps(net, KP_TARGET, true).await?;
             {
                 let n = self.net_mut(net)?;
                 n.bootstrapped = true;
@@ -3278,9 +3239,7 @@ impl Engine {
             self.announce_multi_device(net).await?;
         }
         self.recovery_pass(net).await?;
-        if !self.net(net)?.kps_lock_capable {
-            self.refresh_kps_for_lock(net).await?;
-        }
+        self.migrate_kp_stores(net)?;
         let n = self.net(net)?;
         if now_ms().saturating_sub(n.last_kp_check_ms) > KP_CHECK_MS {
             self.top_up_kps(net).await?;
@@ -3643,6 +3602,7 @@ impl Engine {
             recovery_snapshot_open: false,
             recovery_bind_ms: 0,
             epoch_gossip: Default::default(),
+            kp: crate::store::KpState { owned: true, ..Default::default() },
         });
         self.dirty = true;
         if j.recover {
@@ -3659,40 +3619,29 @@ impl Engine {
 
     async fn poll_welcomes(&mut self, net: NetworkId) -> Result<()> {
         let n = self.net(net)?;
-        // A lagging inviter may still deliver to the previous generation's inbox.
-        if let Some(prev) = n.prev_secret.clone() {
-            if now_ms() > n.prev_secret_until_ms {
-                let n = self.net_mut(net)?;
-                n.prev_secret = None;
-                n.prev_welcome_cursor = 0;
-                self.dirty = true;
-            } else {
-                self.poll_welcome_inbox(net, prev, true).await?;
-            }
+        if n.prev_secret.is_some() && now_ms() > n.prev_secret_until_ms {
+            let n = self.net_mut(net)?;
+            n.prev_secret = None;
+            n.prev_welcome_cursor = 0;
+            self.dirty = true;
         }
-        let Some(secret) = self.net(net)?.network_secret.clone() else {
+        if self.net(net)?.network_secret.is_none() {
             return Ok(());
-        };
-        self.poll_welcome_inbox(net, secret, false).await
+        }
+        for (r, k, cursor) in self.welcome_inboxes(net) {
+            self.poll_welcome_inbox(net, r, k, cursor).await?;
+        }
+        self.retire_inboxes(net)
     }
 
-    async fn poll_welcome_inbox(&mut self, net: NetworkId, secret: Secret32, prev: bool) -> Result<()> {
-        let n = self.net(net)?;
-        let k = kdf::welcome_keys(&secret, &n.my_member);
-        let mut cursor = if prev { n.prev_welcome_cursor } else { n.welcome_cursor };
+    async fn poll_welcome_inbox(&mut self, net: NetworkId, r: InboxRef, k: MailboxKeys, mut cursor: u64) -> Result<()> {
         let t = self.transport_for_net(net)?;
         for _ in 0..MAX_PAGES {
             let (page, _, _) = self.fetch_page(&t, &k.mailbox, cursor).await?;
             let more = page.more && !page.entries.is_empty();
             for e in page.entries {
                 cursor = e.seq;
-                let n = self.net_mut(net)?;
-                if prev {
-                    n.prev_welcome_cursor = cursor;
-                } else {
-                    n.welcome_cursor = cursor;
-                }
-                self.dirty = true;
+                self.set_inbox_cursor(net, &r, cursor)?;
                 if let Ok(Payload::GroupWelcome { welcome }) = seal::open(&k.seal, &k.mailbox, &e.sealed)
                     && let Err(err) = self.accept_group_welcome(net, &welcome).await {
                         self.report(Some(BufferId::Network(net)), &err);
@@ -4191,6 +4140,7 @@ impl Engine {
             recovery_snapshot_open: false,
             recovery_bind_ms: 0,
             epoch_gossip: Default::default(),
+            kp: crate::store::KpState { owned: true, ..Default::default() },
         });
         self.dirty = true;
         let g = GroupRef::Network(id);
@@ -4200,7 +4150,6 @@ impl Engine {
         self.send_app(&g, AppBody::StateSnapshot(snap)).await?;
         self.announce_multi_device(id).await?;
         self.announce_recovery_capable(id).await?;
-        self.deposit_device_kps(id, KP_TARGET, false).await?;
         self.deposit_device_kps(id, KP_TARGET, true).await?;
         {
             let n = self.net_mut(id)?;
@@ -4835,19 +4784,20 @@ impl Engine {
                  need to update before they can be invited"
             )));
         }
+        let add: Vec<KeyPackage> = kps.iter().map(|c| c.kp.clone()).collect();
         let w = self
             .commit_with(&g, |grp, p, s| {
                 if member_ids(grp).contains(&target) {
                     return Ok(None);
                 }
-                let (c, w, _) = grp.add_members(p, s, &kps).map_err(mls)?;
+                let (c, w, _) = grp.add_members(p, s, &add).map_err(mls)?;
                 Ok(Some((c, Some(w))))
             })
             .await?;
         let Some(Some(welcome)) = w else {
             return Ok(());
         };
-        self.deliver_welcome(net, target, &welcome).await?;
+        self.deliver_welcome(net, &kps, &welcome).await?;
         self.wake_invite(&g, target);
         let who = self.display_nick(net, &target);
         self.notice(buffer, "--", format!("you invited {who} to {name}"));
@@ -4898,9 +4848,10 @@ impl Engine {
         });
         self.dirty = true;
         let g = GroupRef::Query(net, target);
+        let add: Vec<KeyPackage> = kps.iter().map(|c| c.kp.clone()).collect();
         let r = self
             .commit_with(&g, |grp, p, s| {
-                let (c, w, _) = grp.add_members(p, s, &kps).map_err(mls)?;
+                let (c, w, _) = grp.add_members(p, s, &add).map_err(mls)?;
                 Ok(Some((c, Some(w))))
             })
             .await;
@@ -4912,8 +4863,9 @@ impl Engine {
                 return Err(e);
             }
         };
-        self.deliver_welcome(net, target, &welcome).await?;
-        if with_siblings && let Err(e) = self.deliver_welcome(net, me, &welcome).await {
+        let (theirs, mine): (Vec<Claimed>, Vec<Claimed>) = kps.into_iter().partition(|c| c.member == target);
+        self.deliver_welcome(net, &theirs, &welcome).await?;
+        if with_siblings && let Err(e) = self.deliver_welcome(net, &mine, &welcome).await {
             self.report(Some(b.clone()), &e);
         }
         self.wake_invite(&g, target);
@@ -5523,6 +5475,9 @@ pub(crate) mod rotation;
 
 #[path = "invite_only.rs"]
 mod invite_only;
+#[path = "kpstores.rs"]
+pub(crate) mod kpstores;
+use kpstores::{Claimed, InboxRef};
 #[path = "gossip.rs"]
 mod gossip;
 

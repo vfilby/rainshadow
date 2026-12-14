@@ -108,23 +108,23 @@ impl Transport for Cut {
         self.check()?;
         self.inner.get_slot(slot).await
     }
-    async fn kp_deposit(&self, net: &ServerNetId, key: &Secret32, store: &MailboxId, kps: Vec<Vec<u8>>) -> Result<u64, TransportError> {
+    async fn kp_deposit(&self, net: &ServerNetId, key: &Secret32, store: &MailboxId, kps: rainshadow_proto::api::KpDepositRequest) -> Result<rainshadow_proto::api::KpCountResponse, TransportError> {
         self.check()?;
         if self.unauth.load(Ordering::SeqCst) {
             return Err(TransportError::Unauthorized);
         }
         self.inner.kp_deposit(net, key, store, kps).await
     }
-    async fn kp_claim(&self, net: &ServerNetId, key: &Secret32, store: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+    async fn kp_claim(&self, net: &ServerNetId, key: &Secret32, store: &MailboxId, tok: Option<&Secret32>) -> Result<Option<Vec<u8>>, TransportError> {
         self.check()?;
         if self.unauth.load(Ordering::SeqCst) {
             return Err(TransportError::Unauthorized);
         }
-        self.inner.kp_claim(net, key, store).await
+        self.inner.kp_claim(net, key, store, tok).await
     }
-    async fn kp_count(&self, store: &MailboxId) -> Result<u64, TransportError> {
+    async fn kp_count(&self, cn: &ServerNetId, ck: &Secret32, store: &MailboxId, creq: rainshadow_proto::api::KpCountRequest) -> Result<rainshadow_proto::api::KpCountResponse, TransportError> {
         self.check()?;
-        self.inner.kp_count(store).await
+        self.inner.kp_count(cn, ck, store, creq).await
     }
 }
 
@@ -502,13 +502,13 @@ async fn refused_key_is_reported_once_not_per_buffer() {
         async fn get_slot(&self, _: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
             Err(TransportError::Unauthorized)
         }
-        async fn kp_deposit(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId, _: Vec<Vec<u8>>) -> Result<u64, TransportError> {
+        async fn kp_deposit(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId, _: rainshadow_proto::api::KpDepositRequest) -> Result<rainshadow_proto::api::KpCountResponse, TransportError> {
             Err(TransportError::Unauthorized)
         }
-        async fn kp_claim(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+        async fn kp_claim(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId, _: Option<&Secret32>) -> Result<Option<Vec<u8>>, TransportError> {
             Err(TransportError::Unauthorized)
         }
-        async fn kp_count(&self, _: &MailboxId) -> Result<u64, TransportError> {
+        async fn kp_count(&self, _: &ServerNetId, _: &Secret32, _: &MailboxId, _: rainshadow_proto::api::KpCountRequest) -> Result<rainshadow_proto::api::KpCountResponse, TransportError> {
             Err(TransportError::Unauthorized)
         }
     }

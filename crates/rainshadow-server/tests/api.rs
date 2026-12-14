@@ -12,14 +12,16 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use rainshadow_proto::api::{
-    self, AppendRequest, AppendResponse, CommitConflict, EpochSignature, FetchResponse, KpCountResponse,
+    self, AppendRequest, AppendResponse, CommitConflict, EpochSignature, FetchResponse, KpClaimRequest,
+    KpCountResponse, KpDepositRequest,
     MAX_ENTRIES_PER_MAILBOX, MAX_FETCH_BYTES, MAX_FETCH_LIMIT, MAX_JOINS_PER_MAILBOX,
     MAX_KP_PER_DEPOSIT, MAX_PAYLOAD, ServerInfo, SlotBody,
 };
 use rainshadow_proto::b64;
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::epoch::{EpochKeys, EpochWriter};
-use rainshadow_proto::ids::{MailboxId, ServerNetId};
+use rainshadow_proto::ids::{MailboxId, MemberId, Secret32, ServerNetId};
+use rainshadow_proto::kpstore::{self, Store};
 use rainshadow_proto::kdf;
 use rainshadow_server::db::MailboxKind;
 use rainshadow_server::{AppState, Db, ManualClock, ServerConfig, mint_ticket, router};
@@ -177,20 +179,64 @@ async fn slot_get(app: &Router, id: &MailboxId) -> Resp {
     call_h(app, Method::GET, api::SLOT_PATH, None, Some(&outer(id)), None, None).await
 }
 
-async fn kp_deposit(app: &Router, id: &MailboxId, payloads: &[&[u8]]) -> Resp {
-    let ps: Vec<String> = payloads.iter().map(|p| b64::encode(p)).collect();
-    let body = json!({ "payloads": ps }).to_string();
+/// A KeyPackage store owned by the Ed25519 key with seed `[n; 32]` (SPEC §6.2): only that
+/// key deposits and reads the count, and claims need `claim`.
+#[derive(Clone)]
+struct KpStore {
+    seed: [u8; 32],
+    store: Store,
+}
+
+impl KpStore {
+    fn id(&self) -> MailboxId {
+        self.store.keys.mailbox
+    }
+}
+
+fn kp_store(n: u8) -> KpStore {
+    let seed = [n; 32];
+    let store = Store::derive(&Secret32([n ^ 0x55; 32]), &MemberId([n; 16]), &kpstore::public_key(&seed)).unwrap();
+    KpStore { seed, store }
+}
+
+fn kp_deposit_body(st: &KpStore, payloads: &[&[u8]], last_resort: Option<&[u8]>) -> KpDepositRequest {
+    let ps: Vec<Vec<u8>> = payloads.iter().map(|p| p.to_vec()).collect();
+    let sig = kpstore::sign(&st.seed, &st.store.deposit_message(&ps, last_resort));
+    st.store.deposit_request(ps, last_resort.map(|p| p.to_vec()), sig)
+}
+
+async fn kp_deposit_req(app: &Router, id: &MailboxId, req: &KpDepositRequest) -> Resp {
+    let body = serde_json::to_string(req).unwrap();
     call_h(app, Method::POST, api::NET_KP_PATH, Some(&NET), Some(id), Some(TOKEN), Some(body)).await
 }
 
-async fn kp_claim(app: &Router, id: &MailboxId) -> Resp {
-    call_h(app, Method::POST, api::NET_KP_CLAIM_PATH, Some(&NET), Some(id), Some(TOKEN), None).await
+async fn kp_deposit(app: &Router, st: &KpStore, payloads: &[&[u8]]) -> Resp {
+    kp_deposit_req(app, &st.id(), &kp_deposit_body(st, payloads, None)).await
 }
 
-async fn kp_count(app: &Router, id: &MailboxId) -> u64 {
-    let r = call_h(app, Method::GET, api::KP_COUNT_PATH, None, Some(&outer(id)), None, None).await;
+async fn kp_claim_with(app: &Router, st: &KpStore, token: Option<&Secret32>) -> Resp {
+    let body = serde_json::to_string(&KpClaimRequest { token: token.map(|t| B64(t.as_bytes().to_vec())) }).unwrap();
+    call_h(app, Method::POST, api::NET_KP_CLAIM_PATH, Some(&NET), Some(&st.id()), Some(TOKEN), Some(body)).await
+}
+
+async fn kp_claim(app: &Router, st: &KpStore) -> Resp {
+    kp_claim_with(app, st, Some(&st.store.claim)).await
+}
+
+async fn kp_status_signed(app: &Router, st: &KpStore, seed: &[u8; 32]) -> Resp {
+    let sig = kpstore::sign(seed, &st.store.count_message());
+    let body = serde_json::to_string(&st.store.count_request(sig)).unwrap();
+    call_h(app, Method::POST, api::NET_KP_COUNT_PATH, Some(&NET), Some(&st.id()), Some(TOKEN), Some(body)).await
+}
+
+async fn kp_status(app: &Router, st: &KpStore) -> KpCountResponse {
+    let r = kp_status_signed(app, st, &st.seed).await;
     assert_eq!(r.status, StatusCode::OK);
-    r.json::<KpCountResponse>().count
+    r.json()
+}
+
+async fn kp_count(app: &Router, st: &KpStore) -> u64 {
+    kp_status(app, st).await.count
 }
 
 #[tokio::test]
@@ -200,7 +246,7 @@ async fn info() {
     assert_eq!(r.status, StatusCode::OK);
     let i: ServerInfo = r.json();
     assert_eq!(i.software, "rainshadow");
-    assert_eq!(i.protocol, "v3");
+    assert_eq!(i.protocol, "v4");
     assert_eq!(i.ttl_secs, TTL);
     assert_eq!(i.max_payload, MAX_PAYLOAD as u64);
 }
@@ -260,8 +306,8 @@ async fn unknown_ids_behave_as_empty() {
     let r = slot_get(&s.app, &id).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     assert_eq!(r.error(), "not_found");
-    assert_eq!(kp_claim(&s.app, &id).await.status, StatusCode::NOT_FOUND);
-    assert_eq!(kp_count(&s.app, &id).await, 0);
+    assert_eq!(kp_claim(&s.app, &kp_store(9)).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(kp_count(&s.app, &kp_store(9)).await, 0);
 }
 
 /// The commit flag is retired: an older client's commit append is refused rather than
@@ -468,7 +514,6 @@ async fn writes_require_the_network_key() {
     // Nothing was written.
     assert!(fetch(&s.app, &id, 0, None).await.entries.is_empty());
     assert_eq!(slot_get(&s.app, &id).await.status, StatusCode::NOT_FOUND);
-    assert_eq!(kp_count(&s.app, &id).await, 0);
 
     // The old unscoped write paths are gone.
     let r = call_h(&s.app, Method::POST, api::MAILBOX_PATH, None, Some(&id), Some(TOKEN), ab()).await;
@@ -493,7 +538,7 @@ async fn bad_requests() {
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
         let r = call_ids(&s.app, Method::GET, api::SLOT_PATH, None, Some(bad), None, None).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
-        let r = call_ids(&s.app, Method::GET, api::KP_COUNT_PATH, None, Some(bad), None, None).await;
+        let r = call_ids(&s.app, Method::POST, api::NET_KP_COUNT_PATH, Some(&net), Some(bad), Some(TOKEN), Some("{}".into())).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
     }
     let r = call_ids(&s.app, Method::POST, api::NET_MAILBOX_PATH, Some("short"), Some(&id.to_b64()), Some(TOKEN), ab()).await;
@@ -514,15 +559,18 @@ async fn bad_requests() {
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.error(), "bad_query");
 
-    // KP deposit: empty list and too many.
-    let r = kp_deposit(&s.app, &id, &[]).await;
+    // KP deposit: empty list (without a last resort) and too many.
+    let st = kp_store(3);
+    let r = kp_deposit(&s.app, &st, &[]).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     let many: Vec<&[u8]> = vec![b"k"; MAX_KP_PER_DEPOSIT + 1];
-    let r = kp_deposit(&s.app, &id, &many).await;
+    let r = kp_deposit(&s.app, &st, &many).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.error(), "bad_kp_count");
     let max: Vec<&[u8]> = vec![b"k"; MAX_KP_PER_DEPOSIT];
-    assert_eq!(kp_deposit(&s.app, &id, &max).await.status, StatusCode::OK);
+    assert_eq!(kp_deposit(&s.app, &st, &max).await.status, StatusCode::OK);
+    let r = kp_deposit_req(&s.app, &st.id(), &kp_deposit_body(&st, &[], Some(b"lr"))).await;
+    assert_eq!(r.status, StatusCode::OK, "a last resort alone is a deposit");
 
     let r = call(&s.app, Method::GET, "/v2/nope", None, None).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
@@ -543,9 +591,9 @@ async fn payload_size_limits() {
 
     assert_eq!(slot_put(&s.app, &id, &max).await.status, StatusCode::NO_CONTENT);
     assert_eq!(slot_put(&s.app, &id, &over).await.status, StatusCode::PAYLOAD_TOO_LARGE);
-    let r = kp_deposit(&s.app, &id, &[b"ok", &over]).await;
+    let r = kp_deposit(&s.app, &kp_store(8), &[b"ok", &over]).await;
     assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(kp_count(&s.app, &id).await, 0, "rejected deposit stores nothing");
+    assert_eq!(kp_count(&s.app, &kp_store(8)).await, 0, "rejected deposit stores nothing");
 
     // A body far over the limit is refused before parsing.
     let huge = "a".repeat(3 * MAX_PAYLOAD);
@@ -573,7 +621,7 @@ async fn slots() {
 #[tokio::test]
 async fn key_packages() {
     let s = server();
-    let id = mid(11);
+    let id = kp_store(11);
     let r = kp_deposit(&s.app, &id, &[b"kp1", b"kp2"]).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.json::<KpCountResponse>().count, 2);
@@ -595,13 +643,14 @@ async fn key_packages() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn concurrent_kp_claims_never_hand_out_the_same_package() {
     let s = server();
-    let id = mid(12);
+    let id = kp_store(12);
     let kps: Vec<Vec<u8>> = (0..10u8).map(|i| vec![b'k', i]).collect();
     let refs: Vec<&[u8]> = kps.iter().map(|k| k.as_slice()).collect();
     kp_deposit(&s.app, &id, &refs).await;
     let mut tasks = Vec::new();
     for _ in 0..20 {
         let app = s.app.clone();
+        let id = id.clone();
         tasks.push(tokio::spawn(async move {
             let r = kp_claim(&app, &id).await;
             (r.status, r.body)
@@ -625,23 +674,24 @@ async fn concurrent_kp_claims_never_hand_out_the_same_package() {
 #[tokio::test]
 async fn namespaces_are_separate() {
     let s = server();
-    let id = mid(13);
+    let st = kp_store(13);
+    let id = st.id();
     append(&s.app, &id, b"entry", false).await;
     assert_eq!(slot_get(&s.app, &id).await.status, StatusCode::NOT_FOUND);
-    assert_eq!(kp_count(&s.app, &id).await, 0);
+    assert_eq!(kp_count(&s.app, &st).await, 0);
     slot_put(&s.app, &id, b"slot").await;
-    kp_deposit(&s.app, &id, &[b"kp"]).await;
+    kp_deposit(&s.app, &st, &[b"kp"]).await;
     let f = fetch(&s.app, &id, 0, None).await;
     assert_eq!(f.entries.len(), 1);
     assert_eq!(f.entries[0].payload.0, b"entry");
     assert_eq!(slot_get(&s.app, &id).await.json::<SlotBody>().payload.0, b"slot");
-    assert_eq!(kp_claim(&s.app, &id).await.json::<SlotBody>().payload.0, b"kp");
+    assert_eq!(kp_claim(&s.app, &st).await.json::<SlotBody>().payload.0, b"kp");
 }
 
 #[tokio::test]
 async fn ttl_expiry_entries_slots_kps() {
     let s = server();
-    let (mb, sl, kp) = (mid(20), mid(21), mid(22));
+    let (mb, sl, kp) = (mid(20), mid(21), kp_store(22));
     append(&s.app, &mb, b"old", false).await;
     slot_put(&s.app, &sl, b"old").await;
     kp_deposit(&s.app, &kp, &[b"old"]).await;
@@ -731,7 +781,7 @@ async fn state_persists_across_restart() {
         append(&s.app, &id, b"b", false).await;
         append_signed(&s.app, &member(40), b"e").await;
         slot_put(&s.app, &id, b"slot").await;
-        kp_deposit(&s.app, &id, &[b"kp"]).await;
+        kp_deposit(&s.app, &kp_store(40), &[b"kp"]).await;
         s.state.db().meta_set("note", "persisted").unwrap();
     }
     {
@@ -746,7 +796,7 @@ async fn state_persists_across_restart() {
         assert_eq!(append(&s.app, &e.mailbox(), b"x", false).await.status, StatusCode::UNAUTHORIZED);
         assert_eq!(append_signed(&s.app, &e, b"e").await.json::<AppendResponse>().seq, 1);
         assert_eq!(slot_get(&s.app, &id).await.json::<SlotBody>().payload.0, b"slot");
-        assert_eq!(kp_count(&s.app, &id).await, 1);
+        assert_eq!(kp_count(&s.app, &kp_store(40)).await, 1);
     }
 }
 
@@ -756,7 +806,7 @@ async fn storage_holds_only_what_clients_sent() {
     let s = server();
     append(&s.app, &mid(50), b"sealed-1", false).await;
     slot_put(&s.app, &mid(51), b"sealed-2").await;
-    kp_deposit(&s.app, &mid(52), &[b"sealed-3"]).await;
+    kp_deposit(&s.app, &kp_store(52), &[b"sealed-3"]).await;
     // Besides the payloads: only opaque 16- and 32-byte IDs and hashes.
     let blobs = s.state.db().all_blobs().unwrap();
     let mut payloads: Vec<Vec<u8>> = blobs
@@ -771,7 +821,7 @@ async fn storage_holds_only_what_clients_sent() {
     );
     // Objects are stored under their outer IDs; the inner IDs and the network's key are not
     // stored anywhere.
-    for inner in [mid(50), mid(51), mid(52)] {
+    for inner in [mid(50), mid(51), kp_store(52).id()] {
         assert!(blobs.contains(&outer(&inner).0.to_vec()));
         assert!(!blobs.contains(&inner.0.to_vec()));
     }
@@ -1532,14 +1582,11 @@ async fn id_free_routes_take_ids_in_headers() {
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 
     // Key packages.
-    let body = json!({ "payloads": [b64::encode(b"kp1"), b64::encode(b"kp2")] }).to_string();
-    let r = call_h(app, Method::POST, api::NET_KP_PATH, n, Some(&id), Some(TOKEN), Some(body)).await;
-    assert_eq!(r.json::<KpCountResponse>().count, 2);
-    let r = call_h(app, Method::GET, api::KP_COUNT_PATH, None, Some(&outer(&id)), None, None).await;
-    assert_eq!(r.json::<KpCountResponse>().count, 2);
-    let r = call_h(app, Method::POST, api::NET_KP_CLAIM_PATH, n, Some(&id), Some(TOKEN), None).await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(kp_count(app, &id).await, 1);
+    let st = kp_store(81);
+    assert_eq!(kp_deposit(app, &st, &[b"kp1", b"kp2"]).await.json::<KpCountResponse>().count, 2);
+    assert_eq!(kp_count(app, &st).await, 2);
+    assert_eq!(kp_claim(app, &st).await.status, StatusCode::OK);
+    assert_eq!(kp_count(app, &st).await, 1);
 
     // Invites: register, append, revoke.
     let inv = mid(80);
@@ -1604,7 +1651,7 @@ async fn legacy_id_paths_are_not_found() {
     }
     assert!(fetch(app, &mid(1), 0, None).await.entries.is_empty());
     assert_eq!(slot_get(app, &mid(1)).await.status, StatusCode::NOT_FOUND);
-    assert_eq!(kp_count(app, &mid(1)).await, 0);
+    assert_eq!(kp_count(app, &kp_store(1)).await, 0);
     assert!(key_status(&s, &NET, &KEY).await.json::<api::KeyStatus>().expires_in.is_none());
 }
 
@@ -1650,4 +1697,124 @@ async fn id_free_routes_check_headers_auth_and_body_caps() {
     let padded = json!({ "next_hash": b64::encode(&[1; 32]), "pad": "x".repeat(rainshadow_server::SMALL_BODY) }).to_string();
     let r = call_h(app, Method::POST, api::KEY_PATH, Some(&NET), None, Some(TOKEN), Some(padded)).await;
     assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+/// #4: only holders of the network secret claim from an owner-bound store. Someone with the
+/// network key who saw the store's ID (a proxy, a squatted key) but not the claim token
+/// gets nothing, and nothing is taken.
+#[tokio::test]
+async fn a_member_without_the_claim_token_cannot_drain_a_store() {
+    let s = server();
+    let st = kp_store(90);
+    kp_deposit(&s.app, &st, &[b"kp1", b"kp2"]).await;
+    let r = kp_claim_with(&s.app, &st, None).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(r.error(), "bad_claim_token");
+    let r = kp_claim_with(&s.app, &st, Some(&Secret32([1; 32]))).await;
+    assert_eq!(r.error(), "bad_claim_token");
+    let r = call_h(&s.app, Method::POST, api::NET_KP_CLAIM_PATH, Some(&NET), Some(&st.id()), Some(TOKEN), None).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "a claim has a body");
+    assert_eq!(kp_count(&s.app, &st).await, 2, "nothing was taken");
+    assert_eq!(kp_claim(&s.app, &st).await.json::<SlotBody>().payload.0, b"kp1");
+}
+
+/// #4: only a store's owner deposits (so nobody can fill it with junk) and reads its count
+/// (so nobody can watch it to tell when its owner was added to a group).
+#[tokio::test]
+async fn only_the_owner_deposits_and_reads_the_count() {
+    let s = server();
+    let st = kp_store(91);
+    let other = kp_store(92);
+    // Signed by another key, for this store.
+    let mut forged = kp_deposit_body(&st, &[b"junk"], None);
+    forged.owner.sig = B64(kpstore::sign(&other.seed, &st.store.deposit_message(&[b"junk".to_vec()], None)));
+    let r = kp_deposit_req(&s.app, &st.id(), &forged).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(r.error(), "bad_signature");
+    // The other key's own valid deposit, sent to this store's ID.
+    let r = kp_deposit_req(&s.app, &st.id(), &kp_deposit_body(&other, &[b"junk"], None)).await;
+    assert_eq!(r.error(), "bad_signature");
+    // A signature over other KeyPackages than the ones sent.
+    let mut swapped = kp_deposit_body(&st, &[b"kp"], None);
+    swapped.payloads[0] = B64(b"junk".to_vec());
+    assert_eq!(kp_deposit_req(&s.app, &st.id(), &swapped).await.error(), "bad_signature");
+    assert_eq!(kp_count(&s.app, &st).await, 0);
+
+    kp_deposit(&s.app, &st, &[b"kp"]).await;
+    let r = kp_status_signed(&s.app, &st, &other.seed).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(r.error(), "bad_signature");
+    // The unauthenticated count route is gone.
+    let r = call(&s.app, Method::GET, "/v2/kp/count", None, None).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(kp_count(&s.app, &st).await, 1);
+}
+
+/// #4: an emptied store still hands out its last-resort KeyPackage, which stays, so
+/// draining a store no longer stops anyone from adding its owner to a group. Its owner
+/// sees that it was handed out and can replace it.
+#[tokio::test]
+async fn an_empty_store_hands_out_its_last_resort() {
+    let s = server();
+    let st = kp_store(93);
+    let r = kp_deposit_req(&s.app, &st.id(), &kp_deposit_body(&st, &[b"kp"], Some(b"lr1"))).await;
+    let r: KpCountResponse = r.json();
+    assert_eq!((r.count, r.last_resort, r.last_resort_used), (1, true, false));
+    assert_eq!(kp_claim(&s.app, &st).await.json::<SlotBody>().payload.0, b"kp");
+    for _ in 0..3 {
+        assert_eq!(kp_claim(&s.app, &st).await.json::<SlotBody>().payload.0, b"lr1");
+    }
+    let r = kp_status(&s.app, &st).await;
+    assert_eq!((r.count, r.last_resort, r.last_resort_used), (0, true, true));
+    // One-time KeyPackages go first again; a new last resort replaces the old one.
+    let r = kp_deposit_req(&s.app, &st.id(), &kp_deposit_body(&st, &[b"kp2"], Some(b"lr2"))).await;
+    assert!(!r.json::<KpCountResponse>().last_resort_used);
+    assert_eq!(kp_claim(&s.app, &st).await.json::<SlotBody>().payload.0, b"kp2");
+    assert_eq!(kp_claim(&s.app, &st).await.json::<SlotBody>().payload.0, b"lr2");
+    // A deposit without one keeps it.
+    kp_deposit(&s.app, &st, &[b"kp3"]).await;
+    assert!(kp_status(&s.app, &st).await.last_resort);
+}
+
+/// #4: a store hands out at most `KP_CLAIMS_PER_HOUR` one-time KeyPackages an hour, then
+/// its last resort: someone who keeps emptying it can't make its owner mint more than that.
+#[tokio::test]
+async fn claims_past_the_hourly_cap_get_the_last_resort() {
+    let s = server();
+    // Start of an hour, so the test doesn't straddle two.
+    s.clock.advance(3600 - T0 % 3600);
+    let st = kp_store(94);
+    let kps: Vec<Vec<u8>> = (0..MAX_KP_PER_DEPOSIT as u8).map(|i| vec![b'k', i]).collect();
+    let refs: Vec<&[u8]> = kps.iter().map(|k| k.as_slice()).collect();
+    kp_deposit_req(&s.app, &st.id(), &kp_deposit_body(&st, &refs, Some(b"lr"))).await;
+    kp_deposit(&s.app, &st, &[b"extra"]).await;
+    for k in kps.iter().take(api::KP_CLAIMS_PER_HOUR as usize) {
+        assert_eq!(&kp_claim(&s.app, &st).await.json::<SlotBody>().payload.0, k);
+    }
+    assert_eq!(kp_claim(&s.app, &st).await.json::<SlotBody>().payload.0, b"lr");
+    assert_eq!(kp_count(&s.app, &st).await, MAX_KP_PER_DEPOSIT as u64 + 1 - api::KP_CLAIMS_PER_HOUR);
+    // A new hour (the test ttl is shorter than that: deposit again).
+    s.clock.advance(3600);
+    kp_deposit(&s.app, &st, &[b"fresh"]).await;
+    assert_eq!(kp_claim(&s.app, &st).await.json::<SlotBody>().payload.0, b"fresh");
+}
+
+/// #4: stores from before owner-bound ones keep answering claims without a token until
+/// their KeyPackages expire, but take no new deposits.
+#[tokio::test]
+async fn a_store_from_before_takes_tokenless_claims_and_no_deposits() {
+    let s = server();
+    let old = mid(95);
+    s.state
+        .db()
+        .kp_deposit_legacy(kdf::scoped_id(&NET, &old).as_bytes(), &[b"old".to_vec()], T0)
+        .unwrap();
+    let body = json!({ "payloads": [b64::encode(b"kp")] }).to_string();
+    let r = call_h(&s.app, Method::POST, api::NET_KP_PATH, Some(&NET), Some(&old), Some(TOKEN), Some(body)).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "an unsigned deposit is malformed now");
+    let body = serde_json::to_string(&KpClaimRequest { token: None }).unwrap();
+    let r = call_h(&s.app, Method::POST, api::NET_KP_CLAIM_PATH, Some(&NET), Some(&old), Some(TOKEN), Some(body.clone())).await;
+    assert_eq!(r.json::<SlotBody>().payload.0, b"old");
+    let r = call_h(&s.app, Method::POST, api::NET_KP_CLAIM_PATH, Some(&NET), Some(&old), Some(TOKEN), Some(body)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
 }

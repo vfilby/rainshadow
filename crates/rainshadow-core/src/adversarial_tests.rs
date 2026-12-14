@@ -130,43 +130,40 @@ impl Engine {
         to_bytes(&MlsMessageOut::from(b.key_package().clone())).unwrap()
     }
 
-    /// `victim`'s KP stores: the member-wide one and one per device (SPEC §3.2).
-    fn t_kp_stores(&self, net: NetworkId, victim: MemberId) -> Vec<MailboxKeys> {
+    /// `victim`'s KeyPackage stores, one per device (SPEC §3.2).
+    fn t_kp_stores(&self, net: NetworkId, victim: MemberId) -> Vec<rainshadow_proto::kpstore::Store> {
         let secret = self.t_secret(net);
-        let mut out = vec![kdf::kp_keys(&secret, &victim)];
-        out.extend(self.device_keys_of(net, &victim).iter().map(|k| kdf::kp_device_keys(&secret, &victim, k)));
-        out
+        self.device_keys_of(net, &victim)
+            .iter()
+            .filter_map(|k| rainshadow_proto::kpstore::Store::derive(&secret, &victim, k))
+            .collect()
     }
 
-    /// Claim (and discard) every key package in `victim`'s stores.
-    async fn t_drain_kps(&mut self, net: NetworkId, victim: MemberId) -> usize {
-        let t = self.transport_for_net(net).unwrap();
+    /// What a server colluding with a member could do, since only a store's owner deposits:
+    /// replace everything in `victim`'s stores (last resorts too) with `copies` copies of
+    /// `kp`, naming `inbox` (a random one if `None`). Returns how many KeyPackages were
+    /// thrown out.
+    fn t_plant_kp(&self, t: &MemTransport, net: NetworkId, victim: MemberId, kp: Vec<u8>, copies: usize, inbox: Option<Secret32>) -> usize {
+        let server = self.net(net).unwrap().server_net.unwrap();
+        let inbox = inbox.unwrap_or_else(Secret32::random);
         let mut n = 0;
-        for k in self.t_kp_stores(net, victim) {
-            while t.kp_claim(&k.mailbox).await.unwrap().is_some() {
-                n += 1;
-            }
+        for s in self.t_kp_stores(net, victim) {
+            let p = Payload::OwnedKeyPackage { key_package: kp.clone(), inbox: inbox.clone() };
+            let sealed = seal::seal(&s.keys.seal, &s.keys.mailbox, &p).unwrap();
+            n += t.plant_kps(&kdf::scoped_id(&server, &s.keys.mailbox), vec![sealed; copies]);
         }
         n
     }
 
-    async fn t_deposit_kp(&mut self, net: NetworkId, victim: MemberId, kp: Vec<u8>) {
-        let t = self.transport_for_net(net).unwrap();
-        for k in self.t_kp_stores(net, victim) {
-            let sealed = seal::seal(&k.seal, &k.mailbox, &Payload::KeyPackage(kp.clone())).unwrap();
-            t.kp_deposit(&k.mailbox, vec![sealed]).await.unwrap();
-        }
-    }
-
     /// Claim one KP from `target`'s store without any identity checks.
-    async fn t_claim_raw(&mut self, net: NetworkId, target: MemberId) -> KeyPackage {
-        let k = kdf::kp_keys(&self.t_secret(net), &target);
+    async fn t_claim_raw(&mut self, net: NetworkId, target: MemberId) -> Claimed {
+        let s = self.t_kp_stores(net, target).remove(0);
         let t = self.transport_for_net(net).unwrap();
-        let sealed = t.kp_claim(&k.mailbox).await.unwrap().unwrap();
-        let Payload::KeyPackage(b) = seal::open(&k.seal, &k.mailbox, &sealed).unwrap() else {
+        let sealed = t.kp_claim(&s.keys.mailbox, Some(&s.claim)).await.unwrap().unwrap();
+        let Payload::OwnedKeyPackage { key_package, inbox } = seal::open(&s.keys.seal, &s.keys.mailbox, &sealed).unwrap() else {
             panic!("not a kp")
         };
-        self.parse_kp(&b).unwrap()
+        Claimed { kp: self.parse_kp(&key_package).unwrap(), member: target, inbox: Some(inbox) }
     }
 
     /// New MLS group owned by (signer, cred), optionally with a chosen group ID / suite,
@@ -205,13 +202,13 @@ impl Engine {
         label: Option<Vec<u8>>,
         gid: Option<Vec<u8>>,
     ) -> MlsGroup {
-        let kp = self.t_claim_raw(net, target).await;
+        let c = self.t_claim_raw(net, target).await;
         let mut g = self.t_group(signer, cred, gid, CS, label);
         let (_c, w, _) = g
-            .add_members(&self.provider, signer, std::slice::from_ref(&kp))
+            .add_members(&self.provider, signer, std::slice::from_ref(&c.kp))
             .unwrap();
         g.merge_pending_commit(&self.provider).unwrap();
-        self.deliver_welcome(net, target, &w).await.unwrap();
+        self.deliver_welcome(net, &[c], &w).await.unwrap();
         g
     }
 
@@ -391,12 +388,11 @@ async fn c1b_forged_key_package_is_rejected() {
     let n = setup().await;
     let ch = n.bob.create_channel(n.net, "#secret", true).await.unwrap();
     {
-        let mut e = n.carol.inner.engine.lock().await;
+        let e = n.carol.inner.engine.lock().await;
         let a = e.t_member(n.net, "alicenick");
-        assert!(e.t_drain_kps(n.net, a).await > 0);
         let (s, c) = e.t_forged_cred(a);
         let kp = e.t_kp(&s, c);
-        e.t_deposit_kp(n.net, a, kp).await;
+        assert!(e.t_plant_kp(&n.t, n.net, a, kp, 1, None) > 0);
     }
     let r = n.bob.invite(&ch, "alicenick").await;
     assert!(r.is_err(), "bob invited a forged 'alice' key package into a closed channel");
@@ -984,15 +980,15 @@ impl Transport for Spinner {
         n: &ServerNetId,
         k: &Secret32,
         m: &MailboxId,
-        s: Vec<Vec<u8>>,
-    ) -> std::result::Result<u64, TransportError> {
+        s: rainshadow_proto::api::KpDepositRequest,
+    ) -> std::result::Result<rainshadow_proto::api::KpCountResponse, TransportError> {
         self.0.kp_deposit(n, k, m, s).await
     }
-    async fn kp_claim(&self, n: &ServerNetId, k: &Secret32, m: &MailboxId) -> std::result::Result<Option<Vec<u8>>, TransportError> {
-        self.0.kp_claim(n, k, m).await
+    async fn kp_claim(&self, n: &ServerNetId, k: &Secret32, m: &MailboxId, tok: Option<&Secret32>) -> std::result::Result<Option<Vec<u8>>, TransportError> {
+        self.0.kp_claim(n, k, m, tok).await
     }
-    async fn kp_count(&self, m: &MailboxId) -> std::result::Result<u64, TransportError> {
-        self.0.kp_count(m).await
+    async fn kp_count(&self, cn: &ServerNetId, ck: &Secret32, m: &MailboxId, creq: rainshadow_proto::api::KpCountRequest) -> std::result::Result<rainshadow_proto::api::KpCountResponse, TransportError> {
+        self.0.kp_count(cn, ck, m, creq).await
     }
 }
 
@@ -1162,7 +1158,11 @@ async fn read_welcome_inbox(
     secret: &Secret32,
     member: &MemberId,
 ) -> Vec<(usize, Payload)> {
-    let k = kdf::welcome_keys(secret, member);
+    read_inbox(t, net, &kdf::welcome_keys(secret, member)).await
+}
+
+/// Everything in the inbox `k` (sealed size, payload).
+async fn read_inbox(t: &MemTransport, net: &ServerNetId, k: &MailboxKeys) -> Vec<(usize, Payload)> {
     let page = t.fetch(&kdf::scoped_id(net, &k.mailbox), 0, 500).await.unwrap();
     page.entries
         .iter()
@@ -1171,10 +1171,11 @@ async fn read_welcome_inbox(
 }
 
 /// M1: alice invites bob to a closed channel, an open channel and a query. carol (a network
-/// member who wasn't invited) opens every Welcome inbox: she sees three Welcomes of equal
-/// size and nothing else, and can't decrypt them. dave (an ex-member who kept his network
-/// secret) finds nothing at all: his removal rotated the secret, so the inboxes moved (v3,
-/// SPEC §7.4). Nothing either holds mentions the closed channel.
+/// member who wasn't invited) finds every inbox she can name empty: the Welcomes went to the
+/// inbox bob's KeyPackages name, which only their claimer learns (#3). Read there, they are
+/// three Welcomes of equal size and nothing else, which neither carol nor dave can decrypt.
+/// dave (an ex-member who kept his network secret) finds nothing either: his removal
+/// rotated the secret (v3, SPEC §7.4). Nothing either holds mentions the closed channel.
 #[tokio::test]
 async fn m1_welcome_inboxes_reveal_no_group_label() {
     let n = setup().await;
@@ -1216,16 +1217,25 @@ async fn m1_welcome_inboxes_reveal_no_group_label() {
         (e.t_secret(n.net), e.net(n.net).unwrap().server_net.unwrap())
     };
     assert_ne!(carol_secret, dave_secret, "dave's removal rotated the network secret");
-    let bob_id = n.bob.networks().await[0].my_member;
     for m in &members {
         assert!(
             read_welcome_inbox(&n.t, &sn, &dave_secret, m).await.is_empty(),
             "an ex-member's old inbox IDs went quiet"
         );
     }
-    let mut bob_inbox = Vec::new();
     for m in &members {
-        for (size, p) in read_welcome_inbox(&n.t, &sn, &carol_secret, m).await {
+        assert!(
+            read_welcome_inbox(&n.t, &sn, &carol_secret, m).await.is_empty(),
+            "a member can't watch anyone's inbox"
+        );
+    }
+    let bob_inboxes: Vec<MailboxKeys> = {
+        let e = n.bob.inner.engine.lock().await;
+        e.net(n.net).unwrap().kp.inboxes.iter().map(|i| kdf::inbox_keys(&i.secret)).collect()
+    };
+    let mut bob_inbox = Vec::new();
+    for k in &bob_inboxes {
+        for (size, p) in read_inbox(&n.t, &sn, k).await {
             // The envelope holds nothing but the MLS Welcome, which holds no plaintext label.
             let Payload::GroupWelcome { welcome } = p else {
                 panic!("not a GroupWelcome")
@@ -1241,9 +1251,7 @@ async fn m1_welcome_inboxes_reveal_no_group_label() {
                 };
                 assert!(StagedWelcome::new_from_welcome(&e.provider, &join_config(), w, None).is_err());
             }
-            if *m == bob_id {
-                bob_inbox.push(size);
-            }
+            bob_inbox.push(size);
         }
     }
     assert_eq!(bob_inbox.len(), 3, "bob's inbox: {bob_inbox:?}");
@@ -1354,8 +1362,8 @@ async fn m1_label_rules_are_enforced() {
         let kb = e.t_claim_raw(n.net, b).await;
         let ka = e.t_claim_raw(n.net, a).await;
         let mut g = e.t_group(&signer, cred, None, CS, Some(GroupLabel::Query.encode()));
-        let (_c, w, _) = g.add_members(&e.provider, &signer, &[kb, ka]).unwrap();
-        e.deliver_welcome(n.net, a, &w).await.unwrap();
+        let (_c, w, _) = g.add_members(&e.provider, &signer, &[kb.kp, ka.kp.clone()]).unwrap();
+        e.deliver_welcome(n.net, &[ka], &w).await.unwrap();
     }
     n.alice.poll_once().await.unwrap();
     let ab = n.alice.buffers().await;
@@ -1625,6 +1633,9 @@ mod devices_tests;
 
 #[path = "hardening_tests.rs"]
 mod hardening_tests;
+
+#[path = "kpstore_tests.rs"]
+mod kpstore_tests;
 
 #[path = "recovery_tests.rs"]
 mod recovery_tests;

@@ -80,17 +80,17 @@ impl Transport for Cut {
         }
         self.inner.get_slot(slot).await
     }
-    async fn kp_deposit(&self, net: &ServerNetId, key: &Secret32, store: &MailboxId, kps: Vec<Vec<u8>>) -> Result<u64, TransportError> {
+    async fn kp_deposit(&self, net: &ServerNetId, key: &Secret32, store: &MailboxId, kps: rainshadow_proto::api::KpDepositRequest) -> Result<rainshadow_proto::api::KpCountResponse, TransportError> {
         self.check()?;
         self.inner.kp_deposit(net, key, store, kps).await
     }
-    async fn kp_claim(&self, net: &ServerNetId, key: &Secret32, store: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+    async fn kp_claim(&self, net: &ServerNetId, key: &Secret32, store: &MailboxId, tok: Option<&Secret32>) -> Result<Option<Vec<u8>>, TransportError> {
         self.check()?;
-        self.inner.kp_claim(net, key, store).await
+        self.inner.kp_claim(net, key, store, tok).await
     }
-    async fn kp_count(&self, store: &MailboxId) -> Result<u64, TransportError> {
+    async fn kp_count(&self, cn: &ServerNetId, ck: &Secret32, store: &MailboxId, creq: rainshadow_proto::api::KpCountRequest) -> Result<rainshadow_proto::api::KpCountResponse, TransportError> {
         self.check()?;
-        self.inner.kp_count(store).await
+        self.inner.kp_count(cn, ck, store, creq).await
     }
 }
 

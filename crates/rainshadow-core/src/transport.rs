@@ -26,6 +26,8 @@ use rainshadow_proto::api::{
     KeyProbeRequest,
     KeyProbeResponse,
     KeyStatus,
+    KpClaimRequest,
+    KpCountRequest,
     KpCountResponse,
     KpDepositRequest,
     MAX_FETCH_BATCH,
@@ -145,17 +147,33 @@ pub trait Transport: Send + Sync {
     }
     async fn put_slot(&self, net: &ServerNetId, key: &Secret32, inner: &MailboxId, sealed: Vec<u8>) -> Result<(), TransportError>;
     async fn get_slot(&self, stored: &MailboxId) -> Result<Option<Vec<u8>>, TransportError>;
-    /// Returns the store's count after depositing.
+    /// A deposit signed by the store's owner (`kpstore`, SPEC §6.2). Returns the store's
+    /// status after it.
     async fn kp_deposit(
         &self,
         net: &ServerNetId,
         key: &Secret32,
         inner: &MailboxId,
-        sealed: Vec<Vec<u8>>,
-    ) -> Result<u64, TransportError>;
-    /// Atomically removes and returns one key package, or None if the store is empty.
-    async fn kp_claim(&self, net: &ServerNetId, key: &Secret32, inner: &MailboxId) -> Result<Option<Vec<u8>>, TransportError>;
-    async fn kp_count(&self, stored: &MailboxId) -> Result<u64, TransportError>;
+        req: KpDepositRequest,
+    ) -> Result<KpCountResponse, TransportError>;
+    /// Atomically removes and returns one one-time KeyPackage (or returns the last resort,
+    /// which stays), or None if the store has neither. `token`: the store's claim token
+    /// (none for a store from before owner-bound ones).
+    async fn kp_claim(
+        &self,
+        net: &ServerNetId,
+        key: &Secret32,
+        inner: &MailboxId,
+        token: Option<&Secret32>,
+    ) -> Result<Option<Vec<u8>>, TransportError>;
+    /// The store's status, for its owner (the request is signed).
+    async fn kp_count(
+        &self,
+        net: &ServerNetId,
+        key: &Secret32,
+        inner: &MailboxId,
+        req: KpCountRequest,
+    ) -> Result<KpCountResponse, TransportError>;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -232,16 +250,17 @@ impl Link {
     pub async fn get_slot(&self, id: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
         self.t.get_slot(&self.stored(id)).await
     }
-    pub async fn kp_deposit(&self, id: &MailboxId, sealed: Vec<Vec<u8>>) -> Result<u64, TransportError> {
+    pub async fn kp_deposit(&self, id: &MailboxId, req: KpDepositRequest) -> Result<KpCountResponse, TransportError> {
         let (net, key) = self.net_key()?;
-        self.t.kp_deposit(&net, &key, id, sealed).await
+        self.t.kp_deposit(&net, &key, id, req).await
     }
-    pub async fn kp_claim(&self, id: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+    pub async fn kp_claim(&self, id: &MailboxId, token: Option<&Secret32>) -> Result<Option<Vec<u8>>, TransportError> {
         let (net, key) = self.net_key()?;
-        self.t.kp_claim(&net, &key, id).await
+        self.t.kp_claim(&net, &key, id, token).await
     }
-    pub async fn kp_count(&self, id: &MailboxId) -> Result<u64, TransportError> {
-        self.t.kp_count(&self.stored(id)).await
+    pub async fn kp_count(&self, id: &MailboxId, req: KpCountRequest) -> Result<KpCountResponse, TransportError> {
+        let (net, key) = self.net_key()?;
+        self.t.kp_count(&net, &key, id, req).await
     }
 }
 
@@ -822,33 +841,37 @@ impl Transport for HttpTransport {
         net: &ServerNetId,
         key: &Secret32,
         inner: &MailboxId,
-        sealed: Vec<Vec<u8>>,
-    ) -> Result<u64, TransportError> {
-        let body = KpDepositRequest {
-            payloads: sealed.into_iter().map(B64).collect(),
-        };
+        req: KpDepositRequest,
+    ) -> Result<KpCountResponse, TransportError> {
         let resp = self
             .send_ids(
                 || {
                     self.route(reqwest::Method::POST, api::NET_KP_PATH, Some(net), Some(inner))
                         .header("Authorization", Self::bearer(key))
-                        .json(&body)
+                        .json(&req)
                 },
             )
             .await?;
         if !resp.status().is_success() {
             return Err(Self::error_for(resp).await);
         }
-        let r: KpCountResponse = read_json(resp).await?;
-        Ok(r.count)
+        read_json(resp).await
     }
 
-    async fn kp_claim(&self, net: &ServerNetId, key: &Secret32, inner: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+    async fn kp_claim(
+        &self,
+        net: &ServerNetId,
+        key: &Secret32,
+        inner: &MailboxId,
+        token: Option<&Secret32>,
+    ) -> Result<Option<Vec<u8>>, TransportError> {
+        let body = KpClaimRequest { token: token.map(|t| B64(t.as_bytes().to_vec())) };
         let resp = self
             .send_ids(
                 || {
                     self.route(reqwest::Method::POST, api::NET_KP_CLAIM_PATH, Some(net), Some(inner))
                         .header("Authorization", Self::bearer(key))
+                        .json(&body)
                 },
             )
             .await?;
@@ -862,17 +885,26 @@ impl Transport for HttpTransport {
         Ok(Some(b.payload.0))
     }
 
-    async fn kp_count(&self, stored: &MailboxId) -> Result<u64, TransportError> {
+    async fn kp_count(
+        &self,
+        net: &ServerNetId,
+        key: &Secret32,
+        inner: &MailboxId,
+        req: KpCountRequest,
+    ) -> Result<KpCountResponse, TransportError> {
         let resp = self
             .send_ids(
-                || self.route(reqwest::Method::GET, api::KP_COUNT_PATH, None, Some(stored)),
+                || {
+                    self.route(reqwest::Method::POST, api::NET_KP_COUNT_PATH, Some(net), Some(inner))
+                        .header("Authorization", Self::bearer(key))
+                        .json(&req)
+                },
             )
             .await?;
         if !resp.status().is_success() {
             return Err(Self::error_for(resp).await);
         }
-        let r: KpCountResponse = read_json(resp).await?;
-        Ok(r.count)
+        read_json(resp).await
     }
 }
 
@@ -894,11 +926,21 @@ struct MemEntry {
     join: bool,
 }
 
+struct MemKpStore {
+    claim_hash: [u8; 32],
+    last_resort: Option<Vec<u8>>,
+    last_resort_used: bool,
+    /// (hour, one-time claims in it)
+    claims: (u64, u64),
+}
+
 #[derive(Default)]
 struct MemState {
     logs: HashMap<MailboxId, MemLog>,
     slots: HashMap<MailboxId, Vec<u8>>,
     kps: HashMap<MailboxId, Vec<Vec<u8>>>,
+    /// Owner-bound stores: what the server's `kp_stores` table keeps.
+    kp_stores: HashMap<MailboxId, MemKpStore>,
     /// Ticket hashes not yet redeemed.
     tickets: Vec<[u8; 32]>,
     /// (network, key hash) → expiry (secs on the mem clock) once it has a successor.
@@ -909,7 +951,8 @@ struct MemState {
 
 /// In-memory transport with the same semantics as the server: seq numbering, signed epoch
 /// mailboxes (signature check, join cap, no replays, no unsigned appends), entry caps per
-/// mailbox, byte-capped fetches, slot overwrite, KP claim-deletes, and the admission and
+/// mailbox, byte-capped fetches, slot overwrite, owner-bound KP stores (signed deposits and
+/// counts, claim tokens, the hourly claim cap, last resorts), and the admission and
 /// auth rules (tickets, scoped writes, key grace and rekey window, invite keys). No TTL for objects. Its clock is the wall clock plus [`MemTransport::advance`].
 /// For core unit/integration tests: share one `Arc<MemTransport>` between several
 /// `Client`s to simulate a server.
@@ -976,6 +1019,11 @@ impl MemTransport {
             out.push(id.0.to_vec());
             out.extend(v.iter().cloned());
         }
+        for (id, k) in &s.kp_stores {
+            out.push(id.0.to_vec());
+            out.push(k.claim_hash.to_vec());
+            out.extend(k.last_resort.iter().cloned());
+        }
         for t in &s.tickets {
             out.push(t.to_vec());
         }
@@ -1029,6 +1077,33 @@ impl MemTransport {
             Some(e) if e + api::REKEY_WINDOW_SECS > now => Some((false, Some(*e))),
             Some(_) => None,
         }
+    }
+
+    fn kp_status(s: &MemState, id: &MailboxId) -> KpCountResponse {
+        let st = s.kp_stores.get(id);
+        KpCountResponse {
+            count: s.kps.get(id).map(|v| v.len() as u64).unwrap_or(0),
+            last_resort: st.is_some_and(|st| st.last_resort.is_some()),
+            last_resort_used: st.is_some_and(|st| st.last_resort.is_some() && st.last_resort_used),
+        }
+    }
+
+    /// What a server colluding with a member could do (only the owner deposits otherwise):
+    /// replace everything in a store, its last resort included, with `sealed`. Returns how
+    /// many KeyPackages were thrown out.
+    pub fn plant_kps(&self, stored: &MailboxId, sealed: Vec<Vec<u8>>) -> usize {
+        let mut s = self.state.lock().unwrap();
+        let mut n = s.kps.insert(*stored, sealed).map(|v| v.len()).unwrap_or(0);
+        if let Some(st) = s.kp_stores.get_mut(stored) {
+            n += st.last_resort.take().map_or(0, |_| 1);
+        }
+        n
+    }
+
+    /// Put KeyPackages into a store the way releases before owner-bound stores did:
+    /// unsigned, no claim token (migration tests).
+    pub fn legacy_kp_deposit(&self, stored: &MailboxId, sealed: Vec<Vec<u8>>) {
+        self.state.lock().unwrap().kps.entry(*stored).or_default().extend(sealed);
     }
 
     fn require_key(&self, s: &MemState, net: &ServerNetId, key: &Secret32) -> Result<(), TransportError> {
@@ -1279,45 +1354,95 @@ impl Transport for MemTransport {
         net: &ServerNetId,
         key: &Secret32,
         inner: &MailboxId,
-        sealed: Vec<Vec<u8>>,
-    ) -> Result<u64, TransportError> {
+        req: KpDepositRequest,
+    ) -> Result<KpCountResponse, TransportError> {
         tokio::task::yield_now().await;
         self.check_up()?;
-        if sealed.len() > api::MAX_KP_PER_DEPOSIT {
+        if req.payloads.len() > api::MAX_KP_PER_DEPOSIT || (req.payloads.is_empty() && req.last_resort.is_none()) {
             return Err(TransportError::Server {
                 status: 400,
-                message: "too many key packages".into(),
+                message: "bad_kp_count".into(),
             });
         }
-        for p in &sealed {
-            check_len(p)?;
+        for p in req.payloads.iter().chain(&req.last_resort) {
+            check_len(&p.0)?;
         }
         let mut s = self.state.lock().unwrap();
         self.require_key(&s, net, key)?;
-        let v = s.kps.entry(kdf::scoped_id(net, inner)).or_default();
-        v.extend(sealed);
-        Ok(v.len() as u64)
+        let claim_hash: Option<[u8; 32]> = req.claim_hash.0.as_slice().try_into().ok();
+        let (Some(claim_hash), true) = (claim_hash, rainshadow_proto::kpstore::verify_deposit(&req) == Some(*inner)) else {
+            return Err(TransportError::Server { status: 403, message: "bad_signature".into() });
+        };
+        let id = kdf::scoped_id(net, inner);
+        s.kps.entry(id).or_default().extend(req.payloads.into_iter().map(|p| p.0));
+        let st = s.kp_stores.entry(id).or_insert(MemKpStore {
+            claim_hash,
+            last_resort: None,
+            last_resort_used: false,
+            claims: (0, 0),
+        });
+        st.claim_hash = claim_hash;
+        if let Some(lr) = req.last_resort {
+            st.last_resort = Some(lr.0);
+            st.last_resort_used = false;
+        }
+        Ok(Self::kp_status(&s, &id))
     }
 
-    async fn kp_claim(&self, net: &ServerNetId, key: &Secret32, inner: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
+    async fn kp_claim(
+        &self,
+        net: &ServerNetId,
+        key: &Secret32,
+        inner: &MailboxId,
+        token: Option<&Secret32>,
+    ) -> Result<Option<Vec<u8>>, TransportError> {
         tokio::task::yield_now().await;
         self.check_up()?;
+        let hour = self.now() / 3600;
         let mut s = self.state.lock().unwrap();
         self.require_key(&s, net, key)?;
-        Ok(s.kps.get_mut(&kdf::scoped_id(net, inner)).and_then(|v| {
-            if v.is_empty() {
-                None
-            } else {
-                Some(v.remove(0))
+        let id = kdf::scoped_id(net, inner);
+        let mut claims = 0;
+        if let Some(st) = s.kp_stores.get(&id) {
+            if token.map(rainshadow_proto::kpstore::claim_hash) != Some(st.claim_hash) {
+                return Err(TransportError::Server { status: 403, message: "bad_claim_token".into() });
             }
+            if st.claims.0 == hour {
+                claims = st.claims.1;
+            }
+        }
+        if claims < api::KP_CLAIMS_PER_HOUR
+            && let Some(v) = s.kps.get_mut(&id)
+            && !v.is_empty()
+        {
+            let kp = v.remove(0);
+            if let Some(st) = s.kp_stores.get_mut(&id) {
+                st.claims = (hour, claims + 1);
+            }
+            return Ok(Some(kp));
+        }
+        Ok(s.kp_stores.get_mut(&id).and_then(|st| {
+            let lr = st.last_resort.clone()?;
+            st.last_resort_used = true;
+            Some(lr)
         }))
     }
 
-    async fn kp_count(&self, stored: &MailboxId) -> Result<u64, TransportError> {
+    async fn kp_count(
+        &self,
+        net: &ServerNetId,
+        key: &Secret32,
+        inner: &MailboxId,
+        req: KpCountRequest,
+    ) -> Result<KpCountResponse, TransportError> {
         tokio::task::yield_now().await;
         self.check_up()?;
         let s = self.state.lock().unwrap();
-        Ok(s.kps.get(stored).map(|v| v.len() as u64).unwrap_or(0))
+        self.require_key(&s, net, key)?;
+        if rainshadow_proto::kpstore::verify_count(&req) != Some(*inner) {
+            return Err(TransportError::Server { status: 403, message: "bad_signature".into() });
+        }
+        Ok(Self::kp_status(&s, &kdf::scoped_id(net, inner)))
     }
 }
 
@@ -1389,11 +1514,34 @@ mod tests {
         l.put_slot(&m, vec![6]).await.unwrap();
         assert_eq!(l.get_slot(&m).await.unwrap(), Some(vec![6]));
 
-        assert_eq!(l.kp_deposit(&m, vec![vec![7], vec![8]]).await.unwrap(), 2);
-        assert_eq!(l.kp_claim(&m).await.unwrap(), Some(vec![7]));
-        assert_eq!(l.kp_count(&m).await.unwrap(), 1);
-        assert_eq!(l.kp_claim(&m).await.unwrap(), Some(vec![8]));
-        assert_eq!(l.kp_claim(&m).await.unwrap(), None);
+        // KeyPackage stores are owner-bound (SPEC §6.2).
+        let seed = [3u8; 32];
+        let device = rainshadow_proto::kpstore::public_key(&seed);
+        let ks = rainshadow_proto::kpstore::Store::derive(&Secret32([4; 32]), &rainshadow_proto::ids::MemberId([1; 16]), &device).unwrap();
+        let km = ks.keys.mailbox;
+        let kps = vec![vec![7], vec![8]];
+        let sig = rainshadow_proto::kpstore::sign(&seed, &ks.deposit_message(&kps, Some(&[9])));
+        let r = l.kp_deposit(&km, ks.deposit_request(kps.clone(), Some(vec![9]), sig)).await.unwrap();
+        assert_eq!((r.count, r.last_resort, r.last_resort_used), (2, true, false));
+        let forged = ks.deposit_request(kps, None, rainshadow_proto::kpstore::sign(&[5; 32], b"x"));
+        assert!(matches!(l.kp_deposit(&km, forged).await, Err(TransportError::Server { status: 403, .. })));
+        assert!(matches!(l.kp_claim(&km, None).await, Err(TransportError::Server { status: 403, .. })));
+        assert_eq!(l.kp_claim(&km, Some(&ks.claim)).await.unwrap(), Some(vec![7]));
+        let count = |l: Link, ks: rainshadow_proto::kpstore::Store| async move {
+            let sig = rainshadow_proto::kpstore::sign(&seed, &ks.count_message());
+            l.kp_count(&ks.keys.mailbox, ks.count_request(sig)).await.unwrap()
+        };
+        assert_eq!(count(l.clone(), ks.clone()).await.count, 1);
+        assert_eq!(l.kp_claim(&km, Some(&ks.claim)).await.unwrap(), Some(vec![8]));
+        // Empty: the last resort, which stays.
+        assert_eq!(l.kp_claim(&km, Some(&ks.claim)).await.unwrap(), Some(vec![9]));
+        assert_eq!(l.kp_claim(&km, Some(&ks.claim)).await.unwrap(), Some(vec![9]));
+        let r = count(l.clone(), ks.clone()).await;
+        assert_eq!((r.count, r.last_resort, r.last_resort_used), (0, true, true));
+        // A store from before takes claims without a token.
+        t.legacy_kp_deposit(&l.stored(&m), vec![vec![6]]);
+        assert_eq!(l.kp_claim(&m, None).await.unwrap(), Some(vec![6]));
+        assert_eq!(l.kp_claim(&m, None).await.unwrap(), None);
 
         // Wrong key, no key, used ticket.
         let bad = Link {

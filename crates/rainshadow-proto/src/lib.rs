@@ -23,6 +23,7 @@ pub mod files;
 pub mod ids;
 pub mod invite;
 pub mod kdf;
+pub mod kpstore;
 pub mod label;
 pub mod names;
 pub mod recovery;
@@ -33,9 +34,10 @@ pub mod wire;
 /// Server API version: `ServerInfo::protocol` (the paths stayed `/v2/...`). v2 (with client
 /// protocol v3): per-network write keys and scoped objects. v3: signed epoch mailboxes
 /// (`epoch`): appends to them carry a signature by an epoch key, commits are no longer
-/// flagged, and the server refuses the old commit flag. The derivation labels kept their
-/// own versions (`rainshadow/v1/...`, `rainshadow/v3/...`, `rainshadow/v4/...`).
-pub const PROTOCOL_VERSION: &str = "v3";
+/// flagged, and the server refuses the old commit flag. v4: owner-bound KeyPackage stores
+/// (`kpstore`): signed deposits and counts, claim tokens, last-resort KeyPackages. The
+/// derivation labels kept their own versions (`rainshadow/v1/...` to `rainshadow/v5/...`).
+pub const PROTOCOL_VERSION: &str = "v4";
 
 /// Client-to-client protocol revision (SPEC.md, top). Invite links carry `v=<this>` and
 /// local state records it; anything else is refused with a clear error. v2: group labels

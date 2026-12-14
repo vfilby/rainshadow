@@ -37,6 +37,8 @@ pub const INFO_MAILBOX_WELCOME: &[u8] = b"rainshadow/v1/mailbox/welcome";
 pub const INFO_SEAL_WELCOME: &[u8] = b"rainshadow/v1/seal/welcome";
 pub const INFO_MAILBOX_KP_DEVICE: &[u8] = b"rainshadow/v3/mailbox/kp-device";
 pub const INFO_SEAL_KP_DEVICE: &[u8] = b"rainshadow/v3/seal/kp-device";
+pub const INFO_MAILBOX_INBOX: &[u8] = b"rainshadow/v5/mailbox/inbox";
+pub const INFO_SEAL_INBOX: &[u8] = b"rainshadow/v5/seal/inbox";
 
 /// MLS exporter label for a generation's rotation root `R` (SPEC §7.4).
 pub const ROTATE_EXPORTER_LABEL: &str = "rainshadow/v3/rotate";
@@ -133,6 +135,20 @@ pub fn welcome_keys(network_secret: &Secret32, member: &MemberId) -> MailboxKeys
         INFO_SEAL_WELCOME,
         member.as_bytes(),
     )
+}
+
+/// The token that claims from the owner-bound KeyPackage store with inner ID `store`
+/// (`crate::kpstore`): every current member can derive it; someone who has the network key
+/// and saw the store's ID, but not the network secret, can't.
+pub fn kp_claim_token(network_secret: &Secret32, store: &MailboxId) -> Secret32 {
+    Secret32(expand(&static_prk(network_secret), crate::kpstore::INFO_CLAIM, store.as_bytes()))
+}
+
+/// A Welcome inbox from its own secret (SPEC §4, issue #3). A device makes a new one every
+/// few days and with every generation, and names it in the KeyPackages it deposits
+/// (`Payload::OwnedKeyPackage`); only whoever claims one of those learns it.
+pub fn inbox_keys(inbox_secret: &Secret32) -> MailboxKeys {
+    pair(&static_prk(inbox_secret), INFO_MAILBOX_INBOX, INFO_SEAL_INBOX, &[])
 }
 
 /// Outer (server-side) ID of an object a network writes: SHA-256(SCOPE_DOMAIN || network ||
@@ -249,6 +265,13 @@ mod tests {
             INFO_SEAL_WELCOME,
             INFO_MAILBOX_KP_DEVICE,
             INFO_SEAL_KP_DEVICE,
+            INFO_MAILBOX_INBOX,
+            INFO_SEAL_INBOX,
+            crate::kpstore::STORE_DOMAIN,
+            crate::kpstore::DEPOSIT_DOMAIN,
+            crate::kpstore::COUNT_DOMAIN,
+            crate::kpstore::INFO_CLAIM,
+            crate::kpstore::CLAIM_HASH_DOMAIN,
             INFO_NETWORK_SECRET,
             INFO_WRITE_KEY,
             INFO_JOIN_SECRET,
@@ -287,6 +310,7 @@ mod tests {
             kp_keys(&s, &m),
             welcome_keys(&s, &m),
             kp_device_keys(&s, &m, b"key"),
+            inbox_keys(&s),
             epoch_keys(&[7u8; 32]),
             legacy_epoch_keys(&[7u8; 32]),
         ];
