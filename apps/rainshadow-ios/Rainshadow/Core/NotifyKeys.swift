@@ -8,6 +8,10 @@
 // They open previews and nothing else (not messages, not the data dir). They stay readable
 // after the first unlock since boot, because the extension runs while rainshadow is locked;
 // they never leave this device (ThisDeviceOnly, not synchronizable).
+//
+// Next to them, the rosters (#16): the core's `push_rosters` answer, also stored as is. For
+// each cap, the devices that may sign its previews and the names to show. Not secret; the
+// extension shows a preview only if a roster device signed it.
 
 import Foundation
 import Security
@@ -15,13 +19,14 @@ import Security
 enum NotifyKeys {
     private static let service = "rainshadow.notify-keys"
     private static let account = "keys"
+    private static let rostersAccount = "rosters"
 
     /// `$(AppIdentifierPrefix)com.eff3.rainshadow.shared`, from Info.plist.
     private static var group: String? {
         Bundle.main.object(forInfoDictionaryKey: "RSKeychainGroup") as? String
     }
 
-    private static func query() -> [String: Any] {
+    private static func query(_ account: String = account) -> [String: Any] {
         var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -34,13 +39,32 @@ enum NotifyKeys {
 
     /// Replace the stored keys with `keys`, the core's `push_notify_keys` bytes (`[]`: none).
     static func save(_ keys: Data) {
-        SecItemDelete(query() as CFDictionary)
-        guard !keys.elementsEqual("[]".utf8) else { return }
-        var add = query()
-        add[kSecValueData as String] = keys
+        store(keys, account: account)
+    }
+
+    /// Replace the stored rosters with the core's `push_rosters` bytes (`[]`: none).
+    static func saveRosters(_ rosters: Data) {
+        store(rosters, account: rostersAccount)
+    }
+
+    private static func store(_ bytes: Data, account: String) {
+        SecItemDelete(query(account) as CFDictionary)
+        guard !bytes.elementsEqual("[]".utf8) else { return }
+        var add = query(account)
+        add[kSecValueData as String] = bytes
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(add as CFDictionary, nil)
-        if status != errSecSuccess { NSLog("rainshadow: saving notify keys failed: %d", status) }
+        if status != errSecSuccess { NSLog("rainshadow: saving notify %@ failed: %d", account, status) }
+    }
+
+    /// The stored rosters' bytes (empty when none are stored: nothing will be shown).
+    static func rosters() -> Data {
+        var q = query(rostersAccount)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return Data() }
+        return data
     }
 
     /// Run `body` on the stored keys' bytes, then zero them. The buffer is the one the
@@ -62,5 +86,6 @@ enum NotifyKeys {
 
     static func clear() {
         SecItemDelete(query() as CFDictionary)
+        SecItemDelete(query(rostersAccount) as CFDictionary)
     }
 }

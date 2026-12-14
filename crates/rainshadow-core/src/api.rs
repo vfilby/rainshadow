@@ -815,8 +815,9 @@ pub enum Event {
     /// C18: someone whose fingerprint I compared now has a different key (same member, or
     /// a member claiming the nick I compared). A notice also goes to the network buffer.
     ComparedKeyChanged { network: NetworkId, member: MemberId, nick: String, compared_ms: u64 },
-    /// SPEC §8.9: the set of notify keys (what opens previews) changed. Re-read
-    /// [`Client::push_notify_keys`] and hand them to the notification extension.
+    /// SPEC §8.9: the set of notify keys (what opens previews) or the rosters that check
+    /// previews' signatures changed. Re-read [`Client::push_notify_keys`] and
+    /// [`Client::push_rosters`] and hand them to the notification extension.
     PushKeysChanged,
     /// Earlier lines were merged into this buffer's history (from my other device, SPEC
     /// §8.10): reload it with [`Client::history`].
@@ -1919,6 +1920,13 @@ impl Client {
     /// are announced with [`Event::PushKeysChanged`].
     pub async fn push_notify_keys(&self) -> zeroize::Zeroizing<Vec<crate::push::NotifyKey>> {
         self.inner.engine.lock().await.push_notify_keys()
+    }
+
+    /// For each of my live caps, the devices that may sign previews sealed for it, with
+    /// the names to show (SPEC §8.9, #16). Not secret. Give them to the notification
+    /// extension with the notify keys; changes are announced with [`Event::PushKeysChanged`].
+    pub async fn push_rosters(&self) -> Vec<crate::push::PushRoster> {
+        self.inner.engine.lock().await.push_rosters()
     }
 
     /// C21 `/why <msgid>`: the path a line took, from local knowledge.

@@ -16,7 +16,10 @@
 //! * **Waking.** After one of my chat lines or files lands on the server, each other
 //!   current member with a live cap on an allowed relay, and a slot for me in it, gets one
 //!   wake, posted after a random delay, with a preview sealed to them (bound to their cap,
-//!   timestamped) if their tier asks for one.
+//!   timestamped, and signed with my leaf's key) if their tier asks for one.
+//! * **Rosters.** For each of my caps, the devices that may sign previews sealed for it,
+//!   with the names I know them by ([`Engine::push_rosters`]); the notification extension
+//!   checks signatures against them (#16).
 
 use rainshadow_proto::wake::{
     self as pw, CAP_LIFETIME_MS, CAP_REFRESH_MS, CapInner, KeyPair, PreviewTier,
@@ -27,7 +30,7 @@ use rand::{Rng, RngCore};
 use super::usability::mentions_nick;
 use super::*;
 use crate::api::NotifyLevel;
-use crate::push::{NetworkPush, NotifyKey, PushSettings};
+use crate::push::{NetworkPush, NotifyKey, PushRoster, PushSettings, RosterMember};
 use crate::store::{MyWake, NetworkIdS, PeerCap};
 
 /// What my settings want published in one network's groups.
@@ -126,6 +129,37 @@ impl Engine {
         v
     }
 
+    /// For each of my live caps, who may sign the previews sealed for it: every other
+    /// member's device in the cap's group (SPEC §8.9). Empty while notifications are off.
+    pub fn push_rosters(&self) -> Vec<PushRoster> {
+        let mut out = Vec::new();
+        for g in self.all_grefs() {
+            if matches!(g, GroupRef::Devices(_)) {
+                continue;
+            }
+            let Ok(r) = self.grec(&g) else { continue };
+            let Some(cap) = r.wake.mine.as_ref().and_then(|m| m.cap.as_ref()) else { continue };
+            let (Ok(n), Ok(grp)) = (self.net(g.net()), self.load_gref(&g)) else { continue };
+            let members = grp
+                .members()
+                .filter_map(|m| {
+                    let id = member_id_of(&m.credential)?;
+                    (id != n.my_member).then(|| RosterMember {
+                        key: m.signature_key,
+                        nick: Self::display_nick_in(n, &id),
+                    })
+                })
+                .collect();
+            out.push(PushRoster {
+                cap_ref: pw::cap_ref(&cap.0),
+                network: n.name.clone(),
+                channel: self.preview_channel(&g),
+                members,
+            });
+        }
+        out
+    }
+
     fn desired_wake(&self, g: &GroupRef) -> Option<Desired> {
         let s = self.state.push.as_ref()?;
         // A quiet buffer (`/notify quiet`) wants nothing from this group: no cap there, so
@@ -202,7 +236,15 @@ impl Engine {
                 self.report(Some(g.buffer()), &e);
             }
         }
-        if self.push_notify_keys() != before {
+        // Rosters change with members and nicks, not only with caps (#16).
+        let rosters = if self.state.push.is_some() || self.push_rosters_seen.is_some() {
+            Some(self.push_rosters())
+        } else {
+            None
+        };
+        let rosters_changed = rosters.is_some() && rosters != self.push_rosters_seen;
+        self.push_rosters_seen = rosters;
+        if self.push_notify_keys() != before || rosters_changed {
             self.emit(Event::PushKeysChanged);
         }
     }
@@ -456,6 +498,7 @@ impl Engine {
         let network = n.name.clone();
         let sender = n.my_nick.clone();
         let raw_nick = |m: &MemberId| n.nicks.iter().find(|(x, _)| x == m).map(|(_, s)| s.clone());
+        let signer = self.preview_signer(net);
         let mut jobs = Vec::new();
         let Ok(rec) = self.grec(g) else { return };
         for p in &rec.wake.peers {
@@ -473,7 +516,7 @@ impl Engine {
                     continue;
                 }
             }
-            let preview = seal_preview_for(p, &network, &channel, &sender, &text, false);
+            let preview = seal_preview_for(p, &network, &channel, &sender, &text, false, signer.as_ref());
             jobs.push((
                 p.relay.clone(),
                 WakeRequest {
@@ -506,6 +549,7 @@ impl Engine {
         let Ok(n) = self.net(net) else { return };
         let now = now_ms();
         let channel = self.preview_channel(g);
+        let signer = self.preview_signer(net);
         // Every device of theirs that asked to be woken (SPEC §3.2).
         let jobs: Vec<(String, WakeRequest)> = n
             .group
@@ -515,7 +559,7 @@ impl Engine {
             .filter(|p| p.member == target && p.expires_ms > now && self.relay_allowed(&p.relay))
             .filter_map(|p| {
                 let (sender, token) = p.slot.clone()?;
-                let preview = seal_preview_for(p, &n.name, &channel, &n.my_nick, "", true);
+                let preview = seal_preview_for(p, &n.name, &channel, &n.my_nick, "", true, signer.as_ref());
                 Some((p.relay.clone(), WakeRequest { cap: p.cap.clone(), sender, token, preview }))
             })
             .collect();
@@ -531,6 +575,13 @@ impl Engine {
             GroupRef::Channel(n, c) => self.channel(*n, c).map(|ch| ch.name.clone()),
             _ => None,
         }
+    }
+
+    /// My leaf's signature key in `net` (the same in every group of the network), for
+    /// signing previews.
+    fn preview_signer(&self, net: NetworkId) -> Option<PreviewSigner> {
+        let pk: [u8; pw::PREVIEW_SIGNER_LEN] = self.net(net).ok()?.sig_pub.0.as_slice().try_into().ok()?;
+        Some(PreviewSigner { pk, key: self.signer(net).ok()? })
     }
 
     fn spawn_wake(&self, relay: String, req: WakeRequest) {
@@ -560,7 +611,14 @@ fn group_of(b: &BufferId) -> Option<GroupRef> {
     }
 }
 
-/// The sealed preview `p` asked for, if any (and if it seals within the size cap).
+/// My signature key in a network, for signing previews (#16).
+struct PreviewSigner {
+    pk: [u8; pw::PREVIEW_SIGNER_LEN],
+    key: SignatureKeyPair,
+}
+
+/// The sealed preview `p` asked for, if any (and if it seals within the size cap), signed
+/// with `signer`. Without a signer it goes unsigned, and the recipient shows the generic text.
 fn seal_preview_for(
     p: &PeerCap,
     network: &str,
@@ -568,6 +626,7 @@ fn seal_preview_for(
     sender: &str,
     text: &str,
     invite: bool,
+    signer: Option<&PreviewSigner>,
 ) -> Option<B64> {
     let pk = p.notify_pk.as_ref()?;
     let text = match p.tier {
@@ -586,5 +645,11 @@ fn seal_preview_for(
     .clamp();
     // Bound to the recipient's cap: the relay can't re-attach it to a push for another of
     // their caps, and its timestamp lets the opener drop it once it is old (SPEC §8.9).
-    pw::seal_preview(&pk.0, &p.cap.0, &preview).ok().map(B64)
+    let sealed = match signer {
+        Some(s) => pw::seal_signed_preview(&pk.0, &p.cap.0, &preview, &s.pk, |m| {
+            openmls_traits::signatures::Signer::sign(&s.key, m).ok()
+        }),
+        None => pw::seal_preview(&pk.0, &p.cap.0, &preview),
+    };
+    sealed.ok().map(B64)
 }

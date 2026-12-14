@@ -140,9 +140,14 @@ async fn a_mention_reaches_the_relay_and_only_bob_can_read_it() {
         .iter()
         .find(|k| open_preview(&KeyPair::from_seed(k.seed), &k.cap, &sealed).is_ok())
         .expect("bob's notify key for #general opens it");
-    let p = open_preview(&KeyPair::from_seed(k.seed), &k.cap, &sealed).unwrap();
-    assert_eq!(p.text.as_deref(), Some("blackberry: they're here"));
-    assert_eq!(p.channel.as_deref(), Some("#general"));
+    let o = open_preview(&KeyPair::from_seed(k.seed), &k.cap, &sealed).unwrap();
+    assert_eq!(o.preview.text.as_deref(), Some("blackberry: they're here"));
+    assert_eq!(o.preview.channel.as_deref(), Some("#general"));
+    // Signed by alice's device, which bob's roster for that cap lists (#16).
+    let rosters = bob.push_rosters().await;
+    let r = rosters.iter().find(|r| r.cap_ref == rainshadow_proto::wake::cap_ref(&k.cap)).unwrap();
+    let shown = rainshadow_core::push::verify_preview(&o, r).expect("a member's signed preview shows");
+    assert_eq!(shown.channel.as_deref(), Some("#general"));
     assert!(open_preview(&KeyPair::generate(), &k.cap, &sealed).is_err());
     assert!(open_preview(&KeyPair::from_seed(k.seed), &[], &sealed).is_err(), "bound to the cap");
 

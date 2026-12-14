@@ -5303,6 +5303,7 @@ name = "rainshadow-ffi"
 version = "0.2.0"
 dependencies = [
  "axum",
+ "ed25519-dalek",
  "jni",
  "rainshadow-commands",
  "rainshadow-core",

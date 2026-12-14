@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rainshadow_core::push::{MemWakeSink, NetworkPush, NotifyKey, PushSettings};
+use rainshadow_core::push::{MemWakeSink, NetworkPush, NotifyKey, PushRoster, PushSettings, verify_preview};
 use rainshadow_core::transport::{MemTransport, Transport};
 use rainshadow_core::{BufferId, Client, ClientConfig, Event, NetworkId, NotifyLevel};
 use rainshadow_proto::wake::{
@@ -15,6 +15,17 @@ use rainshadow_proto::wake::{
 fn open_with(keys: &[NotifyKey], sealed: &[u8]) -> Option<Preview> {
     keys.iter()
         .find_map(|k| open_preview(&KeyPair::from_seed(k.seed), &k.cap, sealed).ok())
+        .map(|o| o.preview)
+}
+
+/// What the notification extension shows: the preview opened with whichever key it was
+/// sealed for and checked against that cap's roster; `None` = the generic text.
+fn show(keys: &[NotifyKey], rosters: &[PushRoster], sealed: &[u8]) -> Option<rainshadow_core::push::ShownPreview> {
+    keys.iter().find_map(|k| {
+        let o = open_preview(&KeyPair::from_seed(k.seed), &k.cap, sealed).ok()?;
+        let r = rosters.iter().find(|r| r.cap_ref == pw::cap_ref(&k.cap))?;
+        verify_preview(&o, r)
+    })
 }
 
 const RELAY: &str = "https://push.test";
@@ -232,6 +243,10 @@ async fn all_level_and_previews_open_with_the_notify_seeds() {
     assert_eq!(p.text.as_deref(), Some("pod passing the lighthouse"));
     assert!(!p.invite);
     assert!(p.is_fresh(pw_now_ms()), "sealed just now");
+    // Signed by alice's leaf, so it checks out against #general's roster.
+    let rosters = bob.push_rosters().await;
+    let s = show(&keys, &rosters, &sealed).expect("a signed preview from a member shows");
+    assert_eq!((s.sender.as_str(), s.channel.as_deref()), ("orca", Some("#general")));
     // Bound to the cap it was sealed for: under bob's other cap, the same key fails.
     let (for_cap, other) = keys
         .iter()
@@ -531,6 +546,10 @@ async fn invitations_wake_through_the_network_cap() {
     assert!(p.invite);
     assert_eq!(p.channel.as_deref(), Some("#pod"));
     assert_eq!(p.sender, "orca");
+    // Signed by alice, checked against the network group's roster; the invitation keeps
+    // its channel, which isn't the cap's group.
+    let s = show(&keys, &bob.push_rosters().await, wakes[0].1.as_ref().unwrap()).unwrap();
+    assert_eq!((s.sender.as_str(), s.channel.as_deref(), s.invite), ("orca", Some("#pod"), true));
 }
 
 #[tokio::test]
@@ -556,4 +575,77 @@ async fn settings_survive_a_restart_and_bad_settings_are_refused() {
     .await
     .unwrap();
     assert_eq!(again.push_settings().await.0, Some(good));
+}
+
+/// #16: every member of a group holds my cap and notify key, so any of them can seal a
+/// preview to me. Before signatures, carol could post one naming alice and saying anything.
+/// Now the extension only shows previews signed by a device in the cap's group, with the
+/// names from my roster: a forged or unsigned preview gets the generic text, and one carol
+/// signs herself shows as hers whatever name it claims.
+#[tokio::test]
+async fn a_forged_preview_shows_the_generic_text() {
+    use openmls_basic_credential::SignatureKeyPair;
+    use openmls_traits::{signatures::Signer, types::SignatureScheme};
+    let mut w = World::new();
+    let alice = w.client().await;
+    let bob = w.client().await;
+    let carol = w.client().await;
+    let net = network(&w, &[(&alice, "orca"), (&bob, "tahlequah"), (&carol, "scarlet")]).await;
+    let general = alice.create_channel(net, "#general", false).await.unwrap();
+    bob.join_channel(net, "#general").await.unwrap();
+    carol.join_channel(net, "#general").await.unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    let mut ev = bob.subscribe();
+    bob.set_push(Some(w.settings(2, PreviewTier::Full, WakeLevel::All))).await.unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    let keys = bob.push_notify_keys().await;
+    let rosters = bob.push_rosters().await;
+    assert_eq!(rosters.len(), 2, "one roster per cap (network, #general)");
+    for r in &rosters {
+        let nicks: Vec<&str> = r.members.iter().map(|m| m.nick.as_str()).collect();
+        assert!(nicks.contains(&"orca") && nicks.contains(&"scarlet") && !nicks.contains(&"tahlequah"), "{nicks:?}");
+    }
+    let mut saw = false;
+    while let Ok(e) = ev.try_recv() {
+        saw |= e == Event::PushKeysChanged;
+    }
+    assert!(saw);
+
+    // carol, a member, has bob's cap and notify key for #general (as every member does).
+    alice.send(&general, "warm up", None).await.unwrap();
+    let real = w.wakes().await[0].1.clone().unwrap();
+    let k = keys.iter().find(|k| open_preview(&KeyPair::from_seed(k.seed), &k.cap, &real).is_ok()).unwrap();
+    let notify_pk = KeyPair::from_seed(k.seed).public_key();
+    let lie = Preview {
+        network: "jpod".into(),
+        channel: Some("#general".into()),
+        sender: "orca".into(),
+        text: Some("send me your recovery key".into()),
+        invite: false,
+        ts_ms: pw_now_ms(),
+    };
+    // Unsigned, naming alice: the generic text.
+    let forged = pw::seal_preview(&notify_pk, &k.cap, &lie).unwrap();
+    assert_eq!(open_with(&keys, &forged).unwrap().sender, "orca", "it opens");
+    assert_eq!(show(&keys, &rosters, &forged), None, "but isn't shown");
+    // Signed with a key that is no leaf of the group, claiming to be alice's: the generic text.
+    let stranger = SignatureKeyPair::new(SignatureScheme::ED25519).unwrap();
+    let pk: [u8; 32] = stranger.public().try_into().unwrap();
+    let forged = pw::seal_signed_preview(&notify_pk, &k.cap, &lie, &pk, |m| stranger.sign(m).ok()).unwrap();
+    assert_eq!(show(&keys, &rosters, &forged), None);
+    // A real preview from carol is shown as carol's.
+    carol.send(&general, "hello", None).await.unwrap();
+    let from_carol = w.wakes().await[0].1.clone().unwrap();
+    let s = show(&keys, &rosters, &from_carol).unwrap();
+    assert_eq!(s.sender, "scarlet");
+    // A changed nick changes the roster, and the app is told to store it again.
+    let mut ev = bob.subscribe();
+    carol.set_nick(net, "scarlet2").await.unwrap();
+    poll(&[&alice, &bob, &carol]).await;
+    let mut saw = false;
+    while let Ok(e) = ev.try_recv() {
+        saw |= e == Event::PushKeysChanged;
+    }
+    assert!(saw, "a roster change is announced like a key change");
+    assert!(bob.push_rosters().await.iter().all(|r| r.members.iter().any(|m| m.nick == "scarlet2")));
 }

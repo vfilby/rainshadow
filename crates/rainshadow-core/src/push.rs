@@ -61,6 +61,57 @@ impl Zeroize for NotifyKey {
     }
 }
 
+/// Who may sign the previews sealed for one of my caps (SPEC §8.9, #16): every other
+/// member's device in the cap's group, by its MLS signature key, with the names I know
+/// them and the group by. Not secret. The notification extension shows these names, not
+/// the ones in the preview, and shows the generic text for a preview no roster key signed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushRoster {
+    /// [`rainshadow_proto::wake::cap_ref`] of the cap: which of my caps this is for.
+    pub cap_ref: [u8; 16],
+    /// The network's name.
+    pub network: String,
+    /// The channel's display name; `None` for a query or the network group.
+    pub channel: Option<String>,
+    pub members: Vec<RosterMember>,
+}
+
+/// What the lock screen shows for a preview that checked out against its roster.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownPreview {
+    pub network: String,
+    pub channel: Option<String>,
+    pub sender: String,
+    pub text: Option<String>,
+    pub invite: bool,
+}
+
+/// Check an opened preview against the roster of the cap it was sealed for (#16). Shown
+/// only if it is signed by a device in the roster; the names come from the roster (my view),
+/// not from the preview (the sender's claim), except an invitation's channel, which is
+/// not the cap's group. `None`: show the generic text.
+pub fn verify_preview(o: &rainshadow_proto::wake::OpenedPreview, roster: &PushRoster) -> Option<ShownPreview> {
+    let signer = o.signer?;
+    let who = roster.members.iter().find(|m| m.key == signer)?;
+    let p = &o.preview;
+    Some(ShownPreview {
+        network: roster.network.clone(),
+        channel: if p.invite { p.channel.clone() } else { roster.channel.clone() },
+        sender: who.nick.clone(),
+        text: p.text.clone(),
+        invite: p.invite,
+    })
+}
+
+/// One device in a [`PushRoster`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RosterMember {
+    /// Ed25519 public key of the device's leaf (32 bytes).
+    pub key: Vec<u8>,
+    /// The member's nick, as I show it.
+    pub nick: String,
+}
+
 /// Where senders post wakes, and where a device retracts its own caps.
 #[async_trait]
 pub trait WakeSink: Send + Sync {

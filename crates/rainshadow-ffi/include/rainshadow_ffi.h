@@ -36,13 +36,16 @@ void rs_call(const RsHandle *h, const char *method,
              const uint8_t *body, size_t body_len,
              RsCallback done, void *ctx);
 
-/// For the Notification Service Extension (no handle needed): open a sealed preview.
-/// `keys` = the shared keychain item as push_notify_keys returned it (a JSON array of
-/// {"cap", "seed"}, base64url), undecoded; `preview` = the push's "p" (base64url). `done`
-/// is called once, before this returns: ok = true with {"network", "channel", "sender",
-/// "text", "invite"}, or ok = false with an ErrorDto (kind "no_key" when no seed opens it).
-/// Read in place, not copied; the caller wipes `keys` afterwards.
+/// For the Notification Service Extension (no handle needed): open a sealed preview and
+/// check its signature. `keys` = the shared keychain item as push_notify_keys returned it
+/// (a JSON array of {"cap", "seed"}, base64url), undecoded; `rosters` = the item stored
+/// from push_rosters; `preview` = the push's "p" (base64url). `done` is called once, before
+/// this returns: ok = true with {"network", "channel", "sender", "text", "invite"}, names
+/// from the roster; or ok = false with an ErrorDto (kind "no_key" when no seed opens it,
+/// "unverified" when no device in the cap's roster signed it, "stale" when it is over an
+/// hour old). Read in place, not copied; the caller wipes `keys` afterwards.
 void rs_open_preview(const uint8_t *keys, size_t keys_len,
+                     const uint8_t *rosters, size_t rosters_len,
                      const uint8_t *preview, size_t preview_len,
                      RsCallback done, void *ctx);
 

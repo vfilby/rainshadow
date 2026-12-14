@@ -56,6 +56,12 @@ pub const SENDER_TOKEN_LEN: usize = 16;
 
 const CAP_INFO: &[u8] = b"rainshadow/v1/wake-cap";
 const PREVIEW_INFO: &[u8] = b"rainshadow/v1/preview";
+const PREVIEW_SIG_DOMAIN: &[u8] = b"rainshadow/v1/preview-sig\0";
+/// Marks a signature after the preview body (padding is zeros).
+const PREVIEW_SIGNED: u8 = 1;
+/// Ed25519 public key and signature lengths (the sender's MLS signature key).
+pub const PREVIEW_SIGNER_LEN: usize = 32;
+const PREVIEW_SIG_LEN: usize = 64;
 const SENDER_TOKEN_INFO: &[u8] = b"rainshadow/v1/wake-sender";
 const SENDER_SEAL_INFO: &[u8] = b"rainshadow/v1/wake-sender-seal";
 
@@ -473,11 +479,43 @@ pub fn open_cap(key: &KeyPair, cap: &[u8]) -> Result<CapInner> {
 /// Seal a preview to a recipient's notify key, bound to the recipient's wake `cap` (the
 /// sealed bytes from their `WakeCap`, as associated data): a preview sealed for one cap
 /// never opens under another, even with the same notify key. The plaintext is padded to
-/// a multiple of 64 bytes so sizes say little about the text.
+/// a multiple of 64 bytes so sizes say little about the text. Unsigned: openers that check
+/// signatures (the iOS extension) show the generic text for it; senders use
+/// [`seal_signed_preview`].
 pub fn seal_preview(notify_pk: &[u8], cap: &[u8], preview: &Preview) -> Result<Vec<u8>> {
+    seal_preview_body(notify_pk, cap, preview, None)
+}
+
+/// [`seal_preview`], signed by the sender with the Ed25519 key of its MLS leaf (#16).
+/// `sign` signs the bytes it is given with the key whose public half is `signer`; it
+/// signs [`preview_sig_message`] for this cap and body. The recipient checks the signature
+/// against the leaves of the group the cap was published in, so a member can't post a
+/// preview in someone else's name.
+pub fn seal_signed_preview(
+    notify_pk: &[u8],
+    cap: &[u8],
+    preview: &Preview,
+    signer: &[u8; PREVIEW_SIGNER_LEN],
+    sign: impl Fn(&[u8]) -> Option<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    seal_preview_body(notify_pk, cap, preview, Some((signer, &sign)))
+}
+
+type Sign<'a> = (&'a [u8; PREVIEW_SIGNER_LEN], &'a dyn Fn(&[u8]) -> Option<Vec<u8>>);
+
+fn seal_preview_body(notify_pk: &[u8], cap: &[u8], preview: &Preview, sign: Option<Sign<'_>>) -> Result<Vec<u8>> {
     let body = postcard::to_stdvec(preview).map_err(|e| ProtoError::Encoding(e.to_string()))?;
     let mut pt = (body.len() as u16).to_be_bytes().to_vec();
     pt.extend_from_slice(&body);
+    if let Some((signer, f)) = sign {
+        let sig = f(&preview_sig_message(cap, &body)).ok_or(ProtoError::Seal)?;
+        if sig.len() != PREVIEW_SIG_LEN {
+            return Err(ProtoError::Seal);
+        }
+        pt.push(PREVIEW_SIGNED);
+        pt.extend_from_slice(signer);
+        pt.extend_from_slice(&sig);
+    }
     pt.resize(pt.len().div_ceil(64) * 64, 0);
     let out = seal(notify_pk, PREVIEW_INFO, cap, &pt)?;
     if out.len() > MAX_PREVIEW_LEN {
@@ -486,9 +524,40 @@ pub fn seal_preview(notify_pk: &[u8], cap: &[u8], preview: &Preview) -> Result<V
     Ok(out)
 }
 
-/// Open a preview sealed to `key` for `cap` (the recipient's own published cap bytes).
-/// Freshness is the caller's call ([`Preview::is_fresh`]).
-pub fn open_preview(key: &KeyPair, cap: &[u8], sealed: &[u8]) -> Result<Preview> {
+/// A short, stable name for a cap (`SHA-256(domain ‖ cap)[..16]`): how a device's
+/// stored rosters say which of its caps (so which group) they belong to.
+pub fn cap_ref(cap: &[u8]) -> [u8; 16] {
+    use sha2::Digest;
+    let mut h = Sha256::new();
+    h.update(b"rainshadow/v1/cap-ref\0");
+    h.update(cap);
+    h.finalize()[..16].try_into().expect("16 of 32")
+}
+
+/// What a preview's sender signs: a domain, the recipient's cap and the preview body
+/// (`postcard(Preview)`). The cap ties the signature to the recipient and the group.
+pub fn preview_sig_message(cap: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut m = Vec::with_capacity(PREVIEW_SIG_DOMAIN.len() + 4 + cap.len() + body.len());
+    m.extend_from_slice(PREVIEW_SIG_DOMAIN);
+    m.extend_from_slice(&(cap.len() as u32).to_be_bytes());
+    m.extend_from_slice(cap);
+    m.extend_from_slice(body);
+    m
+}
+
+/// An opened preview, and who signed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenedPreview {
+    pub preview: Preview,
+    /// The Ed25519 key whose valid signature it carries; `None` if unsigned. Whose key it
+    /// is, is the opener's question (a leaf of the cap's group, SPEC §8.9).
+    pub signer: Option<[u8; PREVIEW_SIGNER_LEN]>,
+}
+
+/// Open a preview sealed to `key` for `cap` (the recipient's own published cap bytes). A
+/// signature that is there but doesn't verify is an error. Freshness is the caller's call
+/// ([`Preview::is_fresh`]).
+pub fn open_preview(key: &KeyPair, cap: &[u8], sealed: &[u8]) -> Result<OpenedPreview> {
     if sealed.len() > MAX_PREVIEW_LEN {
         return Err(ProtoError::TooLarge);
     }
@@ -500,7 +569,29 @@ pub fn open_preview(key: &KeyPair, cap: &[u8], sealed: &[u8]) -> Result<Preview>
             .expect("2 bytes"),
     ) as usize;
     let body = pt.get(2..2 + n).ok_or(ProtoError::Seal)?;
-    postcard::from_bytes(body).map_err(|e| ProtoError::Encoding(e.to_string()))
+    let preview: Preview = postcard::from_bytes(body).map_err(|e| ProtoError::Encoding(e.to_string()))?;
+    let rest = &pt[2 + n..];
+    let signer = match rest.first() {
+        Some(&PREVIEW_SIGNED) => {
+            let pk: [u8; PREVIEW_SIGNER_LEN] = rest
+                .get(1..1 + PREVIEW_SIGNER_LEN)
+                .ok_or(ProtoError::Seal)?
+                .try_into()
+                .expect("32 bytes");
+            let sig: [u8; PREVIEW_SIG_LEN] = rest
+                .get(1 + PREVIEW_SIGNER_LEN..1 + PREVIEW_SIGNER_LEN + PREVIEW_SIG_LEN)
+                .ok_or(ProtoError::Seal)?
+                .try_into()
+                .expect("64 bytes");
+            ed25519_dalek::VerifyingKey::from_bytes(&pk)
+                .map_err(|_| ProtoError::Seal)?
+                .verify_strict(&preview_sig_message(cap, body), &ed25519_dalek::Signature::from_bytes(&sig))
+                .map_err(|_| ProtoError::Seal)?;
+            Some(pk)
+        }
+        _ => None,
+    };
+    Ok(OpenedPreview { preview, signer })
 }
 
 // ---- relay HTTP API ----
@@ -628,7 +719,7 @@ mod tests {
         assert!(p.text.as_ref().unwrap().ends_with('…'));
         let s = seal_preview(&k.public_key(), &cap, &p).unwrap();
         assert!(s.len() <= MAX_PREVIEW_LEN);
-        assert_eq!(open_preview(&k, &cap, &s).unwrap(), p);
+        assert_eq!(open_preview(&k, &cap, &s).unwrap(), OpenedPreview { preview: p.clone(), signer: None });
         assert!(open_preview(&KeyPair::generate(), &cap, &s).is_err());
         // Short texts of different lengths seal to the same size.
         let short = |t: &str| {
@@ -663,12 +754,50 @@ mod tests {
             ts_ms: 1_000_000,
         };
         let s = seal_preview(&k.public_key(), &cap_a, &p).unwrap();
-        assert_eq!(open_preview(&k, &cap_a, &s).unwrap(), p);
+        assert_eq!(open_preview(&k, &cap_a, &s).unwrap().preview, p);
         assert!(open_preview(&k, &cap_b, &s).is_err(), "sealed for cap A, offered as B");
         assert!(open_preview(&k, &[], &s).is_err(), "the pre-binding form (empty AAD)");
         assert!(p.is_fresh(1_000_000 + PREVIEW_MAX_AGE_MS));
         assert!(p.is_fresh(1_000_000 - 60_000), "a sender's clock a little ahead");
         assert!(!p.is_fresh(1_000_000 + PREVIEW_MAX_AGE_MS + 1));
+    }
+
+    /// #16: a sender signs its preview with its leaf's Ed25519 key, over the recipient's
+    /// cap and the body. The opener learns the signer; a bad signature doesn't open, and a
+    /// signature for one cap doesn't carry to another.
+    #[test]
+    fn signed_preview_names_its_signer() {
+        use ed25519_dalek::{Signer as _, SigningKey};
+        let k = KeyPair::generate();
+        let sk = SigningKey::from_bytes(&[9; 32]);
+        let pk = sk.verifying_key().to_bytes();
+        let cap = vec![4u8; 1200];
+        let p = Preview {
+            network: "jpod".into(),
+            channel: Some("#general".into()),
+            sender: "orca".into(),
+            text: Some("x".repeat(PREVIEW_TEXT_LEN)),
+            invite: false,
+            ts_ms: now_ms(),
+        };
+        let sign = |m: &[u8]| Some(sk.sign(m).to_bytes().to_vec());
+        let s = seal_signed_preview(&k.public_key(), &cap, &p, &pk, sign).unwrap();
+        assert!(s.len() <= MAX_PREVIEW_LEN, "a full-length signed preview fits");
+        let o = open_preview(&k, &cap, &s).unwrap();
+        assert_eq!(o, OpenedPreview { preview: p.clone(), signer: Some(pk) });
+        // Claiming someone else's key: the signature doesn't verify, so it doesn't open.
+        let other = SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes();
+        let s = seal_signed_preview(&k.public_key(), &cap, &p, &other, sign).unwrap();
+        assert!(open_preview(&k, &cap, &s).is_err());
+        // A signature over another cap's message.
+        let s = seal_signed_preview(&k.public_key(), &cap, &p, &pk, |_| {
+            Some(sk.sign(&preview_sig_message(&[5u8; 1200], &postcard::to_stdvec(&p).unwrap())).to_bytes().to_vec())
+        })
+        .unwrap();
+        assert!(open_preview(&k, &cap, &s).is_err());
+        // Unsigned previews still open, with no signer.
+        let s = seal_preview(&k.public_key(), &cap, &p).unwrap();
+        assert_eq!(open_preview(&k, &cap, &s).unwrap().signer, None);
     }
 
     #[test]

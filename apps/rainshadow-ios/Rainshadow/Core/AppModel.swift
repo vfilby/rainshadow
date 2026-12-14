@@ -426,6 +426,8 @@ final class AppModel {
         guard live, var keys = try? await core.raw("push_notify_keys") else { return }
         NotifyKeys.save(keys)
         keys.resetBytes(in: 0..<keys.count)
+        // Who may sign previews for each cap (#16); not secret, stored as is.
+        if let rosters = try? await core.raw("push_rosters") { NotifyKeys.saveRosters(rosters) }
     }
 
     func setPushWanted(_ on: Bool) async {

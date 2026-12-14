@@ -1,10 +1,11 @@
 // Notification Service Extension (SPEC §8.9). Every rainshadow push arrives saying "New
 // activity". If it carries a sealed preview (`p`) and one of the notify keys the app left
-// in the shared keychain opens it (each under the cap it was published with), and the
-// preview is less than an hour old by its own timestamp, the text is replaced with what
-// the sender's tier allowed (network, channel and who; or the message). Nothing else: no
-// core, no data dir, no network. Anything that fails, including a stale preview the relay
-// re-attached, leaves the content-free text.
+// in the shared keychain opens it (each under the cap it was published with), the preview
+// is less than an hour old by its own timestamp, and a device in that cap's roster signed
+// it (#16), the text is replaced with what the sender's tier allowed (network, channel and
+// who, named as this device knows them; or the message). Nothing else: no core, no data
+// dir, no network. Anything that fails, including a stale preview the relay re-attached or
+// one a group member forged, leaves the content-free text.
 
 import Foundation
 import RainshadowFFI
@@ -48,13 +49,17 @@ final class NotificationService: UNNotificationServiceExtension {
         let box = Box()
         let ctx = Unmanaged.passUnretained(box).toOpaque()
         let preview = Array(sealed.utf8)
+        let rosters = [UInt8](NotifyKeys.rosters())
         // Synchronous: the callback runs before rs_open_preview returns.
         _ = NotifyKeys.withKeys { keys in
-            preview.withUnsafeBufferPointer { p in
-                rs_open_preview(keys.bindMemory(to: UInt8.self).baseAddress, keys.count, p.baseAddress, p.count, { ctx, ok, data, len in
-                    guard ok, let ctx, let data else { return }
-                    Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue().result = Data(bytes: data, count: len)
-                }, ctx)
+            rosters.withUnsafeBufferPointer { r in
+                preview.withUnsafeBufferPointer { p in
+                    rs_open_preview(keys.bindMemory(to: UInt8.self).baseAddress, keys.count, r.baseAddress, r.count,
+                                    p.baseAddress, p.count, { ctx, ok, data, len in
+                        guard ok, let ctx, let data else { return }
+                        Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue().result = Data(bytes: data, count: len)
+                    }, ctx)
+                }
             }
         }
         return box.result.flatMap { try? JSONDecoder().decode(Preview.self, from: $0) }

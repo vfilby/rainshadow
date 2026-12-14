@@ -498,12 +498,30 @@ fn push_settings_through_the_c_abi() {
     let preview = b64::encode(&sealed);
     let (tx, rx) = mpsc::channel::<Reply>();
     let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
-    unsafe { rs_open_preview(raw_keys.as_ptr(), raw_keys.len(), preview.as_ptr(), preview.len(), on_done, ctx) };
+    let (_, raw_rosters) = app.raw("push_rosters", json!({}), &[]);
+    unsafe {
+        rs_open_preview(
+            raw_keys.as_ptr(),
+            raw_keys.len(),
+            raw_rosters.as_ptr(),
+            raw_rosters.len(),
+            preview.as_ptr(),
+            preview.len(),
+            on_done,
+            ctx,
+        )
+    };
     let (ok, bytes) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(ok);
-    let p: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(p["sender"], "blackberry");
-    assert_eq!(p["channel"], Value::Null);
+    // Nobody else is in the network, so its roster is empty and no preview checks out:
+    // an unsigned one naming "blackberry" gets the generic text (#16).
+    assert!(!ok);
+    let e: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(e["kind"], "unverified");
+    let rosters = app.call("push_rosters", json!({}));
+    assert_eq!(rosters.as_array().unwrap().len(), 1);
+    assert_eq!(rosters[0]["cap_ref"], b64::encode(&wake::cap_ref(&cap)));
+    assert_eq!(rosters[0]["network"], "jpod");
+    assert_eq!(rosters[0]["members"], json!([]));
 
     app.call("set_push", json!({"settings": null}));
     assert_eq!(app.call("push_settings", json!({}))["enabled"], false);

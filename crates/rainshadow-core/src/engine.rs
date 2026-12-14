@@ -588,6 +588,8 @@ pub(crate) struct Engine {
     /// Account recovery (SPEC §3.3): the recovery key, for a while after it was typed, so
     /// a removal that spans several networks (or several recoveries) asks for it once.
     pub(crate) recovery_cache: Option<(RecoverySeed, u64)>,
+    /// The push rosters last announced with `Event::PushKeysChanged` (SPEC §8.9), this run.
+    pub(crate) push_rosters_seen: Option<Vec<crate::push::PushRoster>>,
     /// Test hook (adversarial tests): skip the StateSnapshot after the next network add.
     #[cfg(test)]
     pub(crate) t_skip_snapshot: bool,
@@ -694,6 +696,7 @@ impl Engine {
             #[cfg(test)]
             t_admit_pre_devices: false,
             recovery_cache: None,
+            push_rosters_seen: None,
         };
         engine.adopt_signed_epochs();
         Ok(engine)

@@ -559,6 +559,13 @@ pub async fn call(st: &State, method: &str, args: &[u8], mut body: Zeroizing<Vec
             Ok(Out::Secret(Zeroizing::new(json.as_bytes().to_vec())))
         }
 
+        // Who may sign previews for each of my caps (SPEC §8.9, #16). Not secret; the app
+        // stores it next to the notify keys for the extension.
+        "push_rosters" => {
+            let r = st.client().await?.push_rosters().await;
+            ok(r.iter().map(crate::push::RosterOut::from).collect::<Vec<_>>())
+        }
+
         "set_notify" => {
             let a = args!(args, { buffer: BufferRef, level: NotifyLevelDto });
             st.client().await?.set_notify(&buf(&a.buffer)?, a.level.into()).await?;
