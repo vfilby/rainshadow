@@ -169,10 +169,12 @@ pub enum AppBody {
     WakeSender { pk: [u8; 32] },
 
     // ---- epoch gossip (SPEC §8.11) ----
-    /// Network group and open channels only: the epochs the sender's device is at in other
-    /// groups the recipients can check. In the network group, the sender's open channels;
-    /// in an open channel, the network group. Sent when one of those moves to a new epoch;
-    /// at most [`MAX_EPOCH_CLAIMS`] entries. Older clients skip it.
+    /// Network group, open channels and queries only: the epochs the sender's device is at
+    /// in other groups the recipients can check. In the network group, the sender's open
+    /// channels; in an open channel, the network group; in a query, secret and invite-only
+    /// channels both members are in. Sent when one of those moves to a new epoch; at most
+    /// [`MAX_EPOCH_CLAIMS`] entries. Older clients skip it (releases 0.2.87 to 0.2.94 drop
+    /// it in a query).
     EpochSeen(Vec<EpochSeen>),
 }
 

@@ -1,6 +1,7 @@
 //! Cross-group epoch gossip (SPEC §8.11, issue #8): a server that shows members different
 //! histories of an open channel or the network, or holds one member back, is noticed in
-//! the other group; secret channels and queries are never mentioned.
+//! the other group; secret channels and queries are never mentioned there. Secret and
+//! invite-only channels are compared pairwise, in queries their members already share.
 
 use rainshadow_proto::app::EpochSeen;
 
@@ -124,8 +125,9 @@ async fn matching_authenticators_raise_nothing() {
     assert!(warnings(&n.bob, &ch).await.is_empty());
 }
 
-/// Saying where a secret or invite-only channel or a query is would tell every network
-/// member who shares it: those groups are never named, and claims naming them are dropped.
+/// Saying where a secret or invite-only channel or a query is in the network group would
+/// tell every network member who shares it: those groups are never named there, and claims
+/// naming them there (or carried in them) are dropped.
 #[tokio::test]
 async fn secret_channels_are_never_gossiped() {
     let n = setup().await;
@@ -200,4 +202,97 @@ async fn a_member_held_back_is_warned_after_the_grace() {
     let w = warnings(&n.alice, &ch).await;
     assert_eq!(w.len(), 1, "{w:?}");
     assert!(w[0].starts_with("bobnick") && w[0].contains("withholding"), "{w:?}");
+}
+
+/// bob's secret #hidden with alice and carol in it, and bob's query with alice. carol has
+/// no query with either.
+async fn with_hidden(n: &Net) {
+    let ch = n.bob.create_channel(n.net, "#hidden", true).await.unwrap();
+    n.bob.invite(&ch, "alicenick").await.unwrap();
+    n.bob.invite(&ch, "carolnick").await.unwrap();
+    let q = n.bob.open_query(n.net, "alicenick").await.unwrap();
+    n.bob.send(&q, "hi", None).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+}
+
+/// The server forks the secret #hidden: alice is shown a commit of her own while bob and
+/// carol move on with bob's. Nothing about #hidden is said in the network group, but alice
+/// and bob compare it in their query, and both are warned in #hidden.
+#[tokio::test]
+async fn a_forked_secret_channel_is_noticed_in_a_shared_query() {
+    let n = setup().await;
+    with_hidden(&n).await;
+    {
+        let mut e = n.alice.inner.engine.lock().await;
+        let g = e.t_chan(n.net, "#hidden");
+        e.t_fork_off(&g);
+    }
+    {
+        let mut e = n.bob.inner.engine.lock().await;
+        let g = e.t_chan(n.net, "#hidden");
+        e.refresh_leaf(&g).await.unwrap();
+    }
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    for c in [&n.alice, &n.bob] {
+        let ch = chan(c, n.net, "#hidden").await;
+        let w = warnings(c, &ch).await;
+        assert_eq!(w.len(), 1, "warned once: {w:?}");
+        assert!(w[0].contains("different histories of #hidden"), "{w:?}");
+    }
+    // carol shares no query with anyone: nobody compared #hidden with her.
+    let cch = chan(&n.carol, n.net, "#hidden").await;
+    assert!(warnings(&n.carol, &cch).await.is_empty());
+    assert!(warnings(&n.bob, &BufferId::Network(n.net)).await.is_empty());
+}
+
+/// A secret channel's epochs travel only in the query of two of its members: never in the
+/// network group, never to a member with no query, and a claim about it from someone who
+/// isn't in it is dropped even in a query.
+#[tokio::test]
+async fn pairwise_gossip_reaches_no_one_outside_the_pair() {
+    let n = setup().await;
+    with_hidden(&n).await;
+    let (gid, carol) = {
+        let mut e = n.bob.inner.engine.lock().await;
+        let g = e.t_chan(n.net, "#hidden");
+        e.refresh_leaf(&g).await.unwrap();
+        (e.grec(&g).unwrap().group_id.0.clone(), e.t_member(n.net, "carolnick"))
+    };
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    {
+        let e = n.bob.inner.engine.lock().await;
+        let g = e.t_chan(n.net, "#hidden");
+        let alice = e.t_member(n.net, "alicenick");
+        let eg = &e.net(n.net).unwrap().epoch_gossip;
+        assert_eq!(e.t_said(n.net, &gid), None, "never in the network group");
+        let told: Vec<(MemberId, u64)> = eg
+            .pair_said
+            .iter()
+            .filter(|(_, x, _)| x.0 == gid)
+            .map(|(p, _, ep)| (*p, *ep))
+            .collect();
+        assert_eq!(told, vec![(alice, e.t_epoch(&g))], "only alice, in our query");
+    }
+    for c in [&n.alice, &n.bob, &n.carol] {
+        let e = c.inner.engine.lock().await;
+        let eg = &e.net(n.net).unwrap().epoch_gossip;
+        assert!(eg.pending.is_empty() && eg.warned.is_empty(), "{eg:?}");
+    }
+
+    // carol, no longer in #hidden, names it in her query with alice: dropped.
+    let ach = chan(&n.alice, n.net, "#hidden").await;
+    n.alice.kick(&ach, "carolnick", None).await.unwrap();
+    let q = n.alice.open_query(n.net, "carolnick").await.unwrap();
+    n.alice.send(&q, "hey", None).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let mut e = n.alice.inner.engine.lock().await;
+    let g = e.t_chan(n.net, "#hidden");
+    assert_eq!(e.t_member_count_with(&g, &carol), 0, "carol is out");
+    let bad = vec![EpochSeen { group: gid.clone(), epoch: e.t_epoch(&g), auth: [0xee; 16] }];
+    e.hear_epochs(&GroupRef::Query(n.net, carol), carol, bad.clone());
+    assert!(e.net(n.net).unwrap().epoch_gossip.pending.is_empty(), "carol isn't in #hidden");
+    // From bob, who is, it's kept for the check.
+    let bob = e.t_member(n.net, "bobnick");
+    e.hear_epochs(&GroupRef::Query(n.net, bob), bob, bad);
+    assert_eq!(e.net(n.net).unwrap().epoch_gossip.pending.len(), 1);
 }

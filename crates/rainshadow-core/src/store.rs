@@ -552,8 +552,8 @@ pub struct InboxRec {
     pub cursor: u64,
 }
 
-/// What I said and heard about the epochs of a network's group and open channels
-/// (SPEC §8.11). Every list is bounded.
+/// What I said and heard about the epochs of a network's group and channels (SPEC §8.11).
+/// Every list is bounded.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct EpochGossip {
     /// By group ID: the last epoch I told the other members about.
@@ -565,6 +565,10 @@ pub struct EpochGossip {
     pub pending: Vec<EpochClaim>,
     /// (group ID, epoch) I already warned about: one warning each.
     pub warned: Vec<(B64, u64)>,
+    /// By peer and group ID: the last epoch of a secret or invite-only channel I told that
+    /// peer about, in our query.
+    #[serde(default)]
+    pub pair_said: Vec<(MemberId, B64, u64)>,
 }
 
 /// Another member's `EpochSeen` entry, waiting for me to reach its epoch.
