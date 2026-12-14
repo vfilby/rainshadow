@@ -551,33 +551,12 @@ one is 400 `bad_network` or `bad_id`.
 | GET | `/v2/slot` | id | – | → 200 `SlotBody` / 404 |
 | GET | `/v2/kp/count` | id | – | → `KpCountResponse` |
 
-**Legacy path routes (deprecated).** Servers without `"ids-in-headers"` take the IDs as path segments.
-Current servers still answer those routes, unchanged, so older clients keep working through
-the overlap; they will be removed in a later protocol version. Each runs the same handler,
-limits and pool as its header form:
-
-| Method | Legacy path | Current form |
-|---|---|---|
-| GET, POST | `/v2/n/{net}/key` | `/v2/n/key` |
-| POST | `/v2/n/{net}/key/probe` | `/v2/n/key/probe` |
-| POST | `/v2/n/{net}/mailbox/{id}` | `/v2/n/mailbox` |
-| PUT | `/v2/n/{net}/slot/{id}` | `/v2/n/slot` |
-| POST | `/v2/n/{net}/kp/{id}` | `/v2/n/kp` |
-| POST | `/v2/n/{net}/kp/{id}/claim` | `/v2/n/kp/claim` |
-| PUT | `/v2/n/{net}/invite/{id}` | `/v2/n/invite` |
-| POST, DELETE | `/v2/invite/{id}` | `/v2/invite` |
-| GET | `/v2/mailbox/{id}?after=N&limit=M` | `/v2/mailbox?after=N&limit=M` |
-| GET | `/v2/slot/{id}` | `/v2/slot` |
-| GET | `/v2/kp/{id}/count` | `/v2/kp/count` |
-
-A client learns which form a server takes from `/v2/info` and remembers it per server: the
-header routes when `features` has `"ids-in-headers"`, the legacy paths otherwise. It reads
-`/v2/info` before its first ID-bearing request to a server, and if that read fails the
-request fails too; it never falls back to a path with IDs because the answer is unknown. If a
-header route answers 404 (the server was replaced by an older release), the client reads
-`/v2/info` again and retries once in whichever form the server now takes. Slot reads and KP
-claims answer 404 for "nothing there", so they aren't retried; the next request that is
-notices the downgrade.
+Releases before 0.2.73 had routes with the IDs as path segments (`/v2/mailbox/{id}` and so
+on). Servers no longer answer them (404), and clients no longer send them. A client reads
+`/v2/info` before its first ID-bearing request to a server. If `features` lacks
+`"ids-in-headers"`, the request fails with an error that says the server is too old and
+needs updating; it is never sent with IDs in its path. A client caches a yes per server and
+asks again after a no, so an updated server is picked up on the next request.
 
 Errors other than 409 return `ErrorBody{error}` with status 400 (bad or missing ID, or bad body), 401 (no or
 wrong key, or a key for another network), 403 (bad ticket), 413 (payload > 1 MiB, or a body
@@ -672,11 +651,13 @@ made (`HttpTransport::new`), so links, stored networks and every client go throu
   or down to HTTP.
 * The server may terminate TLS itself (`--tls-cert/--tls-key`, the same TLS 1.3 settings,
   certificates reloaded when the files change) or sit behind something that does (Tailscale
-  serve, a reverse proxy, a tunnel). With a TLS-terminating proxy, see L6 (§14) about access
-  logs. Current clients put no IDs in request paths (§6.2), but older clients still use the
-  legacy path routes, so the proxy should not log request paths, and must not log the
-  `X-Rainshadow-Net`, `X-Rainshadow-Id` or `Authorization` headers (Caddy and nginx settings
-  in the wiki's Run a server page, "Keep request paths out of proxy logs").
+  serve, a reverse proxy, a tunnel). Request paths carry no IDs (§6.2), but whatever
+  terminates TLS sees the `X-Rainshadow-Net` and `X-Rainshadow-Id` headers and, on every
+  write, the bearer key in `Authorization`. The proxy must not log those headers (Caddy and
+  nginx settings in the wiki's Run a server page, "Keep IDs and keys out of proxy logs"). A
+  TLS-terminating service, such as a Cloudflare tunnel, holds a write capability for every
+  network it fronts; a tunnel that passes TLS through (Tailscale Funnel) sees neither IDs
+  nor keys.
 
 ### 6.7 Versions and upgrades
 

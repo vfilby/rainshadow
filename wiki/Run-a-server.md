@@ -93,8 +93,8 @@ create networks, and only members can write to them.
 
    The server listens on `127.0.0.1:7878` on the host.
 1. Point your reverse proxy or tunnel at `127.0.0.1:7878`.
-1. Turn off the proxy's access log for this site, or at least don't log request paths. See
-   [Keep request paths out of proxy logs](#keep-request-paths-out-of-proxy-logs).
+1. Don't let the proxy log the ID or `Authorization` headers. See
+   [Keep IDs and keys out of proxy logs](#keep-ids-and-keys-out-of-proxy-logs).
 
 **Note:** a service that terminates TLS for you, such as a Cloudflare tunnel, sees every
 client's IP address and when it polls which mailbox, and on every write it sees the network's
@@ -103,26 +103,24 @@ can't read messages or forge valid commits. Tailscale Funnel passes TLS through 
 sidecar instead, so prefer it when you can. Cloudflare Access can't front the relay, because
 rainshadow clients aren't browsers.
 
-### Keep request paths out of proxy logs
+### Keep IDs and keys out of proxy logs
 
-Current clients send mailbox IDs and network IDs in the `X-Rainshadow-Id` and
-`X-Rainshadow-Net` request headers, so their request paths name only the operation, for
-example `/v2/mailbox?after=12` (SPEC §6.2). Older clients still put the IDs in the path, for
-example `/v2/mailbox/<id>?after=12`, and the server keeps answering those routes so that
-they keep working. Clients use the header routes only with a server that supports them, so
-update the server first.
+Clients send mailbox IDs and network IDs in the `X-Rainshadow-Id` and `X-Rainshadow-Net`
+request headers, and write keys in the `Authorization` header. Request paths name only the
+operation, for example `/v2/mailbox?after=12` (SPEC §6.2). The server no longer answers the
+older routes that put IDs in the path, and clients refuse a server that predates the header
+routes, so update the server before its clients.
 
 The server itself never logs IDs: its request handling has no access log, and object IDs
 appear only at debug level behind `--debug-log-ids`. Whatever terminates TLS in front of it
-is a different matter. A default access log records the full path next to the client's IP
-address and the time, which is exactly the pairing the design avoids (SPEC §6.5). While any
-member might run an older client, configure the proxy so that it keeps no paths. Never log
-the `X-Rainshadow-Id`, `X-Rainshadow-Net` or `Authorization` headers: most proxies leave
-request headers out of their logs by default, but a "log all headers" option puts the IDs and
-write keys back in.
+is a different matter. Never log the `X-Rainshadow-Id`, `X-Rainshadow-Net` or `Authorization`
+headers. Most proxies leave request headers out of their logs by default, but a "log all
+headers" option puts the IDs and write keys next to the client's IP address and the time,
+which is exactly the pairing the design avoids (SPEC §6.5). An access log still records when
+each IP address polls, so turn it off if you don't need it.
 
 **Caddy.** Caddy has no access log unless you turn one on, so the simplest option is not to.
-If you want a log for errors and status codes, delete the request URI from it:
+If you want a log for errors and status codes, delete the ID and key headers from it:
 
 ```caddyfile
 rainshadow.example.net {
@@ -130,7 +128,6 @@ rainshadow.example.net {
     log {
         output file /var/log/caddy/rainshadow.log
         format filter {
-            request>uri delete
             request>headers>Authorization delete
             request>headers>X-Rainshadow-Id delete
             request>headers>X-Rainshadow-Net delete
@@ -139,19 +136,14 @@ rainshadow.example.net {
 }
 ```
 
-**nginx.** nginx logs `$request` (method, path and query) by default. Either turn the log off
-for this server block, or use a format without `$request`, `$request_uri`, `$uri` or `$args`,
-and without `$http_x_rainshadow_id`, `$http_x_rainshadow_net` or `$http_authorization`:
+**nginx.** nginx's default `combined` log format records no request headers other than
+`Referer` and `User-Agent`. Keep it that way: don't add `$http_x_rainshadow_id`,
+`$http_x_rainshadow_net` or `$http_authorization` to a `log_format`. To keep no log at all:
 
 ```nginx
-log_format rainshadow_nopath '$remote_addr $time_local $status $request_method $body_bytes_sent';
-
 server {
     server_name rainshadow.example.net;
-    # Either:
     access_log off;
-    # Or, to keep status codes without paths:
-    # access_log /var/log/nginx/rainshadow.log rainshadow_nopath;
     location / {
         proxy_pass http://127.0.0.1:7878;
     }

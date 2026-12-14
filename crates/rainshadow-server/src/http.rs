@@ -7,18 +7,17 @@
 //! handler checks the key, computes the stored ID `kdf::scoped_id(net, inner)` and keeps
 //! neither input (SPEC §6.3).
 //!
-//! Every ID-bearing operation has two routes (SPEC §6.2): the current one, with the IDs in
-//! the `X-Rainshadow-Net` and `X-Rainshadow-Id` headers so they stay out of proxies' request
-//! logs, and the legacy one with the IDs as path segments, kept for older clients. Both run
-//! the same handler; the [`Net`] and [`Obj`] extractors read the path segment when there is
-//! one and the header otherwise.
+//! ID-bearing operations carry their IDs in the `X-Rainshadow-Net` and `X-Rainshadow-Id`
+//! headers, never in the path, so they stay out of proxies' request logs (SPEC §6.2). The
+//! [`Net`] and [`Obj`] extractors read them. The older routes with IDs as path segments are
+//! gone: those paths answer 404.
 
 use axum::BoxError;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::error_handling::HandleErrorLayer;
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{FromRequestParts, Query, RawPathParams, Request, State};
+use axum::extract::{FromRequestParts, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -134,8 +133,7 @@ fn common(app: Router, timeout: Duration) -> Router {
 
 /// Routes anyone may call: reads by stored ID, `/info`, network creation (its ticket is
 /// checked inside, after a [`SMALL_BODY`] read) and the key probe, which carries a hash of a
-/// key's stored hash, never a key (SPEC §6.7). Each ID-bearing operation is listed twice:
-/// IDs in headers, then the legacy form with IDs in the path.
+/// key's stored hash, never a key (SPEC §6.7).
 fn anon_routes(state: AppState) -> Router {
     Router::new()
         .route(api::INFO_PATH, get(info))
@@ -145,15 +143,10 @@ fn anon_routes(state: AppState) -> Router {
         .route(api::MAILBOX_PATH, get(fetch))
         .route(api::SLOT_PATH, get(slot_get))
         .route(api::KP_COUNT_PATH, get(kp_count))
-        // legacy
-        .route("/v2/n/{net}/key/probe", post(key_probe))
-        .route("/v2/mailbox/{id}", get(fetch))
-        .route("/v2/slot/{id}", get(slot_get))
-        .route("/v2/kp/{id}/count", get(kp_count))
         .with_state(state)
 }
 
-/// Routes that need a network key or an invite key, in the same two forms.
+/// Routes that need a network key or an invite key.
 fn keyed_routes(state: AppState) -> Router {
     Router::new()
         .route(api::KEY_PATH, get(key_status).post(key_rotate))
@@ -163,14 +156,6 @@ fn keyed_routes(state: AppState) -> Router {
         .route(api::NET_KP_CLAIM_PATH, post(net_kp_claim))
         .route(api::NET_INVITE_PATH, put(net_invite_register))
         .route(api::INVITE_PATH, post(invite_append).delete(invite_revoke))
-        // legacy
-        .route("/v2/n/{net}/key", get(key_status).post(key_rotate))
-        .route("/v2/n/{net}/mailbox/{id}", post(net_append))
-        .route("/v2/n/{net}/slot/{id}", put(net_slot_put))
-        .route("/v2/n/{net}/kp/{id}", post(net_kp_deposit))
-        .route("/v2/n/{net}/kp/{id}/claim", post(net_kp_claim))
-        .route("/v2/n/{net}/invite/{id}", put(net_invite_register))
-        .route("/v2/invite/{id}", post(invite_append).delete(invite_revoke))
         .with_state(state)
 }
 
@@ -240,13 +225,8 @@ fn parse_net(s: &str) -> ApiResult<ServerNetId> {
     ServerNetId::from_b64(s).map_err(|_| ApiError::BadRequest("bad_network"))
 }
 
-/// The `{param}` segment of a legacy path, else the `header` value (SPEC §6.2).
-async fn path_or_header(parts: &mut Parts, param: &str, header: &str) -> Option<String> {
-    if let Ok(params) = RawPathParams::from_request_parts(parts, &()).await
-        && let Some((_, v)) = params.iter().find(|(k, _)| *k == param)
-    {
-        return Some(v.to_string());
-    }
+/// The value of an ID header (SPEC §6.2).
+fn id_header(parts: &Parts, header: &str) -> Option<String> {
     parts
         .headers
         .get(header)
@@ -254,32 +234,28 @@ async fn path_or_header(parts: &mut Parts, param: &str, header: &str) -> Option<
         .map(|v| v.trim().to_string())
 }
 
-/// The network a request names: `{net}` in a legacy path, else the `X-Rainshadow-Net`
-/// header. Missing or malformed is 400 `bad_network`.
+/// The network a request names in the `X-Rainshadow-Net` header. Missing or malformed is
+/// 400 `bad_network`.
 struct Net(ServerNetId);
 
 impl<S: Send + Sync> FromRequestParts<S> for Net {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> ApiResult<Self> {
-        let s = path_or_header(parts, "net", NET_HEADER)
-            .await
-            .ok_or(ApiError::BadRequest("bad_network"))?;
+        let s = id_header(parts, NET_HEADER).ok_or(ApiError::BadRequest("bad_network"))?;
         parse_net(&s).map(Net)
     }
 }
 
-/// The object (mailbox, slot, KP store or invite mailbox) a request names: `{id}` in a
-/// legacy path, else the `X-Rainshadow-Id` header. Missing or malformed is 400 `bad_id`.
+/// The object (mailbox, slot, KP store or invite mailbox) a request names in the
+/// `X-Rainshadow-Id` header. Missing or malformed is 400 `bad_id`.
 struct Obj(MailboxId);
 
 impl<S: Send + Sync> FromRequestParts<S> for Obj {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> ApiResult<Self> {
-        let s = path_or_header(parts, "id", ID_HEADER)
-            .await
-            .ok_or(ApiError::BadRequest("bad_id"))?;
+        let s = id_header(parts, ID_HEADER).ok_or(ApiError::BadRequest("bad_id"))?;
         parse_id(&s).map(Obj)
     }
 }

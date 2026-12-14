@@ -71,13 +71,11 @@ Leave the profile off and put TLS in front of `127.0.0.1:7878`: a reverse proxy 
 Traefik) or a tunnel. Then:
 
 * Set `RAINSHADOW_PUBLIC_URL` to the https URL it serves.
-* Turn off its access log for this site, or at least don't keep paths: older clients put
-  mailbox IDs in request paths, and current ones put them in the `X-Rainshadow-Id` and
-  `X-Rainshadow-Net` headers, which must not be logged either (SPEC §6.2, §14 L6). Caddy logs nothing unless asked; if you add a `log`, use
-  `format filter { request>uri delete }`. nginx logs `$request` by default: use `access_log
-  off;` or a `log_format` without `$request`, `$request_uri`, `$uri` or `$args`. Cloudflare
-  keeps paths in its own logs. Config examples: the wiki's
-  [Run a server](https://github.com/vfilby/rainshadow/wiki/Run-a-server#keep-request-paths-out-of-proxy-logs).
+* Don't log the `X-Rainshadow-Id`, `X-Rainshadow-Net` or `Authorization` headers: clients put
+  mailbox IDs, network IDs and write keys there (SPEC §6.2). Request paths carry no IDs. Caddy
+  logs nothing unless asked; if you add a `log`, delete those headers with a `format filter`.
+  nginx's default format logs none of them. Config examples: the wiki's
+  [Run a server](https://github.com/vfilby/rainshadow/wiki/Run-a-server#keep-ids-and-keys-out-of-proxy-logs).
 * Rate-limit per client IP at the proxy. The server refuses requests beyond its in-flight caps
   with 503 instead of queueing them, keeps anonymous and keyed requests in separate pools and
   caps open connections (`RAINSHADOW_MAX_CONNECTIONS`, 1024), but it has no per-IP limit of its

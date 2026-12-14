@@ -27,13 +27,9 @@
 //! | GET    | `/v2/slot`         | id          | –           | → 200 [`SlotBody`] / 404                         |
 //! | GET    | `/v2/kp/count`     | id          | –           | → 200 [`KpCountResponse`]                        |
 //!
-//! **Legacy routes** (deprecated; servers keep answering them for clients from before
-//! [`FEATURE_IDS_IN_HEADERS`]): the same operations with the IDs as base64url path segments
-//! instead of headers: `/v2/n/{net}/key`, `/v2/n/{net}/key/probe`,
-//! `/v2/n/{net}/mailbox/{id}`, `/v2/n/{net}/slot/{id}`, `/v2/n/{net}/kp/{id}`,
-//! `/v2/n/{net}/kp/{id}/claim`, `/v2/n/{net}/invite/{id}`, `/v2/invite/{id}`,
-//! `/v2/mailbox/{id}`, `/v2/slot/{id}`, `/v2/kp/{id}/count`. Clients use them only with a
-//! server whose [`ServerInfo`] lacks the feature.
+//! Older releases also had routes with the IDs as path segments (`/v2/mailbox/{id}` and so
+//! on). Servers no longer answer them, and clients refuse a server without
+//! [`FEATURE_IDS_IN_HEADERS`].
 //!
 //! Errors other than 409 use [`ErrorBody`] with status 400 (bad or missing id/network,
 //! bad body), 401 (missing, bad, expired or foreign key), 403 (bad ticket), 413 (payload >
@@ -51,8 +47,8 @@ pub const NET_HEADER: &str = "x-rainshadow-net";
 /// stored on reads, raw on `/v2/invite`.
 pub const ID_HEADER: &str = "x-rainshadow-id";
 /// [`ServerInfo::features`] entry: the server answers the ID-free routes, with IDs in
-/// [`NET_HEADER`] and [`ID_HEADER`] (SPEC §6.2). Clients use the legacy path routes
-/// with a server that doesn't list it.
+/// [`NET_HEADER`] and [`ID_HEADER`] (SPEC §6.2). Clients refuse a server that doesn't
+/// list it.
 pub const FEATURE_IDS_IN_HEADERS: &str = "ids-in-headers";
 /// `Authorization: Bearer <key b64>`: a network's write key or an invite key (SPEC §6.3).
 pub const AUTH_SCHEME: &str = "Bearer";
@@ -305,44 +301,6 @@ pub fn fetch_batch_path() -> String {
     format!("{API_PREFIX}/fetch")
 }
 
-// Legacy path routes (IDs in the path), for servers without [`FEATURE_IDS_IN_HEADERS`].
-
-pub fn key_path(net: &ServerNetId) -> String {
-    format!("{API_PREFIX}/n/{}/key", net.to_b64())
-}
-pub fn key_probe_path(net: &ServerNetId) -> String {
-    format!("{API_PREFIX}/n/{}/key/probe", net.to_b64())
-}
-/// Read path of a stored (outer or raw) mailbox ID.
-pub fn mailbox_path(id: &MailboxId) -> String {
-    format!("{API_PREFIX}/mailbox/{}", id.to_b64())
-}
-pub fn slot_path(id: &MailboxId) -> String {
-    format!("{API_PREFIX}/slot/{}", id.to_b64())
-}
-pub fn kp_count_path(id: &MailboxId) -> String {
-    format!("{API_PREFIX}/kp/{}/count", id.to_b64())
-}
-/// Write paths in a network's scope take the inner ID.
-pub fn net_mailbox_path(net: &ServerNetId, inner: &MailboxId) -> String {
-    format!("{API_PREFIX}/n/{}/mailbox/{}", net.to_b64(), inner.to_b64())
-}
-pub fn net_slot_path(net: &ServerNetId, inner: &MailboxId) -> String {
-    format!("{API_PREFIX}/n/{}/slot/{}", net.to_b64(), inner.to_b64())
-}
-pub fn net_kp_path(net: &ServerNetId, inner: &MailboxId) -> String {
-    format!("{API_PREFIX}/n/{}/kp/{}", net.to_b64(), inner.to_b64())
-}
-pub fn net_kp_claim_path(net: &ServerNetId, inner: &MailboxId) -> String {
-    format!("{API_PREFIX}/n/{}/kp/{}/claim", net.to_b64(), inner.to_b64())
-}
-pub fn net_invite_path(net: &ServerNetId, mailbox: &MailboxId) -> String {
-    format!("{API_PREFIX}/n/{}/invite/{}", net.to_b64(), mailbox.to_b64())
-}
-pub fn invite_path(mailbox: &MailboxId) -> String {
-    format!("{API_PREFIX}/invite/{}", mailbox.to_b64())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,9 +316,5 @@ mod tests {
         assert_eq!(serde_json::from_str::<AppendRequest>(&j).unwrap(), r);
         let d: AppendRequest = serde_json::from_str(r#"{"payload":""}"#).unwrap();
         assert!(!d.commit);
-        let id = MailboxId([0u8; 32]);
-        assert_eq!(mailbox_path(&id).len(), "/v2/mailbox/".len() + 43);
-        let n = ServerNetId([0u8; 16]);
-        assert_eq!(net_mailbox_path(&n, &id).len(), "/v2/n//mailbox/".len() + 22 + 43);
     }
 }

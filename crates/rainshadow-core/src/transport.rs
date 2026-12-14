@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use rainshadow_proto::api::{
@@ -241,17 +241,10 @@ pub struct HttpTransport {
     /// Set once the server answers `POST /v2/fetch` with 404: a server from before batched
     /// reads. Fetches then go one by one for the life of this transport.
     no_batch: AtomicBool,
-    /// Which routes carry IDs to this server ([`ROUTES_UNKNOWN`], [`ROUTES_HEADERS`] or
-    /// [`ROUTES_LEGACY`]), learned from `/v2/info` (SPEC §6.2).
-    routes: AtomicU8,
+    /// Set once `/v2/info` lists [`api::FEATURE_IDS_IN_HEADERS`] (SPEC §6.2). Until then
+    /// the next ID-bearing request reads it first.
+    ids_in_headers: AtomicBool,
 }
-
-/// Not yet known: the next ID-bearing request reads `/v2/info` first.
-const ROUTES_UNKNOWN: u8 = 0;
-/// The server lists [`api::FEATURE_IDS_IN_HEADERS`]: IDs go in headers, paths carry none.
-const ROUTES_HEADERS: u8 = 1;
-/// An older server: IDs go in the legacy paths.
-const ROUTES_LEGACY: u8 = 2;
 
 /// Set to `1` to let clients use plain HTTP to a server on another machine. For LAN demos
 /// only (`scripts/demo.sh`): everything, mailbox IDs and network keys included, crosses the
@@ -310,38 +303,37 @@ impl HttpTransport {
             base_url: base_url.trim_end_matches('/').to_string(),
             http,
             no_batch: AtomicBool::new(false),
-            routes: AtomicU8::new(ROUTES_UNKNOWN),
+            ids_in_headers: AtomicBool::new(false),
         })
     }
 
-    /// Whether this server takes IDs in headers. Read from `/v2/info` once per transport
-    /// (or whenever [`Transport::info`] runs) and cached. If `/v2/info` fails, so does the
-    /// request: it is never sent with IDs in its path just because the answer is unknown.
-    async fn ids_in_headers(&self) -> Result<bool, TransportError> {
-        match self.routes.load(Ordering::Relaxed) {
-            ROUTES_HEADERS => Ok(true),
-            ROUTES_LEGACY => Ok(false),
-            _ => {
-                self.info().await?;
-                Ok(self.routes.load(Ordering::Relaxed) == ROUTES_HEADERS)
-            }
+    /// Fails unless this server takes IDs in headers. Read from `/v2/info` and cached once
+    /// it says yes; a no is asked again next time, so an updated server is picked up. A
+    /// server older than that only has routes with IDs in the path, which this client no
+    /// longer uses.
+    async fn check_ids_in_headers(&self) -> Result<(), TransportError> {
+        if self.ids_in_headers.load(Ordering::Relaxed) {
+            return Ok(());
         }
+        self.info().await?;
+        if self.ids_in_headers.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        Err(TransportError::Protocol(
+            "this server is too old for this client (it puts IDs in request paths); ask its \
+             owner to update it"
+                .into(),
+        ))
     }
 
-    /// A request for one operation: on the ID-free `path` with `net` and `id` in headers,
-    /// or on the `legacy` path that embeds them.
+    /// A request for one operation on the ID-free `path`, with `net` and `id` in headers.
     fn route(
         &self,
         method: reqwest::Method,
-        headers: bool,
         path: &str,
-        legacy: impl FnOnce() -> String,
         net: Option<&ServerNetId>,
         id: Option<&MailboxId>,
     ) -> reqwest::RequestBuilder {
-        if !headers {
-            return self.http.request(method, self.url(&legacy()));
-        }
         let mut rb = self.http.request(method, self.url(path));
         if let Some(n) = net {
             rb = rb.header(api::NET_HEADER, n.to_b64());
@@ -352,25 +344,13 @@ impl HttpTransport {
         rb
     }
 
-    /// Sends the request `build` makes for this server's route form (`true` = IDs in
-    /// headers). If an ID-free route answers 404, the server has been replaced by an older
-    /// release since `/v2/info` was read: read it again and retry once in whatever form it
-    /// now takes. Pass `not_found_is_an_answer` for operations where 404 means "nothing
-    /// there"; those can't tell the two apart and aren't retried.
+    /// Sends the request `build` makes, once the server is known to take IDs in headers.
     async fn send_ids(
         &self,
-        build: impl Fn(bool) -> reqwest::RequestBuilder,
-        not_found_is_an_answer: bool,
+        build: impl FnOnce() -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, TransportError> {
-        let headers = self.ids_in_headers().await?;
-        let resp = build(headers).send().await.map_err(net_err)?;
-        if headers && !not_found_is_an_answer && resp.status().as_u16() == 404 {
-            self.routes.store(ROUTES_UNKNOWN, Ordering::Relaxed);
-            if !self.ids_in_headers().await? {
-                return build(false).send().await.map_err(net_err);
-            }
-        }
-        Ok(resp)
+        self.check_ids_in_headers().await?;
+        build().send().await.map_err(net_err)
     }
 
     fn url(&self, path: &str) -> String {
@@ -574,7 +554,7 @@ impl Transport for HttpTransport {
             )));
         }
         let headers = info.features.iter().any(|f| f == api::FEATURE_IDS_IN_HEADERS);
-        self.routes.store(if headers { ROUTES_HEADERS } else { ROUTES_LEGACY }, Ordering::Relaxed);
+        self.ids_in_headers.store(headers, Ordering::Relaxed);
         Ok(info)
     }
 
@@ -599,11 +579,10 @@ impl Transport for HttpTransport {
     async fn key_status(&self, net: &ServerNetId, key: &Secret32) -> Result<KeyStatus, TransportError> {
         let resp = self
             .send_ids(
-                |h| {
-                    self.route(reqwest::Method::GET, h, api::KEY_PATH, || api::key_path(net), Some(net), None)
+                || {
+                    self.route(reqwest::Method::GET, api::KEY_PATH, Some(net), None)
                         .header("Authorization", Self::bearer(key))
                 },
-                false,
             )
             .await?;
         if !resp.status().is_success() {
@@ -618,11 +597,10 @@ impl Transport for HttpTransport {
         };
         let resp = self
             .send_ids(
-                |h| {
-                    self.route(reqwest::Method::POST, h, api::KEY_PROBE_PATH, || api::key_probe_path(net), Some(net), None)
+                || {
+                    self.route(reqwest::Method::POST, api::KEY_PROBE_PATH, Some(net), None)
                         .json(&body)
                 },
-                false,
             )
             .await?;
         if resp.status().as_u16() == 404 {
@@ -643,12 +621,11 @@ impl Transport for HttpTransport {
         };
         let resp = self
             .send_ids(
-                |h| {
-                    self.route(reqwest::Method::POST, h, api::KEY_PATH, || api::key_path(net), Some(net), None)
+                || {
+                    self.route(reqwest::Method::POST, api::KEY_PATH, Some(net), None)
                         .header("Authorization", Self::bearer(key))
                         .json(&body)
                 },
-                false,
             )
             .await?;
         Self::no_content(resp).await
@@ -668,13 +645,11 @@ impl Transport for HttpTransport {
         };
         let resp = self
             .send_ids(
-                |h| {
-                    let legacy = || api::net_invite_path(net, mailbox);
-                    self.route(reqwest::Method::PUT, h, api::NET_INVITE_PATH, legacy, Some(net), Some(mailbox))
+                || {
+                    self.route(reqwest::Method::PUT, api::NET_INVITE_PATH, Some(net), Some(mailbox))
                         .header("Authorization", Self::bearer(key))
                         .json(&body)
                 },
-                false,
             )
             .await?;
         Self::no_content(resp).await
@@ -683,11 +658,10 @@ impl Transport for HttpTransport {
     async fn revoke_invite(&self, mailbox: &MailboxId, invite_key: &Secret32) -> Result<(), TransportError> {
         let resp = self
             .send_ids(
-                |h| {
-                    self.route(reqwest::Method::DELETE, h, api::INVITE_PATH, || api::invite_path(mailbox), None, Some(mailbox))
+                || {
+                    self.route(reqwest::Method::DELETE, api::INVITE_PATH, None, Some(mailbox))
                         .header("Authorization", Self::bearer(invite_key))
                 },
-                false,
             )
             .await?;
         Self::no_content(resp).await
@@ -706,14 +680,13 @@ impl Transport for HttpTransport {
         };
         let resp = self
             .send_ids(
-                |h| {
+                || {
                     let rb = match auth {
                         WriteAuth::Network { net, .. } => {
-                            let legacy = || api::net_mailbox_path(net, id);
-                            self.route(reqwest::Method::POST, h, api::NET_MAILBOX_PATH, legacy, Some(net), Some(id))
+                            self.route(reqwest::Method::POST, api::NET_MAILBOX_PATH, Some(net), Some(id))
                         }
                         WriteAuth::Invite { .. } => {
-                            self.route(reqwest::Method::POST, h, api::INVITE_PATH, || api::invite_path(id), None, Some(id))
+                            self.route(reqwest::Method::POST, api::INVITE_PATH, None, Some(id))
                         }
                     };
                     let key = match auth {
@@ -721,7 +694,6 @@ impl Transport for HttpTransport {
                     };
                     rb.header("Authorization", Self::bearer(key)).json(&body)
                 },
-                false,
             )
             .await?;
         match resp.status().as_u16() {
@@ -745,11 +717,10 @@ impl Transport for HttpTransport {
     async fn fetch(&self, stored: &MailboxId, after: u64, limit: u32) -> Result<FetchPage, TransportError> {
         let resp = self
             .send_ids(
-                |h| {
-                    self.route(reqwest::Method::GET, h, api::MAILBOX_PATH, || api::mailbox_path(stored), None, Some(stored))
+                || {
+                    self.route(reqwest::Method::GET, api::MAILBOX_PATH, None, Some(stored))
                         .query(&[("after", after.to_string()), ("limit", limit.to_string())])
                 },
-                false,
             )
             .await?;
         if !resp.status().is_success() {
@@ -808,12 +779,11 @@ impl Transport for HttpTransport {
         };
         let resp = self
             .send_ids(
-                |h| {
-                    self.route(reqwest::Method::PUT, h, api::NET_SLOT_PATH, || api::net_slot_path(net, inner), Some(net), Some(inner))
+                || {
+                    self.route(reqwest::Method::PUT, api::NET_SLOT_PATH, Some(net), Some(inner))
                         .header("Authorization", Self::bearer(key))
                         .json(&body)
                 },
-                false,
             )
             .await?;
         Self::no_content(resp).await
@@ -822,8 +792,7 @@ impl Transport for HttpTransport {
     async fn get_slot(&self, stored: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
         let resp = self
             .send_ids(
-                |h| self.route(reqwest::Method::GET, h, api::SLOT_PATH, || api::slot_path(stored), None, Some(stored)),
-                true,
+                || self.route(reqwest::Method::GET, api::SLOT_PATH, None, Some(stored)),
             )
             .await?;
         if resp.status().as_u16() == 404 {
@@ -848,12 +817,11 @@ impl Transport for HttpTransport {
         };
         let resp = self
             .send_ids(
-                |h| {
-                    self.route(reqwest::Method::POST, h, api::NET_KP_PATH, || api::net_kp_path(net, inner), Some(net), Some(inner))
+                || {
+                    self.route(reqwest::Method::POST, api::NET_KP_PATH, Some(net), Some(inner))
                         .header("Authorization", Self::bearer(key))
                         .json(&body)
                 },
-                false,
             )
             .await?;
         if !resp.status().is_success() {
@@ -866,12 +834,10 @@ impl Transport for HttpTransport {
     async fn kp_claim(&self, net: &ServerNetId, key: &Secret32, inner: &MailboxId) -> Result<Option<Vec<u8>>, TransportError> {
         let resp = self
             .send_ids(
-                |h| {
-                    let legacy = || api::net_kp_claim_path(net, inner);
-                    self.route(reqwest::Method::POST, h, api::NET_KP_CLAIM_PATH, legacy, Some(net), Some(inner))
+                || {
+                    self.route(reqwest::Method::POST, api::NET_KP_CLAIM_PATH, Some(net), Some(inner))
                         .header("Authorization", Self::bearer(key))
                 },
-                true,
             )
             .await?;
         if resp.status().as_u16() == 404 {
@@ -887,8 +853,7 @@ impl Transport for HttpTransport {
     async fn kp_count(&self, stored: &MailboxId) -> Result<u64, TransportError> {
         let resp = self
             .send_ids(
-                |h| self.route(reqwest::Method::GET, h, api::KP_COUNT_PATH, || api::kp_count_path(stored), None, Some(stored)),
-                false,
+                || self.route(reqwest::Method::GET, api::KP_COUNT_PATH, None, Some(stored)),
             )
             .await?;
         if !resp.status().is_success() {

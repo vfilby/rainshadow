@@ -4,8 +4,8 @@
 //! every request line it receives.
 //!
 //! The same server can also pose as an older release (no ID-free routes, no `features` in
-//! `/v2/info`): clients must then fall back to the legacy path routes, and notice when a
-//! server they already talked to is replaced by such a release.
+//! `/v2/info`). Clients no longer have the legacy path routes such a server needs: they
+//! refuse it with a clear error instead of putting IDs in paths.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,7 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use rainshadow_core::transport::{AppendOutcome, HttpTransport, Transport, WriteAuth};
+use rainshadow_core::transport::{AppendOutcome, HttpTransport, Transport, TransportError, WriteAuth};
 use rainshadow_core::{Client, ClientConfig, Event};
 use rainshadow_proto::api;
 use rainshadow_proto::ids::{MailboxId, Secret32};
@@ -273,36 +273,58 @@ async fn ids_never_appear_in_request_paths() {
 }
 
 /// A current client against a server from before ID-free routes: it reads `/v2/info` once,
-/// sees no feature, and uses the legacy path routes for everything, never trying an
-/// ID-free route it would get a 404 from.
+/// sees no feature, and fails every ID-bearing operation with an error that says to update
+/// the server. It never sends an ID in a path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn clients_fall_back_to_path_routes_on_older_servers() {
+async fn clients_refuse_servers_without_ids_in_headers() {
     let server = start_server(true).await;
-    client_flow(&server).await;
-    server.seen.clear();
-    transport_walk(&server).await;
+    let t = HttpTransport::new(&server.url).unwrap();
+    let key = Secret32::random();
+    let net = t
+        .create_network(&server.ticket, kdf::key_hash(key.as_bytes()))
+        .await
+        .unwrap();
+    let too_old = |e: TransportError| {
+        assert!(
+            matches!(&e, TransportError::Protocol(m) if m.contains("too old") && m.contains("update")),
+            "{e:?}"
+        );
+    };
+    too_old(t.key_status(&net, &key).await.unwrap_err());
+    let auth = WriteAuth::Network {
+        net,
+        key: key.clone(),
+    };
+    too_old(
+        t.append(&auth, &MailboxId::random(), b"x".to_vec(), false)
+            .await
+            .unwrap_err(),
+    );
+    too_old(t.get_slot(&MailboxId::random()).await.unwrap_err());
+
+    // The client flow stops at the first ID-bearing request, with the same message.
+    let dir = tempfile::tempdir().unwrap();
+    let alice = client(dir.path()).await;
+    let e = alice
+        .create_network(&server.create_link, "jpod", "tahlequah")
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("too old"), "{e}");
 
     let targets = server.seen.targets();
-    let infos = targets
-        .iter()
-        .filter(|t| path_of(t) == api::INFO_PATH)
-        .count();
-    assert_eq!(infos, 1, "the answer is cached per server: {targets:?}");
     for t in &targets {
-        assert!(!header_route(path_of(t)), "tried an ID-free route: {t}");
+        assert!(
+            [api::INFO_PATH, api::NETWORKS_PATH].contains(&path_of(t)),
+            "sent {t} to a server without ID-free routes"
+        );
     }
-    assert!(
-        targets
-            .iter()
-            .any(|t| t.starts_with("/v2/n/") && path_of(t) != api::NETWORKS_PATH)
-    );
 }
 
-/// A server replaced by an older release while a client runs: the first ID-free request
-/// gets a 404, the client reads `/v2/info` again and retries on the legacy path. Once the
-/// server is upgraded again, the next `/v2/info` read moves the client back.
+/// A server replaced by an older release while a client runs: the next ID-free request
+/// fails (404), and once the client reads `/v2/info` again it refuses the server. No request
+/// moves the IDs into the path.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_downgraded_server_is_noticed_without_failing_a_request() {
+async fn a_downgraded_server_gets_no_ids_in_paths() {
     let server = start_server(false).await;
     let t = HttpTransport::new(&server.url).unwrap();
     let key = Secret32::random();
@@ -316,35 +338,21 @@ async fn a_downgraded_server_is_noticed_without_failing_a_request() {
     };
     let id = MailboxId::random();
     t.append(&auth, &id, b"one".to_vec(), false).await.unwrap();
-    assert_eq!(
-        path_of(server.seen.targets().last().unwrap()),
-        api::NET_MAILBOX_PATH
-    );
 
     server.seen.old.store(true, Ordering::Relaxed);
     server.seen.clear();
-    let r = t.append(&auth, &id, b"two".to_vec(), false).await.unwrap();
-    assert!(matches!(r, AppendOutcome::Appended { seq: 2, .. }), "{r:?}");
-    let seen: Vec<String> = server
-        .seen
-        .targets()
-        .iter()
-        .map(|t| path_of(t).to_string())
-        .collect();
-    assert_eq!(seen[..2], [api::NET_MAILBOX_PATH, api::INFO_PATH]);
-    assert_eq!(seen[2], api::net_mailbox_path(&net, &id));
-
-    server.seen.old.store(false, Ordering::Relaxed);
+    let e = t.append(&auth, &id, b"two".to_vec(), false).await.unwrap_err();
+    assert!(matches!(e, TransportError::Server { status: 404, .. }), "{e:?}");
     t.info().await.unwrap();
-    server.seen.clear();
-    t.append(&auth, &id, b"three".to_vec(), false)
-        .await
-        .unwrap();
+    let e = t.append(&auth, &id, b"three".to_vec(), false).await.unwrap_err();
+    assert!(matches!(&e, TransportError::Protocol(m) if m.contains("too old")), "{e:?}");
     let seen: Vec<String> = server
         .seen
         .targets()
         .iter()
         .map(|t| path_of(t).to_string())
         .collect();
-    assert_eq!(seen, [api::NET_MAILBOX_PATH]);
+    // The refusal isn't cached: each request reads `/v2/info` again, so an updated server is
+    // picked up at once.
+    assert_eq!(seen, [api::NET_MAILBOX_PATH, api::INFO_PATH, api::INFO_PATH]);
 }
