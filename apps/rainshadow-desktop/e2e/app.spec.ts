@@ -562,6 +562,18 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("dev-dialog")).toBeVisible();
   });
 
+  test("dev mode: the Dev panel shows a member with two devices as two rows", async ({ page }) => {
+    await open(page);
+    type Mock = { __rainshadowMock: { useDeviceLink(name: string): unknown } };
+    await page.evaluate(() => (globalThis as unknown as Mock).__rainshadowMock.useDeviceLink("amber-heron"));
+    await send(page, "/dev on");
+    await send(page, "/dev");
+    const dev = page.getByTestId("dev-dialog");
+    await expect(dev.getByTestId("dev-generation")).toHaveText("0");
+    const mine = dev.getByTestId("dev-members").locator("td.me");
+    await expect(mine).toHaveCount(2);
+  });
+
   test("network kick from the nick list: confirm, rotate, cascade", async ({ page }) => {
     await open(page);
     await send(page, "/dev on");

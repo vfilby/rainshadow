@@ -3,6 +3,8 @@
   generation, epochs, mailboxes (inner → stored, cursor) and fingerprints from dev_info;
   "Check key" asks the server about the write key (dev_check_key). Display only, and never
   a secret: the write key shows as a short ID of its hash. Click a value to copy it.
+  Members are MLS leaves: someone with two devices has two rows with the same member ID, so
+  rows are not keyed by it. A render failure shows as an error, never a blank sheet.
 -->
 <script lang="ts">
   import { onMount } from "svelte";
@@ -87,10 +89,11 @@
 
 <Dialog title="Dev · {info?.name ?? app.net(network)?.name ?? 'network'}" onclose={() => app.close()} command="/dev" testid="dev-dialog" width={720}>
   {#if error}
-    <p class="error-text" role="alert">{error}</p>
+    <p class="error-text" role="alert" data-testid="dev-error">{error}</p>
   {:else if !info}
     <p class="dim">…</p>
   {:else}
+    <svelte:boundary>
     <section>
       <h3>Network</h3>
       <dl>
@@ -163,7 +166,7 @@
       <table data-testid="dev-members">
         <thead><tr><th>nick</th><th>member ID</th><th>fingerprint</th><th></th></tr></thead>
         <tbody>
-          {#each info.members as m (m.member)}
+          {#each info.members as m, i (`${i}:${m.member}:${m.fingerprint}`)}
             <tr>
               <td class:me={m.me}>{m.op ? "@" : ""}{m.nick}</td>
               <td>{@render val(m.member)}</td>
@@ -174,6 +177,10 @@
         </tbody>
       </table>
     </section>
+    {#snippet failed(e)}
+      <p class="error-text" role="alert" data-testid="dev-error">Can't show this network's dev info: {errText(e)}</p>
+    {/snippet}
+    </svelte:boundary>
   {/if}
   {#snippet actions()}
     <button class="btn" onclick={load}>Refresh</button>

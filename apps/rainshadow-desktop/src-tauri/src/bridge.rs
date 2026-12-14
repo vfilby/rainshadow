@@ -1645,4 +1645,28 @@ mod tests {
         drop(client);
         assert!(Client::open(ClientConfig::new(dir)).await.is_err());
     }
+
+    /// The Dev panel's data for a real network, through the same mapping and serialization
+    /// as `dev_info`.
+    #[tokio::test]
+    async fn dev_info_for_a_real_network_serializes() {
+        use rainshadow_core::transport::{MemTransport, Transport};
+        use std::sync::Arc;
+        let d = tempfile::tempdir().unwrap();
+        let t = Arc::new(MemTransport::new());
+        let link = t.creation_link("http://mem.test:7878");
+        let shared: Arc<dyn Transport> = t;
+        let mut cfg = ClientConfig::new(d.path().join("data"));
+        cfg.transport_factory = Some(Arc::new(move |_url: &str| shared.clone()));
+        let client = Client::open(cfg).await.unwrap();
+        let net = client.create_network(&link, "jpod", "orca").await.unwrap();
+        client.create_channel(net, "#general", false).await.unwrap();
+        let info = client.dev_info(net).await.unwrap();
+        let dto = DevNetworkDto::from(&info);
+        let json = serde_json::to_value(&dto).unwrap();
+        assert_eq!(json["name"], "jpod");
+        assert!(!dto.members.is_empty());
+        assert!(dto.groups.iter().any(|g| g.title == "#general"));
+        let _ = client.shutdown().await;
+    }
 }

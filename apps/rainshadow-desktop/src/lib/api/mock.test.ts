@@ -112,6 +112,17 @@ describe("MockBackend v3 networks", () => {
     be.setReachable(false);
     await expect(be.devCheckKey(net)).rejects.toMatchObject({ kind: "offline" });
   });
+
+  it("dev info lists one member row per device, like the core", async () => {
+    const be = new MockBackend({ botDelayMs: 0 });
+    const net = (await be.networks()).find((n) => n.name === "jpod")!.id;
+    expect((await be.devInfo(net)).members.filter((m) => m.me)).toHaveLength(1);
+    be.useDeviceLink("amber-heron");
+    const mine = (await be.devInfo(net)).members.filter((m) => m.me);
+    expect(mine).toHaveLength(2);
+    expect(mine[0]!.member).toBe(mine[1]!.member);
+    expect(mine[0]!.fingerprint).not.toBe(mine[1]!.fingerprint);
+  });
 });
 
 describe("MockBackend encryption at rest", () => {

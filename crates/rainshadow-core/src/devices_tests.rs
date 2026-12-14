@@ -1014,3 +1014,19 @@ async fn a_device_removing_itself_is_not_me_leaving() {
     assert_eq!(left.len(), 1, "{left:?}");
     assert!(left[0].contains("left the network"), "{left:?}");
 }
+
+/// The Dev panel (SPEC §10.1) lists every leaf of the network group: with a second device,
+/// the same member ID shows twice, once per device fingerprint. The desktop's panel keyed
+/// its rows by member ID and rendered nothing at all for such a network.
+#[tokio::test]
+async fn dev_info_lists_one_row_per_device() {
+    let n = setup().await;
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    settle(&[&n.alice, &phone, &n.bob, &n.carol]).await;
+    let info = n.alice.dev_info(n.net).await.unwrap();
+    let mine: Vec<_> = info.members.iter().filter(|m| m.member == info.my_member).collect();
+    assert_eq!(mine.len(), 2, "{:?}", info.members);
+    assert_ne!(mine[0].fingerprint, mine[1].fingerprint);
+    assert!(mine.iter().all(|m| m.me && m.nick == "alicenick"));
+}

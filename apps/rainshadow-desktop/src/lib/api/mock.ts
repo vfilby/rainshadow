@@ -249,6 +249,7 @@ const NO_CORE = new Set([
   "updateStatus",
   "checkForUpdates",
   "openUpdate",
+  "mockUpdate",
   "useDataDir",
   "onEvent",
   "onAppEvent",
@@ -1914,7 +1915,11 @@ export class MockBackend implements Backend {
       invites: n.invites
         .filter((i) => !i.used)
         .map((i) => ({ id: i.id, mailbox: this.devId(`inv/${i.id}`, () => b64(43)), created_ms: i.created_ms, expires_ms: i.created_ms + 7 * 86_400_000 })),
-      members: n.members.map((m) => ({ member: memberHex(m), nick: m.nick, fingerprint: m.fingerprint, op: m.op, me: m.is_me })),
+      // One row per leaf, like the core: my other devices share my member ID.
+      members: n.members.flatMap((m) => {
+        const row = { member: memberHex(m), nick: m.nick, fingerprint: m.fingerprint, op: m.op, me: m.is_me };
+        return m.is_me ? [row, ...this.otherDevices.map((d) => ({ ...row, fingerprint: d.fingerprint }))] : [row];
+      }),
       groups,
     };
   }
