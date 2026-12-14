@@ -66,6 +66,11 @@ To silence one conversation on this iPhone, open its details and set its notify 
 you set the level back. Notify levels are kept per device, so this doesn't change your
 other devices.
 
+Each member can wake your iPhone at most once a minute per conversation, and one member's
+wake-ups can't hold back or replace another's. If one person keeps waking your phone, enter
+`/notify block <nick>` in that conversation. Their devices can no longer wake this phone
+there, and they aren't told. Everyone else still can. `/notify unblock <nick>` undoes it.
+
 Opening the app after a notification fetches the messages. The app doesn't fetch in the
 background, because it locks when it leaves the foreground.
 

@@ -8,6 +8,16 @@ release lists its commits.
 
 ## Unreleased
 
+### Per-sender wake limits, secrets as bytes, device link codes, recovery at first use
+
+Wake caps, wake requests, device links and the phone apps' bridge calls changed shape. Update every client, the push relay and the apps together. Existing data directories load as they are.
+
+- Wake caps are sender-bound: each member's device gets its own slot and token, and the push relay allows one wake-up a minute per slot and drops the rest instead of folding them in, so one member can't spend your notifications or replace another member's preview. `/notify block <nick>` stops one member's devices from waking yours in a conversation; `/notify unblock <nick>` undoes it. The relay learns only a slot number per cap (#17).
+- The phone apps pass passcodes and the Android biometric key to the core as bytes they wipe after the call, never as JSON text. The iOS notification extension reads the notify keys only while it opens a preview and wipes them after. The passcode field itself still holds what you type (#20).
+- A device link adds nobody by itself: the new device shows a 6-digit code, and you type it on the linking device (`/device confirm <code>`, or the code field in **Add another device**). A thief with your link sees a different code (#24).
+- Creating or joining a network without a recovery key suggests setting one up; the phone apps open their recovery screen once. `/recovery skip` or **Don't ask again** stops the reminder (#24).
+- The "IDs in error text" limitation is gone: since 0.2.77 no request path or query carries an ID.
+
 ### Old clients retired: device-capable joiners, header routes only, envelope version 1
 
 Clients older than 0.2.73 can't use servers from this release and can't read the envelopes it writes. Update every client and the server.

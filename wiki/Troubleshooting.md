@@ -94,6 +94,13 @@ Their clients announce support the next time they run.
 Device links work once and expire after 30 minutes. Make a new one with `/device link` on
 the existing device, and keep its app open until the new device is in.
 
+## The new device waits and nothing happens
+
+The existing device lets the new one in only after you type the 6-digit code that the new
+device shows. Enter it in the **Add another device** sheet, or run `/device confirm <code>`
+on the existing device. If the code says it matches no device, check that the link came from
+that device and hasn't expired.
+
 ## You can't read a channel after a long time offline
 
 The server keeps messages for its retention period, 14 days by default. A device that

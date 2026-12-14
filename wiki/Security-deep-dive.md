@@ -161,8 +161,10 @@ Welcome is readable only with *X*'s KeyPackage private key.
   (H2-residual).
 - **Register a new write key**, which forces every member's client to rekey within about a
   minute. It's a nuisance, not a lockout (key squatting).
-- **Spam notifications.** Any member of a group can trigger wake-ups for the others' devices,
-  rate-limited to one per 30 seconds per cap and one per 10 seconds per device.
+- **Spam notifications, a little.** Any member of a group can trigger wake-ups for the others'
+  devices, but each member gets its own slot: at most one wake-up a minute per group, and
+  extra ones can't delay or overwrite another member's. `/notify block <nick>` takes one
+  member's slot away in that conversation.
 - **Spoof notification previews.** Previews aren't signed, so a group member can make your lock
   screen show a message that names any sender and says anything. The default notification tier
   shows no preview.
@@ -220,9 +222,13 @@ Two gaps remain:
 Each device has its own MLS leaf and signature key. Devices never share keys or MLS state.
 
 - **Any device is you.** Each of your devices can send as you, invite, link another device, and,
-  without a recovery key, remove your other devices. A stolen, unlocked device, or a device
-  link someone intercepts within its 30 minutes, is a stolen identity until you remove that
-  device from another one.
+  without a recovery key, remove your other devices. A stolen, unlocked device is a stolen
+  identity until you remove that device from another one.
+- **A device link alone adds nobody.** When a device uses your link, both devices show a
+  6-digit code, and your device lets the new one in only after you type that code there. Each
+  code is bound to the requesting device's key and to a value your device sends after the
+  request arrives, so someone who intercepts the link can't make their device show your
+  code.
 - **The recovery key outranks your devices.** It is 32 characters shown once and stored nowhere.
   From it comes an X-Wing account key whose public half your devices share; on each network a
   fresh Ed25519 recovery key is sealed to it and published in the network's log as your
@@ -319,7 +325,8 @@ With notifications on:
   tier. They don't see your device token.
 - **The push relay** sees device tokens and when each is woken, and the IP address of each
   sender. From timing, it can infer which devices are woken together, which suggests who shares
-  a group.
+  a group. It sees which slot of a wake permission each wake-up uses, a number that means
+  nothing outside that permission.
 - **Apple** sees that your app received pushes, and when.
 - **The push relay and the rainshadow server together** could match a message at one time with
   pushes a moment later, tying a group's mailbox to device tokens, and with Apple's help, to
@@ -369,12 +376,10 @@ with the proposed fix in it.
 | Key squatting | A removed member with a modified client can keep write access to the network's storage for up to about 7 days. They can't read anything. | Server-verifiable rotation and per-network quotas. |
 | L7 | Size buckets and the commit flag let the server tell control traffic from chat. | One bucket for control traffic, and server-verifiable commits. |
 | Ghost member | A joiner who backed off from a junk commit may still hold a leaf that other members accepted, until their next join. | Same fix as H2-residual. |
-| Any device is you | A stolen unlocked device or intercepted device link is a stolen identity until you remove it. With a recovery key and gating on it can't remove your other devices, and the key takes the identity back; until then it reads and sends as you. Someone who never set up recovery is as before. | A confirmation code at link time; recovery set up by default at first use. |
+| Any device is you | A stolen unlocked device holds your keys: it reads and sends as you until you remove it. This is inherent. With a recovery key and gating on it can't remove your other devices, and the key takes the identity back. Someone who skipped recovery is as before, and a first recovery binding is taken from any of the member's devices. | None for reading and sending; encryption at rest covers a locked device. Binding the first recovery key with more than one device's say-so. |
 | Preview spoofing | Notification previews aren't signed. | Sign previews with the sender's MLS key. |
-| Wake spam | Any member of a group can wake the other members' devices at the relay's rate limit until muted; a removed member's copy of my cap works only until my device's retraction lands. | Per-sender limits inside the cap. |
 | Push metadata | The push relay, with Apple or the rainshadow server, can link devices woken together. | Oblivious HTTP for wake-ups, wider batching, decoy wake-ups. |
-| Secrets in app runtimes | The apps hold the passcode in their runtimes while unlocking; on Android the unlock call still passes the wrapping key as text, though it now arrives as bytes. | Pass the key back as bytes too; review app-side copies each release. |
-| IDs in error text | Transport error messages carry the request URL, so an error shown in a buffer can name a mailbox ID or network scope. A client log written to disk would hold them. | Strip URLs from transport error messages. |
+| Secrets in app runtimes | While you type the passcode, the phone apps' text field holds it as a string the app can't wipe. Everything after the field is wiped. | A text field that keeps its input in a wipeable buffer; review app-side copies each release. |
 | At rest | No rollback protection; plaintext from before encryption can survive in snapshots and backups; file sizes and counts show. | Remember encryption outside the directory, and add a monotonic counter. |
 | Signatures | MLS signatures are classical Ed25519. | Hybrid ML-DSA signatures when OpenMLS supports them. |
 | Pinned dependencies | OpenMLS 0.9 pins a libcrux KEM and DRBG with known panics on malformed input, and a SQLite build with a known CVE. Clients length-check every key before libcrux sees it, and the server only ever binds client bytes as values. `cargo audit` runs in CI; `.cargo/audit.toml` lists each accepted advisory with its reason. | Move to OpenMLS 0.10 and its libcrux backend when released. |

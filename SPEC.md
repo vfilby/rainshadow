@@ -60,7 +60,8 @@ rainshadow server and its API are unchanged and learn nothing new.
 
 **Several devices per person** (no protocol bump; §3.2, §8.10): a member is one identity (one
 member ID, one nick) with one MLS leaf per device. A device link (`/device link` on a device
-that is on the network, `/device add` on the new one) adds a leaf under the same member ID;
+that is on the network, `/device add` on the new one, then `/device confirm <code>` on the
+first with the code the new one shows) adds a leaf under the same member ID;
 the member's devices then bring each other into every channel and query, and share read
 positions, thread marks and history through a **devices group** of their own. Clients from
 before this would reject a second leaf with an existing member ID and fork off the network,
@@ -211,13 +212,31 @@ rainshadow://<host[:port]>/device?v=3&tls=<0|1>&s=<secret b64>&fp=<linking devic
    and polls the mailbox. Any of my devices may make one, op or not.
 2. **New device:** builds a last-resort KeyPackage with credential `m` and a fresh key, and
    appends `JoinRequest{key_package, nick: its device name}`.
-3. **Existing device**, on the first request: the KP's member ID must be mine and its key new;
-   it commits the Add to the network group (§8.4a: a member may add a leaf with its own member
-   ID), sends `StateSnapshot` (and `ChannelMetaSnapshot`) first in the new epoch, answers
-   `JoinAccept`, revokes the key, and makes my devices group if I had none.
-4. **New device:** accepts the Welcome only if its sender's fingerprint is `fp` **and** its
+3. **Existing device**, on each request: the KP's member ID must be mine and its key new. It
+   admits nothing yet. It makes a fresh 32-byte nonce for that request, appends
+   `LinkChallenge{key: the KP's signature key, nonce}` (wire payload) and keeps the request
+   (at most 4 per link; a notice says when more than one device used the link). The network
+   buffer says a device asks to be added, with its name and fingerprint, and
+   `Event::DeviceLinkRequest` lets a UI ask for the code.
+4. **New device:** takes the first `LinkChallenge` for its own key and shows the
+   **confirmation code**: 6 decimal digits, the first 8 bytes (big-endian) of SHA-256
+   (`"rainshadow/v1/device-link-code\0"` ‖ link secret ‖ `fp` ‖ u32 length ‖ its signature
+   key ‖ nonce) mod 10⁶ (`rainshadow_proto::invite::device_link_code`), in the status buffer,
+   in `pending_joins` (`link_code`) and as `Event::DeviceLinkCode`.
+5. **Existing device:** the user types that code (`/device confirm <code>`). The device whose
+   request yields it is admitted (none: an error; two: refused, make a new link): commit the
+   Add to the network group (§8.4a: a member may add a leaf with its own member ID), send
+   `StateSnapshot` (and `ChannelMetaSnapshot`) first in the new epoch, answer `JoinAccept`,
+   revoke the key, make my devices group if I had none, and drop the link's other requests.
+6. **New device:** accepts the Welcome only if its sender's fingerprint is `fp` **and** its
    member ID is `m`; takes the snapshot from `m` (itself, §7.2's `snapshot_from`), takes its
    nick from the snapshot (sends no `Nick`), deposits KPs, and asks for history (§8.10).
+
+The code is what stops a leaked link (#24): whoever holds it can post a request, but the
+nonce is made after the request arrives, so the request's key is fixed before its code can be
+known, and a thief can't search for a key whose code matches the one the user's own device
+shows. A forged `LinkChallenge` only makes the two codes differ. The code is never sent; the
+server sees one more sealed entry in the link's mailbox.
 
 **KeyPackage stores.** One per device: `kp_device_keys(network_secret, member, sig_pub)`
 (§4). Inviters claim one KP from each of the target's devices and add them all in one commit;
@@ -411,10 +430,17 @@ asked for before one device may remove another.
   `RecoveryAccount{proof}`, the network key's signature over it, which only the old key could
   make (a first `RecoveryAccount` is taken on trust from a sibling; a replacement is not). A
   lost recovery key can't be replaced.
+* **Set up by default at first use.** Creating or joining a network on a device with no
+  account key (and not linked to one that has it) leaves a suggestion in the network buffer
+  and raises `Event::RecoverySuggested`; `RecoveryStatus::suggested` says the same. The apps
+  open their recovery screen once, with "Don't ask again". It stops once the key exists or the
+  user runs `/recovery skip` (`State::recovery_skipped`, this device only). Nothing is set up
+  without the user: the key has to be written down.
 * **What a stolen unlocked device still can do:** read and send as me, link a device (which
-  the recovery removes), de-op me or kick others if I'm an op, and, if I never set up
-  recovery, everything §3.2 says. A device that binds first for a member who hasn't yet is
-  the same risk as before recovery existed.
+  the recovery removes; the link still takes its confirmation code, which the thief types on
+  the stolen device), de-op me or kick others if I'm an op, and, if I never set up recovery,
+  everything §3.2 says. This is inherent: an unlocked device holds the keys. A device that
+  binds first for a member who hasn't yet is the same risk as before recovery existed.
 
 ## 4. Mailbox derivation
 
@@ -1312,37 +1338,59 @@ client wakes others. Design and threat analysis: `docs/design/proposals/notify/P
   (32-byte seeds); the app is built with the relay's URL, key ID and public key.
 * **HPKE** everywhere below: RFC 9180 base mode, KEM X-Wing draft-06 (`0x647a`), HKDF-SHA256,
   ChaCha20-Poly1305; sealed form `enc (1120) ‖ ciphertext`.
-* **`WakeCap{cap, tier, notify_pk, level, expires_ms, relay}`** (app message, any group).
-  `cap = key_id ‖ HPKE-Seal(relay key, info "rainshadow/v1/wake-cap", aad key_id,
-  postcard(CapInner{cap_id[16] random, apns_token, apns_env, expires_ms}))`, at most 1633
-  bytes. `cap = None` retracts. `tier` is `Activity | Where | Full`; `notify_pk` (X-Wing, 1216
-  bytes) is present iff the tier isn't `Activity`. `level` is `All | Direct`. `relay` is the
-  relay's base URL (≤ 256 bytes). `expires_ms` ≤ now + 7 days. Every publication is fresh: a
-  new `cap_id`, a new encapsulation and a new notify key, so nothing in two caps of the same
-  device matches, within a group or across networks.
-* **Receiving.** Keep the latest valid cap per (group, sender); drop it on retraction, on
-  expiry, or once the sender is no longer in the group. Valid: shape as above, expiry in the
-  future and ≤ the message's time + 7 days + 1 day of skew. Own caps are ignored.
+* **`WakeCap{cap, tier, notify_pk, level, expires_ms, relay, senders}`** (app message, any
+  group). `cap = key_id ‖ HPKE-Seal(relay key, info "rainshadow/v1/wake-cap", aad key_id,
+  postcard(CapInner{cap_id[16] random, apns_token, apns_env, expires_ms, sender_key[32]
+  random}))`, at most 1633 bytes. `cap = None` retracts. `tier` is `Activity | Where |
+  Full`; `notify_pk` (X-Wing, 1216 bytes) is present iff the tier isn't `Activity`. `level` is
+  `All | Direct`. `relay` is the relay's base URL (≤ 256 bytes). `expires_ms` ≤ now + 7 days.
+  `senders` (below) is present iff `cap` is, with at most 1024 slots. Every publication is
+  fresh: a new `cap_id` and `sender_key`, a new encapsulation and a new notify key, so nothing
+  in two caps of the same device matches, within a group or across networks.
+* **Sender slots** (#17). Every device announces a **wake sender key** in each group it is in
+  except devices groups: `WakeSender{pk}`, an X25519 public key from a 32-byte seed kept per
+  group (`GroupWake::sender_seed`), once, and again when a cap made after its last
+  announcement arrives without a slot for it (the publisher joined since). Readers keep the
+  key per device signature key. A cap's `senders = SenderTokens{epk, slots}` gives each other
+  member's device in the group that announced a key a slot, in leaf order, except members I
+  blocked there (`/notify block <nick>`, `GroupWake::blocked`): slot `i` is
+  `SenderSlot{hint: pk[..8], sealed}`, where the slot's **token** is
+  `HMAC-SHA256(sender_key, "rainshadow/v1/wake-sender" ‖ cap_id ‖ u16 i)[..16]` and `sealed`
+  is the token XOR the first 16 bytes of HKDF-SHA256(salt `epk ‖ pk`, ikm X25519(e, pk),
+  info `"rainshadow/v1/wake-sender-seal" ‖ u16 i`), with `e` a fresh X25519 key per cap. Only
+  that device can unmask its token; the relay recomputes it from `sender_key`. A
+  non-contributory exchange (low-order key) gets a slot nobody can use. X25519 is classical,
+  unlike the rest of §8.9: it guards a rate-limit credential that lives at most a cap's
+  lifetime, inside MLS. The relay learns a slot number per cap, nothing that links a sender
+  across caps.
+* **Receiving.** Keep the latest valid cap per (group, sender), with my slot and token in it
+  if it has one for me; drop it on retraction, on expiry, or once the sender is no longer in
+  the group. Valid: shape as above, expiry in the future and ≤ the message's time + 7 days +
+  1 day of skew. Own caps are ignored.
 * **Publishing** (after every poll pass, and right away when settings change): send a fresh
   cap in a group when none is published, when the settings for its network differ from what
-  was published, when it expires within 2 days, or when the group's membership changed since
-  (joins too: a joiner never saw the earlier cap; removals: the ex-member holds it). Send a
-  retraction when notifications are turned off, globally or for that network, or when the
-  group's buffer is set to `/notify quiet` (a per-group mute: no cap, so nobody there can
-  wake me). The device keeps each published cap's bytes; whenever a cap is replaced or
-  withdrawn, the device also retracts it at the relay (`POST /v1/retract {cap, token}`,
-  below), so a copy kept by an ex-member stops working at once rather than at expiry.
+  was published, when it expires within 2 days, when the group's membership changed since
+  (joins too: a joiner never saw the earlier cap; removals: the ex-member holds it), when a
+  device's sender key is heard for the first time (a changed key waits for the next
+  republish, so nobody can make me republish at will), or when I block or unblock someone
+  there. Caps from before sender slots are republished. Send a retraction when notifications
+  are turned off, globally or for that network, or when the group's buffer is set to
+  `/notify quiet` (a per-group mute: no cap, so nobody there can wake me). The device keeps
+  each published cap's bytes; whenever a cap is replaced or withdrawn, the device also
+  retracts it at the relay (`POST /v1/retract {cap, token}`, below), so a copy kept by an
+  ex-member, or the slot of someone I blocked, stops working at once rather than at expiry.
 * **Allowlist.** A client posts wakes only to relays on its own list
   (`ClientConfig::push_relays`, default `RAINSHADOW_PUSH_RELAYS`, comma-separated) plus the
   relay in its own settings; caps naming any other relay are ignored. Otherwise a member could
   name a server of theirs and collect every other member's IP and message timing.
 * **Waking.** After one of my `Privmsg`, `Action` or `File` messages is appended to a group
   (sent directly or from the outbox), for each other current member with a live cap on an
-  allowed relay: `All` wakes on every line; `Direct` only in queries or when the text (a file's
-  caption or name) mentions their nick (word boundary, case-insensitive). After delivering a
-  Welcome to a channel or query, the invitee is woken through their **network-group** cap,
-  whatever its level, with `invite = true`. Each wake is its own `POST <relay>/v1/wake
-  {cap, preview?}` (JSON, base64url), sent after a random 0-3 s delay; failures are dropped.
+  allowed relay that gives me a slot: `All` wakes on every line; `Direct` only in queries or
+  when the text (a file's caption or name) mentions their nick (word boundary,
+  case-insensitive). After delivering a Welcome to a channel or query, the invitee is woken
+  through their **network-group** cap, whatever its level, with `invite = true`. Each wake is
+  its own `POST <relay>/v1/wake {cap, sender, token, preview?}` (JSON, base64url; `sender` is
+  my slot number), sent after a random 0-3 s delay; failures are dropped.
 * **Previews.** `Where`: `Preview{network, channel (None for queries), sender, invite,
   ts_ms}`; `Full`: plus `text`, cut to 300 bytes. `ts_ms` is the sender's clock at sealing.
   Plaintext `u16 len ‖ postcard(Preview)` padded with zeros to a multiple of 64, sealed with
@@ -1355,13 +1403,21 @@ client wakes others. Design and threat analysis: `docs/design/proposals/notify/P
   `state.json` (encrypted at rest when that's on) next to the cap they were published with;
   the iOS app copies the `(cap, seed)` pairs to a keychain group shared with its
   Notification Service Extension (readable after first unlock, this device only), which
-  opens previews with `rs_open_preview` and nothing else, each seed under its own cap.
+  opens previews with `rs_open_preview` and nothing else, each seed under its own cap. Swift
+  never decodes them (#20): the app stores `push_notify_keys`' bytes as they are, and the
+  extension reads the item only for the one `rs_open_preview(keys, preview)` call, hands over
+  the keychain's own buffer and zeroes it after; Rust decodes, uses and wipes one seed at a
+  time.
 * **Relay behaviour.** `POST /v1/wake` answers 202 to every well-formed request, live cap or
   not; `GET /v1/info` lists `{key_id, public_key}`. A cap that names an unknown key, fails to
-  open, has expired or was retracted is ignored. Per device token, at most one push per cap
-  per 30 s and one per token per 10 s, each after a further 0-2 s; wakes inside the window
-  fold into the scheduled push (latest preview wins). Rate state is in memory and forgotten
-  5 minutes after a device's last push; nothing about tokens, caps, IPs or timing is logged.
+  open, has expired or was retracted is ignored, and so is a wake whose `token` isn't its
+  slot's token (constant-time). Per sender slot, at most one wake per (cap, slot) per 60 s
+  (`sender_window`); later ones are dropped, not folded, so one member can neither spend a
+  cap's pushes nor overwrite another member's preview (tracked slots are bounded by
+  `max_senders`, default 65 536). Per device token, at most one push per cap per 30 s and one
+  per token per 10 s, each after a further 0-2 s; accepted wakes inside the window fold into
+  the scheduled push (latest preview wins). Rate state is in memory and forgotten 5 minutes
+  after a device's last push; nothing about tokens, caps, IPs or timing is logged.
   The APNs push is an alert ("New activity", `mutable-content`, one constant collapse ID,
   1 h expiration) with the sealed preview, if any, as `p`.
 * **Retraction.** `POST /v1/retract {cap, token}` (JSON, base64url) asks the relay to stop
@@ -1542,6 +1598,17 @@ turned on later per data dir (TUI `--encrypt`, app Settings → Encryption). Cod
   Settings → Encryption (encrypt, change passcode, Touch ID, decrypt). The app's own files
   (`com.eff3.rainshadow/settings.json`: theme, fonts, poll interval, data dir path; window
   geometry) hold nothing private and stay plaintext.
+* **Mobile apps (#20).** The iOS and Android apps call the core through `rainshadow-ffi`.
+  Passcodes and the Android biometric wrapping key never go in the JSON arguments (which the
+  apps can only build as immutable strings): they are the call's byte body. `setup`, `unlock`
+  and `erase_all` take the passcode as UTF-8; `change_passcode` takes old ‖ 0x00 ‖ new;
+  `unlock_biometric` takes the 32 raw key bytes (Android) or nothing (iOS, where Rust reads
+  the Keychain). The JSON forms are refused. Android sends a `ByteArray` and fills it with
+  zeros in `finally`; iOS sends a `[UInt8]` and zeroes it with `memset_s`. The C and JNI entry
+  points copy the body into a buffer wiped on drop, and Rust turns it into the passcode
+  string in place. What remains: the text field holds the passcode as a platform `String`
+  (SwiftUI, Compose) while it is typed, which the app can't wipe, and the JVM may have moved
+  or copied arrays before they were cleared.
 * **Touch ID** (desktop only, optional): Settings adds a `keychain` wrapping whose key is a
   generic-password item in the **data-protection Keychain** with access control
   `kSecAccessControlBiometryCurrentSet` and `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly`
@@ -1771,8 +1838,13 @@ The rainshadow server learns nothing new: caps travel inside MLS and wakes go el
   offline, at most the cap's 7 days), they can trigger rate-limited wakes, and if my tier
   was `Where` or `Full` they still hold the old notify key and can send previews that my
   extension opens only while that key is still in its keychain (it is replaced with the
-  cap). Current members can wake me at the relay's rate limit until I set the buffer to
-  `/notify quiet` or leave.
+  cap).
+* **Current members** each wake me through their own slot (§8.9): at most once a minute per
+  group, and a member's extra wakes can't delay or overwrite another member's. That is no more
+  than sending real messages would do. `/notify block <nick>` takes one member's slot away in
+  that conversation, `/notify quiet` everyone's. The phone can't tell which member a wake came
+  from, so finding the one to block is up to the user. The relay sees slot numbers, which
+  differ per cap and say nothing about who the sender is.
 
 ## 14. Known limitations / roadmap (security review, phase 4)
 
@@ -2129,6 +2201,36 @@ servers or read envelopes from this release):
   byte (§5). Readers still accept version 0 for entries, slots and files stored before. Test:
   `envelope_version_is_bound`.
 
+Fixes in release 0.2.81 (2026-12-14; no protocol bump, but wake caps, wake requests, device
+links and the mobile apps' bridge calls changed shape, so every client, the push relay and the
+apps update together; existing data dirs load as they are):
+* **Wake spam (Medium, #17).** Any member holding my wake cap could spend its whole rate
+  limit, and its wakes folded into the next push and replaced the preview. Caps are now
+  sender-bound (§8.9): each member's device gets a slot and a token only it can read, the
+  relay limits wakes per slot (one a minute per cap) and drops the extras instead of folding
+  them, and `/notify block <nick>` republishes the cap without that member's slot and retracts
+  the old one. The relay learns only a slot number per cap. Tests:
+  `one_sender_cannot_spend_the_whole_cap`, `wakes_without_their_slot_token_are_dropped`
+  (relay), `sender_tokens_reach_only_their_device` (proto),
+  `blocking_one_sender_leaves_the_others` (core).
+* **Secrets in app runtimes (Low, #20).** Passcodes and the Android biometric wrapping key
+  were JSON string arguments, so the apps held immutable string copies until garbage
+  collection. They now cross the bridge as a byte body each app wipes after the call, and Rust
+  moves it into a wiped passcode string; the JSON forms are refused (§9.1). The iOS
+  notification extension reads the notify keys only for one `rs_open_preview` call, passes the
+  keychain's bytes undecoded and zeroes them (§8.9). Tests:
+  `secrets_cross_the_bridge_as_bytes_only`, `passcode_bodies_are_moved_not_copied`.
+* **Leaked device link (Medium, #24).** A device link admitted the first device that used it.
+  Both devices now show a 6-digit code bound to the link, the new device's key and a nonce sent
+  after its request, and the linking device admits it only when the user types that code
+  (`/device confirm`, §3.2). Recovery is also offered at first use: creating or joining a
+  network without a recovery key suggests one until it is set up or skipped (§3.3). Tests:
+  `a_leaked_device_link_needs_the_confirmation_code`, `link_codes_cover_the_whole_handshake`,
+  `recovery_is_suggested_at_first_use`.
+* **IDs in error text (docs).** Transport errors carry the request URL, but since 0.2.77 no
+  request path or query carries an ID (`ids_never_appear_in_request_paths`), so the row is
+  gone.
+
 Still open, by design or because the fix is a redesign. Each row is a GitHub issue labelled
 `known-limitation` (https://github.com/vfilby/rainshadow/issues?q=label%3Aknown-limitation):
 
@@ -2144,9 +2246,7 @@ Still open, by design or because the fix is a redesign. Each row is a GitHub iss
 | Ghost member | If a joiner backs off because of a plausible junk commit but members accepted its join, members see a leaf the joiner doesn't have. The joiner's next join resyncs (replaces its old leaf), but until then the ghost holds a leaf. | Same as H2-residual; or peer confirmation of external joins. |
 | Push metadata | With notifications on, the relay (with Apple, or with the rainshadow server) can link devices woken together, and so learn likely co-membership tied to device tokens (§13.2). | OHTTP for wakes, wider batching and decoy wakes at the relay; users who need more turn notifications off. |
 | Preview spoofing | A preview isn't signed: any member of a group (they all hold my cap and notify key) can post a wake whose preview names any sender and says anything, and my lock screen shows it. The app shows only what really arrived. Not an issue at the default `Activity` tier. | Previews signed with the sender's MLS signature key, checked by the extension against a per-group roster the app keeps in the shared keychain. |
-| Wake spam | Any member of a group can make the relay wake the other members' devices, rate-limited per cap (30 s) and device (10 s), until muted (`/notify quiet` withdraws the cap). A removed member's copy of my cap works only until my device's retraction lands (at most the cap's 7 days if I'm offline). | Per-sender limits inside the cap (needs sender-bound tokens). |
-| Secrets in app runtimes | The iOS and Android apps hold the passcode in their runtimes while unlocking, and the iOS extension holds the notify seeds; on Android `unlock_biometric` still takes the wrapping key as a base64 argument (the key now crosses to Kotlin as bytes on enable). Rust-side copies are wiped, except what serde and the webview make (§9.1). | Pass the key back as bytes too; keep the review of app-side copies per release. |
-| IDs in error text | `reqwest` error strings carry the request URL, so a transport error shown in a buffer ("… /v2/mailbox/<id> …") names a stored mailbox ID or network scope. Not a secret the server lacks, but a client log written to disk would hold them. | Strip URLs from `TransportError::Network` messages. |
-| Any device is you | Each of my devices can act as me in full: speak, invite, link a further device (or, without recovery set up, remove my other devices). A stolen, unlocked device (or a leaked device link, for its 30 minutes) is a stolen identity until one of my other devices removes it, which every member sees. With a recovery key (§3.3) and gating on, it can't remove the others, and the key takes the identity back on a new device, removing every device it had. Still open: the device can read and send as me until then; a member who never set up recovery is as before; a first binding is taken from any of the member's devices. | A confirmation code at link time; recovery set up by default at first use; encryption at rest on by default (it is). |
+| Secrets in app runtimes | While the passcode is typed, the iOS and Android text fields hold it as a platform `String` the app can't wipe, and the JVM may move or copy byte arrays before the app clears them. Everything after the field (the bridge body, Rust's copies) is wiped, except what serde and the webview make on the desktop (§9.1). | A custom text field that keeps its input in a wipeable buffer; keep the review of app-side copies per release. |
+| Any device is you | A stolen, unlocked device holds my keys: it reads and sends as me until one of my other devices (or my recovery key, §3.3) removes it, which every member sees. This is inherent. With a recovery key and gating on, it can't remove my other devices, and the key takes the identity back on a new device. A member who skipped recovery is as before recovery existed, and a first binding is taken from any of the member's devices. Device links need their confirmation code (§3.2), so a leaked link alone adds nobody. | None for reading and sending (inherent; encryption at rest, on by default, covers a locked or powered-off device). Binding the first recovery key with more than one device's say-so. |
 | Pinned crypto deps | openmls 0.9 pins `libcrux-kem 0.0.9` and `libcrux-hmac-drbg 0.0.1` (panics on malformed or odd-length input, RUSTSEC-2026-0329/0330/0331) and, through its optional sqlite storage's `links = sqlite3`, `rusqlite 0.37` (bundled SQLite with CVE-2026-119375). The client never hands libcrux an unchecked key length (treecheck) and the server only binds client bytes as blobs. `.cargo/audit.toml` lists each ignored advisory with its reason; CI runs `cargo audit`. | Move to openmls 0.10 / `openmls_libcrux_crypto` 0.5 when released, then drop the ignores. |
 | At rest | Encryption at rest (§9.1) is on by default for new data dirs (but can be declined, and older dirs stay as they were); when on, an attacker who can *write* the data dir can roll a file back to an older encrypted version, or remove the vault and plant a plaintext dir; plaintext from before it was turned on can survive in APFS snapshots and backups; sizes, counts and mtimes of files show. | Remember "this dir is encrypted" outside the dir (Keychain) and refuse plaintext; a monotonic counter in the vault, bound into each file's AAD. |

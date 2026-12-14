@@ -27,6 +27,12 @@ Nothing stores the key: not your devices, not the server. You write it down.
 
 ## Set it up
 
+rainshadow asks you to set one up the first time you create or join a network: the network
+buffer suggests it, the phone apps open their recovery screen once, and the desktop app shows
+a reminder. To stop the reminder on a device, enter `/recovery skip`, or tap **Don't ask
+again** on a phone. You can still set one up any time. A device you link to yourself isn't
+asked, because your account's key covers it.
+
 Run the following on any of your devices, or open Settings → Recovery in the desktop or
 phone apps:
 
@@ -118,8 +124,9 @@ sealed messages. It never sees the recovery key, the account key, or who recover
 ## What a stolen device can still do
 
 Until you recover or remove it, a stolen unlocked device can read and send as you, link a
-device (which the recovery removes), and, if you're an op, de-op you or kick others. Set a
-passcode so a stolen device is locked; see [Protect your data](Protect-your-data).
+device (which the recovery removes), and, if you're an op, de-op you or kick others. No key
+can stop that: an unlocked device holds your keys. Set a passcode so a stolen device is
+locked; see [Protect your data](Protect-your-data).
 
 ## Commands
 
@@ -131,6 +138,7 @@ passcode so a stolen device is locked; see [Protect your data](Protect-your-data
 | `/recovery link <nick>` | Make a recovery link for a member who lost every device. |
 | `/recovery rotate --key <old key>` | Replace the key. |
 | `/recovery forget` | Drop the key held in memory since you typed it. |
+| `/recovery skip` | Stop suggesting a recovery key on this device. |
 | `/network recover [<link>] <nick> [--key <key>]` | On a new device, take your identity back. |
 
 For the design, see SPEC.md §3.3 in the repository.

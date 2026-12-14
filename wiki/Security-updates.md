@@ -15,6 +15,42 @@ Report security problems privately through the repository's
 [security advisories](https://github.com/vfilby/rainshadow/security/advisories/new), not in a
 public issue.
 
+## 0.2.81 (2026-12-14): per-sender wake limits, secrets as bytes, device link codes
+
+No protocol bump, but wake caps, wake requests, device links and the phone apps' bridge calls
+changed shape, so every client, the push relay and the apps update together. Existing data
+directories load as they are. Tests live in the push relay's `src/tests.rs`, the proto crate's
+`wake.rs` and `invite.rs`, the core's `tests/push.rs`, `devices_tests.rs` and
+`recovery_tests.rs`, and the FFI crate's `src/tests.rs`.
+
+- **Wake spam (Medium).** Any member holding your wake cap could spend its whole rate limit,
+  and their extra wake-ups folded into the next push and replaced its preview. Caps are now
+  sender-bound: each member's device gets a slot and a token that only it can read, and the
+  push relay allows one wake-up a minute per slot and drops the rest. `/notify block <nick>`
+  republishes your cap without that member's slot and retracts the old one at the relay. The
+  relay learns only a slot number per cap. Closes **Wake spam** (#17). Tests:
+  `one_sender_cannot_spend_the_whole_cap`, `wakes_without_their_slot_token_are_dropped`,
+  `sender_tokens_reach_only_their_device`, `blocking_one_sender_leaves_the_others`.
+- **Secrets in app runtimes (Low).** The phone apps sent passcodes, and Android sent its
+  biometric key, as JSON text, which stays in memory as immutable strings. They now send them
+  as bytes that they wipe after the call, and the core refuses the old JSON form. The iOS
+  notification extension reads the notify keys from the keychain only while it opens a
+  preview, hands over the keychain's own bytes and wipes them. The passcode field still holds
+  what you type; that residual stays listed (#20). Tests:
+  `secrets_cross_the_bridge_as_bytes_only`, `passcode_bodies_are_moved_not_copied`.
+- **Leaked device link (Medium).** A device link let in the first device that used it. Now
+  both devices show a 6-digit code, and the linking device lets the new one in only after you
+  type that code there. The code covers the link, the new device's key and a value sent after
+  its request arrives, so a thief with your link can't make their device show your code. Also,
+  creating or joining a network without a recovery key now suggests one until you set it up or
+  skip it. A stolen unlocked device can still read and send as you until it's removed; that
+  stays listed under **Any device is you** (#24). Tests:
+  `a_leaked_device_link_needs_the_confirmation_code`, `link_codes_cover_the_whole_handshake`,
+  `recovery_is_suggested_at_first_use`.
+- **IDs in error text (docs).** Transport errors include the request URL, but since 0.2.77 no
+  request path or query carries an ID (`ids_never_appear_in_request_paths`), so this
+  limitation is removed.
+
 ## 0.2.77 (2026-12-14): old clients retired
 
 No protocol bump, but clients older than 0.2.73 can't use servers from this release and can't

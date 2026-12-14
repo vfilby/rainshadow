@@ -58,7 +58,8 @@ See [Command reference](Command-reference).
 - To invite someone, open the network's menu and tap **Invite someone**. Show them the QR
   code, or copy or share the link.
 - To add another of your devices, open the network's details and tap
-  **Add another device**. See [Multiple devices](Multiple-devices).
+  **Add another device**. When the new device shows a 6-digit code, type it in that sheet.
+  See [Multiple devices](Multiple-devices).
 
 Copied links are marked sensitive, so Android 13 and later hides them from clipboard
 previews and keyboard suggestions. Invite and device links are cleared from the clipboard

@@ -69,6 +69,7 @@ To see help for one command in the client, enter `/help <command>`.
 | `/follow [msgid]` | Follow a thread, so its new replies are for you. |
 | `/unfollow [msgid]` | Stop following a thread. |
 | `/notify [all\|you\|quiet]` | Show or set how loud the current conversation is. |
+| `/notify block <nick>` | On a phone with push notifications, stop that person's devices from waking yours through the current conversation. They aren't told. `/notify unblock <nick>` undoes it. |
 | `/highlight [list]` | List your highlight words on this network. Alias: `/hl`. |
 | `/highlight add <word>` | Add a word that counts as a mention of you. |
 | `/highlight del <word>` | Remove a highlight word. |
@@ -105,7 +106,8 @@ To see help for one command in the client, enter `/help <command>`.
 | Command | Description |
 |---|---|
 | `/device link` | Make a single-use link, valid for 30 minutes, to add another of your devices to you. It joins this network first, then every other network you're on. The desktop and phone apps show it as a QR code. |
-| `/device add [<device link>]` | On the new device, use a device link. Without a link, the client reads it from the clipboard. |
+| `/device add [<device link>]` | On the new device, use a device link. Without a link, the client reads it from the clipboard. The new device then shows a 6-digit code to type on the existing device. |
+| `/device confirm <code>` | On the existing device, let in the new device that shows this code. A device link adds nobody until you do. |
 | `/device list` | List your devices on this network. Alias: `/devices`. |
 | `/device name <name>` | Name this device, 1 to 40 characters. Only your devices see the name. |
 | `/device remove <name or fingerprint> [--key <recovery key>]` | Remove one of your devices from every network you're on. A fingerprint needs 8 or more hexadecimal characters. With recovery gating on, the key is needed. |
@@ -121,6 +123,7 @@ To see help for one command in the client, enter `/help <command>`.
 | `/recovery link <nick>` | Make a recovery link, valid for 7 days, for a member who lost every device. Any member can. |
 | `/recovery rotate --key <old key>` | Replace the recovery key; shows the new one once. |
 | `/recovery forget` | Drop the key held in memory since you typed it (it's kept 10 minutes). |
+| `/recovery skip` | Stop suggesting a recovery key on this device when you create or join a network. |
 
 ## Client
 

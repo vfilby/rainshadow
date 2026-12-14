@@ -48,7 +48,8 @@ codes.
 - To invite someone, open the network's actions and tap **Invite someone**. Show them the
   QR code, or copy or share the link.
 - To add another of your devices, enter `/device link` in a conversation on that network.
-  See [Multiple devices](Multiple-devices).
+  When the new device shows a 6-digit code, type it in the **Add another device** sheet. See
+  [Multiple devices](Multiple-devices).
 
 Links you copy stay on this device: they don't go to Universal Clipboard, and they're
 cleared after two minutes. The app reads the clipboard only when you tap a paste button.

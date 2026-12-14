@@ -38,12 +38,17 @@ devices wait until they have.
 ## Link a new device
 
 A device link works once and expires after 30 minutes. Keep the existing device's app open
-until the new device is in and its history has been sent: the existing device admits the new
-one automatically, then uploads your recent history for it one network at a time, and its
-screen says when that is done.
+until the new device is in and its history has been sent: once you confirm the new device's
+code, the existing device admits it, then uploads your recent history for it one network at a
+time, and its screen says when that is done.
 
-**Caution:** Whoever uses a device link becomes you on that network. Keep the link between
-your own devices.
+The link alone adds nobody. The new device shows a 6-digit code, and you type that code on the
+existing device to let it in. If someone else gets hold of your link and uses it, their
+device shows a different code, so they can't get in unless you type theirs.
+
+**Caution:** Keep the link between your own devices, and type only the code that your new
+device shows. If the existing device says a device asks to be added and you didn't just add
+one, don't type any code: your link has leaked, and it stops working after 30 minutes.
 
 To link a device, do the following:
 
@@ -62,6 +67,15 @@ To link a device, do the following:
      clipboard.
 3. On the new device, check that **Your other device's fingerprint** matches the
    fingerprint shown on your existing device.
+4. Wait for the new device to show a 6-digit code. It appears once your existing device has
+   seen the request:
+   - Desktop: in the waiting screen and under **Waiting to be let in** in the sidebar.
+   - iOS or Android: on the home screen, next to the pending join.
+   - Terminal: in the status buffer, and in `/network pending`.
+5. On the existing device, type the code:
+   - Desktop, iOS, or Android: in the **Add another device** sheet, enter the code and
+     select **Let it in**.
+   - Any client: enter `/device confirm <code>`. Spaces and dashes are ignored.
 
 The new device joins with your nick, your channels and direct messages, and the last 7 days
 of history from the linking device. Your other networks follow, each with its own channels

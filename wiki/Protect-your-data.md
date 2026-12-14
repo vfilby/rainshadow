@@ -144,6 +144,8 @@ no longer on it.
   doesn't stop someone with write access to your home directory from replacing files with
   older copies.
 - **Memory while unlocked.** While rainshadow is unlocked, keys and messages are in memory.
+  The phone apps pass your passcode to the core as bytes and wipe them after use, but the
+  passcode field itself holds what you type as text that the app can't wipe.
 - **Notifications.** Notification text is stored by the operating system. See
   [Notifications](Notifications).
 
