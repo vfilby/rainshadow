@@ -8,6 +8,24 @@ release lists its commits.
 
 ## Unreleased
 
+### The joiner's fingerprint, where the inviter is looking
+
+No protocol or server change. Existing data directories load as they are.
+
+- When your app admits someone on your invite, it now shows their fingerprint next to yours
+  right away, so the comparison happens then and there. The network's chat gets a second
+  notice after "invite accepted: … is joining" with both fingerprints, in every client.
+- Terminal: the same block lands in the buffer you're in, with the `/verify` command to run
+  once it matches. Before, the only route was `/whois <nick>`, mentioned once in the step list
+  printed when the link was made.
+- iOS and Android: a toast says who joined and shows their fingerprint; the member's page
+  under **People** has the compare button, as before.
+- Desktop: unchanged (the invite dialog already shows the comparison); the notice in the
+  network buffer is new.
+- Until the joiner's first message, they appear as the first eight characters of their
+  member ID. Marking them by that name works and the mark stays when their nick arrives.
+- Core: `Event::InviteAdmitted` (`invite_admitted` for the apps) with the joiner's member,
+  nick, how they show right now, both fingerprints and the invite note.
 ### Desktop: emoji by name, the conversation at the left, panels you can resize
 
 No protocol or server change.

@@ -567,13 +567,40 @@ async fn invite_notes_stay_local_and_show_in_invites() {
     assert!(!plain.is_empty());
     assert!(a.invites(n.net).await.unwrap().iter().all(|i| i.note.is_none()));
 
-    // The note names the joiner when the invite is used.
+    // The note names the joiner when the invite is used, and the admission brings the
+    // comparison to the inviter: both fingerprints in the network buffer, and an event with
+    // the same, so the client can show it where the inviter is looking.
     let link = a.create_invite_with_note(n.net, Some("Scarlet")).await.unwrap();
     let dave = client(n.t.clone(), n.dirs[3].path()).await;
+    let mut rx = a.subscribe();
     dave.join_network(&link, "scarlet").await.unwrap();
     poll(&[a, &dave]).await;
     let nb = a.history(&BufferId::Network(n.net), 100).await.unwrap();
     assert!(nb.iter().any(|l| l.text == "invite accepted: scarlet is joining (the invite for Scarlet)"), "{nb:?}");
+    let dave_net = dave.networks().await[0].clone();
+    let me = a.networks().await.into_iter().find(|x| x.id == n.net).unwrap();
+    let want = format!(
+        "compare fingerprints with scarlet out loud, then mark them as compared. Theirs: {}. Yours: {}",
+        dave_net.my_fingerprint.grouped(),
+        me.my_fingerprint.grouped()
+    );
+    assert!(nb.iter().any(|l| l.text == want), "{nb:?}");
+    let mut admitted = None;
+    while let Ok(e) = rx.try_recv() {
+        if let Event::InviteAdmitted(x) = e {
+            admitted = Some(x);
+        }
+    }
+    let x = admitted.expect("InviteAdmitted event");
+    assert_eq!((x.network, &*x.nick, x.note.as_deref()), (n.net, "scarlet", Some("Scarlet")));
+    assert_eq!((x.member, x.fingerprint, x.my_fingerprint), (dave_net.my_member, dave_net.my_fingerprint, me.my_fingerprint));
+    // At admission their nick announcement hasn't landed, so they show as their short id
+    // (what /whois and /verify take until it does; the poll above has since delivered it).
+    assert_eq!(x.shown_as, x.member.to_hex()[..8]);
+    let scarlet = a.whois(n.net, "scarlet").await.unwrap();
+    assert_eq!((scarlet.id, scarlet.fingerprint), (x.member, x.fingerprint));
+    a.mark_compared(n.net, "scarlet").await.unwrap();
+    assert!(matches!(a.whois(n.net, "scarlet").await.unwrap().compared, Compared::Yes { .. }));
 }
 
 #[tokio::test]

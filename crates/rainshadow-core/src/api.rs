@@ -843,6 +843,30 @@ pub enum Event {
     /// set one up now ([`Client::recovery_setup`]), with a way to decline
     /// ([`Client::skip_recovery`]). [`RecoveryStatus::suggested`] says the same.
     RecoverySuggested,
+    /// Someone was admitted on one of my invite links (SPEC §7.2). The one moment the
+    /// inviter is sure to be looking: show both fingerprints and ask them to compare with
+    /// the person out loud, then [`Client::mark_compared`]. A notice with the same
+    /// fingerprints also goes to the network buffer, so it can be found again later.
+    InviteAdmitted(InviteAdmittedInfo),
+}
+
+/// Who just came in on my invite link, and what to read out to them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InviteAdmittedInfo {
+    pub network: NetworkId,
+    pub member: MemberId,
+    /// The nick they asked for in the request.
+    pub nick: String,
+    /// How the roster shows them right now: the short hex of their id until their nick
+    /// announcement arrives. What [`Client::whois`] and [`Client::mark_compared`] accept
+    /// today; `nick` works once it shows up.
+    pub shown_as: String,
+    /// Their identity fingerprint: what they read out to me (SPEC §3.2).
+    pub fingerprint: Fingerprint,
+    /// Mine, as the invite link carried it: what I read out to them.
+    pub my_fingerprint: Fingerprint,
+    /// C20: who the invite was for, as I noted it (local only).
+    pub note: Option<String>,
 }
 
 /// A device waiting on one of my device links for its confirmation code (SPEC §3.2).

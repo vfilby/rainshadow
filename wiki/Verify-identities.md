@@ -48,10 +48,33 @@ another way.
 
 The inviter's side is in [Invite someone](Networks#invite-someone).
 
+## Check the person you invited
+
+Anyone holding your invite link can answer it, so the inviter checks the joiner too. When
+your app admits someone on your invite, it shows their fingerprint next to yours, in the
+network's chat and wherever you're looking at the time:
+
+- Desktop: the invite dialog moves to **They're admitted** and shows both fingerprints
+  with **We compared, it matches**.
+- Terminal: the current buffer and the network buffer get the two fingerprints and the
+  `/verify <nick>` command to run once they match.
+- iOS and Android: a toast says who joined and shows their fingerprint; the network's
+  chat keeps both.
+
+Until their first message, the joiner's nick isn't known and they appear as the first
+eight characters of their member ID. You can mark them by that name; the mark follows the
+member, not the name.
+
+Compare over a channel you already trust and mark it as described under
+[Mark that you compared](#mark-that-you-compared). If it doesn't match, remove the member
+and invite again another way.
+
 ## See someone's fingerprint
 
 - Terminal and desktop: enter `/whois <nick>`. The output includes their member ID,
   fingerprint, and op status.
+- Anyone admitted on your invite: scroll back in the network's chat to the notice that
+  starts "compare fingerprints with".
 - Desktop: click a nick in the title bar or the member list to open their card.
 - iOS and Android: open the member's details.
 

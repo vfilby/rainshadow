@@ -405,12 +405,15 @@ enum CoreEvent: Decodable {
     case deviceLinkRequest(DeviceLinkRequestDTO)
     case deviceLinkCode(String)
     case recoverySuggested
+    /// Someone was admitted on my invite: `nick` is what they asked for, `shownAs` how the
+    /// roster shows them now (short hex until their nick arrives), fingerprints grouped.
+    case inviteAdmitted(network: String, nick: String, shownAs: String, fingerprint: String, myFingerprint: String)
     case resync
     case other
 
     private enum K: String, CodingKey {
         case type, line, buffer, from, to, topic, by, network, text, serverUrl, online, queued, id, thread, nick, transfer, server
-        case request, code
+        case request, code, shownAs, fingerprint, myFingerprint
     }
 
     init(from decoder: Decoder) throws {
@@ -449,6 +452,10 @@ enum CoreEvent: Decodable {
         case "device_link_request": self = .deviceLinkRequest(try c.decode(DeviceLinkRequestDTO.self, forKey: .request))
         case "device_link_code": self = .deviceLinkCode(try c.decode(String.self, forKey: .code))
         case "recovery_suggested": self = .recoverySuggested
+        case "invite_admitted":
+            self = .inviteAdmitted(network: try c.decode(String.self, forKey: .network), nick: try c.decode(String.self, forKey: .nick),
+                                   shownAs: try c.decode(String.self, forKey: .shownAs), fingerprint: try c.decode(String.self, forKey: .fingerprint),
+                                   myFingerprint: try c.decode(String.self, forKey: .myFingerprint))
         case "resync", "history_changed": self = .resync
         default: self = .other
         }

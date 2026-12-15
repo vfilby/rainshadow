@@ -1584,6 +1584,43 @@ impl App {
                     false,
                 );
             }
+            // Someone came in on my invite: the one moment I'm sure to be looking, so the
+            // comparison is right here, with the command that records it. (The core also
+            // leaves both fingerprints as a notice in the network buffer.)
+            Event::InviteAdmitted(a) => {
+                let who = one_line(&a.nick);
+                let shown = one_line(&a.shown_as);
+                let note = a.note.as_deref().map(|n| format!(" (the invite for {})", one_line(n))).unwrap_or_default();
+                let theirs = crate::trust::fp_groups(&a.fingerprint.to_hex());
+                let mine = crate::trust::fp_groups(&a.my_fingerprint.to_hex());
+                let mut lines = vec![
+                    (
+                        "==",
+                        format!("{who} is in{note}: compare fingerprints out loud, then /verify {shown}"),
+                        true,
+                    ),
+                    ("  ", format!("they read you theirs; it should be:  {theirs}"), false),
+                    ("  ", format!("you read them yours:                 {mine}"), false),
+                ];
+                if shown != who {
+                    lines.push((
+                        "  ",
+                        format!("they show as {shown} until their nick arrives; /whois {shown} shows this again"),
+                        false,
+                    ));
+                } else {
+                    lines.push(("  ", format!("/whois {shown} shows this again"), false));
+                }
+                let net_buf = BufferId::Network(a.network);
+                let here = self.current_id();
+                for (marker, text, alert) in lines {
+                    self.push_local(Some(net_buf.clone()), marker, &text, alert);
+                    if here != net_buf {
+                        self.push_local(Some(here.clone()), marker, &text, alert);
+                    }
+                }
+                self.nick_dirty = true;
+            }
             // Someone whose key I compared has a different one now: say it loudly, where
             // I'll see it. (The core also leaves a notice in the network buffer.)
             Event::ComparedKeyChanged { network, nick, compared_ms, .. } => {

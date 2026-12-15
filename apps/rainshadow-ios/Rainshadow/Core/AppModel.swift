@@ -612,6 +612,10 @@ final class AppModel {
             threadVersion &+= 1
         case .comparedKeyChanged(_, let nick):
             toast = "\(nick)'s key changed since you compared fingerprints. Compare again before trusting it."
+        case .inviteAdmitted(_, let nick, _, let fingerprint, _):
+            // Both fingerprints are also a notice in the network buffer; the member's page
+            // (People, in the network's details) has the compare button.
+            toast = "\(nick) joined on your invite. Compare fingerprints with them out loud (theirs: \(fingerprint)), then mark it under People."
         case .pushKeysChanged:
             Task { await syncNotifyKeys() }
         case .historyTransfer(let t):

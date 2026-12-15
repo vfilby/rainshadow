@@ -36,7 +36,8 @@ use rainshadow_proto::wire::Payload;
 
 use crate::api::{
     BufferId, BufferInfo, ChannelId, ChannelInfo, ChatLine, ClientConfig, ClientError, Event, HistoryTransfer,
-    HistoryTransferState, LineKind, Member, NetworkId, NetworkInfo, Reaction, Result, ServerEntry,
+    HistoryTransferState, InviteAdmittedInfo, LineKind, Member, NetworkId, NetworkInfo, Reaction, Result,
+    ServerEntry,
 };
 use crate::policy::{self, Binding, Bound, CommitSummary, Committer, LeafId, Prop};
 use crate::provider::RProvider;
@@ -3409,6 +3410,34 @@ impl Engine {
             "--",
             format!("invite accepted: {nick} is joining{note}"),
         );
+        // Their fingerprint, here and now: the inviter should compare it with the person
+        // out loud and mark it (C18). `nick` is what they asked for; the roster shows them
+        // as their short id until their nick announcement lands (`shown_as`), and that is
+        // what `whois` / `mark_compared` take in the meantime.
+        let leaf = kp.leaf_node();
+        let fingerprint = kdf::identity_fingerprint(&[leaf.signature_key().as_slice().to_vec()]);
+        let my_fingerprint = kdf::fingerprint(&self.net(net)?.sig_pub.0);
+        self.notice(
+            &BufferId::Network(net),
+            "--",
+            format!(
+                "compare fingerprints with {nick} out loud, then mark them as compared. \
+                 Theirs: {}. Yours: {}",
+                fingerprint.grouped(),
+                my_fingerprint.grouped()
+            ),
+        );
+        if let Some(member) = member_id_of(leaf.credential()) {
+            self.emit(Event::InviteAdmitted(InviteAdmittedInfo {
+                network: net,
+                member,
+                nick: nick.to_string(),
+                shown_as: self.display_nick(net, &member),
+                fingerprint,
+                my_fingerprint,
+                note: self.invite_note(net, &crate::store::secret_handle(secret)),
+            }));
+        }
         Ok(())
     }
 

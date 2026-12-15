@@ -501,6 +501,10 @@ object AppModel {
             CoreEvent.ThreadUpdated -> threadVersion++
             is CoreEvent.ComparedKeyChanged ->
                 toast = "${ev.nick}'s key changed since you compared fingerprints. Compare again before trusting it."
+            // Both fingerprints are also a notice in the network buffer; the member's sheet
+            // (People, in the network's details) has the compare button.
+            is CoreEvent.InviteAdmitted ->
+                toast = "${ev.nick} joined on your invite. Compare fingerprints with them out loud (theirs: ${ev.fingerprint}), then mark it under People."
             is CoreEvent.HistoryTransfer -> {
                 val t = ev.transfer
                 historyTransfers = if (historyTransfers.any { it.id == t.id }) historyTransfers.map { if (it.id == t.id) t else it } else historyTransfers + t

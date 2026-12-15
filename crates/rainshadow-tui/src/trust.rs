@@ -132,7 +132,7 @@ pub fn invite_steps(current: usize) -> Vec<String> {
         "send it to them privately",
         "they run /network join <link> <nick>; their request waits on the server",
         "your client admits them when it next runs; keep it running",
-        "compare fingerprints out loud: theirs in /whois, yours below (then /verify <nick>)",
+        "compare fingerprints out loud: both show up here when they're in (then /verify <nick>)",
     ];
     STEPS
         .iter()

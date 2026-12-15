@@ -1281,6 +1281,21 @@ pub enum EventDto {
     /// I created or joined a network without a recovery key: offer to set one up
     /// (`recovery_setup`) or let the user decline (`skip_recovery`).
     RecoverySuggested,
+    /// Someone was admitted on one of my invite links: the moment to compare fingerprints
+    /// with them out loud and mark them compared (`mark_compared`). `nick` is what they
+    /// asked for; `shown_as` is how the roster shows them right now (the short hex of
+    /// their id until their nick arrives), and is what `whois` / `mark_compared` accept
+    /// today. Both fingerprints are grouped for display. The same text also went to the
+    /// network buffer as a notice.
+    InviteAdmitted {
+        network: String,
+        member: String,
+        nick: String,
+        shown_as: String,
+        fingerprint: String,
+        my_fingerprint: String,
+        note: Option<String>,
+    },
 }
 
 /// A device waiting on one of my device links for its confirmation code.
@@ -1360,6 +1375,15 @@ impl From<&Event> for EventDto {
                 inviter_fingerprint: inviter_fingerprint.grouped(),
             },
             Event::RecoverySuggested => EventDto::RecoverySuggested,
+            Event::InviteAdmitted(a) => EventDto::InviteAdmitted {
+                network: network_to_str(&a.network),
+                member: a.member.to_b64(),
+                nick: clean(&a.nick),
+                shown_as: clean(&a.shown_as),
+                fingerprint: a.fingerprint.grouped(),
+                my_fingerprint: a.my_fingerprint.grouped(),
+                note: a.note.as_deref().map(clean),
+            },
         }
     }
 }

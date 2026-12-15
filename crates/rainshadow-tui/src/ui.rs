@@ -2548,6 +2548,28 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "forgot that you compared blackberry"), "{}", s.join("\n"));
 
+        // someone admitted on my invite: the comparison lands where I'm looking, with the
+        // command that records it, and /verify by their short id works right away
+        fake.admit_on_invite(net, "scarlet", Some("Scarlet"));
+        app.drain(&mut rx);
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(find(&s, "scarlet is in (the invite for Scarlet): compare"), "{all}");
+        assert!(find(&s, "out loud, then /verify "), "{all}");
+        assert!(find(&s, "they read you theirs; it should be:"), "{all}");
+        assert!(find(&s, "you read them yours:"), "{all}");
+        assert!(find(&s, "until their nick arrives"), "{all}");
+        let shown = all
+            .rsplit("then /verify ")
+            .next()
+            .and_then(|r| r.split_whitespace().next())
+            .map(str::to_string)
+            .unwrap();
+        assert_eq!(shown.len(), 8, "{shown}");
+        app.submit(&format!("/verify {shown}")).await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, &format!("marked {shown} as compared: ")), "{}", s.join("\n"));
+
         // /privacy: this buffer, the server, the network, this machine
         app.show_nicks = false;
         app.switch_to(pos(&app, "#offshore~n7edv4"));

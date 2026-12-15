@@ -1084,6 +1084,48 @@ impl FakeBackend {
 
     /// Test hook: `nick` re-joined with a new key (C18: a compared mark goes stale, loudly).
     #[cfg(test)]
+    /// Someone was admitted on one of my invites: they show as the short hex of their id
+    /// until their nick arrives, as in the core. Emits the core's notices and the event.
+    pub fn admit_on_invite(&self, network: NetworkId, nick: &str, note: Option<&str>) {
+        let (notices, ev) = {
+            let mut st = self.lock();
+            st.counter += 1;
+            let seed = 0xad31 + st.counter;
+            let mut m = member(seed, nick, false, false);
+            m.nick = m.id.to_hex()[..8].to_string();
+            let Ok(n) = st.net_mut(network) else { return };
+            let my_fingerprint = n.info.my_fingerprint;
+            n.members.push(m.clone());
+            let note_s = note.map(|x| format!(" (the invite for {x})")).unwrap_or_default();
+            let b = BufferId::Network(network);
+            let n1 = st.notice(&b, "--", &format!("invite accepted: {nick} is joining{note_s}"));
+            let n2 = st.notice(
+                &b,
+                "--",
+                &format!(
+                    "compare fingerprints with {nick} out loud, then mark them as compared. Theirs: {}. Yours: {}",
+                    m.fingerprint.grouped(),
+                    my_fingerprint.grouped()
+                ),
+            );
+            let ev = Event::InviteAdmitted(rainshadow_core::InviteAdmittedInfo {
+                network,
+                member: m.id,
+                nick: nick.into(),
+                shown_as: m.nick.clone(),
+                fingerprint: m.fingerprint,
+                my_fingerprint,
+                note: note.map(Into::into),
+            });
+            (vec![n1, n2], ev)
+        };
+        for n in notices {
+            self.emit(Event::Line(n));
+        }
+        self.emit(ev);
+        self.emit(Event::MembersChanged(BufferId::Network(network)));
+    }
+
     pub fn rekey(&self, network: NetworkId, nick: &str) {
         let ev = {
             let mut st = self.lock();

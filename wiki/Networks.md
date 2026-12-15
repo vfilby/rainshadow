@@ -56,6 +56,29 @@ Enter `/network invite`, optionally followed by a note:
 
 The client copies the link to the clipboard and prints your fingerprint in groups of four.
 
+### When they join
+
+The moment your app admits the person, it shows you their fingerprint next to yours, so
+you can compare them out loud right then. Both fingerprints also stay in the network's
+chat as a notice, so you can scroll back to them later.
+
+Until the person's first message arrives, their nick isn't known yet and they appear as
+the first eight characters of their member ID, such as `037c6a2a`. Marking them by that
+name works, and the mark stays when their nick arrives.
+
+1. Ask the person to read you their fingerprint. It should match **Theirs** in the notice.
+2. Read them yours. It should match what their join screen shows.
+3. Mark that you compared:
+   - Desktop: in the invite dialog, click **We compared, it matches**. If you closed the
+     dialog, enter `/whois <nick>` and click **We compared, it matches** there.
+   - Terminal: enter `/verify <nick>`, as the notice suggests.
+   - iOS and Android: open the network's details, then **People**, then the member, and
+     tap **We compared it: it matches**.
+
+If the fingerprints don't match, don't mark them. Remove the member with
+`/network kick <nick>` and send a new invite another way. For more, see
+[Verify identities](Verify-identities#check-the-person-you-invited).
+
 ### Why the fingerprint matters
 
 Anyone who sees an invite link can try to answer it. The joining app accepts the network

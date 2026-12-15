@@ -318,6 +318,8 @@ sealed interface CoreEvent {
     data class DeviceLinkRequest(val request: DeviceLinkRequestDTO) : CoreEvent
     data class DeviceLinkCode(val code: String) : CoreEvent
     data object RecoverySuggested : CoreEvent
+    /** Someone was admitted on my invite: [nick] is what they asked for, [shownAs] how the roster shows them now (short hex until their nick arrives); fingerprints grouped. */
+    data class InviteAdmitted(val network: String, val nick: String, val shownAs: String, val fingerprint: String, val myFingerprint: String) : CoreEvent
     data object Resync : CoreEvent
     data object Other : CoreEvent
 
@@ -351,6 +353,7 @@ sealed interface CoreEvent {
                 "device_link_request" -> DeviceLinkRequest(get("request", DeviceLinkRequestDTO.serializer()))
                 "device_link_code" -> DeviceLinkCode(str("code"))
                 "recovery_suggested" -> RecoverySuggested
+                "invite_admitted" -> InviteAdmitted(str("network"), str("nick"), str("shown_as"), str("fingerprint"), str("my_fingerprint"))
                 "resync", "history_changed" -> Resync
                 else -> Other
             }
