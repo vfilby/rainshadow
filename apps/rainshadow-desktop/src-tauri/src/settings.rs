@@ -72,6 +72,10 @@ pub struct SettingsDto {
     /// Nick column width in characters (6..=24), like the TUI's `nick_width`. Set by
     /// dragging the grip after the nick column in a Log-layout pane.
     pub nick_width: u32,
+    /// Sidebar width in px (180..=480). Set by dragging the divider after it.
+    pub sidebar_width: u32,
+    /// Thread column width in px (320..=900). Set by dragging the divider before it.
+    pub thread_width: u32,
     pub show_msgids: bool,
     pub nicklist_visible: bool,
     /// Show thread replies in the channel too (old behaviour). Off: replies live only in
@@ -108,6 +112,8 @@ pub struct SettingsDto {
 
 pub const MIN_POLL_MS: u64 = 250;
 pub const NICK_WIDTH: std::ops::RangeInclusive<u32> = 6..=24;
+pub const SIDEBAR_WIDTH: std::ops::RangeInclusive<u32> = 180..=480;
+pub const THREAD_WIDTH: std::ops::RangeInclusive<u32> = 320..=900;
 
 impl Default for SettingsDto {
     fn default() -> Self {
@@ -118,6 +124,8 @@ impl Default for SettingsDto {
             notifications: true,
             notification_detail: NotificationDetail::NameOnly,
             nick_width: 10,
+            sidebar_width: 248,
+            thread_width: 468,
             show_msgids: false,
             nicklist_visible: true,
             threads_inline: false,
@@ -167,6 +175,8 @@ impl SettingsDto {
     pub fn clamp(&mut self) {
         self.poll_ms = self.poll_ms.max(MIN_POLL_MS);
         self.nick_width = self.nick_width.clamp(*NICK_WIDTH.start(), *NICK_WIDTH.end());
+        self.sidebar_width = self.sidebar_width.clamp(*SIDEBAR_WIDTH.start(), *SIDEBAR_WIDTH.end());
+        self.thread_width = self.thread_width.clamp(*THREAD_WIDTH.start(), *THREAD_WIDTH.end());
         self.font_size = self.font_size.clamp(9, 32);
     }
 }
@@ -293,9 +303,14 @@ mod tests {
     #[test]
     fn values_are_clamped() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(path_in(dir.path()), r#"{"nick_width":99,"poll_ms":1,"font_size":2}"#).unwrap();
+        std::fs::write(
+            path_in(dir.path()),
+            r#"{"nick_width":99,"poll_ms":1,"font_size":2,"sidebar_width":10,"thread_width":5000}"#,
+        )
+        .unwrap();
         let s = load(dir.path());
         assert_eq!((s.nick_width, s.poll_ms, s.font_size), (24, MIN_POLL_MS, 9));
+        assert_eq!((s.sidebar_width, s.thread_width), (180, 900));
     }
 
     #[cfg(unix)]

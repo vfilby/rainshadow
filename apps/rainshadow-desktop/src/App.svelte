@@ -1,6 +1,7 @@
 <!--
   rainshadow desktop (GUI.md §3–§6, REDESIGN §2). Layout: sidebar | title bar + messages +
-  composer (or Catch-up) | right column: a thread when one is open. Who can read lives on the Details sheet (⌘⇧L).
+  composer (or Catch-up) | right column: a thread when one is open. The dividers after the
+  sidebar and before the thread drag (Splitter; widths kept in the GUI settings). Who can read lives on the Details sheet (⌘⇧L).
   Menu actions arrive from the native menu on "rainshadow://app"; the keymap (lib/state/shell.ts
   KEYS) is bound here too, matched on KeyboardEvent.code, for the browser and for keys the
   menu doesn't own (⌥A, ⌥⇥, ⌘1–9, F6).
@@ -18,6 +19,7 @@
   import OfflineBanner from "./components/OfflineBanner.svelte";
   import Setup from "./components/Setup.svelte";
   import Sidebar from "./components/Sidebar.svelte";
+  import Splitter from "./components/Splitter.svelte";
   import StartupError from "./components/StartupError.svelte";
   import ThreadPanel from "./components/ThreadPanel.svelte";
   import Toasts from "./components/Toasts.svelte";
@@ -308,6 +310,7 @@
     <UpdateBanner />
     <div class="shell" class:overlay-open={shell.sidebarOverlay} data-testid="shell" data-backend={backend.kind}>
       <Sidebar />
+      <Splitter panel="sidebar_width" label="Sidebar width" />
       {#if shell.sidebarOverlay}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="scrim" onclick={() => (shell.sidebarOverlay = false)}></div>
@@ -327,6 +330,7 @@
         {/if}
       </section>
       {#if app.thread && !shell.inCatchUp}
+        <Splitter panel="thread_width" label="Thread column width" />
         <div class="right thread-col" data-testid="right-column">
           <ThreadPanel thread={app.thread} />
         </div>
@@ -402,7 +406,8 @@
     }
   }
   @container window (max-width: 899px) {
-    .right:not(.thread-col) {
+    .right:not(.thread-col),
+    .shell > :global(.splitter[data-testid="splitter-thread_width"]) {
       display: none;
     }
     .right.thread-col {
@@ -416,6 +421,9 @@
     }
   }
   @container window (max-width: 699px) {
+    .shell > :global(.splitter[data-testid="splitter-sidebar_width"]) {
+      display: none;
+    }
     .shell > :global(.sidebar) {
       position: absolute;
       z-index: 40;

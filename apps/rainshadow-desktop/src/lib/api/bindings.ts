@@ -679,7 +679,15 @@ notification_detail: NotificationDetail,
  * Nick column width in characters (6..=24), like the TUI's `nick_width`. Set by
  * dragging the grip after the nick column in a Log-layout pane.
  */
-nick_width: number, show_msgids: boolean, nicklist_visible: boolean, 
+nick_width: number, 
+/**
+ * Sidebar width in px (180..=480). Set by dragging the divider after it.
+ */
+sidebar_width: number, 
+/**
+ * Thread column width in px (320..=900). Set by dragging the divider before it.
+ */
+thread_width: number, show_msgids: boolean, nicklist_visible: boolean, 
 /**
  * Show thread replies in the channel too (old behaviour). Off: replies live only in
  * the thread panel and the root shows "N replies", like the TUI's `/set threads panel`.

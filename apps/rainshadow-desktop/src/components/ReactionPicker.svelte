@@ -1,14 +1,20 @@
 <!--
-  Small reaction picker (GUI.md §3): 👍 🌊 😂 👀 ❤️ + free text. A toolbar: ←/→ (and Home/End)
-  move between the emoji, Esc closes; the opener gets focus back (audit A12).
+  Small reaction picker (GUI.md §3): 👍 🌊 😂 👀 ❤️ + a field for any other. Typing a name in
+  the field ("cat", "tada") suggests emoji (lib/emoji.ts): click one, or ↓ then ←/→ to it,
+  or ↩ for the first; an emoji typed or pasted as is goes through unchanged. A toolbar: ←/→
+  (and Home/End) move between the emoji, Esc closes; the opener gets focus back (audit A12).
 -->
 <script lang="ts">
+  import { searchEmoji } from "../lib/emoji";
+
   let { onpick, onclose }: { onpick: (emoji: string) => void; onclose: () => void } = $props();
 
   const QUICK = ["👍", "🌊", "😂", "👀", "❤️"];
   const NAMES: Record<string, string> = { "👍": "thumbs up", "🌊": "wave", "😂": "laughing", "👀": "eyes", "❤️": "heart" };
   let custom = $state("");
   let root: HTMLDivElement | undefined = $state();
+  /** Names only: an emoji (or anything else) typed into the field is used as is. */
+  const hits = $derived(/^[a-z0-9_+\-: ]+$/i.test(custom.trim()) ? searchEmoji(custom.replace(/:/g, ""), 6) : []);
 
   $effect(() => {
     const el = root;
@@ -36,7 +42,9 @@
     if (i < 0) return;
     const inInput = items[i]!.tagName === "INPUT";
     let n = -1;
-    if (e.key === "ArrowRight" && !inInput) n = Math.min(items.length - 1, i + 1);
+    if (e.key === "ArrowDown" && inInput && hits.length > 0) n = i + 1; // the first suggestion
+    else if (e.key === "ArrowUp" && !inInput && i > QUICK.length) n = QUICK.length; // back to the field
+    else if (e.key === "ArrowRight" && !inInput) n = Math.min(items.length - 1, i + 1);
     else if (e.key === "ArrowLeft" && (!inInput || (items[i] as HTMLInputElement).selectionStart === 0)) n = Math.max(0, i - 1);
     else if (e.key === "Home" && !inInput) n = 0;
     else if (e.key === "End" && !inInput) n = items.length - 1;
@@ -58,11 +66,28 @@
     onsubmit={(e) => {
       e.preventDefault();
       const v = custom.trim();
-      if (v) onpick(v);
+      if (hits.length > 0) onpick(hits[0]!.emoji);
+      else if (v) onpick(v);
     }}
   >
-    <input class="input" placeholder="other…" maxlength="32" aria-label="Other reaction" tabindex="-1" bind:value={custom} />
+    <input
+      class="input"
+      placeholder="other…"
+      maxlength="32"
+      aria-label="Other reaction, by name"
+      aria-describedby={hits.length > 0 ? "reaction-suggest" : undefined}
+      tabindex="-1"
+      autocomplete="off"
+      bind:value={custom}
+    />
   </form>
+  {#if hits.length > 0}
+    <div class="suggest" id="reaction-suggest" data-testid="reaction-suggest">
+      {#each hits as hit (hit.emoji)}
+        <button class="emoji" tabindex="-1" title=":{hit.name}:" aria-label="React {hit.name.replace(/_/g, " ")}" onclick={() => onpick(hit.emoji)}>{hit.emoji}</button>
+      {/each}
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -72,6 +97,7 @@
     top: 16px;
     right: 14px;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 2px;
     padding: 5px;
@@ -96,5 +122,20 @@
     width: 76px;
     height: 28px;
     margin-left: 4px;
+  }
+  /* a second row under the quick five while a name is being typed */
+  .suggest {
+    flex-basis: 100%;
+    display: flex;
+    gap: 2px;
+    margin-top: 3px;
+    padding-top: 4px;
+    border-top: 1px solid var(--border);
+  }
+  .suggest .emoji:first-child {
+    background: var(--accent-soft);
+  }
+  .suggest .emoji:hover {
+    background: var(--bg-hover);
   }
 </style>

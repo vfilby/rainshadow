@@ -638,7 +638,9 @@
     min-height: 0;
     padding: 8px 0 10px;
     background: var(--bg-chat);
-    /* calm P1: a 64px time gutter and a 66ch measure, centred */
+    /* calm P1: a 64px time gutter and a 66ch measure. The column sits at the left of the
+       pane (owner feedback 2026-12-14: centring it left a wide empty band on a big window);
+       the space a wide window has left over is on the right. */
     --gutter: 64px;
     --read-size: 14.5px;
   }
@@ -649,7 +651,7 @@
     font-size: var(--read-size);
     --measure: 66ch;
     max-width: calc(var(--gutter) + var(--measure) + 32px);
-    margin: 0 auto;
+    margin: 0;
     padding-right: 32px;
   }
   .log .col {

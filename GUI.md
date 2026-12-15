@@ -106,7 +106,8 @@ and ⌘0, not from the sidebar. It holds global notices and errors.
 - `(edited)` suffix; reaction chips under the line (`🌊 2`), click to toggle mine.
 - Mentions of my nick: line gets a left accent bar and `--mention` tint.
 - Hover actions (right edge): Reply (opens thread panel focused on composer), React
-  (small picker: 👍 🌊 😂 👀 ❤️ + free text), Edit (own lines only, inline edit),
+  (small picker: 👍 🌊 😂 👀 ❤️ + a field that finds any emoji by name), Edit (own lines
+  only, inline edit),
   Copy msgid (6-hex prefix shown on hover; full id copied).
 - Day separators; "new messages" divider at the first unread line when opening a buffer.
 - Scrollback: loads the last 200 via `history`; "load older" once core supports paging
@@ -119,7 +120,9 @@ with my own nick bold. Click a nick to open a popover with whois (fingerprint, o
 op/deop and "Remove from network…" (`/network kick`, with a confirmation and reason) if I'm
 op). In dev mode each nick has its short fingerprint (8 hex) after it. The panel switches to the **thread panel** when a thread is open: root on
 top, replies below, its own composer (replies go to the root). Esc closes the thread and
-the nicklist comes back. Collapsible (⌘⇧L).
+the nicklist comes back. Collapsible (⌘⇧L). The sidebar and the thread panel resize by
+dragging the line between them and the conversation (widths kept in the GUI settings,
+`sidebar_width` / `thread_width`; double-click resets).
 
 **Title bar.** Buffer title, topic (click to edit if permitted → `set_topic`), member
 count, and for channels a ⚙ that opens Channel settings (§4). Network buffers show the
@@ -129,6 +132,9 @@ network name plus my nick and fingerprint. In dev mode a `dev` button opens the 
 - Prompt shows `[nick]` like the TUI.
 - Starts with `/` → autocomplete popup of commands from `command_help` (name + usage);
   Tab completes nicks (from `names`) anywhere and `#channels` after `#`.
+- `:na` → the same popup lists emoji by short name (`lib/emoji.ts`, generated from the
+  Unicode names plus the GitHub/Slack shortcodes); ⇥ or ↩ inserts, Esc keeps typing. A
+  finished `:joy:` becomes 😂 as the closing colon is typed.
 - On ↩: `parse_command(input)` (the shared Rust parser), then the frontend dispatches the
   `Command` to bridge calls, the same way the TUI's `App::submit` does. Usage errors show inline under
   the composer, not as chat lines.

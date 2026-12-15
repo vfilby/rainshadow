@@ -663,6 +663,100 @@ test.describe("rainshadow desktop", () => {
     await expect.poll(nickCol).toBe("6ch");
   });
 
+  test("the sidebar and thread dividers drag, step from the keyboard and reset", async ({ page }) => {
+    await open(page);
+    const cssVar = (name: string) => page.evaluate((n) => document.documentElement.style.getPropertyValue(n), name);
+    const sidebar = page.getByTestId("splitter-sidebar_width");
+    await expect(sidebar).toHaveAttribute("aria-valuenow", "248");
+    // The divider takes no room: its hit area sits over the sidebar's border.
+    const box = (await sidebar.boundingBox())!;
+    const y = box.y + box.height / 2;
+    const mid = (b: { x: number; width: number }) => b.x + b.width / 2;
+    await page.mouse.move(mid(box), y);
+    await page.mouse.down();
+    await page.mouse.move(mid(box) + 60, y, { steps: 4 });
+    await expect.poll(() => cssVar("--sidebar-w")).toBe("308px"); // live
+    await page.mouse.up();
+    await expect(sidebar).toHaveAttribute("aria-valuenow", "308"); // saved
+    await expect(page.getByTestId("shell").locator("> .sidebar")).toHaveCSS("width", "308px");
+    // Far right clamps at the widest sidebar; the keyboard steps 16px; double-click resets.
+    const b2 = (await sidebar.boundingBox())!;
+    await page.mouse.move(mid(b2), y);
+    await page.mouse.down();
+    await page.mouse.move(mid(b2) + 900, y, { steps: 4 });
+    await page.mouse.up();
+    await expect(sidebar).toHaveAttribute("aria-valuenow", "480");
+    await sidebar.focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(sidebar).toHaveAttribute("aria-valuenow", "464");
+    await expect.poll(() => cssVar("--sidebar-w")).toBe("464px");
+    await sidebar.dblclick();
+    await expect(sidebar).toHaveAttribute("aria-valuenow", "248");
+    // The thread column has one too, and grows as its divider moves left.
+    await expect(page.getByTestId("splitter-thread_width")).toHaveCount(0);
+    await page.getByTestId("messages").getByTestId("thread-link").first().click();
+    const thread = page.getByTestId("splitter-thread_width");
+    await expect(thread).toHaveAttribute("aria-valuenow", "468");
+    const t = (await thread.boundingBox())!;
+    await page.mouse.move(mid(t), t.y + t.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(mid(t) - 100, t.y + t.height / 2, { steps: 4 });
+    await page.mouse.up();
+    await expect(thread).toHaveAttribute("aria-valuenow", "568");
+    await expect(page.getByTestId("right-column")).toHaveCSS("width", "568px");
+    await thread.focus();
+    await page.keyboard.press("ArrowRight"); // the divider moves right: the column narrows
+    await expect(thread).toHaveAttribute("aria-valuenow", "552");
+    await thread.dblclick();
+    await expect(thread).toHaveAttribute("aria-valuenow", "468");
+    // With the thread open, the sidebar stops where the conversation would get too narrow.
+    const b3 = (await sidebar.boundingBox())!;
+    await page.mouse.move(mid(b3), y);
+    await page.mouse.down();
+    await page.mouse.move(mid(b3) + 900, y, { steps: 4 });
+    await page.mouse.up();
+    await expect(sidebar).toHaveAttribute("aria-valuenow", "452"); // 1280 - 468 - 360
+  });
+
+  test("composer: :name suggests emoji, ⇥ inserts, a finished :name: becomes the emoji", async ({ page }) => {
+    await open(page);
+    const c = composer(page);
+    const list = page.getByTestId("emoji-ac");
+    await c.pressSequentially("hello :c");
+    await expect(list).toHaveCount(0); // one character is not a query yet
+    await c.pressSequentially("a");
+    await expect(list).toBeVisible();
+    const options = list.getByRole("option");
+    await expect(options.first()).toContainText(":cat:");
+    await expect(options.first()).toHaveAttribute("aria-selected", "true");
+    await expect(c).toHaveAttribute("aria-expanded", "true");
+    await c.press("ArrowDown");
+    await expect(options.nth(1)).toHaveAttribute("aria-selected", "true");
+    await c.press("ArrowUp");
+    await c.press("Tab");
+    await expect(c).toHaveValue("hello 🐱 ");
+    await expect(list).toHaveCount(0);
+    await expect(c).toBeFocused();
+    // the closing colon of a known name replaces it as you type; a time is left alone
+    await c.pressSequentially("and :tada: at 10:30:");
+    await expect(c).toHaveValue("hello 🐱 and 🎉 at 10:30:");
+    // ↩ on the list inserts rather than sending; Esc keeps what was typed and types on
+    await c.pressSequentially(" :fire");
+    await expect(options.first()).toContainText(":fire:");
+    await c.press("Enter");
+    await expect(c).toHaveValue("hello 🐱 and 🎉 at 10:30: 🔥 ");
+    await expect(lines(page).filter({ hasText: "hello 🐱" })).toHaveCount(0);
+    await c.pressSequentially(":he");
+    await expect(list).toBeVisible();
+    await c.press("Escape");
+    await expect(list).toHaveCount(0);
+    await expect(c).toHaveValue("hello 🐱 and 🎉 at 10:30: 🔥 :he");
+    await c.pressSequentially("a");
+    await expect(list).toHaveCount(0); // the dismissed query stays dismissed while it grows
+    await c.press("Enter");
+    await expect(lines(page).filter({ hasText: "hello 🐱 and 🎉 at 10:30: 🔥 :hea" })).toHaveCount(1);
+  });
+
   test("thread replies stay out of the channel by default; the root opens the panel", async ({ page }) => {
     await open(page);
     const msgs = page.getByTestId("messages");

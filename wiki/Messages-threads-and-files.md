@@ -72,6 +72,11 @@ people see, not what their devices received.
 To add or remove a reaction, enter `/react <msgid> <emoji>`, or select the message and
 press <kbd>+</kbd>. Sending the same reaction again removes it.
 
+In the desktop app, the reaction picker offers five common reactions and a field for any
+other. Type the start of an emoji's name in the field, such as `sha` for 🦈, and click one
+of the suggestions or press <kbd>Return</kbd> for the first. An emoji typed or pasted into
+the field is used as it is.
+
 ## Act on a selected message
 
 In the terminal client and the desktop app, you can select a message with the keyboard and

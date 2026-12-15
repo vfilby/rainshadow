@@ -8,7 +8,8 @@
   Keys: ↩ sends, ⇧↩ newline. ↑/↓ walk input history (TUI semantics; edit your last message
   with ⌥↑ then `e`). ⌥↑/⌥↓ select a line in the list. Tab completes only when the caret follows
   a word (nicks, #channels) or a `/command` prefix; otherwise Tab moves focus (audit A2).
-  The `/` autocomplete is an ARIA 1.2 combobox (audit A7). While a line is selected, the
+  The `/` autocomplete is an ARIA 1.2 combobox (audit A7); `:name` lists emoji in the same
+  combobox (lib/emoji.ts) and a finished `:joy:` becomes 😂 as it's typed. While a line is selected, the
   composer shows the select-mode line (keys P3).
 
   Pasting an invite link into a channel shows a join hint and is never sent by accident.
@@ -20,6 +21,7 @@
   import { selectKeys } from "../lib/conversation";
   import { submit } from "../lib/dispatch";
   import { pastedName } from "../lib/files";
+  import { emojiQueryAt, searchEmoji, shortcodeAt, type EmojiHit } from "../lib/emoji";
   import { cleanLink, hasInviteLink, hhmm, isCreationLink, nickColorVar } from "../lib/format";
   import { errText } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
@@ -92,6 +94,59 @@
   const acOpen = $derived(ac.length > 0);
   const optId = (i: number) => `ac-${uid}-${i}`;
 
+  // Emoji by name (lib/emoji.ts): `:ca` lists cat, cactus…; ↑↓ move, ⇥ or ↩ picks, Esc
+  // dismisses that query. A finished `:joy:` becomes 😂 as it's typed.
+  let emojiHits = $state<EmojiHit[]>([]);
+  let emojiStart = 0;
+  let emojiIndex = $state(0);
+  /** Esc on the list: no suggestions for this `:word` while it's still being typed. */
+  let emojiDismissed: { start: number; query: string } | null = null;
+  const emojiOpen = $derived(emojiHits.length > 0);
+  const emojiOptId = (i: number) => `emoji-${uid}-${i}`;
+
+  /** Recompute the emoji suggestions for the text before the caret. */
+  function updateEmoji() {
+    const caret = ta?.selectionStart ?? text.length;
+    const q = emojiQueryAt(text, caret);
+    const d = emojiDismissed;
+    const dismissed = !!q && !!d && q.start === d.start && q.query.startsWith(d.query);
+    if (!dismissed) emojiDismissed = null;
+    const hits = q && !dismissed ? searchEmoji(q.query, 8) : [];
+    if (q && hits.length > 0) {
+      if (q.start !== emojiStart || hits[0]!.name !== emojiHits[0]?.name) emojiIndex = 0;
+      emojiStart = q.start;
+    }
+    emojiHits = hits;
+  }
+
+  function pickEmoji(i: number) {
+    const hit = emojiHits[Math.min(i, emojiHits.length - 1)];
+    const el = ta;
+    if (!hit || !el) return;
+    const caret = el.selectionStart ?? text.length;
+    const insert = `${hit.emoji} `;
+    text = text.slice(0, emojiStart) + insert + text.slice(caret);
+    const pos = emojiStart + insert.length;
+    emojiHits = [];
+    queueMicrotask(() => {
+      el.focus();
+      el.setSelectionRange(pos, pos);
+      autosize();
+    });
+  }
+
+  /** `:name:` just closed before the caret → the emoji, caret after it. */
+  function replaceShortcode() {
+    const el = ta;
+    if (!el) return;
+    const caret = el.selectionStart ?? text.length;
+    const sc = shortcodeAt(text, caret);
+    if (!sc) return;
+    text = text.slice(0, sc.start) + sc.emoji + text.slice(sc.end);
+    const pos = sc.start + sc.emoji.length;
+    queueMicrotask(() => el.setSelectionRange(pos, pos));
+  }
+
   $effect(() => {
     void app.backend.commandHelp().then((h) => (help = h)).catch(() => {});
   });
@@ -142,6 +197,8 @@
     linkHint = false;
     histPos = -1;
     acDismissed = false;
+    emojiHits = [];
+    emojiDismissed = null;
     queueMicrotask(autosize);
   }
 
@@ -297,6 +354,26 @@
         e.preventDefault();
         e.stopPropagation();
         acDismissed = true;
+        return;
+      }
+    }
+    // emoji suggestions (the same combobox)
+    if (emojiOpen && !e.isComposing) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        emojiIndex = (emojiIndex + (e.key === "ArrowDown" ? 1 : -1) + emojiHits.length) % emojiHits.length;
+        return;
+      }
+      if ((e.key === "Tab" && !e.altKey && !e.metaKey && !e.ctrlKey) || (e.key === "Enter" && !e.shiftKey)) {
+        e.preventDefault();
+        pickEmoji(emojiIndex);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        emojiDismissed = emojiQueryAt(text, ta?.selectionStart ?? text.length);
+        emojiHits = [];
         return;
       }
     }
@@ -464,6 +541,23 @@
           </li>
         {/each}
       </ul>
+    {:else if emojiOpen}
+      <ul class="ac emoji-ac" role="listbox" id="emoji-{uid}" aria-label="Emoji" data-testid="emoji-ac">
+        {#each emojiHits as hit, i (hit.emoji)}
+          <li role="option" id={emojiOptId(i)} aria-selected={i === emojiIndex} class:sel={i === emojiIndex}>
+            <button
+              tabindex="-1"
+              onmousedown={(e) => {
+                e.preventDefault();
+                pickEmoji(i);
+              }}
+            >
+              <span class="glyph" aria-hidden="true">{hit.emoji}</span> <span class="mono">:{hit.name}:</span>
+            </button>
+          </li>
+        {/each}
+        <li class="dim hint-line" aria-hidden="true"><kbd>↑↓</kbd> choose · <kbd>⇥</kbd> or <kbd>↩</kbd> insert · <kbd>esc</kbd> keep typing</li>
+      </ul>
     {/if}
 
     {#if linkHint}
@@ -534,20 +628,26 @@
         {placeholder}
         role="combobox"
         aria-autocomplete="list"
-        aria-expanded={acOpen}
-        aria-controls={acOpen ? `ac-${uid}` : undefined}
-        aria-activedescendant={acOpen ? optId(Math.min(acIndex, ac.length - 1)) : undefined}
+        aria-expanded={acOpen || emojiOpen}
+        aria-controls={acOpen ? `ac-${uid}` : emojiOpen ? `emoji-${uid}` : undefined}
+        aria-activedescendant={acOpen ? optId(Math.min(acIndex, ac.length - 1)) : emojiOpen ? emojiOptId(Math.min(emojiIndex, emojiHits.length - 1)) : undefined}
         aria-label={main ? `Message ${where}` : "Reply in thread"}
         aria-describedby={error ? `composer-error-${uid}` : `composer-hints-${uid}`}
         data-testid={main ? "composer" : "thread-composer"}
         spellcheck="true"
         {onkeydown}
         {onpaste}
-        oninput={() => {
+        oninput={(e) => {
           autosize();
           if (!hasInviteLink(text)) linkHint = false;
           acIndex = 0;
           acDismissed = false;
+          if (e instanceof InputEvent && e.data === ":") replaceShortcode();
+          updateEmoji();
+        }}
+        onclick={updateEmoji}
+        onkeyup={(e) => {
+          if (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End") updateEmoji();
         }}
       ></textarea>
       {#if canAttach}
@@ -608,11 +708,11 @@
     background: var(--bg-chat);
     font-size: 13px;
   }
-  /* Letter: the composer sits under the reading column */
+  /* Letter: the composer sits under the reading column, at the left like it */
   .composer.letter:not(.thread) .wrap {
     font-size: 14.5px;
     max-width: calc(66ch + 64px + 32px);
-    margin: 0 auto;
+    margin: 0;
     padding: 0 8px 0 52px;
   }
   .composer.letter:not(.thread) .wrap > * {
@@ -733,6 +833,22 @@
   }
   .ac li.sel button {
     background: var(--accent-soft);
+  }
+  /* by the text, not across the whole box */
+  .emoji-ac {
+    right: auto;
+    min-width: 260px;
+    max-width: 100%;
+  }
+  .emoji-ac .glyph {
+    display: inline-block;
+    width: 1.6em;
+    font-size: 15px;
+    text-align: center;
+  }
+  .emoji-ac .hint-line {
+    padding: 4px 8px 2px;
+    font-size: 11px;
   }
   .hint-card {
     display: flex;

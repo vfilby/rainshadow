@@ -107,6 +107,35 @@ test.describe("conversation", () => {
     await expect(l.getByTestId("act-react")).toBeFocused();
   });
 
+  test("the reaction picker's other field suggests emoji by name; ↩ takes the first", async ({ page }) => {
+    await open(page);
+    const l = lines(page).filter({ hasText: "mailboxes rotate" });
+    await l.hover();
+    await l.getByTestId("act-react").click();
+    const picker = page.getByTestId("reaction-picker");
+    const field = picker.getByRole("textbox", { name: /Other reaction/ });
+    await field.fill("sha");
+    const suggest = picker.getByTestId("reaction-suggest");
+    await expect(suggest.getByRole("button").first()).toHaveAccessibleName("React shark");
+    // ↓ walks into the suggestions, ←/→ along them, ↑ back to the field
+    await field.press("ArrowDown");
+    await expect(suggest.getByRole("button").first()).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(suggest.getByRole("button").nth(1)).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(field).toBeFocused();
+    await field.press("Enter");
+    await expect(picker).toBeHidden();
+    await expect(l.getByTestId("reaction").filter({ hasText: "🦈" })).toHaveCount(1);
+    // an emoji typed as is goes through unchanged
+    await l.hover();
+    await l.getByTestId("act-react").click();
+    await picker.getByRole("textbox", { name: /Other reaction/ }).fill("🐙");
+    await expect(picker.getByTestId("reaction-suggest")).toHaveCount(0);
+    await picker.getByRole("textbox", { name: /Other reaction/ }).press("Enter");
+    await expect(l.getByTestId("reaction").filter({ hasText: "🐙" })).toHaveCount(1);
+  });
+
   test("select mode: ⌥↑ selects, ↑↓ move, letters act, Esc returns to the composer", async ({ page }) => {
     await open(page);
     await composer(page).click();

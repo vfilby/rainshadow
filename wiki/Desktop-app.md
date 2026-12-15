@@ -17,7 +17,9 @@ action in the app also has a slash command that you can type in the composer. Se
 
 ## Layout
 
-The window has a sidebar, the conversation, and an optional panel on the right.
+The window has a sidebar, the conversation, and an optional panel on the right. To
+resize the sidebar or the thread panel, drag the line between it and the conversation.
+Double-click the line to go back to the default width.
 
 ### Sidebar
 
@@ -63,6 +65,13 @@ shows what the command does, who sees it, and whether you can undo it.
 Press <kbd>Return</kbd> to send and <kbd>Shift</kbd>+<kbd>Return</kbd> for a new line.
 Attach files with the attach button, by dropping them, or by pasting.
 
+To insert an emoji, type a colon and the start of its name, such as `:tada`. A list of
+matching emoji appears; press <kbd>Up arrow</kbd> or <kbd>Down arrow</kbd> to choose one
+and <kbd>Tab</kbd> or <kbd>Return</kbd> to insert it, or press <kbd>Escape</kbd> to keep
+typing. A complete name between colons, such as `:joy:`, becomes the emoji as soon as you
+type the closing colon. Names follow the usual shortcodes (`:+1:`, `:fire:`, `:rocket:`)
+and the Unicode names in lowercase with underscores.
+
 ### What the server sees
 
 **What the server sees**, in the network menu and in **Details**, explains what the
@@ -93,7 +102,7 @@ In **Jump to or run…**, type a number to open that conversation, `#` to search
 | Shortcut | Action |
 |---|---|
 | <kbd>Option</kbd>+<kbd>Up arrow</kbd> | Select the newest message; then use the keys in [Act on a selected message](Messages-threads-and-files#act-on-a-selected-message) |
-| <kbd>Tab</kbd> | Complete a nick, channel, or command |
+| <kbd>Tab</kbd> | Complete a nick, channel, command, or `:emoji` name |
 | <kbd>Up arrow</kbd>, <kbd>Down arrow</kbd> | Step through what you typed before (in an empty composer) |
 
 ### Panels and windows
@@ -124,7 +133,7 @@ In **Jump to or run…**, type a number to open that conversation, `#` to search
 The app has two message layouts. To switch, press <kbd>Command</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>.
 
 - **Letter** groups consecutive messages from the same person under one name, in a
-  centered column.
+  reading column at the left of the conversation.
 - **Log** shows one line per message, like an IRC client. To change the width of the nick
   column, drag the line between the nicks and the messages. Double-click it to go back to
   the default width.

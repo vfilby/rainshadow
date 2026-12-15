@@ -99,6 +99,8 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   notifications: true,
   notification_detail: "name_only",
   nick_width: 10,
+  sidebar_width: 248,
+  thread_width: 468,
   show_msgids: false,
   nicklist_visible: true,
   threads_inline: false,
@@ -1007,6 +1009,8 @@ export class MockBackend implements Backend {
       ...s,
       poll_ms: Math.max(250, Math.round(s.poll_ms)),
       font_size: Math.min(22, Math.max(10, Math.round(s.font_size))),
+      sidebar_width: Math.min(480, Math.max(180, Math.round(s.sidebar_width))),
+      thread_width: Math.min(900, Math.max(320, Math.round(s.thread_width))),
     };
     if (this.persist) {
       try {
