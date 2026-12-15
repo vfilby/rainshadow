@@ -14,6 +14,7 @@ No protocol bump and no server change. This release works with 0.2.94 clients an
 
 - Members now also compare the state of secret and invite-only channels, pairwise: a client tells up to 3 other members of the channel what it sees, each inside a private conversation it already has with them. A member whose copy differs sees the same warning as for open channels. Nobody outside the pair learns who is in the channel. Private conversations themselves are still unchecked (#8, narrowed).
 - When someone fills an open channel's join slots with junk, a member's client moves the channel to a fresh state after a minute, and the channel takes joins again. If the flooding goes on, the wait doubles each time, up to an hour, so it can't make members commit without end. Someone turned away while the slots are full is told to try again later or ask for an `/invite` (#11, narrowed).
+- The "has joined" line for a newcomer to the network counts people again, not devices. With two members and one of them on four devices it said "5 can read from here on"; it now says 2, like every other join and leave line.
 
 ### KeyPackage stores only their device can fill, invitations other members can't see
 

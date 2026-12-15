@@ -2685,7 +2685,8 @@ impl Engine {
                 let new = self.display_nick(net, &sender);
                 if !had && sender != me {
                     let where_ = self.net(net).map(|n| n.name.clone()).unwrap_or_default();
-                    let count = self.network_members(net).map(|v| v.len()).ok();
+                    // People, not leaves: a member on several devices is one reader.
+                    let count = self.group_size(&GroupRef::Network(net));
                     let c = local::change(ChangeKind::Joined, Some(sender), &new, None, None, count);
                     self.seam(&b, "-->", format!("{new} has joined {where_}"), c);
                     // The joiner can't read what I said before its Welcome. Say again that

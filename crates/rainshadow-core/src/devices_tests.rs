@@ -408,6 +408,32 @@ async fn network_named(c: &crate::Client, name: &str) -> Option<crate::api::Netw
     c.networks().await.into_iter().find(|n| n.name == name)
 }
 
+/// A join seam counts people, not devices: with alice on two devices, a newcomer's "has
+/// joined" line says four can read (alice, bob, carol, the newcomer), not five.
+#[tokio::test]
+async fn a_join_seam_counts_people_not_devices() {
+    let n = setup().await;
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    settle(&[&n.alice, &phone, &n.bob, &n.carol]).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let eve = client(&n.t, dir.path()).await;
+    let link = n.alice.create_invite(n.net).await.unwrap();
+    eve.join_network(&link, "evenick").await.unwrap();
+    settle(&[&n.alice, &phone, &n.bob, &n.carol, &eve]).await;
+
+    for (who, c) in [("alice", &n.alice), ("phone", &phone), ("bob", &n.bob)] {
+        let h = c.history(&BufferId::Network(n.net), 200).await.unwrap();
+        let seam = h
+            .iter()
+            .find(|l| l.text == "evenick has joined fnet-network")
+            .and_then(|l| l.change.as_ref())
+            .unwrap_or_else(|| panic!("{who}: no join seam in {:?}", h.iter().map(|l| &l.text).collect::<Vec<_>>()));
+        assert_eq!(seam.can_read, Some(4), "{who}: people, not leaves");
+    }
+}
+
 /// A network I create on one device shows up on my other devices, as me, with my channels
 /// following; nobody else is dragged along.
 #[tokio::test]
