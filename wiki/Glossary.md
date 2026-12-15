@@ -91,6 +91,12 @@ network, and grant or remove op status. Ops show with `@` before their nick.
 
 A channel listed in the network's directory that anyone on the network can join.
 
+### post-quantum
+
+Resistant to attacks by a quantum computer. rainshadow's key agreement is post-quantum: it
+combines X25519 with ML-KEM-768 so that recorded traffic can't be decrypted later. Its
+signatures aren't yet. See [Post-quantum](Post-quantum).
+
 ### push relay
 
 A small service, `rainshadow-push`, that wakes iPhones for notifications. It isn't part
@@ -120,3 +126,8 @@ can't read messages. See [Run a server](Run-a-server).
 The characters after `~` in a secret channel's name, such as `n7edv4` in
 `#offshore~n7edv4`. Every member sees the same tag. It tells apart secret channels with
 the same name.
+
+### X-Wing
+
+The hybrid key encapsulation used inside MLS and for notifications: X25519 and ML-KEM-768
+combined, so an attacker has to break both. See [Post-quantum](Post-quantum).

@@ -33,6 +33,7 @@ The documentation is in the [wiki](https://github.com/vfilby/rainshadow/wiki).
 - [Run a server](https://github.com/vfilby/rainshadow/wiki/Run-a-server)
 - [Security deep dive](https://github.com/vfilby/rainshadow/wiki/Security-deep-dive)
 - [Cryptography](https://github.com/vfilby/rainshadow/wiki/Cryptography)
+- [Post-quantum](https://github.com/vfilby/rainshadow/wiki/Post-quantum)
 - [Build from source](https://github.com/vfilby/rainshadow/wiki/Build-from-source)
 - [Protocol specification](SPEC.md)
 - [Changelog](CHANGELOG.md)

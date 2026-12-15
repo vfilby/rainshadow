@@ -8,6 +8,14 @@ release lists its commits.
 
 ## Unreleased
 
+### Post-quantum status page
+
+- The wiki's Post-quantum page says what already resists a quantum computer, lists every
+  classical primitive that remains, and tracks what the OpenMLS 0.10 upgrade, the final MLS
+  ciphersuite code points, and ML-DSA signatures wait on. SPEC §12 and §14 and the Security
+  deep dive now state the signature roadmap accurately: the MLS draft offers pure ML-DSA-44,
+  not a hybrid, and OpenMLS 0.10 is a protocol break.
+
 ### Pairwise checks for secret channels, self-healing join slots
 
 No protocol bump and no server change. This release works with 0.2.94 clients and servers, in any mix. Existing data directories load as they are.

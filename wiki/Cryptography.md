@@ -105,13 +105,16 @@ X-Wing combines X25519 and ML-KEM-768. An attacker has to break both to recover 
 secret, so MLS key agreement resists an adversary who records traffic now and has a quantum
 computer later.
 
-Signatures are still Ed25519 only, because OpenMLS doesn't yet offer a hybrid signature for
-this ciphersuite. A future quantum computer could forge signatures, but only for live attacks
-at that time. It couldn't use them to decrypt recorded traffic. Moving to hybrid ML-DSA
-signatures is on the roadmap.
+Signatures are still Ed25519 only. A future quantum computer could forge signatures, but only
+for live attacks at that time. It couldn't use them to decrypt recorded traffic. The MLS
+post-quantum draft offers pure ML-DSA-44 for this, not a hybrid, and the libcrux provider
+rainshadow uses doesn't implement it yet.
 
 TLS uses the X25519MLKEM768 hybrid when the server supports it, so the transport layer has the
 same property.
+
+The [Post-quantum](Post-quantum) page lists every classical primitive that remains, what's
+being done about each, and what the OpenMLS 0.10 upgrade changes.
 
 ### Group labels
 
@@ -563,6 +566,7 @@ was introduced, not the current protocol version.
 
 - [Security deep dive](Security-deep-dive): threat model, what each party learns, and known
   limitations.
+- [Post-quantum](Post-quantum): what resists a quantum computer today and what's still to do.
 - [`SPEC.md`](https://github.com/vfilby/rainshadow/blob/main/SPEC.md): the full protocol.
 - [`crates/rainshadow-proto/src/kdf.rs`](https://github.com/vfilby/rainshadow/blob/main/crates/rainshadow-proto/src/kdf.rs)
   and [`seal.rs`](https://github.com/vfilby/rainshadow/blob/main/crates/rainshadow-proto/src/seal.rs):

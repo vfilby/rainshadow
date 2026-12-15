@@ -24,7 +24,7 @@ rainshadow protects:
 - **The future, after someone leaves.** When a member is removed, keys change. They can't read
   anything sent afterwards, and they lose the ability to write to the server.
 - **Recorded traffic, from future quantum computers.** Key agreement uses a hybrid of X25519 and
-  ML-KEM-768.
+  ML-KEM-768. Signatures are still classical; see [Post-quantum](Post-quantum).
 - **Your data on a lost device.** Local data is encrypted under a passcode by default.
 
 rainshadow doesn't protect:
@@ -392,8 +392,8 @@ with the proposed fix in it.
 | Key squatting | A removed member with a modified client can keep write access to the network's storage for up to about 7 days. They can't read anything or write to any group's mailbox. | Per-network quotas. The server can't check a rotation against epoch keys, because the removed member holds the keys of the epoch the removal is posted in. |
 | L7 | Size buckets let the server tell members' commits from chat, and it sees which entries are external commits. | Pad commits and chat to shared sizes, with decoy traffic. |
 | At rest | Plaintext from before encryption can survive in snapshots and backups; file sizes and counts show. Rollback checks rely on a record outside the data directory, which on desktops is a file that someone who can write the data directory can usually write too. | Pad file sizes; keep the record in the Keychain on the desktop; hardware-backed counters where available. |
-| Signatures | MLS signatures are classical Ed25519. | Hybrid ML-DSA signatures when OpenMLS supports them. |
-| Pinned dependencies | OpenMLS 0.9 pins a libcrux KEM and DRBG with known panics on malformed input, and a SQLite build with a known CVE. Clients length-check every key before libcrux sees it, and the server only ever binds client bytes as values. `cargo audit` runs in CI; `.cargo/audit.toml` lists each accepted advisory with its reason. | Move to OpenMLS 0.10 and its libcrux backend when released. |
+| Signatures | MLS signatures, and rainshadow's own signatures outside MLS, are classical Ed25519. A quantum attacker could forge them in a live attack, not read recorded traffic. | ML-DSA-44 through ciphersuite `0x0020` of the MLS post-quantum draft, once rainshadow's crypto provider implements it, with the OpenMLS 0.10 migration or a later protocol bump. The draft has no hybrid signature. See [Post-quantum](Post-quantum). |
+| Pinned dependencies | OpenMLS 0.9 pins a libcrux KEM and DRBG with known panics on malformed input, and a SQLite build with a known CVE. Clients length-check every key before libcrux sees it, and the server only ever binds client bytes as values. `cargo audit` runs in CI; `.cargo/audit.toml` lists each accepted advisory with its reason. | Move to OpenMLS 0.10 and its libcrux backend when released. 0.10 changes how the X-Wing KEM derives keys, so this is a protocol version bump with a migration, not a dependency bump. See [Post-quantum](Post-quantum). |
 
 These are accepted: they can't be prevented, or they're how the design works. Their issues
 are closed.

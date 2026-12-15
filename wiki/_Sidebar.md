@@ -35,6 +35,7 @@
 
 - [Security deep dive](Security-deep-dive)
 - [Cryptography](Cryptography)
+- [Post-quantum](Post-quantum)
 - [Security updates](Security-updates)
 
 **Contribute**
