@@ -191,6 +191,51 @@ fn lifecycle_setup_lock_unlock_erase() {
     assert_eq!(app.call_with("erase_all", PASSCODE.as_bytes())["phase"], "setup");
 }
 
+/// Declining a passcode (SPEC §9.1): plaintext files that open without one, a passcode added
+/// and removed again from Settings, and erasing without one.
+#[test]
+fn lifecycle_without_passcode() {
+    let _host = BIOMETRIC_HOST.lock().unwrap_or_else(|e| e.into_inner());
+    let app = App::new();
+    assert_eq!(app.call("app_info", json!({}))["phase"], "setup");
+    let info = app.call("open_plain", json!({}));
+    assert_eq!((info["phase"].clone(), info["encrypted"].clone()), (json!("running"), json!(false)));
+    assert_eq!(app.call("networks", json!({})), json!([]));
+    // Nothing to remove, and biometrics have no key to wrap.
+    assert_eq!(app.err_with("remove_passcode", PASSCODE.as_bytes())["kind"], "invalid");
+    app.call("set_biometric_availability", json!({"available": true}));
+    assert_eq!(app.err("set_biometric", json!({"enabled": true}))["kind"], "invalid");
+    assert_eq!(app.call("app_info", json!({}))["biometric_unlock"], false);
+
+    // Locking stops the core; the dir shows as locked but opens again without a passcode.
+    let info = app.call("lock", json!({}));
+    assert_eq!((info["phase"].clone(), info["encrypted"].clone()), (json!("locked"), json!(false)));
+    assert_eq!(app.err("networks", json!({}))["kind"], "locked");
+    app.err_with("unlock", PASSCODE.as_bytes());
+    assert_eq!(app.call("open_plain", json!({}))["phase"], "running");
+
+    // A passcode added later encrypts in place; from then on `open_plain` is refused.
+    assert_eq!(app.err_with("add_passcode", "short".as_bytes())["kind"], "invalid");
+    let info = app.call_with("add_passcode", PASSCODE.as_bytes());
+    assert_eq!((info["phase"].clone(), info["encrypted"].clone()), (json!("running"), json!(true)));
+    assert_eq!(app.err_with("add_passcode", PASSCODE.as_bytes())["kind"], "invalid");
+    assert_eq!(app.call("lock", json!({}))["encrypted"], true);
+    assert_eq!(app.err("open_plain", json!({}))["kind"], "invalid");
+    assert_eq!(app.call_with("unlock", PASSCODE.as_bytes())["phase"], "running");
+
+    // Removing it needs it, and drops the biometric wrapping with it.
+    let (ok, _) = app.raw("enable_biometric_key", json!({}), &[]);
+    assert!(ok);
+    assert_eq!(app.call("app_info", json!({}))["biometric_unlock"], true);
+    assert_eq!(app.err_with("remove_passcode", "wrong passcode".as_bytes())["kind"], "wrong_passcode");
+    let info = app.call_with("remove_passcode", PASSCODE.as_bytes());
+    assert_eq!((info["encrypted"].clone(), info["biometric_unlock"].clone()), (json!(false), json!(false)));
+    assert_eq!(app.call("networks", json!({})), json!([]));
+
+    // Erasing a dir without a passcode needs none.
+    assert_eq!(app.call_with("erase_all", &[])["phase"], "setup");
+}
+
 /// Passcodes and the biometric wrapping key cross the bridge as the call's body (bytes the
 /// app wipes), never inside JSON arguments, which the apps can only build as immutable
 /// strings (#20). The old JSON forms are refused, so nothing sends a secret that way by

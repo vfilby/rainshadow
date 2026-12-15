@@ -13,7 +13,9 @@ the list and the conversation side by side.
 ## Get in
 
 1. Open the app and tap **Get started**.
-2. Choose a passcode of at least 8 characters, and enter it twice.
+2. Choose a passcode of at least 8 characters and enter it twice, or tap **Continue without
+   a passcode**. Without one, your data is protected by your phone's screen lock only, and
+   the app stays open when you leave it. You can set a passcode later in Settings.
 3. Tap **Create a network** if you have a creation link, or **Join a network** if you have
    an invite link or a device link.
 4. Tap **Scan QR** to scan the link from another screen, or paste it. Android asks for
@@ -23,24 +25,32 @@ For the full steps, see [Getting started](Getting-started).
 
 ## Lock and unlock
 
-The app locks whenever it leaves the foreground: when you go to the home screen, switch
-apps, or turn off the screen. If you open a system screen from the app on purpose, such as
-the photo picker, the share sheet, or a camera permission prompt, it waits up to two
-minutes for you to come back, then locks.
+With a passcode, the app locks whenever it leaves the foreground: when you go to the home
+screen, switch apps, or turn off the screen. If you open a system screen from the app on
+purpose, such as the photo picker, the share sheet, or a camera permission prompt, it waits
+up to two minutes for you to come back, then locks.
 
-- To turn on biometric unlock, open **Settings** and turn on
-  **Unlock with fingerprint or face**. It needs a strong biometric, and enrolling a new
+- Biometric unlock saves typing the passcode each time. The setup screen offers it, and the
+  app asks once more after a passcode unlock if the phone can do it. To turn it on or off
+  later, open **Settings** and use **Unlock with fingerprint or face**. It needs a strong
+  biometric (a fingerprint, or face unlock that Android rates as strong), and enrolling a new
   fingerprint or face turns it off.
 - To lock right away, tap **Lock now** in Settings.
 - To change the passcode, tap **Change passcode** in Settings.
+- To go without a passcode, tap **Remove passcode…** in Settings and enter the current one.
+  To add one later, tap **Set a passcode…**.
+
+Without a passcode, the app doesn't lock, and your data is protected by your phone's screen
+lock only. Biometric unlock isn't offered, because there is nothing to unlock.
 
 For details, see [Protect your data](Protect-your-data#ios-and-android-apps).
 
 ## Screenshots
 
-By default, Android doesn't allow screenshots or screen recordings of rainshadow, and the
-app switcher shows a blank card. To allow screenshots, open **Settings** and turn off
-**Block screenshots** under **Privacy**.
+Screenshots and screen recordings are allowed, so you can send someone a screenshot of an
+error. To block them, open **Settings** and turn on **Block screenshots** under **Privacy**;
+the app switcher then shows a blank card too. Blocking only stops this phone's own
+screenshots, not another camera.
 
 ## Network notices and commands
 
@@ -96,7 +106,7 @@ update it; until they do, everything keeps working.
 ## Erase the app's data
 
 To remove everything from the device, tap **Erase everything on this device…** in Settings
-and enter your passcode. This can't be undone.
+and enter your passcode, if you have one. This can't be undone.
 
 ## What's not in the Android app yet
 

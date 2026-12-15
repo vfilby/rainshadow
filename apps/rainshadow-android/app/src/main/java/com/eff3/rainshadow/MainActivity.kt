@@ -35,8 +35,10 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * FLAG_SECURE (on unless turned off in Settings): no screenshots or screen recordings of
-     * rainshadow, and the app switcher shows a blank card instead of messages.
+     * FLAG_SECURE (off unless turned on in Settings): no screenshots or screen recordings of
+     * rainshadow, and the app switcher shows a blank card instead of messages. Off by default
+     * because it keeps people from screenshotting an error to ask for help, while anyone with
+     * a second camera gets around it.
      */
     private fun applySecureFlag(on: Boolean) {
         if (on) window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)

@@ -19,7 +19,7 @@ server or checks for messages until you unlock.
 | Desktop app | On by default; you can decline on first run | Passcode, Touch ID (signed builds only) |
 | Terminal client | On by default; you can decline on first run | Passcode, typed or from a password manager |
 | iOS app | Always on | Passcode, Face ID |
-| Android app | Always on | Passcode, fingerprint or face |
+| Android app | On by default; you can decline on first run or remove the passcode later | Passcode, fingerprint or face |
 
 Passcodes are at least 8 characters. Each passcode guess takes noticeable work, which
 slows down anyone trying to guess it. The phone apps also wait longer after each of three
@@ -85,14 +85,18 @@ one passcode. See [Desktop app](Desktop-app#data-directory).
 
 ## iOS and Android apps
 
-The phone apps always encrypt. On first run, you choose a passcode before anything is
-written.
+The iOS app always encrypts: on first run, you choose a passcode before anything is written.
+The Android app asks for one too, and also offers **Continue without a passcode**. Without
+one, your data is stored in files only the app can read while the phone is unlocked,
+protected by the phone's screen lock alone, and the app doesn't lock. To add a passcode
+later, tap **Set a passcode…** in Settings; to drop it, tap **Remove passcode…** and enter
+the current one.
 
 ### Lock and unlock
 
-The app locks whenever it leaves the foreground: when you go to the home screen, switch
-apps, or turn off the screen. Locking shuts down rainshadow's core and drops every
-decrypted message and image from memory. To unlock, use your passcode or biometrics.
+With a passcode, the app locks whenever it leaves the foreground: when you go to the home
+screen, switch apps, or turn off the screen. Locking shuts down rainshadow's core and drops
+every decrypted message and image from memory. To unlock, use your passcode or biometrics.
 
 On Android, opening a system screen on purpose, such as the photo picker or the share
 sheet, waits up to two minutes for you to come back before it locks.
@@ -102,7 +106,8 @@ To lock right away, tap **Lock now** in Settings.
 ### Use Face ID or fingerprint unlock
 
 - iOS: in Settings, turn on **Unlock with Face ID**.
-- Android: in Settings, turn on **Unlock with fingerprint or face**.
+- Android: in Settings, turn on **Unlock with fingerprint or face**. The setup screen offers
+  it, and the app asks once more after a passcode unlock when the phone can do it.
 
 Enrolling a new face or fingerprint on the device turns off biometric unlock for
 rainshadow, so someone who adds their own fingerprint can't unlock it. The passcode always
@@ -118,7 +123,7 @@ To remove your identity, keys, networks, and history from a phone, do the follow
 
 1. In Settings, tap **Erase everything on this iPhone…** or
    **Erase everything on this device…**.
-2. Enter your passcode.
+2. Enter your passcode, if the device has one.
 3. Tap **Erase everything**.
 
 **Caution:** Erasing can't be undone. If this was your only device on a network, you're
@@ -126,9 +131,10 @@ no longer on it.
 
 ### Other protections on phones
 
-- The app switcher shows a cover instead of your messages.
-- On Android, screenshots and screen recordings are blocked by default. To allow them, turn
-  off **Block screenshots** under **Privacy** in Settings. iOS can't block screenshots.
+- On iOS, the app switcher shows a cover instead of your messages.
+- On Android, screenshots are allowed, so you can send someone a picture of an error. To
+  block screenshots and screen recordings, and blank the app switcher card, turn on
+  **Block screenshots** under **Privacy** in Settings. iOS can't block screenshots.
 - The app's data is excluded from cloud backups and device-to-device transfers.
 - The iOS app refuses third-party keyboards. The Android app asks keyboards not to learn
   from what you type.

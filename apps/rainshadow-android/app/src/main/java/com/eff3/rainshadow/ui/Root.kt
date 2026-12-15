@@ -26,10 +26,12 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,6 +61,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import com.eff3.rainshadow.core.AppModel
 import com.eff3.rainshadow.core.Core
+import com.eff3.rainshadow.core.CoreError
 import kotlinx.coroutines.launch
 
 /** Routes on the core's phase (setup / locked / running / error). */
@@ -69,11 +72,64 @@ fun Root(activity: FragmentActivity) {
         when (phase) {
             null -> Sky()
             "setup" -> SetupScreen(activity)
-            "locked" -> LockScreen(activity)
-            "running" -> HomeScreen(activity)
+            "locked" -> if (AppModel.encrypted) LockScreen(activity) else OpenPlainScreen()
+            "running" -> {
+                HomeScreen(activity)
+                BiometricOfferDialog(activity)
+            }
             else -> StartupErrorScreen()
         }
     }
+}
+
+/** A data dir without a passcode and the core not running (a fresh process, or after "Lock
+ *  now"): open it straight away; nothing to ask. */
+@Composable
+private fun OpenPlainScreen() {
+    LaunchedEffect(AppModel.lockGen) { if (!AppModel.busy) AppModel.openPlain() }
+    Sky {
+        Column(
+            Modifier.fillMaxSize().safeDrawingPadding().padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+        ) {
+            Mark(96.dp)
+            AppModel.authError?.let {
+                Spacer(Modifier.height(16.dp))
+                Text(it, color = Moon.copy(alpha = 0.8f), textAlign = TextAlign.Center)
+                Spacer(Modifier.height(16.dp))
+                Box(Modifier.widthIn(max = 360.dp)) {
+                    PrimaryButton("Try again", onClick = { AppModel.openPlain() }, busy = AppModel.busy)
+                }
+            }
+        }
+    }
+}
+
+/** Once, after a passcode unlock on a device that can do it: switch to biometrics. */
+@Composable
+private fun BiometricOfferDialog(activity: FragmentActivity) {
+    if (!AppModel.biometricOffer) return
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = { AppModel.markBiometricAsked() },
+        title = { Text("Unlock with your fingerprint or face?") },
+        text = { Text("Skip typing the passcode when you come back to rainshadow. The passcode keeps working, and Settings has the switch.") },
+        confirmButton = {
+            TextButton(onClick = {
+                AppModel.markBiometricAsked()
+                scope.launch {
+                    try {
+                        AppModel.setBiometric(true, activity)
+                    } catch (e: CoreError) {
+                        if (e.kind != "cancelled") AppModel.toast = e.message
+                    } catch (e: Exception) {
+                        AppModel.toast = e.message
+                    }
+                }
+            }) { Text("Turn on") }
+        },
+        dismissButton = { TextButton(onClick = { AppModel.markBiometricAsked() }) { Text("Not now") } },
+    )
 }
 
 @Composable
@@ -209,7 +265,7 @@ private fun SetupScreen(activity: FragmentActivity) {
                 if (step == 0) {
                     Point(Icons.Outlined.Shield, "End-to-end encrypted", "Messages are sealed with MLS and a post-quantum key exchange before they leave this device.")
                     Point(Icons.Outlined.Inbox, "A server that knows nothing", "The relay stores sealed blobs under rotating, random-looking addresses. No accounts, no names.")
-                    Point(Icons.Outlined.Key, "Keys stay here", "Your identity and history are encrypted on this device with a passcode you choose now.")
+                    Point(Icons.Outlined.Key, "Keys stay here", "Your identity and history never leave this device. A passcode you choose now encrypts them, or you can go without one.")
                     Spacer(Modifier.height(4.dp))
                     PrimaryButton("Get started", onClick = { step = 1 }, modifier = Modifier.testTag("get-started"))
                 } else {
@@ -234,18 +290,37 @@ private fun SetupScreen(activity: FragmentActivity) {
                         onClick = {
                             val p = passcode
                             val withBiometric = biometric && AppModel.biometricOffered
+                            // Switched off on purpose: don't offer again after the next unlock.
+                            if (!biometric && AppModel.biometricOffered) AppModel.markBiometricAsked()
                             scope.launch {
                                 AppModel.setup(p).join()
                                 passcode = ""
                                 confirm = ""
                                 // Failing here (no fingerprint enrolled, prompt cancelled) isn't
-                                // fatal: the passcode works, and Settings can turn it on later.
+                                // fatal: the passcode works, and the offer comes back once after
+                                // the next passcode unlock; Settings has the switch too.
                                 if (withBiometric && AppModel.phase == "running") {
                                     runCatching { AppModel.setBiometric(true, activity) }
                                 }
                             }
                         },
                     )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Or skip the passcode. Your messages and keys are then protected by your phone's screen lock only, and the app stays open when you leave it. You can set a passcode later in Settings.",
+                        color = Moon.copy(alpha = 0.6f), fontSize = 12.sp,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            passcode = ""
+                            confirm = ""
+                            AppModel.openPlain()
+                        },
+                        enabled = !AppModel.busy,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("no-passcode"), shape = CircleShape,
+                    ) {
+                        Text("Continue without a passcode", color = Moon)
+                    }
                 }
             }
         }

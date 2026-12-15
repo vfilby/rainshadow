@@ -89,8 +89,10 @@ object AppModel {
         private set
     var pollMs by mutableIntStateOf(Platform.prefs.getInt("pollMs", 2000))
         private set
-    /** FLAG_SECURE: no screenshots, screen recording or app-switcher thumbnails. */
-    var blockScreenshots by mutableStateOf(Platform.prefs.getBoolean("blockScreenshots", true))
+    /** FLAG_SECURE: no screenshots, screen recording or app-switcher thumbnails. Off by
+     *  default: it stops people sharing a screenshot of an error, and anyone with another
+     *  camera gets around it anyway. */
+    var blockScreenshots by mutableStateOf(Platform.prefs.getBoolean("blockScreenshots", false))
         private set
     var checkUpdates by mutableStateOf(Platform.prefs.getBoolean("checkUpdates", true))
         private set
@@ -104,6 +106,10 @@ object AppModel {
     }
 
     val phase: String? get() = info?.phase
+
+    /** The data dir has a passcode. False: the user declined one (SPEC §9.1); the files are
+     *  plaintext, `openPlain` opens them without asking, and leaving the app doesn't lock. */
+    val encrypted: Boolean get() = info?.encrypted != false
 
     fun boot() {
         if (booted) return
@@ -141,7 +147,11 @@ object AppModel {
 
     fun setup(passcode: String) = auth { info = Core.callSecret("setup", Core.passcodeBytes(passcode)) }
 
-    fun unlock(passcode: String) = auth { info = Core.callSecret("unlock", Core.passcodeBytes(passcode)) }
+    fun unlock(passcode: String) = auth(typedPasscode = true) { info = Core.callSecret("unlock", Core.passcodeBytes(passcode)) }
+
+    /** No passcode: a fresh dir is made with plaintext files (setup's "Continue without a
+     *  passcode"), and such a dir is opened again after a lock or in a fresh process. */
+    fun openPlain() = auth { info = Core.call("open_plain") }
 
     /** Offer biometric unlock: the vault has the wrapping, this device has the sealed key. */
     val biometricReady: Boolean get() = info?.biometricUnlock == true && Biometric.hasSealedKey()
@@ -152,7 +162,27 @@ object AppModel {
         auth(quietCancel = true) { info = Biometric.unlock(activity) }
     }
 
-    private fun auth(quietCancel: Boolean = false, f: suspend () -> Unit): Job = scope.launch {
+    /**
+     * Typing the passcode every time is the main reason the app feels like a hassle, so
+     * biometric unlock is offered once more after a passcode unlock (or after a passcode is
+     * set) when the device can do it and it isn't on: a dialog over the home screen. Asked
+     * once; either answer is remembered, and Settings keeps the switch.
+     */
+    var biometricOffer by mutableStateOf(false)
+        private set
+
+    private val biometricAsked: Boolean get() = Platform.prefs.getBoolean("biometricAsked", false)
+
+    fun markBiometricAsked() {
+        biometricOffer = false
+        Platform.prefs.edit().putBoolean("biometricAsked", true).apply()
+    }
+
+    private fun offerBiometricOnce() {
+        if (biometricOffered && !biometricReady && !biometricAsked) biometricOffer = true
+    }
+
+    private fun auth(quietCancel: Boolean = false, typedPasscode: Boolean = false, f: suspend () -> Unit): Job = scope.launch {
         busy = true
         authError = null
         val gen = lockGen
@@ -169,6 +199,7 @@ object AppModel {
                 if (info?.biometricUnlock == true && !Biometric.hasSealedKey()) {
                     runCatching { info = Core.call("set_biometric", args("enabled" to false)) }
                 }
+                if (typedPasscode) offerBiometricOnce()
                 reloadAll()
                 checkForUpdate()
             }
@@ -243,6 +274,18 @@ object AppModel {
         info = Core.callSecret("change_passcode", body)
     }
 
+    /** Encrypt a data dir that has no passcode (Settings → "Set a passcode"). */
+    suspend fun addPasscode(passcode: String) {
+        info = Core.callSecret("add_passcode", Core.passcodeBytes(passcode))
+        offerBiometricOnce()
+    }
+
+    /** Back to plaintext files (Settings → "Remove passcode"); the sealed biometric key goes too. */
+    suspend fun removePasscode(passcode: String) {
+        info = Core.callSecret("remove_passcode", Core.passcodeBytes(passcode))
+        Biometric.forget()
+    }
+
     suspend fun setBiometric(on: Boolean, activity: FragmentActivity) {
         info = if (on) Biometric.enable(activity) else Biometric.disable()
     }
@@ -269,7 +312,8 @@ object AppModel {
     }
 
     fun onBackground() {
-        if (phase == null) return
+        // Without a passcode there's no key to drop: the app stays open, like any other.
+        if (phase == null || !encrypted) return
         pendingLock?.cancel()
         // Always, not only when running: an unlock may be in flight (Argon2id takes a
         // moment), and the core refuses to start after a lock it didn't see coming.
@@ -603,6 +647,8 @@ sealed interface Sheet {
     data class React(val line: ChatLine) : Sheet
     data class Image(val line: ChatLine) : Sheet
     data object ChangePasscode : Sheet
+    data object SetPasscode : Sheet
+    data object RemovePasscode : Sheet
     data object Erase : Sheet
     data class Scan(val found: (String) -> Unit) : Sheet
     // Account recovery (SPEC §3.3).

@@ -310,7 +310,11 @@ The iOS and Android apps add protections for devices that are often lost or stol
 - Data is excluded from cloud backups and device transfers, because restored MLS state would
   break your groups.
 - The iOS app refuses third-party keyboards and hides content in the app switcher. The Android
-  app blocks screenshots by default and asks keyboards not to learn from what you type.
+  app asks keyboards not to learn from what you type, and can block screenshots (off by
+  default, so people can screenshot an error; it never stopped another camera).
+- The Android app lets you go without a passcode. Your data is then protected by the phone's
+  screen lock only (Android's file-based encryption), and the app doesn't lock when you leave
+  it. The iOS app always has a passcode.
 - Invite and device links copied to the clipboard expire after two minutes.
 - Photos are re-encoded before sending, which removes location and other EXIF data.
 

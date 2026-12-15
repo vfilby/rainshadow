@@ -279,7 +279,13 @@ fun SettingsSheet(activity: FragmentActivity) {
     var biometricBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     SheetScaffold("Settings") {
-        FormSection("Security", "Everything on this device is encrypted with your passcode. rainshadow locks whenever you leave it.") {
+        if (!AppModel.encrypted) FormSection(
+            "Security",
+            "No passcode: your messages and keys on this device are protected by your phone's screen lock only, and rainshadow stays open when you leave it. A passcode encrypts them, with fingerprint or face unlock as the shortcut.",
+        ) {
+            ActionRow("Set a passcode…") { AppModel.present(Sheet.SetPasscode) }
+        }
+        else FormSection("Security", "Everything on this device is encrypted with your passcode. rainshadow locks whenever you leave it.") {
             if (AppModel.biometricOffered) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Unlock with fingerprint or face", color = T.fg, modifier = Modifier.weight(1f))
@@ -300,12 +306,13 @@ fun SettingsSheet(activity: FragmentActivity) {
                 Text(AppModel.info?.biometricUnavailableReason ?: "", color = T.muted, fontSize = 12.sp)
             }
             ActionRow("Change passcode") { AppModel.present(Sheet.ChangePasscode) }
+            ActionRow("Remove passcode…") { AppModel.present(Sheet.RemovePasscode) }
             ActionRow("Lock now") { AppModel.lock() }
         }
         FormSection("Recovery", "A key shown once that takes your identity back if every device is lost, and keeps a stolen device from removing the others.") {
             ActionRow("Recovery key…") { AppModel.present(Sheet.Recovery) }
         }
-        FormSection("Privacy", "With this on, Android doesn't allow screenshots or screen recordings of rainshadow, and the app switcher shows a blank card.") {
+        FormSection("Privacy", "With this on, Android doesn't allow screenshots or screen recordings of rainshadow, and the app switcher shows a blank card. Off, you can screenshot an error to send it to someone.") {
             SwitchRow("Block screenshots", AppModel.blockScreenshots) { AppModel.changeBlockScreenshots(it) }
         }
         FormSection("Notifications", "Not available on Android yet. rainshadow checks its mailboxes only while it's open and unlocked.") {
@@ -492,23 +499,93 @@ fun ChangePasscodeSheet() {
     }
 }
 
+/** Settings → "Set a passcode": encrypt a data dir that has none (SPEC §9.1). */
+@Composable
+fun SetPasscodeSheet() {
+    var new by remember { mutableStateOf("") }
+    var again by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val minLen = AppModel.info?.minPasscodeLen ?: 8
+    SheetScaffold("Set a passcode") {
+        FormSection(footer = "It encrypts your keys and messages on this device, and rainshadow asks for it (or a fingerprint or face) whenever you come back. There is no way to recover a forgotten passcode: everything here would be gone.") {
+            SecretField(new, { new = it }, "Passcode ($minLen+ characters)")
+            SecretField(again, { again = it }, "Same again")
+        }
+        ErrorText(error)
+        Box(Modifier.padding(16.dp)) {
+            PrimaryButton("Encrypt with this passcode", busy = busy, enabled = new.length >= minLen && new == again, onClick = {
+                scope.launch {
+                    busy = true
+                    try {
+                        AppModel.addPasscode(new)
+                        AppModel.dismiss()
+                    } catch (e: CoreError) {
+                        error = e.message
+                    } finally {
+                        busy = false
+                    }
+                }
+            })
+        }
+    }
+}
+
+/** Settings → "Remove passcode": back to plaintext files, protected by the screen lock only. */
+@Composable
+fun RemovePasscodeSheet() {
+    var passcode by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    SheetScaffold("Remove passcode") {
+        FormSection {
+            Text(
+                "Without a passcode, your messages and keys on this device are protected by your phone's screen lock only, and rainshadow stays open when you leave it. Biometric unlock is turned off with it.",
+                color = T.fg,
+            )
+            SecretField(passcode, { passcode = it }, "Current passcode")
+        }
+        ErrorText(error)
+        FormSection {
+            ActionRow("Remove passcode", color = if (passcode.isEmpty() || busy) T.faint else T.danger) {
+                if (passcode.isEmpty() || busy) return@ActionRow
+                scope.launch {
+                    busy = true
+                    try {
+                        AppModel.removePasscode(passcode)
+                        AppModel.dismiss()
+                    } catch (e: CoreError) {
+                        error = if (e.kind == "wrong_passcode") "That passcode isn't right." else e.message
+                    } finally {
+                        busy = false
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun EraseSheet() {
     var passcode by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    // Erasing needs the passcode when there is one, so a passer-by can't wipe the device.
+    val ready = passcode.isNotEmpty() || !AppModel.encrypted
     SheetScaffold("Erase") {
         FormSection {
             Text(
                 "This removes your identity and every network, channel and message from this device. Other members keep their copies. There's no undo.",
                 color = T.fg,
             )
-            SecretField(passcode, { passcode = it }, "Passcode")
+            if (AppModel.encrypted) SecretField(passcode, { passcode = it }, "Passcode")
         }
         ErrorText(error)
         FormSection {
-            ActionRow("Erase everything", color = if (passcode.isEmpty()) T.faint else T.danger) {
-                if (passcode.isEmpty()) return@ActionRow
+            ActionRow("Erase everything", color = if (!ready) T.faint else T.danger) {
+                if (!ready) return@ActionRow
                 scope.launch {
                     try {
                         AppModel.eraseAll(passcode)

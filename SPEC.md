@@ -1746,9 +1746,12 @@ a newer protocol.
 ### 9.1 Encryption at rest
 
 On by default: every client creates a new data dir encrypted under a passcode chosen on first
-run (iOS always; desktop setup screen; TUI prompt or `--new-passcode-cmd`). The desktop app and
-the TUI let the user opt out at that point (TUI `--no-encrypt`). An existing plaintext dir is
-turned on later per data dir (TUI `--encrypt`, app Settings → Encryption). Code:
+run (iOS always; desktop and Android setup screens; TUI prompt or `--new-passcode-cmd`). The
+desktop app, the Android app and the TUI let the user opt out at that point (Android "Continue
+without a passcode", TUI `--no-encrypt`); a plaintext dir on Android is protected by the
+phone's file-based encryption alone, and the app doesn't lock on leaving the foreground. An
+existing plaintext dir is turned on later per data dir (TUI `--encrypt`, app Settings →
+Encryption, Android Settings → "Set a passcode"; Android "Remove passcode" goes back). Code:
 `rainshadow_core::atrest` (formats, vault, migration) and `engine/encryption.rs`.
 
 * **Data key (DEK):** 32 random bytes (OS RNG), made when encryption is turned on, never
@@ -1860,8 +1863,10 @@ turned on later per data dir (TUI `--encrypt`, app Settings → Encryption). Cod
   geometry) hold nothing private and stay plaintext.
 * **Mobile apps (#20).** The iOS and Android apps call the core through `rainshadow-ffi`.
   Passcodes and the Android biometric wrapping key never go in the JSON arguments (which the
-  apps can only build as immutable strings): they are the call's byte body. `setup`, `unlock`
-  and `erase_all` take the passcode as UTF-8; `change_passcode` takes old ‖ 0x00 ‖ new;
+  apps can only build as immutable strings): they are the call's byte body. `setup`, `unlock`,
+  `add_passcode`, `remove_passcode` and `erase_all` take the passcode as UTF-8 (`erase_all`
+  an empty body when the dir has none; `open_plain` creates or reopens a dir without one and
+  takes nothing); `change_passcode` takes old ‖ 0x00 ‖ new;
   `unlock_biometric` takes the 32 raw key bytes (Android) or nothing (iOS, where Rust reads
   the Keychain). The JSON forms are refused. Android sends a `ByteArray` and fills it with
   zeros in `finally`; iOS sends a `[UInt8]` and zeroes it with `memset_s`. The C and JNI entry

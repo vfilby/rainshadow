@@ -131,7 +131,8 @@ pub unsafe extern "C" fn rs_call(
 }
 
 /// Whether a `lock` that finds `method` still running drops it where it stands. Lifecycle
-/// calls run to completion; so do the two that change the vault's biometric wrapping, since
+/// calls and the two that rewrite the whole data dir (`add_passcode`, `remove_passcode`) run
+/// to completion; so do the two that change the vault's biometric wrapping, since
 /// the app seals (or forgets) its copy of the wrapping key only on their answer: an
 /// `enable_biometric_key` cut off between writing the vault and answering would leave a
 /// wrapping nobody can open, and the lock screen offering biometrics that always fail.
@@ -144,6 +145,9 @@ pub(crate) fn abortable(method: &str) -> bool {
             | "app_info"
             | "setup"
             | "unlock"
+            | "open_plain"
+            | "add_passcode"
+            | "remove_passcode"
             | "unlock_biometric"
             | "set_biometric_availability"
             | "enable_biometric_key"

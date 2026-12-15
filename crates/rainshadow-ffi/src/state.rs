@@ -58,10 +58,15 @@ pub struct State {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AppInfo {
     pub version: String,
-    /// `setup` (no data yet: choose a passcode), `locked` (unlock first), `running`, or
+    /// `setup` (no data yet: choose a passcode, or decline one), `locked` (unlock first;
+    /// with `encrypted` false, `open_plain` does it without a passcode), `running`, or
     /// `error` (`startup_error` says why).
     pub phase: &'static str,
     pub startup_error: Option<String>,
+    /// The data dir is encrypted: a passcode (or biometrics) unlocks it, and Settings can
+    /// change or remove the passcode. False once the user declined one (SPEC §9.1): the
+    /// files are plaintext, `open_plain` opens them, and `add_passcode` encrypts them later.
+    pub encrypted: bool,
     /// The vault has a biometric wrapping (offer Face ID on the lock screen).
     pub biometric_unlock: bool,
     /// Biometric unlock can be set up in this build on this device.
@@ -195,21 +200,26 @@ impl State {
         } else {
             match &at_rest {
                 Some(AtRest::Encrypted { .. }) => "locked",
-                // A plaintext dir with state (not made by this app) is set up like a new one:
-                // `setup` encrypts it.
+                // Plaintext with state: the user declined a passcode, and `open_plain`
+                // opens it. Empty: a first run.
+                Some(AtRest::Plaintext) if !self.is_fresh() => "locked",
                 Some(AtRest::Plaintext) => "setup",
                 None => "error",
             }
         };
-        let biometric_unlock = match &at_rest {
-            Some(AtRest::Encrypted { keychain }) => keychain.is_some(),
-            _ if running => self.biometric_enrolled().await,
-            _ => false,
+        let (encrypted, biometric_unlock) = match &at_rest {
+            Some(AtRest::Encrypted { keychain }) => (true, keychain.is_some()),
+            _ if running => match self.running_at_rest().await {
+                Some(AtRest::Encrypted { keychain }) => (true, keychain.is_some()),
+                _ => (false, false),
+            },
+            _ => (false, false),
         };
         AppInfo {
             version: rainshadow_version::LONG.into(),
             phase,
             startup_error,
+            encrypted,
             biometric_unlock: biometric_unlock && avail.is_ok(),
             biometric_available: avail.is_ok(),
             biometric_unavailable_reason: avail.err(),
@@ -217,10 +227,11 @@ impl State {
         }
     }
 
-    async fn biometric_enrolled(&self) -> bool {
+    /// What the running client says about the dir (it holds the lock, so `inspect` can't).
+    async fn running_at_rest(&self) -> Option<AtRest> {
         match self.client().await {
-            Ok(c) => matches!(c.encryption_status().await, Ok(AtRest::Encrypted { keychain: Some(_) })),
-            Err(_) => false,
+            Ok(c) => c.encryption_status().await.ok(),
+            Err(_) => None,
         }
     }
 
@@ -249,6 +260,20 @@ impl State {
             }
             Ok(())
         }
+    }
+
+    /// No passcode (SPEC §9.1, the setup screen's "Continue without a passcode"): a fresh
+    /// dir is created with plaintext files, and a plaintext dir with state is opened again
+    /// (after `lock`, or in a fresh process). An encrypted dir is refused: `unlock` it.
+    pub async fn open_plain(&self) -> R<()> {
+        if self.client.read().await.is_some() {
+            return Ok(());
+        }
+        if self.inspect()?.is_encrypted() {
+            return Err(ErrorDto::invalid("rainshadow has a passcode here; unlock it with that"));
+        }
+        let generation = self.generation();
+        self.start(None, generation).await
     }
 
     pub async fn unlock(&self, passcode: Zeroizing<String>) -> R<()> {
@@ -408,6 +433,27 @@ impl State {
 
     pub async fn change_passcode(&self, old: Zeroizing<String>, new: Zeroizing<String>) -> R<()> {
         Ok(self.client().await?.change_passcode(&old, &new).await?)
+    }
+
+    /// Encrypt a plaintext data dir under `passcode` while it runs (Settings → "Set a
+    /// passcode"). Refused when it already has one.
+    pub async fn add_passcode(&self, passcode: Zeroizing<String>) -> R<()> {
+        Ok(self.client().await?.enable_encryption(&passcode).await?)
+    }
+
+    /// Back to plaintext files (Settings → "Remove passcode"). Needs the passcode, with the
+    /// unlock backoff, so a phone left unlocked can't be stripped of it by a passer-by. The
+    /// biometric wrapping goes with it; on Android the app forgets its sealed key on the
+    /// answer.
+    pub async fn remove_passcode(&self, passcode: Zeroizing<String>) -> R<()> {
+        let client = self.client().await?;
+        self.check_backoff()?;
+        let r = client.disable_encryption(&passcode).await.map_err(ErrorDto::from);
+        self.record_passcode(&r);
+        if let Some(account) = r? {
+            keychain::delete(&account);
+        }
+        Ok(())
     }
 
     pub async fn set_biometric(&self, enabled: bool) -> R<()> {

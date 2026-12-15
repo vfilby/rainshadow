@@ -114,6 +114,12 @@ pub async fn call(st: &State, method: &str, args: &[u8], mut body: Zeroizing<Vec
             st.unlock(passcode(std::mem::take(&mut *body))?).await?;
             ok(st.app_info().await)
         }
+        // No passcode: create or reopen a plaintext data dir (`app_info.encrypted` false).
+        "open_plain" => {
+            no_args(args)?;
+            st.open_plain().await?;
+            ok(st.app_info().await)
+        }
         "unlock_biometric" => {
             // Android's app-held wrapping key, raw; empty on iOS (the core reads the Keychain).
             no_args(args)?;
@@ -163,6 +169,17 @@ pub async fn call(st: &State, method: &str, args: &[u8], mut body: Zeroizing<Vec
             no_args(args)?;
             let (old, new) = two_passcodes(&mut body)?;
             st.change_passcode(old, new).await?;
+            ok(st.app_info().await)
+        }
+        // Settings → "Set a passcode" on a plaintext dir / "Remove passcode" (needs it).
+        "add_passcode" => {
+            no_args(args)?;
+            st.add_passcode(passcode(std::mem::take(&mut *body))?).await?;
+            ok(st.app_info().await)
+        }
+        "remove_passcode" => {
+            no_args(args)?;
+            st.remove_passcode(passcode(std::mem::take(&mut *body))?).await?;
             ok(st.app_info().await)
         }
         "set_biometric" => {

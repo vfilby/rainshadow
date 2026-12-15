@@ -8,6 +8,15 @@ release lists its commits.
 
 ## Unreleased
 
+### Android: no passcode if you want, biometrics offered again, screenshots allowed
+
+No protocol or server change. Existing data directories load as they are.
+
+- The Android setup screen has **Continue without a passcode**. Your data is then protected by the phone's screen lock only, and the app stays open when you leave it instead of asking for the passcode every time. Settings has **Set a passcode…** to add one later and **Remove passcode…** to drop it (the current one is needed). Erasing a device without a passcode needs none.
+- If the phone can do fingerprint or face unlock and it isn't on, the app asks once after a passcode unlock whether to turn it on. Before, a biometric prompt dismissed during setup left it off silently, and the switch was only in Settings.
+- Screenshots and screen recordings are allowed by default, so a screenshot of an error can be sent to whoever is helping. **Block screenshots** in Settings turns the old behaviour back on. The block only ever stopped this phone's own screenshots.
+- Core: `open_plain`, `add_passcode` and `remove_passcode` calls, and `app_info.encrypted`.
+
 ### Post-quantum status page
 
 - The wiki's Post-quantum page says what already resists a quantum computer, lists every

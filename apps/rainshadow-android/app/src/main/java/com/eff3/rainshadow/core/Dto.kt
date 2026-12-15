@@ -276,6 +276,8 @@ data class AppInfo(
     /** `setup` | `locked` | `running` | `error`. */
     val phase: String,
     val startupError: String? = null,
+    /** The data dir has a passcode. False: the user declined one; `open_plain` opens it. */
+    val encrypted: Boolean = true,
     val biometricUnlock: Boolean = false,
     val biometricAvailable: Boolean = false,
     val biometricUnavailableReason: String? = null,

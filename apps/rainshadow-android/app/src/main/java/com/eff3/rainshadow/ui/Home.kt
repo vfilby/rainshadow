@@ -414,6 +414,8 @@ private fun SheetContent(s: Sheet, activity: FragmentActivity) {
         is Sheet.React -> ReactionSheet(s.line)
         is Sheet.Image -> ImageSheet(s.line)
         Sheet.ChangePasscode -> ChangePasscodeSheet()
+        Sheet.SetPasscode -> SetPasscodeSheet()
+        Sheet.RemovePasscode -> RemovePasscodeSheet()
         Sheet.Erase -> EraseSheet()
         is Sheet.Scan -> ScannerSheet(s.found)
         Sheet.Recovery -> RecoverySheet()
