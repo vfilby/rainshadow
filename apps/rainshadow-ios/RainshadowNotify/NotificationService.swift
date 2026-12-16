@@ -6,6 +6,13 @@
 // who, named as this device knows them; or the message). Nothing else: no core, no data
 // dir, no network. Anything that fails, including a stale preview the relay re-attached or
 // one a group member forged, leaves the content-free text.
+//
+// A push with a preview is one entry per message, threaded by conversation. A push without
+// one is the device's single collapsing entry: it carries how many wake-ups it stands for
+// (`n`), and the extension keeps a running count since the app was last unlocked, so the
+// entry reads "7 new messages" rather than "New activity" again. `paused` marks the push
+// that hit a sender's or the device's limit: more is waiting, and nothing more arrives for
+// a minute.
 
 import Foundation
 import RainshadowFFI
@@ -15,6 +22,8 @@ final class NotificationService: UNNotificationServiceExtension {
     private var contentHandler: ((UNNotificationContent) -> Void)?
     private var fallback: UNMutableNotificationContent?
 
+    static let pausedLine = "More messages are waiting. Notifications are paused for a minute."
+
     override func didReceive(_ request: UNNotificationRequest,
                              withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
         self.contentHandler = contentHandler
@@ -22,9 +31,24 @@ final class NotificationService: UNNotificationServiceExtension {
         content.title = "rainshadow"
         content.body = "New activity"
         content.threadIdentifier = "rainshadow"
+        let info = request.content.userInfo
+        let paused = (info["paused"] as? Bool) ?? false
         fallback = content
-        if let sealed = request.content.userInfo["p"] as? String, let p = Self.open(sealed) {
-            Self.apply(p, to: content)
+        if let sealed = info["p"] as? String {
+            if let p = Self.open(sealed) {
+                Self.apply(p, to: content)
+            }
+            if paused {
+                content.body += "\n" + Self.pausedLine
+            }
+        } else {
+            let total = NotifyKeys.addUnseen((info["n"] as? Int) ?? 1)
+            if total > 1 {
+                content.body = "\(total) new messages"
+            }
+            if paused {
+                content.body += "\n" + Self.pausedLine
+            }
         }
         contentHandler(content)
     }

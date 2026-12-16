@@ -65,7 +65,8 @@ async fn client(dir: &Path, relay: &str) -> Client {
     let mut cfg = ClientConfig::new(dir.to_path_buf());
     cfg.poll_interval = Duration::from_millis(100);
     cfg.push_relays = vec![relay.to_string()];
-    cfg.wake_jitter = Duration::ZERO;
+    // Some jitter, so the ordering check below means something.
+    cfg.wake_jitter = Duration::from_millis(300);
     Client::open(cfg).await.unwrap()
 }
 
@@ -158,6 +159,31 @@ async fn a_mention_reaches_the_relay_and_only_bob_can_read_it() {
     alice.send(&q, "psst", None).await.unwrap();
     assert_eq!(pushes(&rec, 1).await.len(), 1);
     assert!(matches!(q, BufferId::Query { .. }));
+
+    // Lines in a row: each its own push (no collapse), in the order they were sent, despite
+    // the random delay before each wake: the client spaces wakes for one cap out, and the
+    // relay pushes a device's wakes in arrival order.
+    let lines = ["one", "two", "three", "four"];
+    for l in lines {
+        alice.send(&q, l, None).await.unwrap();
+    }
+    let got = pushes(&rec, lines.len()).await;
+    assert_eq!(got.len(), lines.len(), "{got:?}");
+    assert!(got.iter().all(|p| !p.collapse && p.folded == 1 && !p.paused));
+    let keys = bob.push_notify_keys().await;
+    let texts: Vec<String> = got
+        .iter()
+        .map(|p| {
+            let sealed = p.preview.clone().expect("a preview per line");
+            keys.iter()
+                .find_map(|k| open_preview(&KeyPair::from_seed(k.seed), &k.cap, &sealed).ok())
+                .expect("bob's query key opens it")
+                .preview
+                .text
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(texts, lines);
 
     // The server never sees the token or the relay: they travel inside MLS.
     let relay_host = relay.trim_start_matches("http://").to_string();

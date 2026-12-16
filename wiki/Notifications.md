@@ -66,10 +66,19 @@ To silence one conversation on this iPhone, open its details and set its notify 
 you set the level back. Notify levels are kept per device, so this doesn't change your
 other devices.
 
-Each member can wake your iPhone at most once a minute per conversation, and one member's
-wake-ups can't hold back or replace another's. If one person keeps waking your phone, enter
-`/notify block <nick>` in that conversation. Their devices can no longer wake this phone
-there, and they aren't told. Everyone else still can. `/notify unblock <nick>` undoes it.
+What the lock screen holds depends on the **Lock screen shows** setting. With **Only that
+something happened**, there is one rainshadow entry, and it counts the messages that
+arrived since you last opened the app. With the other two options, each message is its own
+entry, grouped by conversation.
+
+Bursts come through whole. Each member can wake your iPhone up to 20 times a minute per
+conversation. Past that, their wake-ups in that conversation pause for a minute, and the
+last notification says that more messages are waiting. One member's wake-ups can't hold
+back or replace another's. The iPhone as a whole takes up to 60 message notifications a
+minute across all conversations before the same pause. If one person keeps waking your
+phone, enter `/notify block <nick>` in that conversation. Their devices can no longer wake
+this phone there, and they aren't told. Everyone else still can. `/notify unblock <nick>`
+undoes it.
 
 Opening the app after a notification fetches the messages. The app doesn't fetch in the
 background, because it locks when it leaves the foreground.
@@ -77,11 +86,11 @@ background, because it locks when it leaves the foreground.
 If the app says notifications aren't in this build, the build wasn't set up with a push
 relay.
 
-**Caution:** With **Network, channel and who** or **The message itself**, the preview
-isn't verified. Any member of a conversation could make your lock screen show any sender
-and any text. Open the app to see what really arrived. The default, **Only that something
-happened**, isn't affected. Previews older than an hour are never shown, so the push relay
-can't show you an old message as new.
+**Caution:** With **Network, channel and who** or **The message itself**, notification
+text lives outside rainshadow's encryption: iOS keeps it in Notification Center and can show
+it on the lock screen. A preview is shown only when a member of that conversation signed
+it, with the names your app knows them by; anything else shows as plain activity. Previews
+older than an hour are never shown, so the push relay can't show you an old message as new.
 
 ## Terminal client
 

@@ -541,8 +541,10 @@ private struct NotificationsSection: View {
             + "The relay and Apple see when that happens, never what was said or where. Members of each "
             + "group can see that you have notifications on."
         if model.pushWanted && model.pushTier != "activity" {
-            s += " Notification text is kept by iOS, outside rainshadow's encryption, and isn't verified:"
-                + " a member of a group could make it show anything. Open the app to see what really arrived."
+            s += " Each message is its own notification, kept by iOS outside rainshadow's encryption."
+                + " A preview shows only when a member of that conversation signed it."
+        } else if model.pushWanted {
+            s += " The lock screen holds one entry that counts the messages since you last opened the app."
         }
         return s
     }

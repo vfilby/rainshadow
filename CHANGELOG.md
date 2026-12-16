@@ -8,6 +8,29 @@ release lists its commits.
 
 ## Unreleased
 
+### Notification bursts, one entry per message
+
+No protocol or server change. The push relay's limits and payload changed; update the relay
+and the iOS app together to get the new lock-screen behaviour (each works with the other's
+old version, with the old behaviour).
+
+- A burst of messages reaches your iPhone whole. Before, a member could wake you at most
+  once a minute per conversation and the rest were dropped. Now each member has 20 wake-ups
+  per conversation that refill over a minute; when they run out, that member's wake-ups
+  there pause for a minute, and the notification that hit the limit says that more messages
+  are waiting. The iPhone as a whole takes 60 message notifications a minute across all
+  conversations before the same pause. Relay: `--sender-burst`, `--device-burst`
+  (`sender_burst`, `device_burst`; 0 turns a limit off).
+- With **Network, channel and who** or **The message itself**, each message is its own
+  notification, grouped by conversation, in the order it was sent. Before, one collapsing
+  entry replaced the last. With **Only that something happened**, the one entry now counts
+  the messages since you last opened the app ("7 new messages"). Opening the app clears
+  the lock screen.
+- Every client sends its wake-ups for one conversation in order, 250 ms apart at least,
+  despite the random delay before each.
+- iOS Settings: the note under Notifications no longer says previews are unverified; they
+  have been signed since 0.2.9x.
+
 ### The joiner's fingerprint, where the inviter is looking
 
 No protocol or server change. Existing data directories load as they are.

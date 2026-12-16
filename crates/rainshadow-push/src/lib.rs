@@ -1,18 +1,26 @@
 //! rainshadow-push: the push relay (SPEC.md §8.9).
 //!
-//! Senders post a member's opaque wake capability; the relay opens it (only the relay can),
-//! merges wakes per device, and sends one content-free APNs push. Pushes leave in batches
-//! at a jittered interval, in random order, so devices woken together are harder to link by
-//! timing. It keeps no table of
-//! tokens beyond a few minutes of in-memory rate state, logs no tokens, caps, IPs or
-//! timing, and answers every well-formed wake with 202 so callers can't probe which caps
-//! are live.
+//! Senders post a member's opaque wake capability; the relay opens it (only the relay can)
+//! and sends an APNs push. A wake that carries a sealed preview becomes a push of its own,
+//! without a collapse ID and in order per device, so the lock screen shows each message;
+//! content-free wakes are merged per device into one collapsing push that says how many it
+//! stands for. Pushes leave in batches at a jittered interval, devices in random order, so
+//! devices woken together are harder to link by timing. The relay keeps no table of tokens
+//! beyond a few minutes of in-memory rate state, logs no tokens, caps, IPs or timing, and
+//! answers every well-formed wake with 202 so callers can't probe which caps are live.
+//!
+//! Bursts are allowed, floods are not: each sender slot of a cap has a token bucket
+//! (`sender_burst` wakes at once, refilled over `sender_pause`). When it runs dry the slot
+//! is paused for `sender_pause`: the wake that hit the limit still goes, flagged so the
+//! device can say that more is waiting, and the rest are dropped, not folded, so one sender
+//! can't spend a cap's pushes. Each device has the same bucket for its preview pushes
+//! across all caps and senders (`device_burst`).
 //!
 //! Anyone with the relay's public key can mint caps for made-up tokens, so the relay also
 //! bounds what one source can cost it: a token bucket per client IP on every POST, a pause
-//! on tokens Apple calls bad, and a brief slowdown of all pushing when bad tokens come in
-//! bulk. A cap's publisher can retract it (`POST /v1/retract`), which the relay remembers
-//! until the cap would have expired.
+//! on tokens Apple calls bad, a brief slowdown of all pushing when bad tokens come in bulk,
+//! and a ceiling on preview pushes waiting to leave. A cap's publisher can retract it
+//! (`POST /v1/retract`), which the relay remembers until the cap would have expired.
 //!
 //! The rainshadow server is not involved: the relay never learns mailboxes, groups or
 //! servers.
@@ -45,10 +53,13 @@ pub use keys::{KeyFile, RelayKeys};
 
 /// Largest request body: a max cap and a max preview as base64, plus JSON framing.
 pub const MAX_BODY: usize = (MAX_CAP_LEN + MAX_PREVIEW_LEN) / 3 * 4 + 256;
-/// Upper bound on what one tracked device costs in memory: token, preview, folded caps and
-/// map overhead. `Limits::max_tokens` times this must fit the relay's container (anyone can
-/// mint caps for made-up tokens and fill the table with the largest state an entry holds).
-pub const MAX_TOKEN_STATE_BYTES: usize = 256 + MAX_PREVIEW_LEN + MAX_CAPS_PER_PUSH * 16 + 128;
+/// Upper bound on what one tracked device costs in memory: token, a folded preview, folded
+/// caps, buckets and map overhead. `Limits::max_tokens` times this must fit the relay's
+/// container (anyone can mint caps for made-up tokens and fill the table with the largest
+/// state an entry holds).
+pub const MAX_TOKEN_STATE_BYTES: usize = 256 + MAX_PREVIEW_LEN + MAX_CAPS_PER_PUSH * 16 + 192;
+/// Upper bound on one preview push waiting in a batch: token, preview, framing.
+pub const MAX_PENDING_BYTES: usize = 256 + MAX_PREVIEW_LEN + 64;
 /// Longest APNs token the relay acts on (they are 32 bytes today).
 pub const MAX_TOKEN_LEN: usize = 256;
 /// A request has this long, head to response (SPEC §6.5 for the server's).
@@ -58,25 +69,39 @@ const MAX_IN_FLIGHT: usize = 256;
 
 #[derive(Clone, Debug)]
 pub struct Limits {
-    /// At most one push per cap (one group on one device) per this long.
+    /// At most one folded (content-free) push per cap (one group on one device) per this
+    /// long.
     pub cap_window: Duration,
-    /// At most one push per device per this long.
+    /// At most one folded push per device per this long.
     pub token_window: Duration,
-    /// At most one wake per sender slot of a cap (one member device waking one group on
-    /// one device) per this long. Wakes inside the window are dropped, not folded, so one
-    /// sender can neither spend the cap's pushes nor overwrite other senders' previews.
-    pub sender_window: Duration,
-    /// Sender slots tracked at once (bounds memory). When full, entries past their window
-    /// are dropped first; if it is still full, the new slot goes untracked.
+    /// Wakes one sender slot of a cap (one member device waking one group on one device)
+    /// may send at once; its bucket refills to this over `sender_pause`. 0: no limit.
+    pub sender_burst: u32,
+    /// When a slot's bucket runs dry, the slot is paused this long: the wake that hit the
+    /// limit is pushed, flagged `paused`, and the rest are dropped (not folded, so one
+    /// sender can neither spend the cap's pushes nor crowd out other senders). Also the
+    /// bucket's refill period, so a slot comes back from a pause with a full bucket.
+    pub sender_pause: Duration,
+    /// Preview pushes one device may get at once, across all its caps and senders; refills
+    /// over `device_pause`. 0: no limit.
+    pub device_burst: u32,
+    /// The device's pause when its bucket runs dry; also its refill period.
+    pub device_pause: Duration,
+    /// Preview pushes waiting in batches at once, across all devices (bounds memory:
+    /// `max_pending * MAX_PENDING_BYTES`). Past it, a wake with a preview is folded like a
+    /// content-free one.
+    pub max_pending: usize,
+    /// Sender slots tracked at once (bounds memory). When full, idle slots (full bucket,
+    /// not paused) are dropped first; if it is still full, the new slot goes untracked.
     pub max_senders: usize,
     /// Pushes leave in batches: a device ready to push joins a batch due within two of these
     /// after that time, or opens one that leaves a random 0..this later (and at least half of
     /// this after the batch before it). So a push waits at most two of these. Pushes in a
-    /// batch go out together in random order. Zero sends each push as soon as it is ready
-    /// (tests).
+    /// batch go out together, devices in random order and each device's pushes in order.
+    /// Zero sends each push as soon as it is ready (tests).
     pub batch_window: Duration,
     /// Devices tracked at once; wakes for new devices beyond this are dropped. Bounded by
-    /// memory: `max_tokens * MAX_TOKEN_STATE_BYTES` (56 MiB at the default) must fit the
+    /// memory: `max_tokens * MAX_TOKEN_STATE_BYTES` (57 MiB at the default) must fit the
     /// container, since anyone with the relay's public key can fill the table.
     pub max_tokens: usize,
     /// Token bucket per source (client IP) for `POST` requests: this many requests per
@@ -111,7 +136,11 @@ impl Default for Limits {
         Self {
             cap_window: Duration::from_secs(30),
             token_window: Duration::from_secs(10),
-            sender_window: Duration::from_secs(60),
+            sender_burst: 20,
+            sender_pause: Duration::from_secs(60),
+            device_burst: 60,
+            device_pause: Duration::from_secs(60),
+            max_pending: 4096,
             max_senders: 65_536,
             batch_window: Duration::from_secs(3),
             max_tokens: 16_384,
@@ -137,37 +166,161 @@ const MAX_CAPS_PER_PUSH: usize = 64;
 /// How far past `CAP_LIFETIME_MS` a cap's expiry may lie (the publisher's clock skew).
 const CAP_EXPIRY_SLACK_MS: u64 = 24 * 3600 * 1000;
 
-struct TokenState {
-    env: ApnsEnv,
-    last_sent: Option<Instant>,
-    scheduled: bool,
-    preview: Option<Vec<u8>>,
-    caps: Vec<[u8; 16]>,
-}
-
-#[derive(Default)]
-struct Batches {
-    due: BTreeMap<Instant, Vec<Vec<u8>>>,
-    /// When the last batch left.
-    left: Option<Instant>,
-}
-
-/// One source's token bucket.
+/// A token bucket: `burst` at once, refilled at `rate` a second up to `burst`.
+#[derive(Clone, Copy)]
 struct Bucket {
     tokens: f64,
     at: Instant,
 }
 
 impl Bucket {
-    fn refill(&mut self, now: Instant, lim: &Limits) {
-        let gained = now.saturating_duration_since(self.at).as_secs_f64() * lim.source_rate;
-        self.tokens = (self.tokens + gained).min(f64::from(lim.source_burst));
+    fn full_at(now: Instant, burst: u32) -> Self {
+        Self {
+            tokens: f64::from(burst),
+            at: now,
+        }
+    }
+
+    fn refill(&mut self, now: Instant, rate: f64, burst: u32) {
+        let cap = f64::from(burst);
+        if rate.is_finite() {
+            let gained = now.saturating_duration_since(self.at).as_secs_f64() * rate;
+            self.tokens = (self.tokens + gained).min(cap);
+        } else {
+            self.tokens = cap;
+        }
         self.at = now;
     }
 
-    fn full(&self, lim: &Limits) -> bool {
-        self.tokens >= f64::from(lim.source_burst)
+    fn full(&self, burst: u32) -> bool {
+        self.tokens >= f64::from(burst)
     }
+
+    fn take(&mut self) -> bool {
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Tokens a second that refill `burst` over `period`.
+fn refill_rate(burst: u32, period: Duration) -> f64 {
+    let s = period.as_secs_f64();
+    if s > 0.0 { f64::from(burst) / s } else { f64::INFINITY }
+}
+
+/// A bucket and the pause that follows running it dry.
+struct Limited {
+    bucket: Bucket,
+    paused_until: Option<Instant>,
+}
+
+/// What a limited bucket says about one more wake.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Admit {
+    Go,
+    /// The wake that empties the bucket: it goes, flagged, and the pause starts.
+    Notice,
+    /// Inside a pause.
+    Drop,
+}
+
+impl Limited {
+    fn new(now: Instant, burst: u32) -> Self {
+        Self {
+            bucket: Bucket::full_at(now, burst),
+            paused_until: None,
+        }
+    }
+
+    fn admit(&mut self, now: Instant, burst: u32, pause: Duration) -> Admit {
+        if burst == 0 {
+            return Admit::Go;
+        }
+        if let Some(until) = self.paused_until {
+            if until > now {
+                return Admit::Drop;
+            }
+            self.paused_until = None;
+        }
+        self.bucket.refill(now, refill_rate(burst, pause), burst);
+        if self.bucket.take() {
+            Admit::Go
+        } else {
+            self.paused_until = Some(now + pause);
+            Admit::Notice
+        }
+    }
+
+    /// Nothing worth remembering: a full bucket and no pause.
+    fn idle(&mut self, now: Instant, burst: u32, pause: Duration) -> bool {
+        self.bucket.refill(now, refill_rate(burst, pause), burst);
+        self.bucket.full(burst) && self.paused_until.is_none_or(|u| u <= now)
+    }
+
+    fn paused(&self, now: Instant) -> bool {
+        self.paused_until.is_some_and(|u| u > now)
+    }
+}
+
+struct TokenState {
+    env: ApnsEnv,
+    /// The last push of any kind (rate state is forgotten `FORGET_AFTER` after it).
+    last_sent: Option<Instant>,
+    /// The last folded push (`token_window`).
+    last_folded: Option<Instant>,
+    /// A folded push is scheduled.
+    scheduled: bool,
+    /// Wakes folded into it, and whether one of them hit a sender's limit.
+    folded: u32,
+    paused: bool,
+    /// Latest preview folded in (only while preview pushes are degraded to folding).
+    preview: Option<Vec<u8>>,
+    caps: Vec<[u8; 16]>,
+    /// Preview pushes to this device.
+    device: Limited,
+}
+
+impl TokenState {
+    fn new(env: ApnsEnv, now: Instant, lim: &Limits) -> Self {
+        Self {
+            env,
+            last_sent: None,
+            last_folded: None,
+            scheduled: false,
+            folded: 0,
+            paused: false,
+            preview: None,
+            caps: Vec::new(),
+            device: Limited::new(now, lim.device_burst),
+        }
+    }
+}
+
+/// One push waiting to leave: a device's folded push (built when it leaves, from the
+/// device's state) or a preview push of its own.
+enum Job {
+    Folded(Vec<u8>),
+    Preview(Push),
+}
+
+impl Job {
+    fn token(&self) -> &[u8] {
+        match self {
+            Job::Folded(t) => t,
+            Job::Preview(p) => &p.token,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Batches {
+    due: BTreeMap<Instant, Vec<Job>>,
+    /// When the last batch left.
+    left: Option<Instant>,
 }
 
 struct Inner {
@@ -176,8 +329,8 @@ struct Inner {
     limits: Limits,
     tokens: Mutex<HashMap<Vec<u8>, TokenState>>,
     caps: Mutex<HashMap<[u8; 16], Instant>>,
-    /// Last accepted wake per (cap ID, sender slot).
-    senders: Mutex<HashMap<([u8; 16], u16), Instant>>,
+    /// Each (cap ID, sender slot)'s bucket.
+    senders: Mutex<HashMap<([u8; 16], u16), Limited>>,
     sources: Mutex<HashMap<IpAddr, Bucket>>,
     /// Retracted cap IDs with the cap's expiry (ms since the epoch).
     retracted: Mutex<HashMap<[u8; 16], u64>>,
@@ -187,8 +340,10 @@ struct Inner {
     bad_recent: Mutex<VecDeque<Instant>>,
     /// While set and in the future, no push leaves before it.
     slow_until: Mutex<Option<Instant>>,
-    /// Batches due to leave: when, and the devices in each.
+    /// Batches due to leave: when, and the pushes in each.
     batches: Mutex<Batches>,
+    /// Preview pushes waiting in batches.
+    pending: AtomicUsize,
     bad_token_answers: AtomicUsize,
 }
 
@@ -203,6 +358,8 @@ pub struct Stats {
     pub sources: usize,
     pub retracted: usize,
     pub bad_tokens: usize,
+    /// Preview pushes waiting to leave.
+    pub pending: usize,
     /// `BadDeviceToken` answers from Apple since start.
     pub bad_token_answers: usize,
     /// All pushing is held back right now.
@@ -239,6 +396,7 @@ impl Relay {
             bad_recent: Mutex::new(VecDeque::new()),
             slow_until: Mutex::new(None),
             batches: Mutex::new(Batches::default()),
+            pending: AtomicUsize::new(0),
             bad_token_answers: AtomicUsize::new(0),
         }))
     }
@@ -275,24 +433,18 @@ impl Relay {
         let mut sources = self.0.sources.lock().expect("sources lock");
         if !sources.contains_key(&source) && sources.len() >= lim.max_sources {
             sources.retain(|_, b| {
-                b.refill(now, lim);
-                !b.full(lim)
+                b.refill(now, lim.source_rate, lim.source_burst);
+                !b.full(lim.source_burst)
             });
             if sources.len() >= lim.max_sources {
                 return true; // untracked rather than refused: a full table isn't a lockout
             }
         }
-        let b = sources.entry(source).or_insert(Bucket {
-            tokens: f64::from(lim.source_burst),
-            at: now,
-        });
-        b.refill(now, lim);
-        if b.tokens >= 1.0 {
-            b.tokens -= 1.0;
-            true
-        } else {
-            false
-        }
+        let b = sources
+            .entry(source)
+            .or_insert_with(|| Bucket::full_at(now, lim.source_burst));
+        b.refill(now, lim.source_rate, lim.source_burst);
+        b.take()
     }
 
     /// The source of a request: the last `X-Forwarded-For` entry when the relay trusts its
@@ -347,7 +499,7 @@ impl Relay {
 
     // ----- bad tokens -----
 
-    fn is_paused(&self, token: &[u8], now: Instant) -> bool {
+    fn is_bad(&self, token: &[u8], now: Instant) -> bool {
         self.0
             .bad_tokens
             .lock()
@@ -406,37 +558,44 @@ impl Relay {
 
     // ----- waking -----
 
-    /// Whether sender slot `slot` of cap `cap_id` may wake now; if so, its window starts.
-    fn admit_sender(&self, cap_id: [u8; 16], slot: u16, now: Instant) -> bool {
+    /// One more wake from sender slot `slot` of cap `cap_id`: whether it goes, goes with
+    /// the pause notice, or is dropped.
+    fn admit_sender(&self, cap_id: [u8; 16], slot: u16, now: Instant) -> Admit {
         let lim = &self.0.limits;
-        let mut senders = self.0.senders.lock().expect("senders lock");
-        if let Some(last) = senders.get(&(cap_id, slot))
-            && now.saturating_duration_since(*last) < lim.sender_window
-        {
-            return false;
+        if lim.sender_burst == 0 {
+            return Admit::Go;
         }
-        if !senders.contains_key(&(cap_id, slot)) && senders.len() >= lim.max_senders {
-            senders.retain(|_, t| now.saturating_duration_since(*t) < lim.sender_window);
+        let mut senders = self.0.senders.lock().expect("senders lock");
+        let key = (cap_id, slot);
+        if !senders.contains_key(&key) && senders.len() >= lim.max_senders {
+            senders.retain(|_, s| !s.idle(now, lim.sender_burst, lim.sender_pause));
             if senders.len() >= lim.max_senders {
-                return true; // untracked: the cap and token windows still apply
+                return Admit::Go; // untracked: the device's limits still apply
             }
         }
-        senders.insert((cap_id, slot), now);
-        true
+        senders
+            .entry(key)
+            .or_insert_with(|| Limited::new(now, lim.sender_burst))
+            .admit(now, lim.sender_burst, lim.sender_pause)
     }
 
     /// Queue a wake for the device behind `inner` from sender slot `sender` (proven by
-    /// `token`), merging it with any push already scheduled for that device.
+    /// `token`). With a preview it becomes a push of its own; without one it is merged
+    /// with the device's pending folded push.
     pub fn wake(&self, inner: CapInner, sender: u16, token: &[u8], preview: Option<Vec<u8>>) {
         let lim = &self.0.limits;
         let now = Instant::now();
         if self.is_retracted(&inner.cap_id)
-            || self.is_paused(&inner.apns_token, now)
+            || self.is_bad(&inner.apns_token, now)
             || !ct_eq(&inner.sender_token(sender), token)
-            || !self.admit_sender(inner.cap_id, sender, now)
         {
             return;
         }
+        let mut notice = match self.admit_sender(inner.cap_id, sender, now) {
+            Admit::Drop => return,
+            Admit::Notice => true,
+            Admit::Go => false,
+        };
         let mut tokens = self.0.tokens.lock().expect("tokens lock");
         if !tokens.contains_key(&inner.apns_token) && tokens.len() >= lim.max_tokens {
             tracing::warn!("rate table full; wake dropped");
@@ -444,17 +603,34 @@ impl Relay {
         }
         let st = tokens
             .entry(inner.apns_token.clone())
-            .or_insert_with(|| TokenState {
-                env: inner.apns_env,
-                last_sent: None,
-                scheduled: false,
-                preview: None,
-                caps: Vec::new(),
-            });
+            .or_insert_with(|| TokenState::new(inner.apns_env, now, lim));
         st.env = inner.apns_env;
+        let slow = self.slow_until(now).unwrap_or(now);
+        // A preview is a push of its own, unless too many are already waiting to leave.
+        if preview.is_some() && self.0.pending.load(Ordering::Relaxed) < lim.max_pending {
+            match st.device.admit(now, lim.device_burst, lim.device_pause) {
+                Admit::Drop => return,
+                Admit::Notice => notice = true,
+                Admit::Go => {}
+            }
+            let push = Push {
+                env: inner.apns_env,
+                token: inner.apns_token,
+                preview,
+                collapse: false,
+                folded: 1,
+                paused: notice,
+            };
+            drop(tokens);
+            self.0.pending.fetch_add(1, Ordering::Relaxed);
+            self.schedule(Job::Preview(push), now.max(slow));
+            return;
+        }
         if preview.is_some() {
             st.preview = preview;
         }
+        st.folded = st.folded.saturating_add(1);
+        st.paused |= notice;
         // Caps folded into the scheduled push, bounded: self-minted caps with fresh IDs
         // must not grow a token's state without limit while the push waits.
         if !st.caps.contains(&inner.cap_id) && st.caps.len() < MAX_CAPS_PER_PUSH {
@@ -471,74 +647,107 @@ impl Relay {
             .get(&inner.cap_id)
             .map(|t| *t + lim.cap_window)
             .unwrap_or(now);
-        let token_ready = st.last_sent.map(|t| t + lim.token_window).unwrap_or(now);
-        let slow = self.slow_until(now).unwrap_or(now);
+        let token_ready = st.last_folded.map(|t| t + lim.token_window).unwrap_or(now);
         let ready = now.max(cap_ready).max(token_ready).max(slow);
         st.scheduled = true;
         let token = inner.apns_token;
         drop(tokens);
-        self.schedule(token, ready);
+        self.schedule(Job::Folded(token), ready);
     }
 
-    /// Put `token`'s push in the first batch due within two windows after `ready`, or open
-    /// one a random 0..window later, at least half a window after the batch before it. A new
+    /// Put `job` in the first batch due within two windows after `ready`, or open one a
+    /// random 0..window later, at least half a window after the batch before it. A new
     /// batch lands before `ready + 1.5 windows` and the next one is past `ready + 2 windows`,
-    /// so batches stay at least half a window apart.
-    fn schedule(&self, token: Vec<u8>, ready: Instant) {
+    /// so batches stay at least half a window apart. A batch leaves with its devices in
+    /// random order and each device's pushes in the order they arrived.
+    fn schedule(&self, job: Job, ready: Instant) {
         let window = self.0.limits.batch_window;
         if window.is_zero() {
             let relay = self.clone();
             tokio::spawn(async move {
                 tokio::time::sleep_until(ready).await;
-                relay.fire(token).await;
+                relay.fire(job).await;
             });
             return;
         }
         let mut b = self.0.batches.lock().expect("batches lock");
-        if let Some((_, devices)) = b.due.range_mut(ready..=ready + window * 2).next() {
-            devices.push(token);
+        if let Some((_, jobs)) = b.due.range_mut(ready..=ready + window * 2).next() {
+            jobs.push(job);
             return;
         }
         let before = b.due.range(..ready).next_back().map(|(t, _)| *t).or(b.left);
         let earliest = before.map_or(ready, |t| ready.max(t + window / 2));
         let at = earliest + rand::thread_rng().gen_range(Duration::ZERO..window);
-        b.due.entry(at).or_default().push(token);
+        b.due.entry(at).or_default().push(job);
         drop(b);
         let relay = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep_until(at).await;
-            let mut devices = {
+            let jobs = {
                 let mut b = relay.0.batches.lock().expect("batches lock");
                 b.left = Some(b.left.map_or(at, |l| l.max(at)));
                 b.due.remove(&at).unwrap_or_default()
             };
-            devices.shuffle(&mut rand::thread_rng());
-            for token in devices {
+            let mut by_device: Vec<(Vec<u8>, Vec<Job>)> = Vec::new();
+            let mut index: HashMap<Vec<u8>, usize> = HashMap::new();
+            for job in jobs {
+                let token = job.token().to_vec();
+                let i = *index.entry(token.clone()).or_insert_with(|| {
+                    by_device.push((token, Vec::new()));
+                    by_device.len() - 1
+                });
+                by_device[i].1.push(job);
+            }
+            by_device.shuffle(&mut rand::thread_rng());
+            for (_, jobs) in by_device {
                 let relay = relay.clone();
-                tokio::spawn(async move { relay.fire(token).await });
+                tokio::spawn(async move {
+                    for job in jobs {
+                        relay.fire(job).await;
+                    }
+                });
             }
         });
     }
 
-    async fn fire(&self, token: Vec<u8>) {
+    async fn fire(&self, job: Job) {
         let now = Instant::now();
         let push = {
             let mut tokens = self.0.tokens.lock().expect("tokens lock");
-            let Some(st) = tokens.get_mut(&token) else {
-                return;
-            };
-            st.scheduled = false;
-            st.last_sent = Some(now);
-            let mut caps = self.0.caps.lock().expect("caps lock");
-            for c in st.caps.drain(..) {
-                caps.insert(c, now);
-            }
-            Push {
-                env: st.env,
-                token: token.clone(),
-                preview: st.preview.take(),
+            match job {
+                Job::Preview(p) => {
+                    self.0.pending.fetch_sub(1, Ordering::Relaxed);
+                    if let Some(st) = tokens.get_mut(&p.token) {
+                        st.last_sent = Some(now);
+                    }
+                    p
+                }
+                Job::Folded(token) => {
+                    let Some(st) = tokens.get_mut(&token) else {
+                        return;
+                    };
+                    st.scheduled = false;
+                    st.last_sent = Some(now);
+                    st.last_folded = Some(now);
+                    let mut caps = self.0.caps.lock().expect("caps lock");
+                    for c in st.caps.drain(..) {
+                        caps.insert(c, now);
+                    }
+                    let push = Push {
+                        env: st.env,
+                        token,
+                        preview: st.preview.take(),
+                        collapse: true,
+                        folded: st.folded.max(1),
+                        paused: st.paused,
+                    };
+                    st.folded = 0;
+                    st.paused = false;
+                    push
+                }
             }
         };
+        let token = push.token.clone();
         match self.0.pusher.push(push).await {
             PushOutcome::Sent | PushOutcome::Gone => {}
             PushOutcome::BadToken => self.note_bad_token(token, Instant::now()),
@@ -550,26 +759,25 @@ impl Relay {
     pub fn sweep(&self) {
         let now = Instant::now();
         let lim = &self.0.limits;
-        self.0
-            .tokens
-            .lock()
-            .expect("tokens lock")
-            .retain(|_, st| st.scheduled || st.last_sent.is_some_and(|t| now - t < FORGET_AFTER));
+        self.0.tokens.lock().expect("tokens lock").retain(|_, st| {
+            st.scheduled
+                || st.device.paused(now)
+                || st.last_sent.is_some_and(|t| now - t < FORGET_AFTER)
+        });
         let w = lim.cap_window;
         self.0
             .caps
             .lock()
             .expect("caps lock")
             .retain(|_, t| now - *t < w);
-        let sw = lim.sender_window;
         self.0
             .senders
             .lock()
             .expect("senders lock")
-            .retain(|_, t| now - *t < sw);
+            .retain(|_, s| !s.idle(now, lim.sender_burst, lim.sender_pause));
         self.0.sources.lock().expect("sources lock").retain(|_, b| {
-            b.refill(now, lim);
-            !b.full(lim)
+            b.refill(now, lim.source_rate, lim.source_burst);
+            !b.full(lim.source_burst)
         });
         let wall = now_ms();
         self.0
@@ -596,6 +804,7 @@ impl Relay {
             sources: self.0.sources.lock().expect("sources lock").len(),
             retracted: self.0.retracted.lock().expect("retracted lock").len(),
             bad_tokens: self.0.bad_tokens.lock().expect("bad tokens lock").len(),
+            pending: self.0.pending.load(Ordering::Relaxed),
             bad_token_answers: self.0.bad_token_answers.load(Ordering::Relaxed),
             slowed: self.slow_until(now).is_some(),
         }

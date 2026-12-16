@@ -33,6 +33,9 @@ use crate::api::NotifyLevel;
 use crate::push::{NetworkPush, NotifyKey, PushRoster, PushSettings, RosterMember};
 use crate::store::{MyWake, NetworkIdS, PeerCap};
 
+/// Least time between two of my wakes for the same cap (see [`Engine::spawn_wake`]).
+const WAKE_GAP: Duration = Duration::from_millis(250);
+
 /// What my settings want published in one network's groups.
 #[derive(Clone, PartialEq, Eq)]
 struct Desired {
@@ -584,17 +587,31 @@ impl Engine {
         Some(PreviewSigner { pk, key: self.signer(net).ok()? })
     }
 
+    /// Post `req` after a random delay (so the relay can't read send times off the server's
+    /// clock), but never before the previous wake for the same cap plus [`WAKE_GAP`]: the
+    /// relay pushes each preview on its own, in arrival order per device, so two of my
+    /// messages in one conversation must arrive in the order I sent them.
     fn spawn_wake(&self, relay: String, req: WakeRequest) {
         let sink = self.wake_sink.clone();
         let jitter = self.cfg.wake_jitter;
-        let delay = if jitter.is_zero() {
-            Duration::ZERO
+        let now = tokio::time::Instant::now();
+        let mut at = if jitter.is_zero() {
+            now
         } else {
-            rand::thread_rng().gen_range(Duration::ZERO..jitter)
+            now + rand::thread_rng().gen_range(Duration::ZERO..jitter)
         };
+        {
+            let mut order = self.wake_order.lock().expect("wake order lock");
+            order.retain(|_, t| *t > now);
+            let key = pw::cap_ref(&req.cap.0);
+            if let Some(prev) = order.get(&key) {
+                at = at.max(*prev + WAKE_GAP);
+            }
+            order.insert(key, at);
+        }
         tokio::spawn(async move {
-            if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
+            if at > now {
+                tokio::time::sleep_until(at).await;
             }
             sink.wake(&relay, req).await;
         });

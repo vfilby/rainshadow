@@ -1552,7 +1552,9 @@ client wakes others. Design and threat analysis: `docs/design/proposals/notify/P
   case-insensitive). After delivering a Welcome to a channel or query, the invitee is woken
   through their **network-group** cap, whatever its level, with `invite = true`. Each wake is
   its own `POST <relay>/v1/wake {cap, sender, token, preview?}` (JSON, base64url; `sender` is
-  my slot number), sent after a random 0-3 s delay; failures are dropped.
+  my slot number), sent after a random 0-3 s delay but never less than 250 ms after my
+  previous wake for the same cap (the relay pushes previews in arrival order per device, so
+  a conversation's lines must arrive as sent); failures are dropped.
 * **Previews.** `Where`: `Preview{network, channel (None for queries), sender, invite,
   ts_ms}`; `Full`: plus `text`, cut to 300 bytes. `ts_ms` is the sender's clock at sealing.
   Plaintext `u16 len ‖ postcard(Preview)` padded with zeros to a multiple of 64, sealed with
@@ -1587,17 +1589,33 @@ client wakes others. Design and threat analysis: `docs/design/proposals/notify/P
 * **Relay behaviour.** `POST /v1/wake` answers 202 to every well-formed request, live cap or
   not; `GET /v1/info` lists `{key_id, public_key}`. A cap that names an unknown key, fails to
   open, has expired or was retracted is ignored, and so is a wake whose `token` isn't its
-  slot's token (constant-time). Per sender slot, at most one wake per (cap, slot) per 60 s
-  (`sender_window`); later ones are dropped, not folded, so one member can neither spend a
-  cap's pushes nor overwrite another member's preview (tracked slots are bounded by
-  `max_senders`, default 65 536). Per device token, at most one push per cap per 30 s and one
-  per token per 10 s; accepted wakes inside the window fold into the scheduled push (latest
-  preview wins). **Batching** (`--batch-window`, default 3 s; 0 sends each push when it is
-  ready): a push that is ready joins the first pending batch due within two windows, or opens
-  one a random 0 to 1 window later and at least half a window after the batch before it. A
-  batch leaves at once, in random order. So a push waits at most two windows, and devices
-  woken a moment apart leave together, which makes them harder to link by timing. Rate state is in memory and forgotten 5 minutes
-  after a device's last push; nothing about tokens, caps, IPs or timing is logged.
+  slot's token (constant-time). **Sender buckets:** each (cap, slot) has a token bucket of
+  `sender_burst` wakes (default 20) that refills over `sender_pause` (default 60 s), so a
+  burst goes through whole. The wake that finds the bucket empty is the **notice**: it is
+  pushed flagged `paused`, the slot is paused for `sender_pause` (its wakes are dropped, not
+  folded, so one member can neither spend a cap's pushes nor crowd out another member's),
+  and it comes back with a full bucket (tracked slots are bounded by `max_senders`, default
+  65 536). **Preview pushes:** a wake that carries a preview is a push of its own, without a
+  collapse ID, so each message shows on the lock screen; per device they leave in arrival
+  order. Each device has a bucket of `device_burst` (default 60) preview pushes refilled
+  over `device_pause` (60 s), across all its caps and senders, with the same notice and
+  pause. At most `max_pending` (4096) preview pushes wait to leave at once; past that, a
+  preview wake is folded like a content-free one (the latest preview rides along).
+  **Folded pushes:** wakes without a preview merge per device into one collapsing push
+  (`apns-collapse-id`): at most one per cap per 30 s (`cap_window`) and one per device per
+  10 s (`token_window`); the payload's `n` says how many wakes it stands for, and `paused`
+  is set if one of them was a notice. **Payload:** `aps.alert` is generic text ("New
+  activity", or the pause text on a notice), `mutable-content: 1`, `p` the sealed preview,
+  `n` and `paused` as above; the extension replaces the text when it can open the preview,
+  threads preview pushes by conversation, and keeps a running count across folded pushes
+  that the app clears when it is unlocked. **Batching** (`--batch-window`, default 3 s; 0
+  sends each push when it is ready): a push that is ready joins the first pending batch due
+  within two windows, or opens one a random 0 to 1 window later and at least half a window
+  after the batch before it. A batch leaves at once, devices in random order and each
+  device's pushes in order. So a push waits at most two windows, and devices woken a moment
+  apart leave together, which makes them harder to link by timing. Rate state is in memory
+  and forgotten 5 minutes after a device's last push; nothing about tokens, caps, IPs or
+  timing is logged.
   The APNs push is an alert ("New activity", `mutable-content`, one constant collapse ID,
   1 h expiration) with the sealed preview, if any, as `p`.
 * **Retraction.** `POST /v1/retract {cap, token}` (JSON, base64url) asks the relay to stop
@@ -2125,9 +2143,11 @@ The rainshadow server learns nothing new: caps travel inside MLS and wakes go el
   was `Where` or `Full` they still hold the old notify key and can send previews that my
   extension opens only while that key is still in its keychain (it is replaced with the
   cap).
-* **Current members** each wake me through their own slot (§8.9): at most once a minute per
-  group, and a member's extra wakes can't delay or overwrite another member's. That is no more
-  than sending real messages would do. `/notify block <nick>` takes one member's slot away in
+* **Current members** each wake me through their own slot (§8.9): a burst of 20 wakes per
+  conversation, then a minute's pause that the last push announces, and a member's extra
+  wakes can't delay or crowd out another member's. That is no more than sending real
+  messages would do. With a preview tier each message is its own push, so the relay and
+  Apple also see how many messages a conversation had, not only that it was active. `/notify block <nick>` takes one member's slot away in
   that conversation, `/notify quiet` everyone's. The phone can't tell which member a wake came
   from, so finding the one to block is up to the user. The relay sees slot numbers, which
   differ per cap and say nothing about who the sender is.

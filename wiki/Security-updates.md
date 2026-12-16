@@ -15,6 +15,22 @@ Report security problems privately through the repository's
 [security advisories](https://github.com/vfilby/rainshadow/security/advisories/new), not in a
 public issue.
 
+## Unreleased: notification bursts
+
+No protocol bump and no server change.
+
+- **Notification spam limits, reshaped (#17).** The push relay allowed one wake-up a minute
+  per sender slot and dropped the rest, which also dropped honest bursts. Each slot now has
+  20 wake-ups that refill over a minute; when they run out, the slot pauses for a minute, the
+  wake-up that hit the limit is pushed with a `paused` flag so the device can say that more
+  is waiting, and the rest are dropped, not folded. A device takes 60 preview pushes a
+  minute across all senders before the same pause, and the relay holds at most 4096 preview
+  pushes waiting to leave, so minted caps can't pile previews up in memory. Previews are
+  now pushed one per message without a collapse ID, so one sender's wake-ups can't replace
+  another's preview any more. Tests: `one_sender_cannot_spend_the_whole_cap`,
+  `device_bucket_pauses_preview_pushes_with_one_notice`, `pending_ceiling_folds_previews`,
+  `folded_pushes_count_their_wakes`.
+
 ## 0.2.99 (2026-12-14): pairwise checks for secret channels, self-healing join slots
 
 No protocol bump and no server change. This release is compatible with 0.2.94: clients and

@@ -14,7 +14,7 @@ use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use p256::pkcs8::DecodePrivateKey;
 use rainshadow_proto::b64;
-use rainshadow_proto::wake::{APNS_PREVIEW_FIELD, ApnsEnv};
+use rainshadow_proto::wake::{APNS_COUNT_FIELD, APNS_PAUSED_FIELD, APNS_PREVIEW_FIELD, ApnsEnv};
 
 /// One push to one device.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,7 +23,19 @@ pub struct Push {
     pub token: Vec<u8>,
     /// Sealed preview, passed through opaque.
     pub preview: Option<Vec<u8>>,
+    /// A folded push: replaces the device's previous one (one collapse ID) instead of
+    /// adding an entry. Preview pushes don't collapse, so each message shows.
+    pub collapse: bool,
+    /// Wakes this push stands for (1 for a preview push).
+    pub folded: u32,
+    /// The sender (or the device) hit its limit with this wake: more is waiting, and
+    /// nothing more comes for the pause.
+    pub paused: bool,
 }
+
+/// What the lock screen says when the extension can't do better.
+pub const BODY_ACTIVITY: &str = "New activity";
+pub const BODY_PAUSED: &str = "More messages are waiting. Notifications paused for a minute.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PushOutcome {
@@ -44,17 +56,25 @@ pub trait Pusher: Send + Sync + 'static {
 }
 
 /// The JSON body Apple gets: fixed text (the Notification Service Extension replaces it
-/// when it can open the preview), one collapse ID, and the opaque preview.
-pub fn payload(preview: Option<&[u8]>) -> serde_json::Value {
+/// when it can open the preview), the opaque preview, the fold count when more than one
+/// wake is behind it, and the pause flag.
+pub fn payload(push: &Push) -> serde_json::Value {
+    let body = if push.paused { BODY_PAUSED } else { BODY_ACTIVITY };
     let mut v = serde_json::json!({
         "aps": {
-            "alert": { "title": "rainshadow", "body": "New activity" },
+            "alert": { "title": "rainshadow", "body": body },
             "sound": "default",
             "mutable-content": 1,
         }
     });
-    if let Some(p) = preview {
+    if let Some(p) = &push.preview {
         v[APNS_PREVIEW_FIELD] = serde_json::Value::String(b64::encode(p));
+    }
+    if push.folded > 1 {
+        v[APNS_COUNT_FIELD] = serde_json::Value::from(push.folded);
+    }
+    if push.paused {
+        v[APNS_PAUSED_FIELD] = serde_json::Value::Bool(true);
     }
     v
 }
@@ -76,6 +96,9 @@ impl Pusher for NoopPusher {
         tracing::info!(
             env = env_name(push.env),
             preview = push.preview.is_some(),
+            collapse = push.collapse,
+            folded = push.folded,
+            paused = push.paused,
             "push not sent: no APNs key configured"
         );
         PushOutcome::Sent
@@ -179,17 +202,18 @@ impl ApnsPusher {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() + 3600)
             .unwrap_or(0);
-        self.http
+        let mut req = self
+            .http
             .post(self.url(push.env, &push.token))
             .header("authorization", format!("bearer {jwt}"))
             .header("apns-topic", &self.cfg.topic)
             .header("apns-push-type", "alert")
             .header("apns-priority", "10")
-            .header("apns-collapse-id", "rainshadow")
-            .header("apns-expiration", expiration.to_string())
-            .json(&payload(push.preview.as_deref()))
-            .send()
-            .await
+            .header("apns-expiration", expiration.to_string());
+        if push.collapse {
+            req = req.header("apns-collapse-id", "rainshadow");
+        }
+        req.json(&payload(push)).send().await
     }
 }
 
@@ -298,6 +322,9 @@ mod tests {
             env: ApnsEnv::Sandbox,
             token: vec![0xab; 32],
             preview: None,
+            collapse: true,
+            folded: 1,
+            paused: false,
         };
         match p.push(push).await {
             PushOutcome::Failed(msg) => {
@@ -329,9 +356,16 @@ mod tests {
                         calls.fetch_add(1, Ordering::SeqCst);
                         assert_eq!(h["apns-topic"], "co.example.rainshadow");
                         assert_eq!(h["apns-push-type"], "alert");
-                        assert_eq!(h["apns-collapse-id"], "rainshadow");
                         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
                         assert_eq!(v["aps"]["mutable-content"], 1);
+                        // Folded pushes collapse (the `cc…` and `aa…` ones here); preview
+                        // pushes don't.
+                        let collapses = h.get("apns-collapse-id").map(|c| c.to_str().unwrap().to_string());
+                        if v.get(APNS_PREVIEW_FIELD).is_some() {
+                            assert_eq!(collapses, None, "{tok}");
+                        } else {
+                            assert_eq!(collapses.as_deref(), Some("rainshadow"), "{tok}");
+                        }
                         let jwt = h["authorization"].to_str().unwrap().to_string();
                         let first = {
                             let mut j = jwts.lock().unwrap();
@@ -373,7 +407,11 @@ mod tests {
         let push = |b: u8| Push {
             env: ApnsEnv::Sandbox,
             token: vec![b; 32],
-            preview: None,
+            // `bb…` and `dd…` go as preview pushes, the others folded.
+            preview: (b == 0xbb || b == 0xdd).then(|| vec![1, 2, 3]),
+            collapse: !(b == 0xbb || b == 0xdd),
+            folded: 1,
+            paused: false,
         };
         assert_eq!(p.push(push(0xcc)).await, PushOutcome::Sent);
         // Refused once, retried once with a re-signed token. (Within one second it is
@@ -391,10 +429,35 @@ mod tests {
 
     #[test]
     fn payload_shape() {
-        let p = payload(None);
+        let base = Push {
+            env: ApnsEnv::Sandbox,
+            token: vec![1; 32],
+            preview: None,
+            collapse: true,
+            folded: 1,
+            paused: false,
+        };
+        let p = payload(&base);
         assert_eq!(p["aps"]["mutable-content"], 1);
+        assert_eq!(p["aps"]["alert"]["body"], BODY_ACTIVITY);
         assert!(p.get(APNS_PREVIEW_FIELD).is_none());
-        let p = payload(Some(&[1, 2, 3]));
+        assert!(p.get(APNS_COUNT_FIELD).is_none(), "one wake: no count");
+        assert!(p.get(APNS_PAUSED_FIELD).is_none());
+
+        let p = payload(&Push {
+            preview: Some(vec![1, 2, 3]),
+            collapse: false,
+            ..base.clone()
+        });
         assert_eq!(p[APNS_PREVIEW_FIELD], "AQID");
+
+        let p = payload(&Push {
+            folded: 7,
+            paused: true,
+            ..base
+        });
+        assert_eq!(p[APNS_COUNT_FIELD], 7);
+        assert_eq!(p[APNS_PAUSED_FIELD], true);
+        assert_eq!(p["aps"]["alert"]["body"], BODY_PAUSED);
     }
 }

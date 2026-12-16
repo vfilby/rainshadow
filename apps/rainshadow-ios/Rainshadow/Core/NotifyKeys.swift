@@ -12,6 +12,11 @@
 // Next to them, the rosters (#16): the core's `push_rosters` answer, also stored as is. For
 // each cap, the devices that may sign its previews and the names to show. Not secret; the
 // extension shows a preview only if a roster device signed it.
+//
+// And a third item, not secret either: how many content-free wake-ups arrived since the app
+// was last unlocked. The extension adds to it so the device's one collapsing entry can say
+// "7 new messages"; the app clears it on unlock. It lives here because the keychain group
+// is the storage the two targets share.
 
 import Foundation
 import Security
@@ -20,6 +25,7 @@ enum NotifyKeys {
     private static let service = "rainshadow.notify-keys"
     private static let account = "keys"
     private static let rostersAccount = "rosters"
+    private static let unseenAccount = "unseen"
 
     /// `$(AppIdentifierPrefix)com.eff3.rainshadow.shared`, from Info.plist.
     private static var group: String? {
@@ -59,7 +65,29 @@ enum NotifyKeys {
 
     /// The stored rosters' bytes (empty when none are stored: nothing will be shown).
     static func rosters() -> Data {
-        var q = query(rostersAccount)
+        read(rostersAccount)
+    }
+
+    /// Count `n` more content-free wake-ups; returns the total since the app last cleared it.
+    static func addUnseen(_ n: Int) -> Int {
+        let total = unseen() + max(n, 1)
+        store(withUnsafeBytes(of: UInt32(clamping: total).littleEndian) { Data($0) }, account: unseenAccount)
+        return total
+    }
+
+    /// The app is open: the next folded push starts counting from one again.
+    static func clearUnseen() {
+        SecItemDelete(query(unseenAccount) as CFDictionary)
+    }
+
+    private static func unseen() -> Int {
+        let d = read(unseenAccount)
+        guard d.count == 4 else { return 0 }
+        return Int(UInt32(littleEndian: d.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }))
+    }
+
+    private static func read(_ account: String) -> Data {
+        var q = query(account)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
@@ -87,5 +115,6 @@ enum NotifyKeys {
     static func clear() {
         SecItemDelete(query() as CFDictionary)
         SecItemDelete(query(rostersAccount) as CFDictionary)
+        SecItemDelete(query(unseenAccount) as CFDictionary)
     }
 }

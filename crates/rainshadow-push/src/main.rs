@@ -2,8 +2,8 @@
 //!
 //! Settings come from flags, then environment variables, then `--config <file.toml>`
 //! (same names, snake_case: `listen`, `keys`, `apns_key`, `apns_key_id`, `apns_team_id`,
-//! `apns_topic`, `max_tokens`, `batch_window`, `source_rate`, `source_burst`,
-//! `bad_token_burst`, `trust_proxy`), then defaults.
+//! `apns_topic`, `max_tokens`, `batch_window`, `sender_burst`, `device_burst`,
+//! `source_rate`, `source_burst`, `bad_token_burst`, `trust_proxy`), then defaults.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -63,6 +63,16 @@ struct ServeArgs {
     /// woken together are harder to link by timing. 0 sends each push at once [default: 3].
     #[arg(long, env = "RAINSHADOW_PUSH_BATCH_WINDOW")]
     batch_window: Option<f64>,
+    /// Wake-ups one member may send one device in one conversation at once; the allowance
+    /// refills over a minute. Past it, that member's wake-ups there pause for a minute, and
+    /// the device is told once. 0 turns the limit off [default: 20].
+    #[arg(long, env = "RAINSHADOW_PUSH_SENDER_BURST")]
+    sender_burst: Option<u32>,
+    /// Preview pushes one device may get at once across all conversations and members;
+    /// refills over a minute, then a minute's pause with one notice. 0 turns the limit off
+    /// [default: 60].
+    #[arg(long, env = "RAINSHADOW_PUSH_DEVICE_BURST")]
+    device_burst: Option<u32>,
     /// POST requests per second one client IP may sustain; 0 turns the limit off
     /// [default: 10].
     #[arg(long, env = "RAINSHADOW_PUSH_SOURCE_RATE")]
@@ -228,6 +238,12 @@ async fn main() -> anyhow::Result<()> {
             "--batch-window must be 0 to 60 seconds"
         );
         limits.batch_window = Duration::from_secs_f64(w);
+    }
+    if let Some(n) = s.sender_burst.or(f.sender_burst) {
+        limits.sender_burst = n;
+    }
+    if let Some(n) = s.device_burst.or(f.device_burst) {
+        limits.device_burst = n;
     }
     if let Some(r) = s.source_rate.or(f.source_rate) {
         limits.source_rate = r.max(0.0);

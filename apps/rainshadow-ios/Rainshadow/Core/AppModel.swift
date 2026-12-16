@@ -407,6 +407,10 @@ final class AppModel {
     /// notify keys to the keychain for the extension. Runs after every unlock.
     func syncPush() async {
         guard live, phase == .running else { return }
+        // The app is open and shows what arrived: the lock screen's entries have done their
+        // job, and the collapsed entry's count starts over.
+        NotifyKeys.clearUnseen()
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         if pushWanted, let token = pushToken, let cfg = PushConfig.current {
             let s: [String: J] = [
                 "relayUrl": .s(cfg.relayURL), "relayKeyId": .i(cfg.keyID), "relayPublicKey": .s(cfg.relayKey),

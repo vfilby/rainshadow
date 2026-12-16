@@ -649,6 +649,11 @@ pub struct RelayKey {
 
 /// What the relay puts in the APNs payload next to `aps`: the sealed preview, if any.
 pub const APNS_PREVIEW_FIELD: &str = "p";
+/// How many wakes a folded (content-free, collapsing) push stands for, when more than one.
+pub const APNS_COUNT_FIELD: &str = "n";
+/// `true` on the push that hit a sender's or the device's limit: more messages are waiting
+/// and nothing more arrives from that sender (or at all) for the pause (SPEC §8.9).
+pub const APNS_PAUSED_FIELD: &str = "paused";
 
 #[cfg(test)]
 mod tests {

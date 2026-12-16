@@ -137,10 +137,21 @@ can cost:
 
 - A cap whose expiry lies more than 7 days plus one day of clock skew in the future is
   refused.
-- At most 64 caps are folded into one pending push per device.
-- Wake-ups are rate-limited to one per 30 seconds per cap and one per 10 seconds per device.
-- Pushes leave in batches, in random order, so devices woken together are harder to link by
-  timing. A push waits a random 0 to 3 seconds for its batch, at most 6
+- Each member gets a burst allowance per conversation and device: 20 wake-ups at once,
+  refilling over a minute (`--sender-burst`, or `sender_burst` in the config file; 0 turns
+  it off). When it runs out, that member's wake-ups there pause for a minute; the wake-up
+  that hit the limit is still pushed, flagged so the device can say more is waiting, and the
+  rest are dropped.
+- A wake-up with a preview is a push of its own, so each message shows; a device takes up
+  to 60 of them at once across all conversations and members, refilling over a minute, then
+  the same pause with one notice (`--device-burst`, `device_burst`; 0 turns it off). At most
+  4096 such pushes wait to leave at once across the relay; past that, a preview wake-up is
+  folded like a content-free one.
+- Wake-ups without a preview fold into one collapsing push per device: at most one per 30
+  seconds per cap and one per 10 seconds per device, carrying how many wake-ups it stands
+  for. At most 64 caps are folded into one pending push.
+- Pushes leave in batches, devices in random order and each device's pushes in order, so
+  devices woken together are harder to link by timing. A push waits a random 0 to 3 seconds for its batch, at most 6
   (`--batch-window`, or `batch_window` in the config file; seconds, 0 to 60; 0 sends each
   push at once).
 - The rate table holds at most 16384 devices (`--max-tokens`, or `max_tokens` in the config

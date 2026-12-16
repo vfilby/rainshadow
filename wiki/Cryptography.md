@@ -454,10 +454,12 @@ public key.
    recipient's notification extension, which holds the notify private key, can open it.
 
 The relay answers `202` to every well-formed request whether the cap is valid or not, rate-limits
-per cap and per device token, and logs nothing about tokens, caps, IP addresses, or timing.
-Because anyone with the relay's public key can mint a cap, the relay bounds what a cap can
-claim: an expiry at most 7 days plus one day of clock skew in the future, and at most 64 caps
-folded into one pending push per device. Clients accept a relay URL only as a bare `https`
+per sender slot, per cap and per device token (a burst of 20 wake-ups per sender and
+conversation, then a minute's pause), and logs nothing about tokens, caps, IP addresses, or
+timing. Because anyone with the relay's public key can mint a cap, the relay bounds what a
+cap can claim: an expiry at most 7 days plus one day of clock skew in the future, at most 64
+caps folded into one pending push per device, and at most 4096 preview pushes waiting to
+leave at once. Clients accept a relay URL only as a bare `https`
 authority, `https://host[:port]` with no path.
 
 Previews are signed by the sender's device, with its MLS signature key. The iOS app keeps,

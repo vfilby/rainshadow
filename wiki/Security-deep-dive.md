@@ -176,9 +176,10 @@ Welcome is readable only with *X*'s KeyPackage private key.
 - **Register a new write key**, which forces every member's client to rekey within about a
   minute. It's a nuisance, not a lockout (key squatting).
 - **Spam notifications, a little.** Any member of a group can trigger wake-ups for the others'
-  devices, but each member gets its own slot: at most one wake-up a minute per group, and
-  extra ones can't delay or overwrite another member's. `/notify block <nick>` takes one
-  member's slot away in that conversation.
+  devices, but each member gets its own slot: a burst of 20 wake-ups per group, then a
+  minute's pause that the device is told about, and extra ones can't delay or crowd out
+  another member's. `/notify block <nick>` takes one member's slot away in that
+  conversation.
 
 A malicious member can't read conversations they're not in, impersonate another member, change
 someone's nick, add people without being an op, or remove anyone from a channel unless they're

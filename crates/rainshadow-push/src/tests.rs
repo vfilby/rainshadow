@@ -135,6 +135,9 @@ async fn wake_pushes_once_and_passes_the_preview_through() {
     assert_eq!(pushes[0].1.token, vec![1; 32]);
     assert_eq!(pushes[0].1.env, ApnsEnv::Sandbox);
     assert_eq!(pushes[0].1.preview, Some(vec![9; 100]));
+    assert!(!pushes[0].1.collapse, "a preview push shows on its own");
+    assert!(!pushes[0].1.paused);
+    assert_eq!(pushes[0].1.folded, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -248,26 +251,131 @@ async fn windows_space_out_pushes() {
     assert!(gap >= Duration::from_secs(10) && gap < Duration::from_secs(11));
 }
 
+/// Wakes with previews are pushes of their own, in the order they arrived; content-free
+/// wakes fold into one collapsing push that counts them.
 #[tokio::test(start_paused = true)]
-async fn latest_preview_wins_when_folded() {
+async fn previews_push_one_by_one_in_order_and_the_rest_fold() {
     let f = fixture(Limits::default());
     let (a, _) = cap(&f, 1);
-    for (sender, p) in [(0, Some(vec![1])), (1, Some(vec![2])), (2, None)] {
+    let (b, _) = cap(&f, 1);
+    for (c, sender, p) in [
+        (&a, 0, Some(vec![1])),
+        (&a, 1, None),
+        (&a, 0, Some(vec![2])),
+        (&b, 0, None),
+        (&a, 2, Some(vec![3])),
+        (&a, 1, None),
+    ] {
         post_wake(
             &f,
             &WakeRequest {
-                cap: B64(a.clone()),
+                cap: B64(c.clone()),
                 sender,
                 token: B64(vec![]),
                 preview: p.map(B64),
             },
         )
         .await;
+        advance(Duration::from_millis(10)).await;
     }
-    advance(Duration::from_secs(3)).await;
+    advance(Duration::from_secs(6)).await;
+    let p = f.rec.take();
+    let previews: Vec<Vec<u8>> = p.iter().filter_map(|(_, p)| p.preview.clone()).collect();
+    assert_eq!(previews, vec![vec![1], vec![2], vec![3]], "{p:?}");
+    assert!(p.iter().filter(|(_, p)| p.preview.is_some()).all(|(_, p)| !p.collapse && p.folded == 1));
+    let folded: Vec<&Push> = p.iter().map(|(_, p)| p).filter(|p| p.preview.is_none()).collect();
+    assert_eq!(folded.len(), 1, "one folded push for the three content-free wakes: {p:?}");
+    assert!(folded[0].collapse);
+    assert_eq!(folded[0].folded, 3);
+    assert!(!folded[0].paused);
+    assert_eq!(f.relay.stats().pending, 0);
+}
+
+/// A device's preview pushes have a bucket of their own across all caps and senders: when
+/// it runs dry, the push that emptied it says so, and nothing more comes for the pause.
+#[tokio::test(start_paused = true)]
+async fn device_bucket_pauses_preview_pushes_with_one_notice() {
+    let f = fixture(Limits {
+        sender_burst: 0,
+        device_burst: 3,
+        device_pause: Duration::from_secs(60),
+        ..no_jitter()
+    });
+    let (a, _) = cap(&f, 1);
+    let (b, _) = cap(&f, 1);
+    let w = |c: &Vec<u8>, n: u8| WakeRequest {
+        cap: B64(c.clone()),
+        sender: 0,
+        token: B64(vec![]),
+        preview: Some(B64(vec![n])),
+    };
+    for (c, n) in [(&a, 1), (&b, 2), (&a, 3), (&b, 4), (&a, 5), (&a, 6)] {
+        post_wake(&f, &w(c, n)).await;
+        advance(Duration::from_millis(1)).await;
+    }
+    let p = f.rec.take();
+    let got: Vec<(Option<Vec<u8>>, bool)> = p.iter().map(|(_, p)| (p.preview.clone(), p.paused)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (Some(vec![1]), false),
+            (Some(vec![2]), false),
+            (Some(vec![3]), false),
+            (Some(vec![4]), true),
+        ],
+        "three go, the fourth is the notice, the rest are dropped"
+    );
+    // Content-free wakes still fold through (they cost no preview push).
+    post_wake(
+        &f,
+        &WakeRequest {
+            cap: B64(a.clone()),
+            sender: 0,
+            token: B64(vec![]),
+            preview: None,
+        },
+    )
+    .await;
+    advance(Duration::from_millis(1)).await;
+    assert_eq!(f.rec.take().len(), 1);
+    // After the pause the bucket is full again.
+    advance(Duration::from_secs(60)).await;
+    post_wake(&f, &w(&a, 7)).await;
+    advance(Duration::from_millis(1)).await;
     let p = f.rec.take();
     assert_eq!(p.len(), 1);
-    assert_eq!(p[0].1.preview, Some(vec![2]));
+    assert_eq!(p[0].1.preview, Some(vec![7]));
+    assert!(!p[0].1.paused);
+}
+
+/// Past `max_pending` preview pushes waiting to leave, a preview wake folds like a
+/// content-free one (and keeps its preview), so minted caps can't pile previews up.
+#[tokio::test(start_paused = true)]
+async fn pending_ceiling_folds_previews() {
+    let f = fixture(Limits {
+        max_pending: 2,
+        ..Limits::default()
+    });
+    for d in 1..=4u8 {
+        let (c, _) = cap(&f, d);
+        post_wake(
+            &f,
+            &WakeRequest {
+                cap: B64(c),
+                sender: 0,
+                token: B64(vec![]),
+                preview: Some(B64(vec![d])),
+            },
+        )
+        .await;
+    }
+    assert_eq!(f.relay.stats().pending, 2);
+    advance(Duration::from_secs(6)).await;
+    let p = f.rec.take();
+    assert_eq!(p.len(), 4);
+    assert_eq!(p.iter().filter(|(_, p)| !p.collapse).count(), 2, "{p:?}");
+    assert!(p.iter().all(|(_, p)| p.preview.is_some()), "folded ones keep the latest preview");
+    assert_eq!(f.relay.stats().pending, 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -364,6 +472,8 @@ async fn caps_folded_into_one_push_are_bounded() {
 fn the_default_rate_table_fits_in_memory() {
     let worst = Limits::default().max_tokens * crate::MAX_TOKEN_STATE_BYTES;
     assert!(worst <= 64 * 1024 * 1024, "{worst} bytes");
+    let pending = Limits::default().max_pending * crate::MAX_PENDING_BYTES;
+    assert!(pending <= 16 * 1024 * 1024, "{pending} bytes");
 }
 
 /// The publisher retracts a cap (`POST /v1/retract` with the cap and the token it seals):
@@ -641,6 +751,7 @@ async fn requests_past_the_in_flight_cap_are_shed_not_queued() {
 #[tokio::test(start_paused = true)]
 async fn one_sender_cannot_spend_the_whole_cap() {
     let f = fixture(no_jitter());
+    let burst = Limits::default().sender_burst as usize;
     let (a, _) = cap(&f, 1);
     let w = |sender: u16, preview: u8| WakeRequest {
         cap: B64(a.clone()),
@@ -648,32 +759,81 @@ async fn one_sender_cannot_spend_the_whole_cap() {
         token: B64(vec![]),
         preview: Some(B64(vec![preview])),
     };
-    let t0 = Instant::now();
-    post_wake(&f, &w(0, 1)).await;
-    advance(Duration::from_millis(1)).await;
-    assert_eq!(f.rec.take().len(), 1);
-
-    // The spammer goes on; an honest member wakes once in between.
-    advance(Duration::from_secs(1)).await;
-    post_wake(&f, &w(0, 2)).await;
-    post_wake(&f, &w(1, 7)).await;
-    post_wake(&f, &w(0, 3)).await;
-    advance(Duration::from_secs(30)).await;
+    // A burst from one member goes through whole, each message its own push, in order.
+    for i in 0..burst as u8 {
+        post_wake(&f, &w(0, i)).await;
+        advance(Duration::from_millis(1)).await;
+    }
     let p = f.rec.take();
-    assert_eq!(p.len(), 1, "one push at the cap window");
-    assert!(p[0].0 - t0 >= Duration::from_secs(30));
-    assert_eq!(p[0].1.preview, Some(vec![7]), "the spammer's wakes didn't overwrite it");
+    assert_eq!(p.len(), burst);
+    assert!(p.iter().all(|(_, p)| !p.paused && !p.collapse));
+    assert_eq!(p.last().unwrap().1.preview, Some(vec![burst as u8 - 1]));
 
-    // Ten minutes of a wake a second from the spammer alone.
+    // The next one is the notice; after it the spammer is paused and an honest member's
+    // wake still goes through, untouched.
+    post_wake(&f, &w(0, 100)).await;
+    post_wake(&f, &w(0, 101)).await;
+    post_wake(&f, &w(1, 7)).await;
+    post_wake(&f, &w(0, 102)).await;
+    advance(Duration::from_millis(1)).await;
+    let p = f.rec.take();
+    let got: Vec<(Option<Vec<u8>>, bool)> = p.iter().map(|(_, p)| (p.preview.clone(), p.paused)).collect();
+    assert_eq!(got, vec![(Some(vec![100]), true), (Some(vec![7]), false)]);
+
+    // Ten minutes of a wake a second from the spammer alone: a burst and a notice per
+    // pause, nothing in between.
     let t1 = Instant::now();
     while Instant::now() - t1 < Duration::from_secs(600) {
         post_wake(&f, &w(0, 4)).await;
         advance(Duration::from_secs(1)).await;
     }
     advance(Duration::from_secs(1)).await;
-    let n = f.rec.take().len();
-    assert!(n <= 11, "one per 60 s sender window, not one per 30 s cap window: {n}");
-    assert!(n >= 9, "{n}");
+    let p = f.rec.take();
+    // The bucket refills a third of a wake a second while being drained at one a second,
+    // so each burst runs about 30 wakes, then the notice, then a minute of silence.
+    let n = p.len();
+    assert!((150..=230).contains(&n), "{n}");
+    let notices: Vec<Instant> = p.iter().filter(|(_, p)| p.paused).map(|(t, _)| *t).collect();
+    assert!((5..=8).contains(&notices.len()), "{}", notices.len());
+    for t in notices {
+        let after = p
+            .iter()
+            .filter(|(u, _)| *u > t && *u < t + Duration::from_secs(60))
+            .count();
+        assert_eq!(after, 0, "nothing leaves during a pause");
+    }
+}
+
+/// Content-free wakes fold per device, and the push says how many it stands for; a
+/// sender's notice folded in flags it.
+#[tokio::test(start_paused = true)]
+async fn folded_pushes_count_their_wakes() {
+    let f = fixture(Limits {
+        sender_burst: 2,
+        ..no_jitter()
+    });
+    let (a, _) = cap(&f, 1);
+    let w = |sender: u16| WakeRequest {
+        cap: B64(a.clone()),
+        sender,
+        token: B64(vec![]),
+        preview: None,
+    };
+    post_wake(&f, &w(0)).await;
+    advance(Duration::from_millis(1)).await;
+    let p = f.rec.take();
+    assert_eq!(p.len(), 1);
+    assert_eq!((p[0].1.folded, p[0].1.collapse, p[0].1.paused), (1, true, false));
+    // Inside the cap window the next wakes fold into one push: two more from slot 0 (the
+    // second empties its bucket: the notice), one from slot 1, one dropped.
+    post_wake(&f, &w(0)).await;
+    post_wake(&f, &w(1)).await;
+    post_wake(&f, &w(0)).await;
+    post_wake(&f, &w(0)).await;
+    advance(Duration::from_secs(31)).await;
+    let p = f.rec.take();
+    assert_eq!(p.len(), 1);
+    assert_eq!((p[0].1.folded, p[0].1.collapse, p[0].1.paused), (3, true, true));
 }
 
 /// A wake needs the token of the slot it names: a member can't use another slot, guess a

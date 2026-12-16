@@ -561,6 +561,10 @@ pub(crate) struct Engine {
     pub(crate) kick_reasons: HashMap<MemberId, String>,
     /// Where wakes go (SPEC §8.9): `cfg.wake_sink` or HTTP.
     pub(crate) wake_sink: Arc<dyn crate::push::WakeSink>,
+    /// When the last wake for each cap (by `cap_ref`) is due to go out, so a device's
+    /// wakes in one conversation leave in the order the messages were sent despite the
+    /// random delay before each.
+    pub(crate) wake_order: std::sync::Mutex<HashMap<[u8; 16], tokio::time::Instant>>,
     /// SPEC §3.2: group ID → when I first saw one of my devices missing from it (and
     /// `devices:<network group>` → when I first had siblings but no devices group).
     pub(crate) sweep_seen: HashMap<Vec<u8>, u64>,
@@ -672,6 +676,7 @@ impl Engine {
         let mut engine = Self {
             cfg,
             wake_sink,
+            wake_order: std::sync::Mutex::new(HashMap::new()),
             paths,
             provider,
             state,
