@@ -1126,6 +1126,7 @@ impl FakeBackend {
         self.emit(Event::MembersChanged(BufferId::Network(network)));
     }
 
+    #[cfg(test)]
     pub fn rekey(&self, network: NetworkId, nick: &str) {
         let ev = {
             let mut st = self.lock();
