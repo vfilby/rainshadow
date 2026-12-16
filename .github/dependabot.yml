@@ -1,11 +1,20 @@
-# Keeps the SHA-pinned Actions and the Rust dependencies current. Cargo updates arrive as
-# one grouped pull request a week; CI (tests, clippy, cargo audit) gates them.
+# Keeps the SHA-pinned Actions and the Rust dependencies current. Both arrive as one grouped pull
+# request a week; CI (tests, clippy, cargo audit) gates them.
+#
+# The crypto crates are held at the generation openmls 0.9 was built against. openmls_libcrux_crypto 0.4
+# still wants hpke-rs 0.7, openmls_basic_credential 0.6 wants ed25519-dalek 2, and rand 0.8 / the
+# RustCrypto 0.10 traits (sha2, hmac, hkdf, aes, chacha20poly1305, argon2) travel together. Taking the
+# next generation early would leave two copies of each crate and mismatched types at the openmls
+# boundary, so the whole set moves at once with openmls 0.10. Lift these ignores in that migration.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
   - package-ecosystem: cargo
     directory: /
     schedule:
@@ -14,3 +23,30 @@ updates:
     groups:
       rust-dependencies:
         patterns: ["*"]
+    ignore:
+      - dependency-name: rand
+        versions: [">= 0.9"]
+      - dependency-name: sha2
+        versions: [">= 0.11"]
+      - dependency-name: hmac
+        versions: [">= 0.13"]
+      - dependency-name: hkdf
+        versions: [">= 0.13"]
+      - dependency-name: aes
+        versions: [">= 0.9"]
+      - dependency-name: chacha20poly1305
+        versions: [">= 0.11"]
+      - dependency-name: argon2
+        versions: [">= 0.6"]
+      - dependency-name: hpke-rs
+        versions: [">= 0.8"]
+      - dependency-name: hpke-rs-libcrux
+        versions: [">= 0.8"]
+      - dependency-name: x25519-dalek
+        versions: [">= 3"]
+      - dependency-name: ed25519-dalek
+        versions: [">= 3"]
+      # jni 0.22 split JNIEnv into Env/EnvUnowned, renamed GlobalRef and dropped
+      # attach_current_thread_as_daemon. Migrate crates/rainshadow-ffi/src/jni.rs with an Android device in hand.
+      - dependency-name: jni
+        versions: [">= 0.22"]
