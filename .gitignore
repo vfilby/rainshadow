@@ -1,4 +1,4 @@
-target/
+target
 .demo/
 .claude/
 docker/.env
