@@ -1120,6 +1120,20 @@ impl Client {
         e.save()
     }
 
+    // ----- the UI's note -----
+
+    /// A small note a UI keeps in the data dir (the TUI's last open buffer; SPEC §9,
+    /// `tui-state`). It is a private file like the rest: encrypted when the dir is, and
+    /// refused when rolled back to an older version (#28). `None` until first written.
+    pub async fn ui_state(&self) -> Result<Option<Vec<u8>>> {
+        self.inner.engine.lock().await.ui_state()
+    }
+
+    /// Replace the UI's note (see [`Client::ui_state`]).
+    pub async fn set_ui_state(&self, bytes: &[u8]) -> Result<()> {
+        self.inner.engine.lock().await.set_ui_state(bytes)
+    }
+
     // ----- encryption at rest (SPEC §9.1) -----
     // These run under the engine lock: polling and commands wait until they're done. The
     // Argon2id step takes about a second with the default cost.

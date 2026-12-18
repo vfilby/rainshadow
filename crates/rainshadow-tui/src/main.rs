@@ -171,7 +171,7 @@ async fn main() -> anyhow::Result<()> {
         (_, Some(d)) => Store::new(Some(d.clone())),
         (false, None) => Store::new(Some(ClientConfig::default_data_dir())),
     }
-    .with_key(data_key);
+    .with_encrypted(data_key.is_some());
 
     let tz = jiff::tz::TimeZone::system().to_offset(jiff::Timestamp::now()).seconds();
     let mut rx = backend.subscribe();

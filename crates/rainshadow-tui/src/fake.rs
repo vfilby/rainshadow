@@ -228,6 +228,8 @@ pub struct FakeBackend {
     tx: broadcast::Sender<Event>,
     /// Simulated pod members answer your messages after a short delay.
     bots: bool,
+    /// The TUI's note, in memory only: the fake has no data dir of its own.
+    ui_state: Arc<Mutex<Option<Vec<u8>>>>,
 }
 
 fn splitmix(mut x: u64) -> u64 {
@@ -943,7 +945,7 @@ impl FakeBackend {
         st.epochs.insert(jpod, (1, 9));
 
         st.live = bots;
-        FakeBackend { st: Arc::new(Mutex::new(st)), tx, bots }
+        FakeBackend { st: Arc::new(Mutex::new(st)), tx, bots, ui_state: Arc::default() }
     }
 
     /// First run: no servers, no networks (`rainshadow --fake-empty`).
@@ -966,7 +968,7 @@ impl FakeBackend {
             local: Local::default(),
         };
         st.open_buffer(BufferId::Status, None, false);
-        FakeBackend { st: Arc::new(Mutex::new(st)), tx, bots }
+        FakeBackend { st: Arc::new(Mutex::new(st)), tx, bots, ui_state: Arc::default() }
     }
 
     fn emit(&self, e: Event) {
@@ -1909,6 +1911,15 @@ impl Backend for FakeBackend {
         if let Some(i) = info {
             self.emit(Event::BufferUpdated(i));
         }
+    }
+
+    async fn ui_state(&self) -> Option<Vec<u8>> {
+        self.ui_state.lock().unwrap().clone()
+    }
+
+    async fn set_ui_state(&self, bytes: &[u8]) -> Result<()> {
+        *self.ui_state.lock().unwrap() = Some(bytes.to_vec());
+        Ok(())
     }
 
     async fn buffers(&self) -> Vec<BufferInfo> {

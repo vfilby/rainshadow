@@ -637,3 +637,43 @@ async fn an_encrypted_dir_from_before_counters_migrates() {
     let e = Client::open(anchored(&t, dir, Some(k), a)).await.err().expect("refused");
     assert!(e.to_string().contains("rolled back"), "{e}");
 }
+
+/// #28: the TUI's note (`tui-state`, its last open buffer) goes through the client, so it is
+/// encrypted and counted like every other private file: an older version put back is
+/// refused instead of read.
+#[tokio::test]
+async fn the_ui_note_is_counted_too() {
+    let t = Arc::new(MemTransport::new());
+    let d = tempfile::tempdir().unwrap();
+    let anchor = tempfile::tempdir().unwrap();
+    let (dir, a) = (d.path(), anchor.path());
+    let first = format!("last_buffer = chan:1:{CLOSED}\n");
+    let note = first.clone();
+    session(anchored(&t, dir, None, a), |c| async move {
+        c.enable_encryption(PASS).await.unwrap();
+        c.set_ui_state(note.as_bytes()).await.unwrap();
+        c
+    })
+    .await;
+    let k = atrest::unlock(dir, PASS).unwrap();
+    let old_note = std::fs::read(dir.join("tui-state")).unwrap();
+    assert!(atrest::is_encrypted(&old_note));
+    assert!(!String::from_utf8_lossy(&old_note).contains(&CLOSED[1..]));
+
+    let want = first.clone();
+    session(anchored(&t, dir, Some(k.clone()), a), |c| async move {
+        assert_eq!(c.ui_state().await.unwrap().as_deref(), Some(want.as_bytes()));
+        c.set_ui_state(b"last_buffer = status\n").await.unwrap();
+        c
+    })
+    .await;
+
+    // The earlier note put back: the client refuses it rather than reopening that buffer.
+    std::fs::write(dir.join("tui-state"), &old_note).unwrap();
+    session(anchored(&t, dir, Some(k), a), |c| async move {
+        let e = c.ui_state().await.unwrap_err();
+        assert!(e.to_string().contains("older version"), "{e}");
+        c
+    })
+    .await;
+}

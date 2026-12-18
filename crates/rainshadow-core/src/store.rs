@@ -984,6 +984,9 @@ pub const POISONED_MSG: &str = "the data dir is part-way through an encryption c
 
 pub const STATE_FILE: &str = "state.json";
 pub const OPENMLS_FILE: &str = "openmls.json";
+/// The UI's own note (the TUI's last open buffer, SPEC §9): a private file like the
+/// others, so it is encrypted and counted with them (#28).
+pub const UI_STATE_FILE: &str = "tui-state";
 
 impl Paths {
     /// A buffer's history file, relative to the data dir.

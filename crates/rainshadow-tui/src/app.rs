@@ -729,7 +729,7 @@ impl App {
         let has_server = !app.backend.servers().await.is_empty();
         app.show_guide(has_server, !app.nets.is_empty());
         // Reopen where we left off.
-        if let Some(key) = app.store.last_buffer()
+        if let Some(key) = app.backend.ui_state().await.and_then(|n| config::last_buffer(&n))
             && let Some(i) = app.bufs.iter().position(|b| buf_key(&b.info.id) == key).or_else(|| {
                 // Saved before channels were keyed by group: `chan:<net>:#name`.
                 let (net, name) = key.strip_prefix("chan:")?.split_once(':')?;
@@ -1893,7 +1893,8 @@ impl App {
         // Buffers come and go (and unread counts change) while it's open.
         self.refresh_palette();
         if std::mem::take(&mut self.state_dirty) && !self.bufs.is_empty() {
-            self.store.save_last_buffer(&buf_key(&self.current_id()));
+            // Best effort: the note only names a buffer, and a failed save shows elsewhere.
+            let _ = self.backend.set_ui_state(&config::last_buffer_note(&buf_key(&self.current_id()))).await;
         }
     }
 

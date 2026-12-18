@@ -64,6 +64,11 @@ pub trait Backend: Send + Sync {
     /// Save the file on a line to `dest` (a directory: under its own name, never overwriting).
     async fn save_file(&self, buffer: &BufferId, id: MsgId, dest: &std::path::Path) -> Result<std::path::PathBuf>;
 
+    /// The TUI's saved note (its last open buffer), kept by the client as a private file so
+    /// it is encrypted and rollback-counted with the rest (#28). `None` = nothing saved.
+    async fn ui_state(&self) -> Option<Vec<u8>>;
+    async fn set_ui_state(&self, bytes: &[u8]) -> Result<()>;
+
     async fn buffers(&self) -> Vec<BufferInfo>;
     /// The user is looking at `buffer`: reset its unread counter.
     async fn mark_read(&self, buffer: &BufferId);
@@ -302,6 +307,13 @@ impl Backend for Client {
     }
     async fn save_file(&self, buffer: &BufferId, id: MsgId, dest: &std::path::Path) -> Result<std::path::PathBuf> {
         Client::save_file(self, buffer, id, dest).await
+    }
+    async fn ui_state(&self) -> Option<Vec<u8>> {
+        // A rolled-back or unreadable note is forgotten, not fatal: it only names a buffer.
+        Client::ui_state(self).await.ok().flatten()
+    }
+    async fn set_ui_state(&self, bytes: &[u8]) -> Result<()> {
+        Client::set_ui_state(self, bytes).await
     }
     async fn buffers(&self) -> Vec<BufferInfo> {
         Client::buffers(self).await

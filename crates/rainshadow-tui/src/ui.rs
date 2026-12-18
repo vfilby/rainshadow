@@ -2090,7 +2090,10 @@ mod tests {
     async fn settings_change_layout_and_persist() {
         let dir = std::env::temp_dir().join(format!("rainshadow-tui-set-{}", std::process::id()));
         let store = Store::new(Some(dir.clone()));
-        let (mut app, mut term, _rx, _f) = setup_with(FakeBackend::new(T0, false), store.clone()).await;
+        // The same backend both times: the last buffer is the client's note (#28), not a
+        // file of the TUI's own, and the fake keeps it in memory.
+        let fake = FakeBackend::new(T0, false);
+        let (mut app, mut term, _rx, _f) = setup_with(fake.clone(), store.clone()).await;
         app.switch_to(pos(&app, "#general"));
         app.submit("/set timestamp %H:%M:%S").await;
         app.submit("/set nick_width 8").await;
@@ -2106,7 +2109,7 @@ mod tests {
         assert!(find(&s, "bad value \"99\" for nick_width"), "{}", s.join("\n"));
         // reopen: settings and last buffer come back
         drop(app);
-        let (app2, _t, _r, _f2) = setup_with(FakeBackend::new(T0, false), store).await;
+        let (app2, _t, _r, _f2) = setup_with(fake, store).await;
         assert_eq!(app2.cfg.timestamp, "%H:%M:%S");
         assert_eq!(app2.cfg.nick_width, 8);
         assert!(!app2.cfg.mouse);

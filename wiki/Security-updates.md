@@ -30,6 +30,12 @@ No protocol bump and no server change.
   another's preview any more. Tests: `one_sender_cannot_spend_the_whole_cap`,
   `device_bucket_pauses_preview_pushes_with_one_notice`, `pending_ceiling_folds_previews`,
   `folded_pushes_count_their_wakes`.
+- **The terminal client's last-buffer note is rollback-checked (#28, narrowed).** The TUI
+  wrote `tui-state` (which buffer was open) itself, encrypted but without a counter, so it
+  was the one private file an attacker who can write the data dir could roll back unnoticed.
+  It now goes through the client like every other private file: counted in `counters.json`
+  and covered by the anchor outside the data dir. A rolled-back note is refused and the TUI
+  starts in the status buffer. Test: `the_ui_note_is_counted_too`.
 
 ## 0.2.99 (2026-12-14): pairwise checks for secret channels, self-healing join slots
 

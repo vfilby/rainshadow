@@ -1864,10 +1864,10 @@ Encryption, Android Settings → "Set a passcode"; Android "Remove passcode" goe
 * **Not protected:** file sizes, counts and mtimes. Rollback and planted plaintext only as far
   as the anchor reaches: someone who can also write the anchor (a file in the preferences dir
   on desktops; the app's own storage on Android) can roll back the whole dir with it, and a
-  client opened without an anchor catches single-file rollbacks only. `tui-state` (the TUI's
-  last buffer) is written outside the engine, without a counter, so it isn't checked. A
-  rolled-back `local.json` or cached file is discarded (local state starts empty, the file is
-  fetched again) rather than refused. The goal is still
+  client opened without an anchor catches single-file rollbacks only. A rolled-back
+  `local.json` or cached file is discarded (local state starts empty, the file is fetched
+  again) rather than refused; a rolled-back `tui-state` is refused and the TUI starts in the
+  status buffer. The goal is still
   confidentiality against someone who gets the disk or a backup; the counters make tampering
   by someone who can write the data dir show.
 * **Clients.** TUI: a no-echo prompt on `/dev/tty` at start (3 tries), or `--passcode-cmd

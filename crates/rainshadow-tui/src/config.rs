@@ -1,13 +1,11 @@
 //! TUI-only settings, kept in `<data-dir>/tui.conf` (plain `key = value` lines, edited by
-//! hand or with `/set`), plus a tiny state file (`tui-state`) remembering the last open
-//! buffer. Nothing here is shared with the desktop app or the core.
+//! hand or with `/set`). The last open buffer is kept by the client instead (`tui-state`,
+//! [`crate::backend::Backend::ui_state`]): it names a buffer, so it is encrypted and
+//! rollback-counted with the client's other private files (SPEC §9.1, #28).
 
 use std::path::{Path, PathBuf};
 
-use rainshadow_core::atrest::{self, DataKey};
-
 pub const CONF_FILE: &str = "tui.conf";
-pub const STATE_FILE: &str = "tui-state";
 
 /// Where thread replies show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,28 +241,27 @@ pub fn describe(key: &str) -> &'static str {
 }
 
 /// Where settings live; `None` (the fake backend without `--data-dir`) keeps them in memory.
-/// `tui-state` names a buffer (channel name, network id), so it is encrypted with the data
-/// key when the data dir is (SPEC §9.1); `tui.conf` holds only display settings and isn't.
+/// `tui.conf` holds only display settings, so it stays plaintext in an encrypted data dir.
 #[derive(Clone, Debug, Default)]
 pub struct Store {
     dir: Option<PathBuf>,
-    key: Option<DataKey>,
+    encrypted: bool,
 }
 
 impl Store {
     pub fn new(dir: Option<PathBuf>) -> Store {
-        Store { dir, key: None }
+        Store { dir, encrypted: false }
     }
 
-    /// Settings for an encrypted data dir.
-    pub fn with_key(mut self, key: Option<DataKey>) -> Store {
-        self.key = key;
+    /// Whether the data dir is encrypted at rest (shown in `/privacy here`).
+    pub fn with_encrypted(mut self, encrypted: bool) -> Store {
+        self.encrypted = encrypted;
         self
     }
 
-    /// The data dir is encrypted at rest (we were given its key).
+    /// The data dir is encrypted at rest.
     pub fn encrypted(&self) -> bool {
-        self.key.is_some()
+        self.encrypted
     }
 
     /// Where the data lives, for people to read.
@@ -290,22 +287,19 @@ impl Store {
             None => Ok(()),
         }
     }
+}
 
-    pub fn last_buffer(&self) -> Option<String> {
-        let dir = self.dir.as_ref()?;
-        let b = atrest::read_file(dir, STATE_FILE, self.key.as_ref()).ok()??;
-        String::from_utf8_lossy(&b)
-            .lines()
-            .find_map(|l| l.strip_prefix("last_buffer = "))
-            .map(str::to_string)
-    }
+/// The last open buffer's key from the client's note ([`crate::backend::Backend::ui_state`]).
+pub fn last_buffer(note: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(note)
+        .lines()
+        .find_map(|l| l.strip_prefix("last_buffer = "))
+        .map(str::to_string)
+}
 
-    pub fn save_last_buffer(&self, key: &str) {
-        if let Some(d) = &self.dir {
-            let text = format!("last_buffer = {key}\n");
-            let _ = atrest::write_file(d, STATE_FILE, self.key.as_ref(), text.as_bytes());
-        }
-    }
+/// The note that remembers `key` as the last open buffer.
+pub fn last_buffer_note(key: &str) -> Vec<u8> {
+    format!("last_buffer = {key}\n").into_bytes()
 }
 
 /// The data dir holds key material, so keep our files owner-only like the core does.
@@ -363,15 +357,13 @@ mod tests {
     }
 
     #[test]
-    fn files_are_private_and_last_buffer_persists() {
+    fn files_are_private() {
         let dir = std::env::temp_dir().join(format!("rainshadow-tui-conf-{}", std::process::id()));
         let s = Store::new(Some(dir.clone()));
         let mut c = TuiConfig::default();
         c.set("ids", "off").unwrap();
         s.save(&c).unwrap();
         assert_eq!(s.load().0, c);
-        s.save_last_buffer("chan:abcd:#general");
-        assert_eq!(s.last_buffer().as_deref(), Some("chan:abcd:#general"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -381,24 +373,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
         // No data dir: in memory only, nothing persisted.
         let mem = Store::new(None);
-        mem.save_last_buffer("status");
-        assert_eq!(mem.last_buffer(), None);
+        assert!(mem.save(&c).is_ok());
+        assert_eq!(mem.load().0, TuiConfig::default());
     }
 
     #[test]
-    fn last_buffer_is_encrypted_with_the_data_key() {
-        let dir = std::env::temp_dir().join(format!("rainshadow-tui-enc-{}", std::process::id()));
-        let key = atrest::random_key_for_tests();
-        let s = Store::new(Some(dir.clone())).with_key(Some(key.clone()));
-        s.save_last_buffer("chan:abcd:#secretplans");
-        let raw = std::fs::read(dir.join(STATE_FILE)).unwrap();
-        assert!(atrest::is_encrypted(&raw));
-        assert!(!String::from_utf8_lossy(&raw).contains("secretplans"));
-        assert_eq!(s.last_buffer().as_deref(), Some("chan:abcd:#secretplans"));
-        // Without (or with another) key it's simply forgotten, not an error.
-        assert_eq!(Store::new(Some(dir.clone())).last_buffer(), None);
-        let other = Store::new(Some(dir.clone())).with_key(Some(atrest::random_key_for_tests()));
-        assert_eq!(other.last_buffer(), None);
-        let _ = std::fs::remove_dir_all(dir);
+    fn last_buffer_note_round_trips() {
+        let note = last_buffer_note("chan:abcd:#general");
+        assert_eq!(last_buffer(&note).as_deref(), Some("chan:abcd:#general"));
+        assert_eq!(last_buffer(b"junk\n"), None);
     }
 }

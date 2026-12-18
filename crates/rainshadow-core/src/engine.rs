@@ -773,6 +773,17 @@ impl Engine {
         self.paths.flush()
     }
 
+    /// The UI's note ([`crate::store::UI_STATE_FILE`]), through the rollback counters like
+    /// every other private file (#28): a rolled-back one is refused, not read.
+    pub fn ui_state(&mut self) -> Result<Option<Vec<u8>>> {
+        Ok(self.paths.read(crate::store::UI_STATE_FILE)?.map(|z| z.to_vec()))
+    }
+
+    pub fn set_ui_state(&mut self, bytes: &[u8]) -> Result<()> {
+        self.paths.write(crate::store::UI_STATE_FILE, bytes)?;
+        self.paths.flush()
+    }
+
     /// Save, reporting failures as events instead of returning them.
     pub fn save_or_report(&mut self) {
         if let Err(e) = self.save() {
