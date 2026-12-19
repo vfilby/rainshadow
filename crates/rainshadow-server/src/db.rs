@@ -14,6 +14,7 @@ use rainshadow_proto::api::{
     KEY_GRACE_SECS, KP_CLAIMS_PER_HOUR, MAX_ENTRIES_PER_MAILBOX, MAX_FETCH_BYTES, MAX_INVITE_ENTRIES, MAX_JOINS_PER_MAILBOX,
     REKEY_WINDOW_SECS,
 };
+use rainshadow_proto::hook::HOOK_SUBMITS_PER_MINUTE;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -22,7 +23,7 @@ use sha2::{Digest, Sha256};
 ///
 /// The first is the schema as it stood before versioning, written idempotently so it also
 /// adopts databases from those servers (their `user_version` is 0).
-const MIGRATIONS: &[&str] = &[SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4];
+const MIGRATIONS: &[&str] = &[SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5];
 
 /// The schema version this server writes.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -126,6 +127,75 @@ CREATE TABLE IF NOT EXISTS kp_stores (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS kp_stores_updated ON kp_stores (updated);
 ";
+
+/// Webhooks (SPEC §8.12): per hook, the network that made it, the hash of the token sealers
+/// present, and its current pointer: the outer ID of the epoch mailbox it delivers to, the
+/// hash of the hook public key entries must be sealed to, the member key that set it (it
+/// signs a deletion), its counter, and the signed pointer itself as sealers read it. Only
+/// the current pointer is kept: a re-point overwrites, and nothing records where the hook
+/// delivered before. `wake_seed` is the hook's wake sender key; `wake_regs` the caps of
+/// the devices to wake for its entries (postcard; NULL = none). `minute`/`submits` count
+/// sealed entries in the current minute.
+const SCHEMA_5: &str = "
+CREATE TABLE IF NOT EXISTS hooks (
+    id          BLOB PRIMARY KEY,
+    network     BLOB NOT NULL,
+    token_hash  BLOB NOT NULL,
+    counter     INTEGER NOT NULL,
+    mailbox     BLOB NOT NULL,
+    pk_hash     BLOB NOT NULL,
+    member_pk   BLOB NOT NULL,
+    pointer     BLOB NOT NULL,
+    wake_seed   BLOB NOT NULL,
+    wake_regs   BLOB,
+    minute      INTEGER NOT NULL DEFAULT 0,
+    submits     INTEGER NOT NULL DEFAULT 0,
+    created     INTEGER NOT NULL,
+    updated     INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS hooks_network ON hooks (network);
+";
+
+/// A hook as stored ([`SCHEMA_5`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookRow {
+    pub network: [u8; 16],
+    pub token_hash: [u8; 32],
+    pub counter: u64,
+    /// Outer ID of the epoch mailbox.
+    pub mailbox: [u8; 32],
+    pub pk_hash: [u8; 32],
+    pub member_pk: [u8; 32],
+    /// JSON of the stored `PointerRequest`.
+    pub pointer: Vec<u8>,
+    pub wake_seed: [u8; 32],
+    pub wake_regs: Option<Vec<u8>>,
+}
+
+/// The outcome of a re-point ([`Db::hook_repoint`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookRepoint {
+    Ok,
+    NotFound,
+    /// The counter didn't increase.
+    Stale,
+    /// The chain doesn't extend the stored one.
+    Fork,
+}
+
+/// The outcome of a sealed submission ([`Db::hook_submit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookSubmit {
+    Appended { seq: u64 },
+    NotFound,
+    BadToken,
+    /// Sealed to a key the pointer has moved past.
+    StaleKey,
+    /// Over [`HOOK_SUBMITS_PER_MINUTE`] this minute.
+    RateLimited,
+    /// The epoch mailbox holds its cap.
+    Full,
+}
 
 /// What a KeyPackage store holds, as its owner sees it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -290,6 +360,7 @@ pub struct SweepStats {
     pub networks: usize,
     pub keys: usize,
     pub invites: usize,
+    pub hooks: usize,
 }
 
 fn day(now: u64) -> i64 {
@@ -395,6 +466,24 @@ impl Db {
     ) -> rusqlite::Result<AppendOutcome> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let out = Self::append_in(&tx, id, payload, join, kind, now, ttl)?;
+        if matches!(out, AppendOutcome::Appended { .. }) {
+            tx.commit()?;
+        }
+        Ok(out)
+    }
+
+    /// [`Db::append`] inside a transaction the caller commits (a hook submission appends and
+    /// counts in one, [`Db::hook_submit`]).
+    fn append_in(
+        tx: &Connection,
+        id: &[u8; 32],
+        payload: &[u8],
+        join: bool,
+        kind: MailboxKind,
+        now: u64,
+        ttl: u64,
+    ) -> rusqlite::Result<AppendOutcome> {
         let existing: Option<(i64, Option<i64>)> = tx
             .query_row(
                 "SELECT last_seq, kind FROM mailboxes WHERE id = ?1",
@@ -469,8 +558,184 @@ impl Db {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![&id[..], seq, payload, join, now, digest.as_ref().map(|d| &d[..])],
         )?;
-        tx.commit()?;
         Ok(AppendOutcome::Appended { seq: seq as u64 })
+    }
+
+    // ---------------------------------------------------------------------------------
+    // webhooks (SPEC §8.12)
+    // ---------------------------------------------------------------------------------
+
+    /// Makes a hook with its first pointer. False if the ID is taken.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hook_create(
+        &self,
+        id: &[u8; 16],
+        network: &[u8; 16],
+        token_hash: &[u8; 32],
+        counter: u64,
+        mailbox: &[u8; 32],
+        pk_hash: &[u8; 32],
+        member_pk: &[u8; 32],
+        pointer: &[u8],
+        wake_seed: &[u8; 32],
+        now: u64,
+    ) -> rusqlite::Result<bool> {
+        let n = self.conn().execute(
+            "INSERT OR IGNORE INTO hooks (id, network, token_hash, counter, mailbox, pk_hash, member_pk,
+                                          pointer, wake_seed, created, updated)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+            params![
+                &id[..],
+                &network[..],
+                &token_hash[..],
+                clamp_i64(counter),
+                &mailbox[..],
+                &pk_hash[..],
+                &member_pk[..],
+                pointer,
+                &wake_seed[..],
+                clamp_i64(now)
+            ],
+        )?;
+        Ok(n > 0)
+    }
+
+    fn hook_row_in(conn: &Connection, id: &[u8; 16]) -> rusqlite::Result<Option<HookRow>> {
+        conn.query_row(
+            "SELECT network, token_hash, counter, mailbox, pk_hash, member_pk, pointer, wake_seed, wake_regs
+             FROM hooks WHERE id = ?1",
+            [&id[..]],
+            |r| {
+                let b16 = |i: usize| -> rusqlite::Result<[u8; 16]> {
+                    r.get::<_, Vec<u8>>(i)?
+                        .try_into()
+                        .map_err(|_| rusqlite::Error::InvalidColumnType(i, "blob16".into(), rusqlite::types::Type::Blob))
+                };
+                let b32 = |i: usize| -> rusqlite::Result<[u8; 32]> {
+                    r.get::<_, Vec<u8>>(i)?
+                        .try_into()
+                        .map_err(|_| rusqlite::Error::InvalidColumnType(i, "blob32".into(), rusqlite::types::Type::Blob))
+                };
+                Ok(HookRow {
+                    network: b16(0)?,
+                    token_hash: b32(1)?,
+                    counter: r.get::<_, i64>(2)? as u64,
+                    mailbox: b32(3)?,
+                    pk_hash: b32(4)?,
+                    member_pk: b32(5)?,
+                    pointer: r.get(6)?,
+                    wake_seed: b32(7)?,
+                    wake_regs: r.get(8)?,
+                })
+            },
+        )
+        .optional()
+    }
+
+    /// The hook, if it exists.
+    pub fn hook_get(&self, id: &[u8; 16]) -> rusqlite::Result<Option<HookRow>> {
+        Self::hook_row_in(&self.conn(), id)
+    }
+
+    /// Replaces the pointer of `network`'s hook `id` (the caller verified the signatures):
+    /// only if the counter increases and `extends(stored chain)` says the chain extends the
+    /// stored one. Both are judged inside one transaction, so two re-points can't interleave.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hook_repoint(
+        &self,
+        id: &[u8; 16],
+        network: &[u8; 16],
+        counter: u64,
+        mailbox: &[u8; 32],
+        pk_hash: &[u8; 32],
+        member_pk: &[u8; 32],
+        pointer: &[u8],
+        extends: impl FnOnce(&[u8]) -> bool,
+        now: u64,
+    ) -> rusqlite::Result<HookRepoint> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let Some(row) = Self::hook_row_in(&tx, id)? else {
+            return Ok(HookRepoint::NotFound);
+        };
+        if row.network != *network {
+            return Ok(HookRepoint::NotFound);
+        }
+        if counter <= row.counter {
+            return Ok(HookRepoint::Stale);
+        }
+        if !extends(&row.pointer) {
+            return Ok(HookRepoint::Fork);
+        }
+        tx.execute(
+            "UPDATE hooks SET counter = ?2, mailbox = ?3, pk_hash = ?4, member_pk = ?5, pointer = ?6, updated = ?7
+             WHERE id = ?1",
+            params![&id[..], clamp_i64(counter), &mailbox[..], &pk_hash[..], &member_pk[..], pointer, clamp_i64(now)],
+        )?;
+        tx.commit()?;
+        Ok(HookRepoint::Ok)
+    }
+
+    /// Deletes `network`'s hook `id`. False if there is no such hook in that network.
+    pub fn hook_delete(&self, id: &[u8; 16], network: &[u8; 16]) -> rusqlite::Result<bool> {
+        let n = self
+            .conn()
+            .execute("DELETE FROM hooks WHERE id = ?1 AND network = ?2", params![&id[..], &network[..]])?;
+        Ok(n > 0)
+    }
+
+    /// Appends a sealed entry for hook `id` into its epoch mailbox, if `token_hash` is the
+    /// hook's, `pk_hash` is its pointer's, and it is under [`HOOK_SUBMITS_PER_MINUTE`] this
+    /// minute. Counted, checked and appended in one transaction.
+    pub fn hook_submit(
+        &self,
+        id: &[u8; 16],
+        token_hash: &[u8; 32],
+        pk_hash: &[u8; 32],
+        payload: &[u8],
+        now: u64,
+        ttl: u64,
+    ) -> rusqlite::Result<HookSubmit> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let Some(row) = Self::hook_row_in(&tx, id)? else {
+            return Ok(HookSubmit::NotFound);
+        };
+        if row.token_hash != *token_hash {
+            return Ok(HookSubmit::BadToken);
+        }
+        if row.pk_hash != *pk_hash {
+            return Ok(HookSubmit::StaleKey);
+        }
+        let minute = (now / 60) as i64;
+        let (had_minute, submits): (i64, i64) =
+            tx.query_row("SELECT minute, submits FROM hooks WHERE id = ?1", [&id[..]], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let submits = if had_minute == minute { submits as u64 } else { 0 };
+        if submits >= HOOK_SUBMITS_PER_MINUTE {
+            return Ok(HookSubmit::RateLimited);
+        }
+        tx.execute(
+            "UPDATE hooks SET minute = ?2, submits = ?3 WHERE id = ?1",
+            params![&id[..], minute, (submits + 1) as i64],
+        )?;
+        let out = match Self::append_in(&tx, &row.mailbox, payload, false, MailboxKind::Signed, now, ttl)? {
+            AppendOutcome::Appended { seq } => HookSubmit::Appended { seq },
+            AppendOutcome::Full => return Ok(HookSubmit::Full),
+            // Not join-signed, so never a conflict; the mailbox is created signed if new, and a
+            // signed append takes over any other kind.
+            AppendOutcome::Conflict { .. } | AppendOutcome::WrongKind => return Ok(HookSubmit::Full),
+        };
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// Stores the wake registrations for hook `id` (postcard bytes, or None to clear).
+    pub fn hook_set_wake(&self, id: &[u8; 16], network: &[u8; 16], regs: Option<&[u8]>, now: u64) -> rusqlite::Result<bool> {
+        let n = self.conn().execute(
+            "UPDATE hooks SET wake_regs = ?3, updated = ?4 WHERE id = ?1 AND network = ?2",
+            params![&id[..], &network[..], regs, clamp_i64(now)],
+        )?;
+        Ok(n > 0)
     }
 
     /// Live entries with `seq > after`, ascending, at most `limit` entries and at most
@@ -725,6 +990,8 @@ impl Db {
                 [cutoff(now, REKEY_WINDOW_SECS)],
             )?,
             invites: tx.execute("DELETE FROM invites WHERE expires <= ?1", [clamp_i64(now)])?,
+            // A hook lives as long as its network (SPEC §8.12): it goes with the network.
+            hooks: tx.execute("DELETE FROM hooks WHERE network NOT IN (SELECT id FROM networks)", [])?,
         };
         tx.commit()?;
         Ok(stats)
@@ -963,6 +1230,15 @@ impl Db {
             "SELECT hash FROM net_keys",
             "SELECT mailbox FROM invites",
             "SELECT hash FROM invites",
+            "SELECT id FROM hooks",
+            "SELECT network FROM hooks",
+            "SELECT token_hash FROM hooks",
+            "SELECT mailbox FROM hooks",
+            "SELECT pk_hash FROM hooks",
+            "SELECT member_pk FROM hooks",
+            "SELECT pointer FROM hooks",
+            "SELECT wake_seed FROM hooks",
+            "SELECT wake_regs FROM hooks WHERE wake_regs IS NOT NULL",
         ] {
             let mut stmt = conn.prepare(sql)?;
             for b in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
