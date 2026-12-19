@@ -416,7 +416,8 @@ pub(crate) fn hpke() -> Hpke<HpkeLibcrux> {
     )
 }
 
-fn seal(pk: &[u8], info: &[u8], aad: &[u8], pt: &[u8]) -> Result<Vec<u8>> {
+/// HPKE base-mode seal to an X-Wing public key: `enc ‖ ct`. Shared with `crate::hook`.
+pub(crate) fn hpke_seal(pk: &[u8], info: &[u8], aad: &[u8], pt: &[u8]) -> Result<Vec<u8>> {
     if pk.len() != PUBLIC_KEY_LEN {
         return Err(ProtoError::Length {
             expected: PUBLIC_KEY_LEN,
@@ -439,7 +440,8 @@ fn seal(pk: &[u8], info: &[u8], aad: &[u8], pt: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn open(key: &KeyPair, info: &[u8], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
+/// The inverse of [`hpke_seal`].
+pub(crate) fn hpke_open(key: &KeyPair, info: &[u8], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
     if sealed.len() <= ENC_LEN {
         return Err(ProtoError::Seal);
     }
@@ -454,7 +456,7 @@ fn open(key: &KeyPair, info: &[u8], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>
 pub fn seal_cap(key_id: u8, relay_pk: &[u8], inner: &CapInner) -> Result<Vec<u8>> {
     let pt = postcard::to_stdvec(inner).map_err(|e| ProtoError::Encoding(e.to_string()))?;
     let mut out = vec![key_id];
-    out.extend(seal(relay_pk, CAP_INFO, &[key_id], &pt)?);
+    out.extend(hpke_seal(relay_pk, CAP_INFO, &[key_id], &pt)?);
     if out.len() > MAX_CAP_LEN {
         return Err(ProtoError::TooLarge);
     }
@@ -472,7 +474,7 @@ pub fn open_cap(key: &KeyPair, cap: &[u8]) -> Result<CapInner> {
         return Err(ProtoError::TooLarge);
     }
     let (&key_id, sealed) = cap.split_first().ok_or(ProtoError::Seal)?;
-    let pt = open(key, CAP_INFO, &[key_id], sealed)?;
+    let pt = hpke_open(key, CAP_INFO, &[key_id], sealed)?;
     postcard::from_bytes(&pt).map_err(|e| ProtoError::Encoding(e.to_string()))
 }
 
@@ -517,7 +519,7 @@ fn seal_preview_body(notify_pk: &[u8], cap: &[u8], preview: &Preview, sign: Opti
         pt.extend_from_slice(&sig);
     }
     pt.resize(pt.len().div_ceil(64) * 64, 0);
-    let out = seal(notify_pk, PREVIEW_INFO, cap, &pt)?;
+    let out = hpke_seal(notify_pk, PREVIEW_INFO, cap, &pt)?;
     if out.len() > MAX_PREVIEW_LEN {
         return Err(ProtoError::TooLarge);
     }
@@ -561,7 +563,7 @@ pub fn open_preview(key: &KeyPair, cap: &[u8], sealed: &[u8]) -> Result<OpenedPr
     if sealed.len() > MAX_PREVIEW_LEN {
         return Err(ProtoError::TooLarge);
     }
-    let pt = open(key, PREVIEW_INFO, cap, sealed)?;
+    let pt = hpke_open(key, PREVIEW_INFO, cap, sealed)?;
     let n = u16::from_be_bytes(
         pt.get(..2)
             .ok_or(ProtoError::Seal)?

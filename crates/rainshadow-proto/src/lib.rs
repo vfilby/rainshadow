@@ -13,6 +13,7 @@
 //! * [`names`]: nick / channel name validation.
 //! * [`wake`]: notifications: wake capabilities, sealed previews, push relay API (SPEC.md §8.9).
 //! * [`recovery`]: the recovery key, per-network recovery bindings and signed permissions (SPEC.md §3.3).
+//! * [`hook`]: webhooks: per-epoch hook keys, pointers, key chains, hook envelopes (SPEC.md §8.12).
 
 pub mod api;
 pub mod app;
@@ -20,6 +21,7 @@ pub mod b64;
 pub mod chantag;
 pub mod epoch;
 pub mod files;
+pub mod hook;
 pub mod ids;
 pub mod invite;
 pub mod kdf;

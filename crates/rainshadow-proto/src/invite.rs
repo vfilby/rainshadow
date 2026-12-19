@@ -391,6 +391,88 @@ impl CreateLink {
 }
 
 /// Digits in a device link confirmation code.
+/// A hook link (SPEC §8.12): what a sealer (the `rainshadow-hook` CLI, a GitHub Action, a
+/// small service) needs to deliver into one channel's webhook.
+///
+/// `rainshadow://<host>[:<port>]/hook?v=3&tls=<0|1>&id=<hook id>&r=<root pk>&t=<token>&a=<attest seed>`
+///
+/// * `id` – the 16-byte hook ID, `hook::hook_id(r)`;
+/// * `r`  – the hook's root public key: the sealer's trust anchor for the pointer's key chain,
+///   so the server can't hand it a key of its own (SPEC §8.12);
+/// * `t`  – the 32-byte hook token: the bearer the server checks on `/v2/hook` routes;
+/// * `a`  – the 32-byte attestation seed: signs what the sealer sealed and to which key,
+///   for the members; the server never sees it.
+///
+/// Whoever holds the link can post into the channel (and, with `a`, post attested
+/// entries). Any member can delete the hook; the creator keeps the root key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookLink {
+    pub authority: String,
+    pub tls: bool,
+    pub hook_id: crate::hook::HookId,
+    pub root: [u8; 32],
+    pub token: Secret32,
+    pub attest: Secret32,
+}
+
+impl HookLink {
+    pub fn server_url(&self) -> String {
+        server_url(self.tls, &self.authority)
+    }
+
+    pub fn new(server_url: &str, root: [u8; 32], token: Secret32, attest: Secret32) -> Result<Self> {
+        let (tls, authority) = split_server_url(server_url)?;
+        Ok(Self {
+            authority,
+            tls,
+            hook_id: crate::hook::hook_id(&root),
+            root,
+            token,
+            attest,
+        })
+    }
+
+    pub fn to_url(&self) -> String {
+        format!(
+            "{SCHEME}{}/hook?v={}&tls={}&id={}&r={}&t={}&a={}",
+            self.authority,
+            crate::CLIENT_PROTOCOL,
+            if self.tls { 1 } else { 0 },
+            crate::b64::encode(&self.hook_id),
+            crate::b64::encode(&self.root),
+            self.token.to_b64(),
+            self.attest.to_b64()
+        )
+    }
+
+    pub fn is_hook_link(s: &str) -> bool {
+        s.trim().strip_prefix(SCHEME).is_some_and(|r| r.contains("/hook?"))
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        let bad = |m: &str| ProtoError::Invite(m.to_string());
+        if !Self::is_hook_link(s) {
+            return Err(bad("that is not a hook link (make one with /hook add in a channel)"));
+        }
+        let (authority, kvs) = parse_link(s, "hook")?;
+        let root: [u8; 32] = crate::b64::decode_array(get(&kvs, "r").ok_or_else(|| bad("missing r"))?)
+            .map_err(|_| bad("bad r"))?;
+        let hook_id: [u8; 16] = crate::b64::decode_array(get(&kvs, "id").ok_or_else(|| bad("missing id"))?)
+            .map_err(|_| bad("bad id"))?;
+        if hook_id != crate::hook::hook_id(&root) {
+            return Err(bad("the hook ID doesn't match the root key"));
+        }
+        Ok(Self {
+            authority: authority.to_string(),
+            tls: tls_flag(&kvs)?,
+            hook_id,
+            root,
+            token: Secret32::from_b64(get(&kvs, "t").ok_or_else(|| bad("missing t"))?).map_err(|_| bad("bad t"))?,
+            attest: Secret32::from_b64(get(&kvs, "a").ok_or_else(|| bad("missing a"))?).map_err(|_| bad("bad a"))?,
+        })
+    }
+}
+
 pub const LINK_CODE_DIGITS: usize = 6;
 
 /// The confirmation code of one device link request (SPEC §3.2): both devices show it,
@@ -458,6 +540,27 @@ mod tests {
         let p = InviteLink::parse(&u).unwrap();
         assert_eq!(p, l);
         assert_eq!(p.server_url(), "http://127.0.0.1:7878");
+    }
+
+    #[test]
+    fn hook_roundtrip() {
+        let root = Secret32::random();
+        let root_pk = crate::hook::public_key(&root);
+        let l = HookLink::new("https://chat.example", root_pk, Secret32::random(), Secret32::random()).unwrap();
+        let u = l.to_url();
+        assert!(u.starts_with("rainshadow://chat.example/hook?v=3&tls=1&id="), "{u}");
+        assert!(HookLink::is_hook_link(&u));
+        let p = HookLink::parse(&u).unwrap();
+        assert_eq!(p, l);
+        assert_eq!(p.hook_id, crate::hook::hook_id(&root_pk));
+        assert_eq!(p.server_url(), "https://chat.example");
+        // The ID must be the root's: a link whose root was swapped is refused.
+        let other = crate::hook::public_key(&Secret32::random());
+        let swapped = u.replace(&crate::b64::encode(&root_pk), &crate::b64::encode(&other));
+        assert!(HookLink::parse(&swapped).is_err());
+        let inv = InviteLink::new("http://h:1", Secret32::random(), Fingerprint::random()).unwrap().to_url();
+        assert!(HookLink::parse(&inv).is_err());
+        assert!(!HookLink::is_hook_link(&inv));
     }
 
     #[test]

@@ -26,6 +26,13 @@
 //! | POST   | `/v2/fetch`        |             | –           | [`FetchBatchRequest`] → 200 [`FetchBatchResponse`] (pages for a prefix of the request) |
 //! | GET    | `/v2/mailbox?after=&limit=` | id | –         | → 200 [`FetchResponse`] (unknown mailbox = empty) |
 //! | GET    | `/v2/slot`         | id          | –           | → 200 [`SlotBody`] / 404                         |
+//! | POST   | `/v2/n/hook`       | net         | network key | [`crate::hook::HookCreateRequest`] → 200 [`crate::hook::HookCreateResponse`] / 403 bad_signature / 409 hook_exists |
+//! | PUT    | `/v2/n/hook`       | net         | network key | [`crate::hook::PointerRequest`] → 204 / 403 bad_signature / 409 stale_pointer (SPEC §8.12) |
+//! | DELETE | `/v2/n/hook`       | net         | network key | [`crate::hook::HookDeleteRequest`] → 204 / 403 bad_signature |
+//! | POST   | `/v2/hook/pointer` |             | hook token  | [`crate::hook::HookFetchRequest`] → 200 [`crate::hook::PointerView`] |
+//! | POST   | `/v2/hook`         |             | hook token  | [`crate::hook::HookSubmitRequest`] → 200 [`crate::hook::HookSubmitResponse`] / 409 stale_key / 429 too_many |
+//!
+//! Servers with the hook routes list [`FEATURE_HOOKS`] in [`ServerInfo::features`].
 //!
 //! Older releases also had routes with the IDs as path segments (`/v2/mailbox/{id}` and so
 //! on). Servers no longer answer them, and clients refuse a server without
@@ -52,6 +59,9 @@ pub const ID_HEADER: &str = "x-rainshadow-id";
 /// [`NET_HEADER`] and [`ID_HEADER`] (SPEC §6.2). Clients refuse a server that doesn't
 /// list it.
 pub const FEATURE_IDS_IN_HEADERS: &str = "ids-in-headers";
+/// [`ServerInfo::features`] entry: the server has the webhook routes (`crate::hook`,
+/// SPEC §8.12). A client offers `/hook add` only on servers that list it.
+pub const FEATURE_HOOKS: &str = "hooks";
 /// `Authorization: Bearer <key b64>`: a network's write key or an invite key (SPEC §6.3).
 pub const AUTH_SCHEME: &str = "Bearer";
 /// A rotated-out key keeps writing this long (writes already in flight; SPEC §7.4).
@@ -348,12 +358,21 @@ pub const SLOT_PATH: &str = "/v2/slot";
 pub const INFO_PATH: &str = "/v2/info";
 pub const NETWORKS_PATH: &str = "/v2/networks";
 pub const FETCH_PATH: &str = "/v2/fetch";
+/// Webhooks (SPEC §8.12): a network member makes, re-points or deletes a hook.
+pub const NET_HOOK_PATH: &str = "/v2/n/hook";
+/// A sealer reads where a hook delivers (hook token).
+pub const HOOK_POINTER_PATH: &str = "/v2/hook/pointer";
+/// A sealer submits a sealed entry (hook token).
+pub const HOOK_PATH: &str = "/v2/hook";
 
 /// Every path a current client sends: none carries an ID.
 pub const ID_FREE_PATHS: &[&str] = &[
     INFO_PATH,
     NETWORKS_PATH,
     FETCH_PATH,
+    NET_HOOK_PATH,
+    HOOK_POINTER_PATH,
+    HOOK_PATH,
     KEY_PATH,
     KEY_PROBE_PATH,
     NET_MAILBOX_PATH,

@@ -285,6 +285,15 @@ mod tests {
             crate::epoch::APPEND_DOMAIN,
             MSGID_DOMAIN,
             FINGERPRINT_DOMAIN,
+            crate::hook::INFO_HOOK_KEM,
+            crate::hook::HOOK_ID_DOMAIN,
+            crate::hook::HOOK_PK_DOMAIN,
+            crate::hook::HOOK_CERT_DOMAIN,
+            crate::hook::HOOK_MEMBER_SIG_DOMAIN,
+            crate::hook::HOOK_CHAIN_SIG_DOMAIN,
+            crate::hook::HOOK_DELETE_DOMAIN,
+            crate::hook::HOOK_ATTEST_DOMAIN,
+            crate::hook::HOOK_SEAL_INFO,
         ];
         for (i, a) in labels.iter().enumerate() {
             for (j, b) in labels.iter().enumerate() {

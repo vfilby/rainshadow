@@ -176,6 +176,17 @@ pub enum AppBody {
     /// [`MAX_EPOCH_CLAIMS`] entries. Older clients skip it (releases 0.2.87 to 0.2.94 drop
     /// it in a query).
     EpochSeen(Vec<EpochSeen>),
+
+    // ---- webhooks (SPEC §8.12) ----
+    /// Channels only: a webhook was made here. Accepted from the channel's creator or a
+    /// network op in a listed channel, from any member in a secret one. Older clients skip
+    /// it, and skip the hook's entries as an envelope version they don't know.
+    Hook(crate::hook::HookAnnounce),
+    /// Channels only: the hook's delegated key was rotated (after a removal). Accepted from
+    /// anyone who may make a hook here, and only if the certificate extends the chain.
+    HookKey(crate::hook::HookRotate),
+    /// Channels only: the hook is gone (its creator or an op deleted it at the server).
+    HookRemove { hook_id: crate::hook::HookId },
 }
 
 /// Entries in one [`AppBody::EpochSeen`].
