@@ -45,12 +45,12 @@ use rainshadow_proto::api::{
     MAX_FETCH_LIMIT,
     MAX_INVITE_TTL_SECS,
     MAX_KP_PER_DEPOSIT, MAX_PAYLOAD, RegisterInviteRequest, RotateKeyRequest, ServerInfo,
-    Signer, SlotBody, FEATURE_IDS_IN_HEADERS, ID_HEADER, NET_HEADER,
+    Signer, SlotBody, FEATURE_IDS_IN_HEADERS, HOOK_HEADER, ID_HEADER, NET_HEADER,
 };
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::hook::{
-    self, HOOK_ID_LEN, HookCreateRequest, HookCreateResponse, HookDeleteRequest, HookFetchRequest, HookId,
-    HookSubmitRequest, HookSubmitResponse, MAX_HOOK_SEALED, PointerRequest,
+    self, HookCreateRequest, HookCreateResponse, HookDeleteRequest, HookId, HookSigner, HookSubmitRequest,
+    HookSubmitResponse, MAX_HOOK_SEALED, PointerRequest, PointerVerdict,
 };
 use rainshadow_proto::ids::{MailboxId, Secret32, ServerNetId};
 use rainshadow_proto::invite::ticket_ok;
@@ -78,7 +78,7 @@ pub const BATCH_BODY: usize = 64 * 1024;
 /// certificates, two signatures, as base64 in JSON).
 pub const HOOK_BODY: usize = 64 * 1024;
 /// Body cap for a sealed hook entry: [`MAX_HOOK_SEALED`] as base64 plus JSON framing.
-pub const HOOK_SUBMIT_BODY: usize = MAX_HOOK_SEALED / 3 * 4 + 4 + 512;
+pub const HOOK_SUBMIT_BODY: usize = MAX_HOOK_SEALED / 3 * 4 + 4 + 1024;
 
 /// The API with its limits and headers telling caches and proxies (a Cloudflare tunnel,
 /// say) not to keep responses.
@@ -169,8 +169,9 @@ fn keyed_routes(state: AppState) -> Router {
         .route(api::INVITE_PATH, post(invite_append).delete(invite_revoke))
         // Webhooks (SPEC §8.12): management with the network key, delivery with the hook
         // token. All carry a bearer, so they share the keyed pool.
-        .route(api::NET_HOOK_PATH, post(hook_create).put(hook_repoint).delete(hook_delete))
-        .route(api::HOOK_POINTER_PATH, post(hook_pointer))
+        .route(api::NET_HOOK_PATH, post(hook_create).put(hook_repoint))
+        .route(api::NET_HOOK_DELETE_PATH, post(hook_delete))
+        .route(api::HOOK_POINTER_PATH, get(hook_pointer))
         .route(api::HOOK_PATH, post(hook_submit))
         .with_state(state)
 }
@@ -282,6 +283,21 @@ impl<S: Send + Sync> FromRequestParts<S> for Net {
     async fn from_request_parts(parts: &mut Parts, _: &S) -> ApiResult<Self> {
         let s = id_header(parts, NET_HEADER).ok_or(ApiError::BadRequest("bad_network"))?;
         parse_net(&s).map(Net)
+    }
+}
+
+/// The hook a token-authenticated request names in the `X-Rainshadow-Hook` header (SPEC
+/// §8.12). Missing or malformed is 400 `bad_hook_id`.
+struct HookHdr(HookId);
+
+impl<S: Send + Sync> FromRequestParts<S> for HookHdr {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> ApiResult<Self> {
+        let s = id_header(parts, HOOK_HEADER).ok_or(ApiError::BadRequest("bad_hook_id"))?;
+        rainshadow_proto::b64::decode_array::<16>(&s)
+            .map(HookHdr)
+            .map_err(|_| ApiError::BadRequest("bad_hook_id"))
     }
 }
 
@@ -798,28 +814,27 @@ fn hook_id_of(b: &B64) -> ApiResult<HookId> {
 
 /// The pointer part of a creation or re-point: verified, with the pieces the row keeps.
 struct Pointed {
-    id: HookId,
-    counter: u64,
-    mailbox: MailboxId,
+    verified: hook::VerifiedPointer,
     pk_hash: [u8; 32],
-    member_pk: [u8; 32],
-    chain: hook::HookChain,
     /// The request as sealers will read it back (`PointerRequest::view`).
     stored: Vec<u8>,
 }
 
 fn verify_pointer(req: &PointerRequest) -> ApiResult<Pointed> {
-    let v = req.verify().ok_or(ApiError::BadSignature)?;
+    let verified = req.verify().ok_or(ApiError::BadSignature)?;
     let stored = serde_json::to_vec(req).map_err(|_| ApiError::Internal)?;
     Ok(Pointed {
-        id: v.pointer.hook_id,
-        counter: v.pointer.counter,
-        mailbox: v.mailbox,
-        pk_hash: hook::hook_pk_hash(&v.pointer.hook_pk),
-        member_pk: v.pointer.member_pk,
-        chain: v.chain,
+        pk_hash: hook::hook_pk_hash(&verified.pointer.hook_pk),
+        verified,
         stored,
     })
+}
+
+/// The stored pointer, verified again (it was when stored, so this can't fail for a row the
+/// server wrote).
+fn stored_pointer(stored: &[u8]) -> Option<hook::VerifiedPointer> {
+    let req: PointerRequest = serde_json::from_slice(stored).ok()?;
+    req.verify()
 }
 
 /// `POST /v2/n/hook`: a network member makes a hook. The pointer's signatures are checked
@@ -834,20 +849,21 @@ async fn hook_create(
     let req: HookCreateRequest = read_json_capped(body, HOOK_BODY).await?;
     let token_hash = hash32(&req.token_hash)?;
     let p = verify_pointer(&req.pointer)?;
-    let mailbox = kdf::scoped_id(&net, &p.mailbox);
+    let mailbox = kdf::scoped_id(&net, &p.verified.mailbox);
     log_id(&state, "hook_create", &mailbox);
     let wake_seed = Secret32::random();
     let wake_pk = rainshadow_proto::wake::SenderKey::from_seed(wake_seed.0).public();
     let ok = with_db(&state, move |db, now, _| {
         db.hook_create(
-            &p.id,
+            &p.verified.pointer.hook_id,
             net.as_bytes(),
             &token_hash,
-            p.counter,
+            p.verified.pointer.counter,
             mailbox.as_bytes(),
             &p.pk_hash,
-            &p.member_pk,
+            &p.verified.pointer.member_pk,
             &p.stored,
+            p.verified.pointer.signed_ms,
             wake_seed.as_bytes(),
             now,
         )
@@ -859,8 +875,8 @@ async fn hook_create(
     Ok(axum::Json(HookCreateResponse { wake_pk: B64(wake_pk.to_vec()) }))
 }
 
-/// `PUT /v2/n/hook`: re-point after a commit. Accepted only if the counter increases and
-/// the chain extends the stored one (SPEC §8.12).
+/// `PUT /v2/n/hook`: re-point after a commit, refresh a pointer's signing time, or (signed
+/// by the root) take the hook back (`PointerRequest::accepts`, SPEC §8.12).
 async fn hook_repoint(
     State(state): State<AppState>,
     Net(net): Net,
@@ -870,19 +886,23 @@ async fn hook_repoint(
     require_net_key(&state, &headers, net).await?;
     let req: PointerRequest = read_json_capped(body, HOOK_BODY).await?;
     let p = verify_pointer(&req)?;
-    let mailbox = kdf::scoped_id(&net, &p.mailbox);
+    let mailbox = kdf::scoped_id(&net, &p.verified.mailbox);
     log_id(&state, "hook_repoint", &mailbox);
-    let chain = p.chain.clone();
     let out = with_db(&state, move |db, now, _| {
+        let new = p.verified.clone();
         db.hook_repoint(
-            &p.id,
+            &p.verified.pointer.hook_id,
             net.as_bytes(),
-            p.counter,
+            p.verified.pointer.counter,
             mailbox.as_bytes(),
             &p.pk_hash,
-            &p.member_pk,
+            &p.verified.pointer.member_pk,
             &p.stored,
-            |stored| stored_chain(stored).is_some_and(|prev| chain.extends(&prev)),
+            p.verified.pointer.signed_ms,
+            |stored| match stored_pointer(stored) {
+                Some(prev) => PointerRequest::accepts(&prev, &new),
+                None => PointerVerdict::Fork,
+            },
             now,
         )
     })
@@ -895,14 +915,9 @@ async fn hook_repoint(
     }
 }
 
-/// The chain inside a stored pointer.
-fn stored_chain(stored: &[u8]) -> Option<hook::HookChain> {
-    let req: PointerRequest = serde_json::from_slice(stored).ok()?;
-    hook::HookChain::decode(&req.chain.0).ok()
-}
-
-/// `DELETE /v2/n/hook`: signed by the member key of the current pointer, so a member of
-/// the channel's current epoch (any of them; who may is the clients' rule).
+/// `POST /v2/n/hook/delete`: signed by the member key of the current pointer and naming its
+/// counter (a member of the channel's current epoch; who may is the clients' rule), or by
+/// the hook's root key (its creator), whatever the pointer says.
 async fn hook_delete(
     State(state): State<AppState>,
     Net(net): Net,
@@ -916,11 +931,24 @@ async fn hook_delete(
     let Some(row) = row.filter(|r| r.network == *net.as_bytes()) else {
         return Err(ApiError::NotFound);
     };
-    if req.counter != row.counter || !hook::verify_delete(&row.member_pk, &id, req.counter, &req.member_sig.0) {
-        return Err(ApiError::BadSignature);
-    }
-    let gone = with_db(&state, move |db, _, _| db.hook_delete(&id, net.as_bytes())).await?;
-    if gone { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::NotFound) }
+    let only_if = match req.by {
+        HookSigner::Member => {
+            if req.counter != row.counter || !hook::verify_delete(&row.member_pk, &id, req.counter, &req.sig.0) {
+                return Err(ApiError::BadSignature);
+            }
+            Some((row.counter, row.member_pk))
+        }
+        HookSigner::Root => {
+            let root = stored_pointer(&row.pointer).ok_or(ApiError::Internal)?.chain.root;
+            if !hook::verify_delete(&root, &id, req.counter, &req.sig.0) {
+                return Err(ApiError::BadSignature);
+            }
+            None
+        }
+    };
+    let gone = with_db(&state, move |db, _, _| db.hook_delete(&id, net.as_bytes(), only_if)).await?;
+    // A member-signed deletion that found the pointer moved meanwhile was for the old one.
+    if gone { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::BadSignature) }
 }
 
 /// The hook named in a token-authenticated request, if the bearer is its token. Unknown
@@ -934,35 +962,35 @@ async fn hook_for_token(state: &AppState, headers: &HeaderMap, id: HookId) -> Ap
     }
 }
 
-/// `POST /v2/hook/pointer` (hook token): where the hook delivers, as the sealer checks it
-/// against the root key in its link. The epoch mailbox stays with the server.
+/// `GET /v2/hook/pointer` (hook token, hook ID in the header): where the hook delivers, as
+/// the sealer checks it against the root key in its link. The epoch mailbox stays here.
 async fn hook_pointer(
     State(state): State<AppState>,
+    HookHdr(id): HookHdr,
     headers: HeaderMap,
-    body: Body,
 ) -> ApiResult<axum::Json<hook::PointerView>> {
-    let req: HookFetchRequest = read_json_capped(body, SMALL_BODY).await?;
-    let id = hook_id_of(&req.hook_id)?;
     let row = hook_for_token(&state, &headers, id).await?;
     let stored: PointerRequest = serde_json::from_slice(&row.pointer).map_err(|_| ApiError::Internal)?;
     Ok(axum::Json(stored.view().map_err(|_| ApiError::Internal)?))
 }
 
-/// `POST /v2/hook` (hook token): a sealed entry. Its clear header must name this hook and
-/// the key the current pointer holds; else 409 `stale_key` and the sealer refetches.
+/// `POST /v2/hook` (hook token, hook ID in the header): a sealed entry. The token is checked
+/// before the body is read; the entry's clear header must name this hook and the key the
+/// current pointer holds, else 409 `stale_key` and the sealer refetches.
 async fn hook_submit(
     State(state): State<AppState>,
+    HookHdr(id): HookHdr,
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<axum::Json<HookSubmitResponse>> {
     let h = bearer_hash(&headers)?;
+    hook_for_token(&state, &headers, id).await?;
     let req: HookSubmitRequest = read_json_capped(body, HOOK_SUBMIT_BODY).await?;
-    let id = hook_id_of(&req.hook_id)?;
     if req.payload.0.len() > MAX_HOOK_SEALED {
         return Err(ApiError::TooLarge);
     }
     let header = hook::hook_header(&req.payload.0).ok_or(ApiError::BadRequest("bad_hook_envelope"))?;
-    if header.hook_id != id || id.len() != HOOK_ID_LEN {
+    if header.hook_id != id {
         return Err(ApiError::BadRequest("bad_hook_envelope"));
     }
     let out = with_db(&state, move |db, now, ttl| {

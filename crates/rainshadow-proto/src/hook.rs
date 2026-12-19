@@ -60,6 +60,8 @@ pub const HOOK_CHAIN_SIG_DOMAIN: &[u8] = b"rainshadow/v1/hook-chain-sig\0";
 pub const HOOK_DELETE_DOMAIN: &[u8] = b"rainshadow/v1/hook-delete\0";
 /// What the attestation key signs: domain ‖ hook_id ‖ pk_hash ‖ postcard([`HookBody`]).
 pub const HOOK_ATTEST_DOMAIN: &[u8] = b"rainshadow/v1/hook-attest\0";
+/// What the root key signs to override a pointer: domain ‖ postcard([`HookPointer`]).
+pub const HOOK_ROOT_SIG_DOMAIN: &[u8] = b"rainshadow/v1/hook-root-sig\0";
 /// HPKE info for hook envelopes.
 pub const HOOK_SEAL_INFO: &[u8] = b"rainshadow/v1/hook-seal";
 
@@ -75,8 +77,9 @@ pub const MAX_HOOK_HEADERS: usize = 16;
 pub const MAX_HOOK_HEADER_NAME: usize = 64;
 pub const MAX_HOOK_HEADER_VALUE: usize = 1024;
 pub const MAX_HOOK_CONTENT_TYPE: usize = 128;
-/// Padded plaintext cap: the biggest body plus headers fits two buckets of the largest size.
-pub const MAX_HOOK_PLAINTEXT: usize = 2 * BUCKETS[BUCKETS.len() - 1];
+/// Padded plaintext cap: the biggest body with its headers and attestation pads to the
+/// largest seal bucket (256 KiB).
+pub const MAX_HOOK_PLAINTEXT: usize = BUCKETS[BUCKETS.len() - 1];
 /// Longest sealed hook entry a server stores.
 pub const MAX_HOOK_SEALED: usize = HOOK_HEADER_LEN + ENC_LEN + MAX_HOOK_PLAINTEXT + 16;
 /// Rotations a hook may go through before its creator must make a new one.
@@ -84,6 +87,19 @@ pub const MAX_HOOK_CERTS: usize = 64;
 pub const MAX_HOOK_NAME_LEN: usize = 32;
 /// Sealed hook entries a server takes per hook per minute.
 pub const HOOK_SUBMITS_PER_MINUTE: u64 = 60;
+/// Live hook entries one epoch mailbox holds, counted apart from members' entries: a token
+/// holder can't fill the mailbox members commit in (SPEC §6.2).
+pub const MAX_HOOK_ENTRIES_PER_MAILBOX: u64 = 512;
+/// A re-point may raise the counter by at most this much over the stored one: a pointer
+/// that slips through in the removal window can't put the hook out of reach for good.
+pub const MAX_COUNTER_JUMP: u64 = 1024;
+/// A sealer refuses a pointer signed longer ago than this: a server can't keep serving a
+/// pointer from an epoch the channel left (its members have signed a fresher one since).
+pub const MAX_POINTER_AGE_MS: u64 = 24 * 3600 * 1000;
+/// Members re-sign a pointer older than this, so it never reaches [`MAX_POINTER_AGE_MS`].
+pub const POINTER_REFRESH_MS: u64 = 6 * 3600 * 1000;
+/// A pointer signed this far in the future (by the sealer's clock) is refused too.
+pub const POINTER_FUTURE_SLACK_MS: u64 = 24 * 3600 * 1000;
 const SIG_LEN: usize = 64;
 
 // ---------------------------------------------------------------------------------------
@@ -233,6 +249,18 @@ impl HookChain {
         Some((chain, cert))
     }
 
+    /// This chain plus `cert`, if `cert` is its next link: seq follows, signed by the
+    /// newest key, and `delegated` is the seed of the key it certifies (a received
+    /// `HookRotate`).
+    pub fn push_cert(&self, cert: &HookCert, delegated: &Secret32) -> Option<HookChain> {
+        if public_key(delegated) != cert.key {
+            return None;
+        }
+        let mut chain = self.clone();
+        chain.certs.push(cert.clone());
+        (chain.verify() == Some(cert.key)).then_some(chain)
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         postcard::to_stdvec(self).expect("HookChain encoding is infallible")
     }
@@ -258,6 +286,9 @@ pub struct HookPointer {
     /// The epoch mailbox's two public keys (`crate::epoch::mailbox_id`).
     pub member_pk: [u8; 32],
     pub join_pk: [u8; 32],
+    /// When it was signed (ms since the Unix epoch, the signer's clock). Sealers refuse a
+    /// pointer older than [`MAX_POINTER_AGE_MS`]; members refresh it before that.
+    pub signed_ms: u64,
 }
 
 /// What the sealer sees of a pointer: signed by the chain's newest key. No mailbox.
@@ -266,6 +297,7 @@ pub struct HookPublic {
     pub hook_id: HookId,
     pub counter: u64,
     pub hook_pk: Vec<u8>,
+    pub signed_ms: u64,
 }
 
 impl HookPointer {
@@ -274,6 +306,7 @@ impl HookPointer {
             hook_id: self.hook_id,
             counter: self.counter,
             hook_pk: self.hook_pk.clone(),
+            signed_ms: self.signed_ms,
         }
     }
 
@@ -292,6 +325,13 @@ impl HookPointer {
 }
 
 impl HookPublic {
+    /// Whether a sealer should seal to it at `now_ms`: signed within [`MAX_POINTER_AGE_MS`]
+    /// and not more than [`POINTER_FUTURE_SLACK_MS`] ahead.
+    pub fn is_fresh(&self, now_ms: u64) -> bool {
+        self.signed_ms.saturating_add(MAX_POINTER_AGE_MS) > now_ms
+            && self.signed_ms <= now_ms.saturating_add(POINTER_FUTURE_SLACK_MS)
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         postcard::to_stdvec(self).expect("HookPublic encoding is infallible")
     }
@@ -309,6 +349,10 @@ fn chain_sig_message(public_bytes: &[u8]) -> Vec<u8> {
     [HOOK_CHAIN_SIG_DOMAIN, public_bytes].concat()
 }
 
+fn root_sig_message(pointer_bytes: &[u8]) -> Vec<u8> {
+    [HOOK_ROOT_SIG_DOMAIN, pointer_bytes].concat()
+}
+
 /// `PUT /v2/n/hook` (re-point) and the pointer part of a creation: the pointer as the
 /// server and the sealer check it. Byte fields are the postcard encodings the signatures
 /// cover, so nothing is re-encoded on the way.
@@ -322,6 +366,11 @@ pub struct PointerRequest {
     pub chain: B64,
     /// By the chain's newest key, over [`HOOK_CHAIN_SIG_DOMAIN`] ‖ postcard([`HookPublic`]).
     pub chain_sig: B64,
+    /// By the root key, over [`HOOK_ROOT_SIG_DOMAIN`] ‖ `pointer`: the creator taking the
+    /// hook back (SPEC §8.12). The server then takes the pointer whatever it stored, and
+    /// the chain need not extend the stored one (only be rooted at the same root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_sig: Option<B64>,
 }
 
 /// A pointer request that passed [`PointerRequest::verify`].
@@ -331,6 +380,8 @@ pub struct VerifiedPointer {
     pub chain: HookChain,
     /// The inner ID of the epoch mailbox.
     pub mailbox: MailboxId,
+    /// It carried a valid root signature.
+    pub by_root: bool,
 }
 
 impl PointerRequest {
@@ -344,7 +395,16 @@ impl PointerRequest {
             chain_sig: B64(sign(delegated, &chain_sig_message(&public_bytes))),
             pointer: B64(pointer_bytes),
             chain: B64(chain.encode()),
+            root_sig: None,
         }
+    }
+
+    /// [`PointerRequest::sign`] with the root's signature too (the creator reclaiming the
+    /// hook): `chain` may be a fresh one from the same root.
+    pub fn sign_with_root(pointer: &HookPointer, member: &Secret32, chain: &HookChain, delegated: &Secret32, root: &Secret32) -> Self {
+        let mut r = Self::sign(pointer, member, chain, delegated);
+        r.root_sig = Some(B64(sign(root, &root_sig_message(&r.pointer.0))));
+        r
     }
 
     /// The server's check: the pointer decodes with a public key of the right length, the
@@ -366,8 +426,48 @@ impl PointerRequest {
         if !verify(&key, &chain_sig_message(&pointer.public().encode()), &self.chain_sig.0) {
             return None;
         }
+        if pointer.counter > i64::MAX as u64 {
+            return None;
+        }
+        let by_root = match &self.root_sig {
+            None => false,
+            Some(sig) => {
+                if !verify(&chain.root, &root_sig_message(&self.pointer.0), &sig.0) {
+                    return None;
+                }
+                true
+            }
+        };
         let mailbox = pointer.mailbox();
-        Some(VerifiedPointer { pointer, chain, mailbox })
+        Some(VerifiedPointer { pointer, chain, mailbox, by_root })
+    }
+
+    /// The server's rule for taking `new` over the stored `prev` ([`VerifiedPointer`]s;
+    /// SPEC §8.12): by the root, anything from the same root; else the counter goes up by
+    /// at most [`MAX_COUNTER_JUMP`] and the chain extends the stored one; or, a refresh,
+    /// the same counter, mailbox and key with a later `signed_ms`.
+    pub fn accepts(prev: &VerifiedPointer, new: &VerifiedPointer) -> PointerVerdict {
+        if new.chain.root != prev.chain.root {
+            return PointerVerdict::Fork;
+        }
+        if new.by_root {
+            return PointerVerdict::Ok;
+        }
+        if !new.chain.extends(&prev.chain) {
+            return PointerVerdict::Fork;
+        }
+        if new.pointer.counter == prev.pointer.counter {
+            let same = new.mailbox == prev.mailbox && new.pointer.hook_pk == prev.pointer.hook_pk;
+            return if same && new.pointer.signed_ms > prev.pointer.signed_ms {
+                PointerVerdict::Ok
+            } else {
+                PointerVerdict::Stale
+            };
+        }
+        if new.pointer.counter < prev.pointer.counter || new.pointer.counter > prev.pointer.counter + MAX_COUNTER_JUMP {
+            return PointerVerdict::Stale;
+        }
+        PointerVerdict::Ok
     }
 
     /// What the server hands a sealer: the public part and the chain, as signed.
@@ -381,7 +481,17 @@ impl PointerRequest {
     }
 }
 
-/// `POST /v2/hook/pointer` response: what a sealer needs to seal.
+/// What [`PointerRequest::accepts`] says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerVerdict {
+    Ok,
+    /// The counter doesn't move forward (or too far), or a refresh that isn't one.
+    Stale,
+    /// The chain doesn't extend the stored one (or has another root).
+    Fork,
+}
+
+/// `GET /v2/hook/pointer` response: what a sealer needs to seal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PointerView {
     /// postcard([`HookPublic`]).
@@ -412,7 +522,17 @@ impl PointerView {
     }
 }
 
-/// What the member key signs to delete a hook.
+/// Which key signs a deletion (`HookDeleteRequest::by`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HookSigner {
+    /// The stored pointer's epoch member key; `counter` must be the stored one.
+    Member,
+    /// The root key: the creator, whatever the pointer says.
+    Root,
+}
+
+/// What the member or root key signs to delete a hook.
 pub fn delete_message(hook_id: &HookId, counter: u64) -> Vec<u8> {
     let mut m = Vec::with_capacity(HOOK_DELETE_DOMAIN.len() + HOOK_ID_LEN + 8);
     m.extend_from_slice(HOOK_DELETE_DOMAIN);
@@ -421,12 +541,14 @@ pub fn delete_message(hook_id: &HookId, counter: u64) -> Vec<u8> {
     m
 }
 
-pub fn sign_delete(member: &Secret32, hook_id: &HookId, counter: u64) -> Vec<u8> {
-    sign(member, &delete_message(hook_id, counter))
+pub fn sign_delete(key: &Secret32, hook_id: &HookId, counter: u64) -> Vec<u8> {
+    sign(key, &delete_message(hook_id, counter))
 }
 
-pub fn verify_delete(member_pk: &[u8; 32], hook_id: &HookId, counter: u64, sig: &[u8]) -> bool {
-    verify(member_pk, &delete_message(hook_id, counter), sig)
+/// `key` is the stored pointer's member key for [`HookSigner::Member`], the chain's root
+/// for [`HookSigner::Root`].
+pub fn verify_delete(key: &[u8; 32], hook_id: &HookId, counter: u64, sig: &[u8]) -> bool {
+    verify(key, &delete_message(hook_id, counter), sig)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -449,26 +571,22 @@ pub struct HookCreateResponse {
     pub wake_pk: B64,
 }
 
-/// `DELETE /v2/n/hook`.
+/// `POST /v2/n/hook/delete`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookDeleteRequest {
     pub hook_id: B64,
-    /// The stored pointer's counter: the signature is by that pointer's member key.
+    /// For [`HookSigner::Member`], the stored pointer's counter; the root signs whatever
+    /// it sends.
     pub counter: u64,
+    pub by: HookSigner,
     /// [`sign_delete`].
-    pub member_sig: B64,
+    pub sig: B64,
 }
 
-/// `POST /v2/hook/pointer` (hook token): which hook.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HookFetchRequest {
-    pub hook_id: B64,
-}
-
-/// `POST /v2/hook` (hook token): a sealed entry ([`seal_hook`]).
+/// `POST /v2/hook` (hook token; the hook ID in [`crate::api::HOOK_HEADER`]): a sealed entry
+/// ([`seal_hook`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookSubmitRequest {
-    pub hook_id: B64,
     pub payload: B64,
 }
 
@@ -620,6 +738,10 @@ pub struct OpenedHook {
 
 /// Open a hook entry with the epoch's hook key. `attest_pk` is the hook's attestation
 /// public key: a signature that is there but doesn't verify is an error, not "unattested".
+///
+/// The AAD binds the hook ID and the key, not the mailbox: the caller must have found
+/// `key` as *this mailbox's* epoch hook key and the header's hook ID among *this channel's*
+/// hooks (as `engine` does), or an entry could be shown in another channel.
 pub fn open_hook(key: &KeyPair, sealed: &[u8], attest_pk: &[u8; 32]) -> Result<OpenedHook> {
     if sealed.len() > MAX_HOOK_SEALED {
         return Err(ProtoError::TooLarge);
@@ -627,7 +749,7 @@ pub fn open_hook(key: &KeyPair, sealed: &[u8], attest_pk: &[u8; 32]) -> Result<O
     let header = hook_header(sealed).ok_or(ProtoError::Seal)?;
     let pt = crate::wake::hpke_open(key, HOOK_SEAL_INFO, &aad(&header.hook_id, &header.pk_hash), &sealed[HOOK_HEADER_LEN..])?;
     let len = u32::from_be_bytes(pt.get(..4).ok_or(ProtoError::Seal)?.try_into().expect("4 bytes")) as usize;
-    let inner = pt.get(4..4 + len).ok_or(ProtoError::Seal)?;
+    let inner = pt.get(4..4usize.checked_add(len).ok_or(ProtoError::Seal)?).ok_or(ProtoError::Seal)?;
     let inner: HookInner = postcard::from_bytes(inner).map_err(|e| ProtoError::Encoding(e.to_string()))?;
     if !inner.body.is_valid() {
         return Err(ProtoError::TooLarge);
@@ -661,10 +783,12 @@ pub struct HookAnnounce {
     pub delegated: Secret32,
     /// The channel's MLS epoch when the hook was made: pointer counters count from it.
     pub created_epoch: u64,
-    /// What sealers present to the server (bearer).
+    /// What sealers present to the server (bearer): members need it to read the pointer.
+    /// It stays with whoever was ever in the channel (SPEC §13).
     pub token: Secret32,
-    /// Seed of the attestation key.
-    pub attest: Secret32,
+    /// The attestation public key. Its seed is in the hook link and nowhere else, so an
+    /// attested entry came through a holder of the link, not merely a member.
+    pub attest_pk: [u8; 32],
     /// The hook's wake sender key (from the server).
     pub wake_pk: [u8; 32],
 }
@@ -756,6 +880,7 @@ mod tests {
             hook_pk: epoch_hook_keypair(epoch).public_key(),
             member_pk: ek.member_pub(),
             join_pk: ek.join_pub(),
+            signed_ms: 1_000u64.saturating_add(counter),
         };
         (p, ek)
     }
@@ -859,7 +984,7 @@ mod tests {
             delegated: d1.clone(),
             created_epoch: 3,
             token: Secret32::random(),
-            attest: Secret32::random(),
+            attest_pk: public_key(&Secret32::random()),
             wake_pk: [1; 32],
         };
         assert!(a.is_valid());
@@ -867,5 +992,135 @@ mod tests {
         assert!(!HookAnnounce { name: String::new(), ..a.clone() }.is_valid());
         assert!(!HookAnnounce { hook_id: [0; 16], ..a.clone() }.is_valid());
         assert!(!HookAnnounce { delegated: Secret32::random(), ..a.clone() }.is_valid());
+    }
+
+    #[test]
+    fn the_server_rule_bounds_counters_and_lets_the_root_take_over() {
+        let (root, d1, c1) = chain();
+        let id = c1.hook_id();
+        let at = |n: u8, counter: u64, signed_ms: u64| {
+            let (mut p, ek) = pointer(id, counter, &[n; 32]);
+            p.signed_ms = signed_ms;
+            PointerRequest::sign(&p, &ek.member, &c1, &d1).verify().unwrap()
+        };
+        let stored = at(1, 0, 1000);
+        assert_eq!(PointerRequest::accepts(&stored, &at(2, 1, 1001)), PointerVerdict::Ok);
+        assert_eq!(PointerRequest::accepts(&stored, &at(2, 0, 1001)), PointerVerdict::Stale, "another mailbox, same counter");
+        assert_eq!(PointerRequest::accepts(&stored, &at(1, 0, 1001)), PointerVerdict::Ok, "a refresh: same place, later");
+        assert_eq!(PointerRequest::accepts(&stored, &at(1, 0, 1000)), PointerVerdict::Stale, "not later");
+        assert_eq!(PointerRequest::accepts(&stored, &at(2, MAX_COUNTER_JUMP, 1001)), PointerVerdict::Ok);
+        assert_eq!(PointerRequest::accepts(&stored, &at(2, MAX_COUNTER_JUMP + 1, 1001)), PointerVerdict::Stale, "too far");
+        let (big, ek) = pointer(id, u64::MAX, &[2; 32]);
+        assert!(PointerRequest::sign(&big, &ek.member, &c1, &d1).verify().is_none(), "over i64::MAX never verifies");
+        // A fork of the chain is refused; the root takes the hook back with a fresh chain
+        // from the same root, whatever the counter.
+        let dx = Secret32::random();
+        let (fork, _) = c1.rotate(&d1, &dx).unwrap();
+        let (c2, d2) = (fork.clone(), dx.clone());
+        let d_other = Secret32::random();
+        let (other, _) = c1.rotate(&d1, &d_other).unwrap();
+        let stored2 = {
+            let (p, ek) = pointer(id, 5, &[3; 32]);
+            PointerRequest::sign(&p, &ek.member, &c2, &d2).verify().unwrap()
+        };
+        let forked = {
+            let (p, ek) = pointer(id, 6, &[4; 32]);
+            PointerRequest::sign(&p, &ek.member, &other, &d_other).verify().unwrap()
+        };
+        assert_eq!(PointerRequest::accepts(&stored2, &forked), PointerVerdict::Fork);
+        let fresh_d = Secret32::random();
+        let fresh = HookChain::new(&root, &fresh_d);
+        let (p, ek) = pointer(id, 0, &[5; 32]);
+        let reclaim = PointerRequest::sign_with_root(&p, &ek.member, &fresh, &fresh_d, &root).verify().unwrap();
+        assert!(reclaim.by_root);
+        assert_eq!(PointerRequest::accepts(&stored2, &reclaim), PointerVerdict::Ok, "root resets counter and chain");
+        // A root signature by the wrong root fails verification outright.
+        let (p, ek) = pointer(id, 0, &[5; 32]);
+        assert!(PointerRequest::sign_with_root(&p, &ek.member, &fresh, &fresh_d, &Secret32::random()).verify().is_none());
+        // Another root's chain is a fork however it is signed.
+        let (_, d_o, c_o) = chain();
+        let (mut p, ek) = pointer(id, 9, &[6; 32]);
+        p.hook_id = c_o.hook_id();
+        let alien = PointerRequest::sign(&p, &ek.member, &c_o, &d_o).verify().unwrap();
+        assert_eq!(PointerRequest::accepts(&stored2, &alien), PointerVerdict::Fork);
+        // Freshness as a sealer judges it.
+        let public = reclaim.pointer.public();
+        assert!(public.is_fresh(public.signed_ms + MAX_POINTER_AGE_MS - 1));
+        assert!(!public.is_fresh(public.signed_ms + MAX_POINTER_AGE_MS));
+        let future = HookPublic { signed_ms: 10 * MAX_POINTER_AGE_MS, ..public.clone() };
+        assert!(future.is_fresh(10 * MAX_POINTER_AGE_MS - POINTER_FUTURE_SLACK_MS));
+        assert!(!future.is_fresh(10 * MAX_POINTER_AGE_MS - POINTER_FUTURE_SLACK_MS - 1), "far in the sealer's future");
+        // Delete signatures by the root.
+        let sig = sign_delete(&root, &id, 77);
+        assert!(verify_delete(&public_key(&root), &id, 77, &sig));
+        assert!(!verify_delete(&public_key(&d1), &id, 77, &sig));
+    }
+
+    #[test]
+    fn chains_have_a_length_cap_and_rotations_are_checked_on_receipt() {
+        let (_, mut d, mut c) = chain();
+        for _ in 1..MAX_HOOK_CERTS {
+            let next = Secret32::random();
+            let (c2, _) = c.rotate(&d, &next).unwrap();
+            c = c2;
+            d = next;
+        }
+        assert_eq!(c.certs.len(), MAX_HOOK_CERTS);
+        assert!(c.verify().is_some());
+        assert!(c.rotate(&d, &Secret32::random()).is_none(), "full");
+        let mut over = c.clone();
+        over.certs.push(sign_cert(&d, &c.hook_id(), MAX_HOOK_CERTS as u32 + 1, [1; 32]));
+        assert!(over.verify().is_none());
+        // push_cert: the next link only, for the seed it names.
+        let (_, d1, c1) = chain();
+        let d2 = Secret32::random();
+        let (_, cert) = c1.rotate(&d1, &d2).unwrap();
+        assert!(c1.push_cert(&cert, &d2).is_some());
+        assert!(c1.push_cert(&cert, &Secret32::random()).is_none(), "seed doesn't match the key");
+        let mut wrong_seq = cert.clone();
+        wrong_seq.seq = 3;
+        assert!(c1.push_cert(&wrong_seq, &d2).is_none());
+        let forged = sign_cert(&Secret32::random(), &c1.hook_id(), 2, public_key(&d2));
+        assert!(c1.push_cert(&forged, &d2).is_none());
+    }
+
+    #[test]
+    fn body_caps_and_resealing_are_caught() {
+        let too_many: Vec<(String, String)> = (0..MAX_HOOK_HEADERS + 1).map(|i| (format!("h{i}"), "v".into())).collect();
+        assert!(!HookBody::new(String::new(), too_many, vec![]).is_valid());
+        assert!(!HookBody::new(String::new(), vec![("x".repeat(MAX_HOOK_HEADER_NAME + 1), "v".into())], vec![]).is_valid());
+        assert!(!HookBody::new(String::new(), vec![("h".into(), "v".repeat(MAX_HOOK_HEADER_VALUE + 1))], vec![]).is_valid());
+        assert!(!HookBody::new("x".repeat(MAX_HOOK_CONTENT_TYPE + 1), vec![], vec![]).is_valid());
+        assert!(!HookBody::new(String::new(), vec![(String::new(), "v".into())], vec![]).is_valid(), "empty name");
+        // A server that opened an entry (it can't, but suppose) and re-sealed it to another
+        // key while keeping the attestation: the attestation names the first key, so the
+        // opener sees a signature that doesn't verify, an error rather than "unattested".
+        let (_, _, c1) = chain();
+        let id = c1.hook_id();
+        let attest = Secret32::random();
+        let body = HookBody::new("text/plain".into(), vec![], b"x".to_vec());
+        let k1 = epoch_hook_keypair(&[1; 32]);
+        let k2 = epoch_hook_keypair(&[2; 32]);
+        let pk1_hash = hook_pk_hash(&k1.public_key());
+        let sig = sign(&attest, &attest_message(&id, &pk1_hash, &body.encode()));
+        let inner = postcard::to_stdvec(&HookInner { body: body.clone(), attest: Some(sig) }).unwrap();
+        let total = padded_len(4 + inner.len());
+        let mut pt = (inner.len() as u32).to_be_bytes().to_vec();
+        pt.extend_from_slice(&inner);
+        pt.resize(total, 0);
+        let pk2_hash = hook_pk_hash(&k2.public_key());
+        let mut resealed = vec![HOOK_ENVELOPE_VERSION];
+        resealed.extend_from_slice(&id);
+        resealed.extend_from_slice(&pk2_hash);
+        resealed.extend(crate::wake::hpke_seal(&k2.public_key(), HOOK_SEAL_INFO, &aad(&id, &pk2_hash), &pt).unwrap());
+        assert!(matches!(open_hook(&k2, &resealed, &public_key(&attest)), Err(ProtoError::Seal)));
+        // A length prefix past the padded buffer is an error, not a panic.
+        let mut bad_pt = u32::MAX.to_be_bytes().to_vec();
+        bad_pt.resize(512, 0);
+        let mut bad = vec![HOOK_ENVELOPE_VERSION];
+        bad.extend_from_slice(&id);
+        bad.extend_from_slice(&pk2_hash);
+        bad.extend(crate::wake::hpke_seal(&k2.public_key(), HOOK_SEAL_INFO, &aad(&id, &pk2_hash), &bad_pt).unwrap());
+        assert!(open_hook(&k2, &bad, &public_key(&attest)).is_err());
     }
 }

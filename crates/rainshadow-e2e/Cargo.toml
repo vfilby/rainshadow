@@ -14,6 +14,11 @@ rainshadow-core.workspace = true
 rainshadow-proto.workspace = true
 rainshadow-server = { path = "../rainshadow-server" }
 rainshadow-push = { path = "../rainshadow-push" }
+rainshadow-hook = { path = "../rainshadow-hook" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
 async-trait = "0.1"
 tokio.workspace = true
 base64.workspace = true

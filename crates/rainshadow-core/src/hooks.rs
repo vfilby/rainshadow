@@ -22,8 +22,8 @@
 use rainshadow_proto::api::FEATURE_HOOKS;
 use rainshadow_proto::epoch::EpochKeys;
 use rainshadow_proto::hook::{
-    self, HookAnnounce, HookBody, HookChain, HookCreateRequest, HookDeleteRequest, HookPointer, HookRotate,
-    MAX_HOOK_NAME_LEN, PointerRequest,
+    self, HookAnnounce, HookBody, HookChain, HookCreateRequest, HookDeleteRequest, HookPointer, HookRotate, HookSigner,
+    MAX_HOOK_NAME_LEN, POINTER_REFRESH_MS, PointerRequest,
 };
 use rainshadow_proto::invite::HookLink;
 
@@ -38,6 +38,16 @@ const HOOK_CHECK_MS: u64 = 10 * 60 * 1000;
 const ANNOUNCE_STAGGER_MS: u64 = 2000;
 /// Hooks one channel may have.
 pub const MAX_HOOKS_PER_CHANNEL: usize = 16;
+
+/// What one re-point came back with.
+enum Put {
+    Ok,
+    /// The server holds this counter or a later one; `ahead` if later than the channel's
+    /// epoch allows.
+    Stale { ahead: bool },
+    Fork,
+    Gone,
+}
 
 fn hook_name_ok(name: &str) -> Result<()> {
     if name.is_empty() || name.len() > MAX_HOOK_NAME_LEN {
@@ -76,16 +86,21 @@ impl Engine {
         n.ops.contains(m) || self.dir_entry(net, &ch.group.group_id.0).is_some_and(|e| e.created_by == *m)
     }
 
-    /// The link a sealer needs for `h` (SPEC §8.12).
-    fn hook_link(&self, net: NetworkId, h: &HookRec) -> Result<String> {
+    /// The link a sealer needs for `h` (SPEC §8.12). Only the device that made the hook has
+    /// its attestation seed, so only it can show the link.
+    fn hook_link(&self, net: NetworkId, h: &HookRec) -> Result<Option<String>> {
+        let Some(attest) = &h.attest else { return Ok(None) };
         let url = self.net(net)?.server_url.clone();
-        Ok(HookLink::new(&url, h.chain.root, h.token.clone(), h.attest.clone())
-            .map_err(|e| ClientError::Invalid(e.to_string()))?
-            .to_url())
+        Ok(Some(
+            HookLink::new(&url, h.chain.root, h.token.clone(), attest.clone())
+                .map_err(|e| ClientError::Invalid(e.to_string()))?
+                .to_url(),
+        ))
     }
 
-    /// `h`'s pointer at `g`'s current epoch, signed, and its counter.
-    fn hook_pointer_for(&self, g: &GroupRef, h: &HookRec) -> Result<(PointerRequest, u64)> {
+    /// `h`'s pointer at `g`'s current epoch, signed (by the root too if `reclaim` and this
+    /// device has it), and its counter.
+    fn hook_pointer_for(&self, g: &GroupRef, h: &HookRec, reclaim: bool) -> Result<(PointerRequest, u64)> {
         let rec = self.grec(g)?;
         let epoch = rec.cur.epoch.clone().ok_or_else(|| {
             ClientError::Invalid("this channel's mailbox predates signed epoch mailboxes; rejoin it first".into())
@@ -99,8 +114,13 @@ impl Engine {
             hook_pk: hook::epoch_hook_keypair(epoch.as_bytes()).public_key(),
             member_pk: ek.member_pub(),
             join_pk: ek.join_pub(),
+            signed_ms: now_ms(),
         };
-        Ok((PointerRequest::sign(&p, &ek.member, &h.chain, &h.delegated), counter))
+        let req = match (&h.root, reclaim) {
+            (Some(root), true) => PointerRequest::sign_with_root(&p, &ek.member, &h.chain, &h.delegated, root),
+            _ => PointerRequest::sign(&p, &ek.member, &h.chain, &h.delegated),
+        };
+        Ok((req, counter))
     }
 
     // ----- commands -----
@@ -137,6 +157,7 @@ impl Engine {
         let delegated = Secret32::random();
         let chain = HookChain::new(&root, &delegated);
         let created_epoch = self.load_gref(&g)?.epoch().as_u64();
+        let attest = Secret32::random();
         let mut h = HookRec {
             id: chain.hook_id(),
             name: name.to_string(),
@@ -144,14 +165,15 @@ impl Engine {
             delegated,
             created_epoch,
             token: Secret32::random(),
-            attest: Secret32::random(),
+            attest_pk: hook::public_key(&attest),
+            attest: Some(attest),
             wake_pk: [0; 32],
             root: Some(root),
             created_by: me,
             pointed: 0,
             checked_ms: now_ms(),
         };
-        let (req, _) = self.hook_pointer_for(&g, &h)?;
+        let (req, _) = self.hook_pointer_for(&g, &h, false)?;
         let t = self.transport_for_net(net)?;
         let resp = t
             .hook_create(HookCreateRequest {
@@ -172,11 +194,11 @@ impl Engine {
             delegated: h.delegated.clone(),
             created_epoch,
             token: h.token.clone(),
-            attest: h.attest.clone(),
+            attest_pk: h.attest_pk,
             wake_pk: h.wake_pk,
         };
         self.send_app(&g, AppBody::Hook(announce)).await?;
-        let link = self.hook_link(net, &h)?;
+        let link = self.hook_link(net, &h)?.expect("the maker has the seed");
         self.channel_mut(net, &id)?.hooks.push(h);
         self.dirty = true;
         self.mark_wake_dirty(&g);
@@ -203,7 +225,8 @@ impl Engine {
             .collect()
     }
 
-    /// `/hook link <name>`: the hook link again.
+    /// `/hook link <name>`: the hook link again (only where the hook was made: the link
+    /// holds the attestation seed, which never went to the channel).
     pub fn hook_link_of(&self, buffer: &BufferId, name: &str) -> Result<String> {
         let (net, _, ch) = self.hook_channel(buffer, "/hook link")?;
         let h = ch
@@ -211,7 +234,12 @@ impl Engine {
             .iter()
             .find(|h| h.name == name)
             .ok_or_else(|| ClientError::Invalid(format!("no hook named {name} here; /hook list shows them")))?;
-        self.hook_link(net, h)
+        self.hook_link(net, h)?.ok_or_else(|| {
+            ClientError::NotPermitted(format!(
+                "only the device that made {name} has its link ({} made it); remove it and make a new one if the link is lost",
+                self.display_nick(net, &h.created_by)
+            ))
+        })
     }
 
     /// `/hook remove <name>`: delete the hook at the server and tell the channel.
@@ -233,22 +261,33 @@ impl Engine {
                 "only the hook's creator, the channel's creator or a network op can remove it".into(),
             ));
         }
-        // The deletion is signed by the current pointer's member key, so point it here first.
+        // The deletion is signed by the current pointer's member key, so point it here first;
+        // the hook's maker signs with the root instead, which works whatever the pointer says.
         self.repoint_hooks(&g).await?;
-        let (_, counter) = self.hook_pointer_for(&g, &h)?;
+        let (_, counter) = self.hook_pointer_for(&g, &h, false)?;
         let epoch = self.grec(&g)?.cur.epoch.clone().ok_or(ClientError::NoSuchBuffer)?;
         let member = EpochKeys::derive(epoch.as_bytes()).member;
+        let (by, key) = match &h.root {
+            Some(root) => (HookSigner::Root, root.clone()),
+            None => (HookSigner::Member, member),
+        };
         let t = self.transport_for_net(net)?;
         match t
             .hook_delete(HookDeleteRequest {
                 hook_id: B64(h.id.to_vec()),
                 counter,
-                member_sig: B64(hook::sign_delete(&member, &h.id, counter)),
+                by,
+                sig: B64(hook::sign_delete(&key, &h.id, counter)),
             })
             .await
         {
             // Already gone at the server: still tell the channel.
             Ok(()) | Err(TransportError::Server { status: 404, .. }) => {}
+            Err(TransportError::Server { status: 403, .. }) if by == HookSigner::Member => {
+                return Err(ClientError::NotPermitted(
+                    "the server's pointer for this hook isn't this channel's (someone moved it): only the device that made the hook can remove it now".into(),
+                ));
+            }
             Err(e) => return Err(e.into()),
         }
         self.send_app(&g, AppBody::HookRemove { hook_id: h.id }).await?;
@@ -312,7 +351,7 @@ impl Engine {
                     delegated: h.delegated,
                     created_epoch: h.created_epoch,
                     token: h.token,
-                    attest: h.attest,
+                    attest_pk: h.attest_pk,
                     wake_pk: h.wake_pk,
                 }),
             )
@@ -360,33 +399,86 @@ impl Engine {
     pub(super) async fn repoint_hooks(&mut self, g: &GroupRef) -> Result<()> {
         let GroupRef::Channel(net, id) = g else { return Ok(()) };
         let hooks = self.channel(*net, id).map(|c| c.hooks.clone()).unwrap_or_default();
-        if hooks.is_empty() {
-            return Ok(());
-        }
-        let t = self.transport_for_net(*net)?;
-        let now = now_ms();
         for h in hooks {
-            let (req, counter) = self.hook_pointer_for(g, &h)?;
-            match t.hook_repoint(req).await {
-                // Stale: someone pointed it at this epoch (or later) already. Either way it
-                // is at least where I am.
-                Ok(HookRepointOutcome::Ok | HookRepointOutcome::Stale) => {
-                    if let Some(x) = self.channel_mut(*net, id)?.hooks.iter_mut().find(|x| x.id == h.id) {
-                        x.pointed = counter;
-                        x.checked_ms = now;
+            match self.put_pointer(g, &h, false).await? {
+                Put::Ok => {}
+                // Stale: someone pointed it at this epoch already, which is fine; or past
+                // it, which nobody in this epoch could have signed: someone with an old
+                // delegated key moved it (SPEC §8.12). The maker takes it back.
+                Put::Stale { ahead } => {
+                    if ahead && h.root.is_some() {
+                        self.notice(&g.buffer(), "!!", format!("webhook {} was moved past this channel's epoch by someone else; taking it back", h.name));
+                        self.reclaim_hook(g, &h).await?;
+                    } else if ahead {
+                        self.notice(
+                            &g.buffer(),
+                            "!!",
+                            format!("webhook {} points past this channel's epoch: someone else (an ex-member?) moved it; only the device that made it can take it back", h.name),
+                        );
                     }
-                    self.dirty = true;
                 }
-                Ok(HookRepointOutcome::Fork) => {
+                Put::Fork => {
                     // My chain is behind the server's (I missed a `HookKey`, or mine lost
                     // to another's): nothing I can do until the channel tells me the key.
                     tracing::warn!(target: "rainshadow", "hook {}: my key chain doesn't extend the server's", h.name);
                 }
-                Err(TransportError::Server { status: 404, .. }) => self.forget_hook(g, &h.id, "it is gone from the server"),
-                Err(e) => return Err(e.into()),
+                Put::Gone => self.forget_hook(g, &h.id, "it is gone from the server"),
             }
         }
         Ok(())
+    }
+
+    /// One `PUT /v2/n/hook` for `h` at `g`'s current epoch; with `reclaim`, root-signed.
+    async fn put_pointer(&mut self, g: &GroupRef, h: &HookRec, reclaim: bool) -> Result<Put> {
+        let GroupRef::Channel(net, id) = g else { return Ok(Put::Ok) };
+        let t = self.transport_for_net(*net)?;
+        let (req, counter) = self.hook_pointer_for(g, h, reclaim)?;
+        let out = match t.hook_repoint(req).await {
+            Ok(HookRepointOutcome::Ok) => Put::Ok,
+            Ok(HookRepointOutcome::Stale) => {
+                let ahead = match t.hook_pointer(&h.token, h.id).await {
+                    Ok(view) => view.verify(&h.id, &h.chain.root).is_none_or(|(p, _)| p.counter > counter),
+                    Err(_) => false,
+                };
+                Put::Stale { ahead }
+            }
+            Ok(HookRepointOutcome::Fork) => return Ok(Put::Fork),
+            Err(TransportError::Server { status: 404, .. }) => return Ok(Put::Gone),
+            Err(e) => return Err(e.into()),
+        };
+        if let Some(x) = self.channel_mut(*net, id)?.hooks.iter_mut().find(|x| x.id == h.id) {
+            x.pointed = counter;
+            x.checked_ms = now_ms();
+        }
+        self.dirty = true;
+        Ok(out)
+    }
+
+    /// The maker takes hook `h` back: a fresh chain from the root (the stolen delegated key
+    /// retired), announced to the channel, and a root-signed pointer at this epoch.
+    async fn reclaim_hook(&mut self, g: &GroupRef, h: &HookRec) -> Result<()> {
+        let GroupRef::Channel(net, id) = g else { return Ok(()) };
+        let Some(root) = &h.root else { return Ok(()) };
+        let delegated = Secret32::random();
+        let chain = HookChain::new(root, &delegated);
+        let fresh = HookRec { chain, delegated, ..h.clone() };
+        if let Some(x) = self.channel_mut(*net, id)?.hooks.iter_mut().find(|x| x.id == h.id) {
+            *x = fresh.clone();
+        }
+        self.dirty = true;
+        self.announce_hooks(g).await?;
+        match self.put_pointer(g, &fresh, true).await? {
+            Put::Ok => Ok(()),
+            Put::Gone => {
+                self.forget_hook(g, &h.id, "it is gone from the server");
+                Ok(())
+            }
+            // A root-signed pointer is never stale or a fork at the server.
+            Put::Stale { .. } | Put::Fork => Err(ClientError::Invalid(format!(
+                "the server refused the root's pointer for webhook {}",
+                h.name
+            ))),
+        }
     }
 
     fn forget_hook(&mut self, g: &GroupRef, hook_id: &[u8; 16], why: &str) {
@@ -434,7 +526,7 @@ impl Engine {
                 let t = self.transport_for_net(net)?;
                 let at = match t.hook_pointer(&h.token, h.id).await {
                     Ok(view) => match view.verify(&h.id, &h.chain.root) {
-                        Some((public, _)) => Some(public.counter),
+                        Some((public, _)) => Some(public),
                         None => {
                             self.notice(
                                 &g.buffer(),
@@ -456,7 +548,26 @@ impl Engine {
                     Err(e) => return Err(e.into()),
                 };
                 match at {
-                    Some(c) if c >= counter => {
+                    // Ahead of the channel: nobody in this epoch could have signed that, so
+                    // someone with an old delegated key (an ex-member) moved it (SPEC
+                    // §8.12). The maker takes it back with the root; others can only say so.
+                    Some(p) if p.counter > counter => {
+                        if h.root.is_some() {
+                            self.notice(&g.buffer(), "!!", format!("webhook {} was moved past this channel's epoch by someone else; taking it back", h.name));
+                            self.reclaim_hook(&g, &h).await?;
+                        } else {
+                            self.notice(
+                                &g.buffer(),
+                                "!!",
+                                format!("webhook {} points past this channel's epoch: someone else (an ex-member?) moved it; only the device that made it can take it back", h.name),
+                            );
+                            if let Some(x) = self.channel_mut(net, &id)?.hooks.iter_mut().find(|x| x.id == h.id) {
+                                x.checked_ms = now;
+                            }
+                            self.dirty = true;
+                        }
+                    }
+                    Some(p) if p.counter == counter && now.saturating_sub(p.signed_ms) < POINTER_REFRESH_MS => {
                         if let Some(x) = self.channel_mut(net, &id)?.hooks.iter_mut().find(|x| x.id == h.id) {
                             x.pointed = counter;
                             x.checked_ms = now;
@@ -464,9 +575,9 @@ impl Engine {
                         self.dirty = true;
                     }
                     _ => {
-                        // Behind (or unverifiable): point it here. Entries that landed in
-                        // the previous epoch's mailbox meanwhile are read for another
-                        // window.
+                        // Behind (or unverifiable, or signed long enough ago that sealers
+                        // would soon refuse it): point it here. Entries that landed in the
+                        // previous epoch's mailbox meanwhile are read for another window.
                         if let Ok(gr) = self.grec_mut(&g)
                             && gr.prev.is_some()
                         {
@@ -496,12 +607,16 @@ impl Engine {
                 if !a.is_valid() {
                     return;
                 }
-                if ch.hooks.iter().any(|h| h.id == a.hook_id) {
-                    // A re-announcement for a newcomer: someone else did it, so I needn't.
-                    if ch.hooks_announce_ms != 0
-                        && let Ok(ch) = self.channel_mut(*net, id)
-                    {
+                if let Some(have) = ch.hooks.iter().find(|h| h.id == a.hook_id) {
+                    // A re-announcement: for a newcomer (someone else did it, so I needn't),
+                    // or by the maker with a fresh chain from the same root (a reclaim).
+                    let reclaim = have.created_by == sender && a.chain.root == have.chain.root && a.chain != have.chain;
+                    if let Ok(ch) = self.channel_mut(*net, id) {
                         ch.hooks_announce_ms = 0;
+                        if reclaim && let Some(x) = ch.hooks.iter_mut().find(|x| x.id == a.hook_id) {
+                            x.chain = a.chain;
+                            x.delegated = a.delegated;
+                        }
                         self.dirty = true;
                     }
                     return;
@@ -518,7 +633,8 @@ impl Engine {
                     delegated: a.delegated,
                     created_epoch: a.created_epoch,
                     token: a.token,
-                    attest: a.attest,
+                    attest_pk: a.attest_pk,
+                    attest: None,
                     wake_pk: a.wake_pk,
                     root: None,
                     created_by: sender,
@@ -533,11 +649,7 @@ impl Engine {
                 let Some(h) = ch.hooks.iter().find(|h| h.id == r.hook_id) else { return };
                 // The certificate must be the next link, signed by the current key, for the
                 // key whose seed came with it.
-                let mut chain = h.chain.clone();
-                chain.certs.push(r.cert.clone());
-                if chain.verify() != Some(r.cert.key) || hook::public_key(&r.delegated) != r.cert.key {
-                    return;
-                }
+                let Some(chain) = h.chain.push_cert(&r.cert, &r.delegated) else { return };
                 let Ok(ch) = self.channel_mut(*net, id) else { return };
                 if let Some(x) = ch.hooks.iter_mut().find(|x| x.id == r.hook_id) {
                     x.chain = chain;
@@ -581,7 +693,7 @@ impl Engine {
         if header.pk_hash != hook::hook_pk_hash(&kp.public_key()) {
             return Outcome::Invalid("hook entry sealed to another epoch's key".into());
         }
-        let opened = match hook::open_hook(&kp, &e.sealed, &hook::public_key(&h.attest)) {
+        let opened = match hook::open_hook(&kp, &e.sealed, &h.attest_pk) {
             Ok(o) => o,
             Err(err) => return Outcome::Invalid(format!("hook entry: {err}")),
         };

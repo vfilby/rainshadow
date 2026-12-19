@@ -238,6 +238,53 @@ async fn transport_walk(server: &Server) {
         .unwrap();
     assert!(matches!(r, AppendOutcome::Appended { .. }), "{r:?}");
     t.revoke_invite(&inv, &ik).await.unwrap();
+    // Webhooks (SPEC §8.12): make, read the pointer, submit, re-point, delete.
+    {
+        use rainshadow_core::transport::{HookRepointOutcome, HookSubmitOutcome};
+        use rainshadow_proto::b64::B64;
+        use rainshadow_proto::epoch::EpochKeys;
+        use rainshadow_proto::hook::{self, HookBody, HookChain, HookCreateRequest, HookDeleteRequest, HookPointer, HookSigner, PointerRequest};
+        let root = Secret32::random();
+        let d1 = Secret32::random();
+        let chain = HookChain::new(&root, &d1);
+        let token = Secret32::random();
+        let pointer = |n: u8, counter: u64| {
+            let ek = EpochKeys::derive(&[n; 32]);
+            let p = HookPointer {
+                hook_id: chain.hook_id(),
+                counter,
+                hook_pk: hook::epoch_hook_keypair(&[n; 32]).public_key(),
+                member_pk: ek.member_pub(),
+                join_pk: ek.join_pub(),
+                signed_ms: 1_000 + counter,
+            };
+            (PointerRequest::sign(&p, &ek.member, &chain, &d1), ek)
+        };
+        let (p0, _) = pointer(1, 0);
+        let r = t
+            .hook_create(&net, &key, HookCreateRequest { pointer: p0, token_hash: B64(kdf::key_hash(token.as_bytes()).to_vec()) })
+            .await
+            .unwrap();
+        assert_eq!(r.wake_pk.0.len(), 32);
+        let view = t.hook_pointer(&token, chain.hook_id()).await.unwrap();
+        let (public, _) = view.verify(&chain.hook_id(), &hook::public_key(&root)).unwrap();
+        let sealed = hook::seal_hook(&chain.hook_id(), &public.hook_pk, &HookBody::new(String::new(), vec![], b"hi".to_vec()), None).unwrap();
+        assert!(matches!(t.hook_submit(&token, chain.hook_id(), sealed).await.unwrap(), HookSubmitOutcome::Appended { .. }));
+        let (p1, ek1) = pointer(2, 1);
+        assert_eq!(t.hook_repoint(&net, &key, p1).await.unwrap(), HookRepointOutcome::Ok);
+        t.hook_delete(
+            &net,
+            &key,
+            HookDeleteRequest {
+                hook_id: B64(chain.hook_id().to_vec()),
+                counter: 1,
+                by: HookSigner::Member,
+                sig: B64(hook::sign_delete(&ek1.member, &chain.hook_id(), 1)),
+            },
+        )
+        .await
+        .unwrap();
+    }
     t.rotate_key(&net, &key, kdf::key_hash(Secret32::random().as_bytes()))
         .await
         .unwrap();

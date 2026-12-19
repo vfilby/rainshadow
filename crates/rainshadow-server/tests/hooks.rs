@@ -1,6 +1,7 @@
 //! Webhook routes (SPEC §6.2, §8.12) against the in-process router: creation, the pointer a
-//! sealer reads, sealed submissions landing in the epoch mailbox, re-points (counter and
-//! chain rules), deletion, the per-hook rate limit, and what the database keeps.
+//! sealer reads, sealed submissions landing in the epoch mailbox, re-points (counter, chain
+//! and refresh rules, the root's override), deletion, the per-hook rate limit, the per-mailbox
+//! cap on hook entries, and what the database keeps.
 
 use std::sync::Arc;
 
@@ -8,13 +9,13 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
-use rainshadow_proto::api::{self, FetchResponse, ServerInfo};
+use rainshadow_proto::api::{self, AppendRequest, FetchResponse, ServerInfo};
 use rainshadow_proto::b64::{self, B64};
-use rainshadow_proto::epoch::EpochKeys;
+use rainshadow_proto::epoch::{EpochKeys, EpochWriter};
 use rainshadow_proto::hook::{
     self, HOOK_SUBMITS_PER_MINUTE, HookBody, HookChain, HookCreateRequest, HookCreateResponse, HookDeleteRequest,
-    HookFetchRequest, HookPointer, HookSubmitRequest, HookSubmitResponse, MAX_HOOK_SEALED, PointerRequest,
-    PointerView,
+    HookPointer, HookSigner, HookSubmitRequest, HookSubmitResponse, MAX_COUNTER_JUMP, MAX_HOOK_ENTRIES_PER_MAILBOX,
+    MAX_HOOK_SEALED, PointerRequest, PointerView,
 };
 use rainshadow_proto::ids::{MailboxId, Secret32, ServerNetId};
 use rainshadow_proto::kdf;
@@ -69,15 +70,27 @@ impl Resp {
     }
 }
 
-async fn call(app: &Router, method: Method, path: &str, net: Option<&ServerNetId>, bearer: Option<&str>, body: Option<String>) -> Resp {
-    let mut b = Request::builder().method(method).uri(path);
-    if let Some(n) = net {
+struct Call<'a> {
+    method: Method,
+    path: &'a str,
+    net: Option<&'a ServerNetId>,
+    hook: Option<&'a [u8]>,
+    bearer: Option<&'a str>,
+    body: Option<String>,
+}
+
+async fn call(app: &Router, c: Call<'_>) -> Resp {
+    let mut b = Request::builder().method(c.method).uri(c.path);
+    if let Some(n) = c.net {
         b = b.header(api::NET_HEADER, n.to_b64());
     }
-    if let Some(t) = bearer {
+    if let Some(h) = c.hook {
+        b = b.header(api::HOOK_HEADER, b64::encode(h));
+    }
+    if let Some(t) = c.bearer {
         b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
     }
-    let req = match body {
+    let req = match c.body {
         Some(s) => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(s)).unwrap(),
         None => b.body(Body::empty()).unwrap(),
     };
@@ -87,7 +100,12 @@ async fn call(app: &Router, method: Method, path: &str, net: Option<&ServerNetId
     Resp { status, body }
 }
 
+async fn net_call(app: &Router, method: Method, path: &str, net: &ServerNetId, key: &str, body: String) -> Resp {
+    call(app, Call { method, path, net: Some(net), hook: None, bearer: Some(key), body: Some(body) }).await
+}
+
 /// A hook as its creator holds it: root and delegated seeds, the chain, the token.
+#[derive(Clone)]
 struct Hook {
     root: Secret32,
     delegated: Secret32,
@@ -109,8 +127,7 @@ impl Hook {
     fn token_b64(&self) -> String {
         self.token.to_b64()
     }
-    /// A pointer at the epoch with secret `[n; 32]`, counter `counter`.
-    fn pointer(&self, n: u8, counter: u64) -> PointerRequest {
+    fn raw_pointer(&self, n: u8, counter: u64, signed_ms: u64) -> (HookPointer, EpochKeys) {
         let ek = EpochKeys::derive(&[n; 32]);
         let p = HookPointer {
             hook_id: self.id(),
@@ -118,8 +135,26 @@ impl Hook {
             hook_pk: hook::epoch_hook_keypair(&[n; 32]).public_key(),
             member_pk: ek.member_pub(),
             join_pk: ek.join_pub(),
+            signed_ms,
         };
+        (p, ek)
+    }
+    /// A pointer at the epoch with secret `[n; 32]`, counter `counter`, signed at `signed_ms`.
+    fn pointer_at(&self, n: u8, counter: u64, signed_ms: u64) -> PointerRequest {
+        let (p, ek) = self.raw_pointer(n, counter, signed_ms);
         PointerRequest::sign(&p, &ek.member, &self.chain, &self.delegated)
+    }
+    fn pointer(&self, n: u8, counter: u64) -> PointerRequest {
+        self.pointer_at(n, counter, 1_000 + counter)
+    }
+    fn root_pointer(&self, n: u8, counter: u64) -> PointerRequest {
+        let (p, ek) = self.raw_pointer(n, counter, 5_000);
+        PointerRequest::sign_with_root(&p, &ek.member, &self.chain, &self.delegated, &self.root)
+    }
+    fn rotated(&self) -> Hook {
+        let d2 = Secret32::random();
+        let (chain, _) = self.chain.rotate(&self.delegated, &d2).unwrap();
+        Hook { chain, delegated: d2, ..self.clone() }
     }
 }
 
@@ -133,16 +168,15 @@ async fn create(app: &Router, h: &Hook, n: u8) -> Resp {
         pointer: h.pointer(n, 0),
         token_hash: B64(kdf::key_hash(h.token.as_bytes()).to_vec()),
     };
-    call(app, Method::POST, api::NET_HOOK_PATH, Some(&NET), Some(TOKEN), Some(serde_json::to_string(&body).unwrap())).await
+    net_call(app, Method::POST, api::NET_HOOK_PATH, &NET, TOKEN, serde_json::to_string(&body).unwrap()).await
 }
 
 async fn repoint(app: &Router, p: &PointerRequest) -> Resp {
-    call(app, Method::PUT, api::NET_HOOK_PATH, Some(&NET), Some(TOKEN), Some(serde_json::to_string(p).unwrap())).await
+    net_call(app, Method::PUT, api::NET_HOOK_PATH, &NET, TOKEN, serde_json::to_string(p).unwrap()).await
 }
 
 async fn pointer(app: &Router, h: &Hook, token: &str) -> Resp {
-    let body = HookFetchRequest { hook_id: B64(h.id().to_vec()) };
-    call(app, Method::POST, api::HOOK_POINTER_PATH, None, Some(token), Some(serde_json::to_string(&body).unwrap())).await
+    call(app, Call { method: Method::GET, path: api::HOOK_POINTER_PATH, net: None, hook: Some(&h.id()), bearer: Some(token), body: None }).await
 }
 
 fn sealed(h: &Hook, n: u8, text: &[u8]) -> Vec<u8> {
@@ -151,16 +185,27 @@ fn sealed(h: &Hook, n: u8, text: &[u8]) -> Vec<u8> {
 }
 
 async fn submit_raw(app: &Router, id: &[u8], token: &str, payload: &[u8]) -> Resp {
-    let body = HookSubmitRequest { hook_id: B64(id.to_vec()), payload: B64(payload.to_vec()) };
-    call(app, Method::POST, api::HOOK_PATH, None, Some(token), Some(serde_json::to_string(&body).unwrap())).await
+    let body = serde_json::to_string(&HookSubmitRequest { payload: B64(payload.to_vec()) }).unwrap();
+    call(app, Call { method: Method::POST, path: api::HOOK_PATH, net: None, hook: Some(id), bearer: Some(token), body: Some(body) }).await
 }
 
 async fn submit(app: &Router, h: &Hook, n: u8, text: &[u8]) -> Resp {
     submit_raw(app, &h.id(), &h.token_b64(), &sealed(h, n, text)).await
 }
 
+async fn delete(app: &Router, h: &Hook, by: HookSigner, key: &Secret32, counter: u64) -> Resp {
+    let body = serde_json::to_string(&HookDeleteRequest {
+        hook_id: B64(h.id().to_vec()),
+        counter,
+        by,
+        sig: B64(hook::sign_delete(key, &h.id(), counter)),
+    })
+    .unwrap();
+    net_call(app, Method::POST, api::NET_HOOK_DELETE_PATH, &NET, TOKEN, body).await
+}
+
 async fn fetch(app: &Router, stored: &MailboxId) -> FetchResponse {
-    let mut b = Request::builder().method(Method::GET).uri(format!("{}?after=0&limit=100", api::MAILBOX_PATH));
+    let mut b = Request::builder().method(Method::GET).uri(format!("{}?after=0&limit=500", api::MAILBOX_PATH));
     b = b.header(api::ID_HEADER, stored.to_b64());
     let res = app.clone().oneshot(b.body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -168,10 +213,29 @@ async fn fetch(app: &Router, stored: &MailboxId) -> FetchResponse {
     serde_json::from_slice(&body).unwrap()
 }
 
+/// A member's own append to the epoch mailbox of `[n; 32]`.
+async fn member_append_id(app: &Router, n: u8, payload: &[u8]) -> Resp {
+    let w = EpochWriter::member(&EpochKeys::derive(&[n; 32]));
+    let body = serde_json::to_string(&AppendRequest { payload: B64(payload.to_vec()), commit: false, signed: Some(w.sign(payload)) }).unwrap();
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(api::NET_MAILBOX_PATH)
+        .header(api::NET_HEADER, NET.to_b64())
+        .header(api::ID_HEADER, w.mailbox().to_b64())
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    Resp { status, body }
+}
+
 #[tokio::test]
 async fn info_lists_hooks() {
     let s = server();
-    let r = call(&s.app, Method::GET, api::INFO_PATH, None, None, None).await;
+    let r = call(&s.app, Call { method: Method::GET, path: api::INFO_PATH, net: None, hook: None, bearer: None, body: None }).await;
     let info: ServerInfo = r.json();
     assert!(info.features.iter().any(|f| f == api::FEATURE_HOOKS));
 }
@@ -180,56 +244,60 @@ async fn info_lists_hooks() {
 async fn create_needs_the_network_key_and_a_good_pointer() {
     let s = server();
     let h = Hook::new();
-    // Wrong key: 401 before anything is read.
-    let body = serde_json::to_string(&HookCreateRequest {
-        pointer: h.pointer(1, 0),
-        token_hash: B64(vec![0; 32]),
-    })
-    .unwrap();
-    let r = call(&s.app, Method::POST, api::NET_HOOK_PATH, Some(&NET), Some(&b64::encode(&[1; 32])), Some(body.clone())).await;
+    let body = serde_json::to_string(&HookCreateRequest { pointer: h.pointer(1, 0), token_hash: B64(vec![0; 32]) }).unwrap();
+    // Wrong key: 401 before anything is read. A key of another network under this one's ID too.
+    let r = net_call(&s.app, Method::POST, api::NET_HOOK_PATH, &NET, &b64::encode(&[1; 32]), body.clone()).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    // A key of another network under this one's ID: 401 too.
-    let r = call(&s.app, Method::POST, api::NET_HOOK_PATH, Some(&NET), Some(&b64::encode(&OTHER_KEY)), Some(body)).await;
+    let r = net_call(&s.app, Method::POST, api::NET_HOOK_PATH, &NET, &b64::encode(&OTHER_KEY), body).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    // Bad member signature (signed with another epoch's key).
+    // Bad member signature (another epoch's key).
     let mut bad = h.pointer(1, 0);
-    let forged = h.pointer(2, 0);
-    bad.member_sig = forged.member_sig;
-    let r = call(
+    bad.member_sig = h.pointer(2, 0).member_sig;
+    let r = net_call(
         &s.app,
         Method::POST,
         api::NET_HOOK_PATH,
-        Some(&NET),
-        Some(TOKEN),
-        Some(serde_json::to_string(&HookCreateRequest { pointer: bad, token_hash: B64(vec![0; 32]) }).unwrap()),
+        &NET,
+        TOKEN,
+        serde_json::to_string(&HookCreateRequest { pointer: bad, token_hash: B64(vec![0; 32]) }).unwrap(),
     )
     .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     assert_eq!(r.error(), "bad_signature");
     // Chain signed by a key that isn't in the chain.
-    let stranger = Hook { delegated: Secret32::random(), ..Hook::new() };
-    let mut wrong = Hook::new();
-    wrong.chain = h.chain.clone();
-    wrong.delegated = stranger.delegated;
-    let r = call(
+    let wrong = Hook { delegated: Secret32::random(), ..h.clone() };
+    let r = net_call(
         &s.app,
         Method::POST,
         api::NET_HOOK_PATH,
-        Some(&NET),
-        Some(TOKEN),
-        Some(serde_json::to_string(&HookCreateRequest { pointer: wrong.pointer(1, 0), token_hash: B64(vec![0; 32]) }).unwrap()),
+        &NET,
+        TOKEN,
+        serde_json::to_string(&HookCreateRequest { pointer: wrong.pointer(1, 0), token_hash: B64(vec![0; 32]) }).unwrap(),
     )
     .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
-    // Good.
+    // A token hash of the wrong length.
+    let r = net_call(
+        &s.app,
+        Method::POST,
+        api::NET_HOOK_PATH,
+        &NET,
+        TOKEN,
+        serde_json::to_string(&HookCreateRequest { pointer: h.pointer(1, 0), token_hash: B64(vec![0; 31]) }).unwrap(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    // Good; twice: the ID is taken.
     let r = create(&s.app, &h, 1).await;
     assert_eq!(r.status, StatusCode::OK, "{}", String::from_utf8_lossy(&r.body));
-    let c: HookCreateResponse = r.json();
-    assert_eq!(c.wake_pk.0.len(), 32);
-    // Twice: the ID is taken.
+    assert_eq!(r.json::<HookCreateResponse>().wake_pk.0.len(), 32);
     let r = create(&s.app, &h, 1).await;
     assert_eq!(r.status, StatusCode::CONFLICT);
     assert_eq!(r.error(), "hook_exists");
+    // A body over the cap is refused as it streams in.
+    let huge = format!("{{\"pointer\":\"{}\"}}", "x".repeat(rainshadow_server::HOOK_BODY + 10));
+    let r = net_call(&s.app, Method::PUT, api::NET_HOOK_PATH, &NET, TOKEN, huge).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]
@@ -247,20 +315,19 @@ async fn sealer_reads_the_pointer_with_the_token_only() {
     // The view never carries the mailbox or the member key.
     let raw: Value = r.json();
     assert!(raw.get("pointer").is_none() && raw.get("member_sig").is_none());
-    let public_bytes = b64::decode(raw["public"].as_str().unwrap()).unwrap();
-    assert!(hook::HookPointer::decode(&public_bytes).is_err(), "the public part must not decode as a full pointer");
-    // Wrong token, unknown hook: both 401, indistinguishable.
-    let r = pointer(&s.app, &h, &Secret32::random().to_b64()).await;
-    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    let r = pointer(&s.app, &Hook::new(), &h.token_b64()).await;
-    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    // A malformed bearer is refused before the body is read.
-    let r = pointer(&s.app, &h, "nope").await;
-    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert!(hook::HookPointer::decode(&b64::decode(raw["public"].as_str().unwrap()).unwrap()).is_err());
+    // Wrong token, unknown hook, malformed bearer, missing header: 401 or 400, never a pointer.
+    assert_eq!(pointer(&s.app, &h, &Secret32::random().to_b64()).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(pointer(&s.app, &Hook::new(), &h.token_b64()).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(pointer(&s.app, &h, "nope").await.status, StatusCode::UNAUTHORIZED);
+    let r = call(&s.app, Call { method: Method::GET, path: api::HOOK_POINTER_PATH, net: None, hook: None, bearer: Some(&h.token_b64()), body: None }).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = call(&s.app, Call { method: Method::GET, path: api::HOOK_POINTER_PATH, net: None, hook: Some(&[1; 15]), bearer: Some(&h.token_b64()), body: None }).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
-async fn sealed_entries_land_in_the_epoch_mailbox() {
+async fn sealed_entries_land_in_the_epoch_mailbox_beside_members_entries() {
     let s = server();
     let h = Hook::new();
     assert_eq!(create(&s.app, &h, 1).await.status, StatusCode::OK);
@@ -271,37 +338,69 @@ async fn sealed_entries_land_in_the_epoch_mailbox() {
     assert_eq!(page.entries.len(), 1);
     let entry = &page.entries[0].payload.0;
     assert!(hook::is_hook_envelope(entry));
-    // Members open it with the epoch's hook key; the attestation holds.
     let o = hook::open_hook(&hook::epoch_hook_keypair(&[1; 32]), entry, &hook::public_key(&h.attest)).unwrap();
     assert_eq!(o.body.body, b"build passed");
     assert!(o.attested);
+    // A member's own append lands in the same mailbox, after it.
+    let r = member_append_id(&s.app, 1, b"a members sealed message").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", String::from_utf8_lossy(&r.body));
+    assert_eq!(fetch(&s.app, &epoch_mailbox(1)).await.entries.len(), 2);
     // A replay of the same sealed bytes is answered with its seq, not stored again.
     let r = submit_raw(&s.app, &h.id(), &h.token_b64(), entry).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.json::<HookSubmitResponse>().seq, 1);
-    assert_eq!(fetch(&s.app, &epoch_mailbox(1)).await.entries.len(), 1);
+    assert_eq!(fetch(&s.app, &epoch_mailbox(1)).await.entries.len(), 2);
     // Sealed to another epoch's key: stale.
     let r = submit(&s.app, &h, 2, b"late").await;
     assert_eq!(r.status, StatusCode::CONFLICT);
     assert_eq!(r.error(), "stale_key");
-    // Wrong token: 401; the body is never looked at.
+    // Wrong token: 401 before the body is looked at (a huge body is never read).
     let r = submit_raw(&s.app, &h.id(), &Secret32::random().to_b64(), &sealed(&h, 1, b"x")).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     // An envelope naming another hook under this hook's token.
-    let other = Hook::new();
-    let r = submit_raw(&s.app, &h.id(), &h.token_b64(), &sealed(&other, 1, b"x")).await;
+    let r = submit_raw(&s.app, &h.id(), &h.token_b64(), &sealed(&Hook::new(), 1, b"x")).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     // Not a hook envelope at all.
     let r = submit_raw(&s.app, &h.id(), &h.token_b64(), &[1u8; 2000]).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    // Oversize.
+    // Oversize payload, and an oversize body.
     let mut big = sealed(&h, 1, b"x");
     big.resize(MAX_HOOK_SEALED + 1, 0);
     let r = submit_raw(&s.app, &h.id(), &h.token_b64(), &big).await;
     assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
-    // Members' own appends to the same mailbox still work alongside (it is an ordinary
-    // signed epoch mailbox).
-    assert_eq!(fetch(&s.app, &epoch_mailbox(1)).await.entries.len(), 1);
+    let huge = format!("{{\"payload\":\"{}\"}}", "A".repeat(rainshadow_server::HOOK_SUBMIT_BODY + 10));
+    let r = call(&s.app, Call { method: Method::POST, path: api::HOOK_PATH, net: None, hook: Some(&h.id()), bearer: Some(&h.token_b64()), body: Some(huge) }).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+    // The largest valid entry fits the body cap.
+    let max = HookBody::new("application/octet-stream".into(), vec![], vec![7; hook::MAX_HOOK_BODY]);
+    let big_ok = hook::seal_hook(&h.id(), &hook::epoch_hook_keypair(&[1; 32]).public_key(), &max, Some(&h.attest)).unwrap();
+    let r = submit_raw(&s.app, &h.id(), &h.token_b64(), &big_ok).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", String::from_utf8_lossy(&r.body));
+}
+
+#[tokio::test]
+async fn hook_entries_have_their_own_cap_in_a_mailbox() {
+    let s = server();
+    let h = Hook::new();
+    assert_eq!(create(&s.app, &h, 1).await.status, StatusCode::OK);
+    for i in 0..MAX_HOOK_ENTRIES_PER_MAILBOX {
+        if i % HOOK_SUBMITS_PER_MINUTE == 0 {
+            s.clock.advance(60);
+        }
+        let r = submit(&s.app, &h, 1, format!("n{i}").as_bytes()).await;
+        assert_eq!(r.status, StatusCode::OK, "{i}: {}", String::from_utf8_lossy(&r.body));
+    }
+    s.clock.advance(60);
+    let r = submit(&s.app, &h, 1, b"one too many").await;
+    assert_eq!(r.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(r.error(), "mailbox_full");
+    // Members still append (their cap is the mailbox's own).
+    let r = member_append_id(&s.app, 1, b"still room for members").await;
+    assert_eq!(r.status, StatusCode::OK);
+    // Hook entries expire like the rest: after the TTL there is room again.
+    s.clock.advance(TTL + 1);
+    let r = submit(&s.app, &h, 1, b"after expiry").await;
+    assert_eq!(r.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -316,99 +415,122 @@ async fn submissions_are_rate_limited_per_hook_per_minute() {
     let r = submit(&s.app, &h, 1, b"one too many").await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(r.error(), "too_many");
-    // Another hook is unaffected.
+    // A stale-key submission doesn't count; another hook is unaffected.
+    s.clock.advance(60);
+    for _ in 0..3 {
+        assert_eq!(submit(&s.app, &h, 2, b"stale").await.status, StatusCode::CONFLICT);
+    }
+    for i in 0..HOOK_SUBMITS_PER_MINUTE {
+        assert_eq!(submit(&s.app, &h, 1, format!("m{i}").as_bytes()).await.status, StatusCode::OK, "{i}");
+    }
+    assert_eq!(submit(&s.app, &h, 1, b"over").await.status, StatusCode::TOO_MANY_REQUESTS);
     let h2 = Hook::new();
     assert_eq!(create(&s.app, &h2, 2).await.status, StatusCode::OK);
     assert_eq!(submit(&s.app, &h2, 2, b"fine").await.status, StatusCode::OK);
-    // Next minute.
     s.clock.advance(60);
     assert_eq!(submit(&s.app, &h, 1, b"again").await.status, StatusCode::OK);
 }
 
 #[tokio::test]
-async fn repoint_needs_a_higher_counter_and_an_extending_chain() {
+async fn repoint_follows_the_counter_chain_and_refresh_rules() {
     let s = server();
     let h = Hook::new();
     assert_eq!(create(&s.app, &h, 1).await.status, StatusCode::OK);
-    // Same counter: stale. Lower: stale.
+    // Same counter at another mailbox: stale. Lower: stale. Forward by one: taken.
     let r = repoint(&s.app, &h.pointer(2, 0)).await;
     assert_eq!(r.status, StatusCode::CONFLICT);
     assert_eq!(r.error(), "stale_pointer");
-    // Forward.
     let r = repoint(&s.app, &h.pointer(2, 1)).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", String::from_utf8_lossy(&r.body));
-    // An ex-member with the old epoch's member key can't move it back.
-    let r = repoint(&s.app, &h.pointer(1, 0)).await;
-    assert_eq!(r.status, StatusCode::CONFLICT);
-    // Nor forward with an old key: the member signature must be the new mailbox's, but the
-    // counter check comes with any signature, so sign a counter-3 pointer at epoch 1: it
-    // verifies (epoch 1's key signs for epoch 1's mailbox) and lands... pointing at the old
-    // mailbox. That is the collusion window SPEC §8.12 documents: a member of epoch 1 who
-    // is still a member can do this; a removed one can't produce a counter the honest
-    // re-point hasn't passed. Here it is accepted, as specified.
-    // Old key now stale for submissions; new key works and lands in the new mailbox.
-    let r = submit(&s.app, &h, 1, b"old").await;
-    assert_eq!(r.status, StatusCode::CONFLICT);
-    let r = submit(&s.app, &h, 2, b"new").await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(fetch(&s.app, &epoch_mailbox(2)).await.entries.len(), 1);
-    assert_eq!(fetch(&s.app, &epoch_mailbox(1)).await.entries.len(), 0);
-    // The pointer a sealer reads moved.
+    assert_eq!(repoint(&s.app, &h.pointer(1, 0)).await.status, StatusCode::CONFLICT, "can't go back");
+    // A refresh: same place, later signing time; not with an earlier one.
+    assert_eq!(repoint(&s.app, &h.pointer_at(2, 1, 9_000)).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(repoint(&s.app, &h.pointer_at(2, 1, 8_000)).await.status, StatusCode::CONFLICT);
     let view: PointerView = pointer(&s.app, &h, &h.token_b64()).await.json();
     let (public, _) = view.verify(&h.id(), &hook::public_key(&h.root)).unwrap();
-    assert_eq!(public.counter, 1);
-    // Rotation: a chain that extends the stored one is taken; a fork at the old key isn't.
-    let d2 = Secret32::random();
-    let (c2, _) = h.chain.rotate(&h.delegated, &d2).unwrap();
-    let rotated = Hook { chain: c2.clone(), delegated: d2.clone(), root: h.root.clone(), token: h.token.clone(), attest: h.attest.clone() };
-    let r = repoint(&s.app, &rotated.pointer(3, 2)).await;
-    assert_eq!(r.status, StatusCode::NO_CONTENT);
-    let dx = Secret32::random();
-    let (fork, _) = h.chain.rotate(&h.delegated, &dx).unwrap();
-    let forked = Hook { chain: fork, delegated: dx, ..rotated };
-    let r = repoint(&s.app, &forked.pointer(4, 3)).await;
+    assert_eq!((public.counter, public.signed_ms), (1, 9_000));
+    // Too far forward: stale (the removal-window griefing bound). Just within: taken.
+    assert_eq!(repoint(&s.app, &h.pointer(3, 1 + MAX_COUNTER_JUMP + 1)).await.status, StatusCode::CONFLICT);
+    assert_eq!(repoint(&s.app, &h.pointer(3, 1 + MAX_COUNTER_JUMP)).await.status, StatusCode::NO_CONTENT);
+    // Old key stale for submissions; new key works and lands in the new mailbox.
+    assert_eq!(submit(&s.app, &h, 2, b"old").await.status, StatusCode::CONFLICT);
+    assert_eq!(submit(&s.app, &h, 3, b"new").await.status, StatusCode::OK);
+    assert_eq!(fetch(&s.app, &epoch_mailbox(3)).await.entries.len(), 1);
+    assert_eq!(fetch(&s.app, &epoch_mailbox(2)).await.entries.len(), 0);
+    // Rotation: a chain that extends the stored one is taken; a fork at the old key isn't,
+    // nor a pointer signed with the retired key.
+    let rotated = h.rotated();
+    let c = 1 + MAX_COUNTER_JUMP;
+    assert_eq!(repoint(&s.app, &rotated.pointer(4, c + 1)).await.status, StatusCode::NO_CONTENT);
+    let forked = h.rotated();
+    let r = repoint(&s.app, &forked.pointer(5, c + 2)).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     assert_eq!(r.error(), "chain_fork");
-    // So does a pointer signed with the retired delegated key (the chain is the old one).
-    let r = repoint(&s.app, &h.pointer(4, 3)).await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
-    // Another network's key can't touch it: not found there.
-    let p = rotated_pointer(&c2, &d2, &h, 5, 4);
-    let r = call(&s.app, Method::PUT, api::NET_HOOK_PATH, Some(&OTHER_NET), Some(&b64::encode(&OTHER_KEY)), Some(serde_json::to_string(&p).unwrap())).await;
+    assert_eq!(repoint(&s.app, &h.pointer(5, c + 2)).await.status, StatusCode::FORBIDDEN);
+    // Another network's key: not found there.
+    let r = net_call(&s.app, Method::PUT, api::NET_HOOK_PATH, &OTHER_NET, &b64::encode(&OTHER_KEY), serde_json::to_string(&rotated.pointer(6, c + 3)).unwrap()).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
 
-fn rotated_pointer(chain: &HookChain, delegated: &Secret32, h: &Hook, n: u8, counter: u64) -> PointerRequest {
-    Hook { chain: chain.clone(), delegated: delegated.clone(), root: h.root.clone(), token: h.token.clone(), attest: h.attest.clone() }
-        .pointer(n, counter)
+#[tokio::test]
+async fn the_root_takes_a_hijacked_hook_back() {
+    let s = server();
+    let h = Hook::new();
+    assert_eq!(create(&s.app, &h, 1).await.status, StatusCode::OK);
+    // An ex-member who kept the delegated key and holds the network key points the hook at
+    // a mailbox of their own, as far forward as the server allows (the removal window).
+    let thief = Hook { root: Secret32::random(), ..h.clone() };
+    assert_eq!(repoint(&s.app, &thief.pointer(9, MAX_COUNTER_JUMP)).await.status, StatusCode::NO_CONTENT);
+    // Honest members at counter 1 or 2 are now "stale"...
+    assert_eq!(repoint(&s.app, &h.pointer(2, 1)).await.status, StatusCode::CONFLICT);
+    // ...and can't delete with their member key (the stored pointer's is the thief's).
+    let ek2 = EpochKeys::derive(&[2; 32]);
+    assert_eq!(delete(&s.app, &h, HookSigner::Member, &ek2.member, MAX_COUNTER_JUMP).await.status, StatusCode::FORBIDDEN);
+    // The creator, with the root key, points it home with a fresh chain (the stolen
+    // delegated key retired) and any counter; or deletes it outright.
+    let fresh = Hook { chain: HookChain::new(&h.root, &Secret32::random()), ..h.clone() };
+    let fresh_d = Secret32::random();
+    let fresh = Hook { chain: HookChain::new(&h.root, &fresh_d), delegated: fresh_d, ..fresh };
+    let r = repoint(&s.app, &fresh.root_pointer(2, 1)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", String::from_utf8_lossy(&r.body));
+    let view: PointerView = pointer(&s.app, &h, &h.token_b64()).await.json();
+    let (public, chain) = view.verify(&h.id(), &hook::public_key(&h.root)).unwrap();
+    assert_eq!(public.counter, 1);
+    assert_eq!(chain, fresh.chain);
+    // The thief's key is off the chain: their re-points are forks now.
+    assert_eq!(repoint(&s.app, &thief.pointer(9, 2)).await.status, StatusCode::FORBIDDEN);
+    // A root signature by the wrong root is a bad signature; the root can't be guessed.
+    let liar = Hook { root: Secret32::random(), ..fresh.clone() };
+    assert_eq!(repoint(&s.app, &liar.root_pointer(3, 2)).await.status, StatusCode::FORBIDDEN);
+    // Root delete, whatever the counter.
+    assert_eq!(delete(&s.app, &h, HookSigner::Root, &Secret32::random(), 1).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(delete(&s.app, &h, HookSigner::Root, &h.root, 12345).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(pointer(&s.app, &h, &h.token_b64()).await.status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
-async fn delete_is_signed_by_the_current_pointers_member_key() {
+async fn delete_by_a_member_names_the_current_pointer() {
     let s = server();
     let h = Hook::new();
     assert_eq!(create(&s.app, &h, 1).await.status, StatusCode::OK);
     assert_eq!(repoint(&s.app, &h.pointer(2, 1)).await.status, StatusCode::NO_CONTENT);
-    let del = |n: u8, counter: u64| {
-        let ek = EpochKeys::derive(&[n; 32]);
-        serde_json::to_string(&HookDeleteRequest {
-            hook_id: B64(h.id().to_vec()),
-            counter,
-            member_sig: B64(hook::sign_delete(&ek.member, &h.id(), counter)),
-        })
-        .unwrap()
-    };
-    // The old epoch's key (an ex-member's) can't delete.
-    let r = call(&s.app, Method::DELETE, api::NET_HOOK_PATH, Some(&NET), Some(TOKEN), Some(del(1, 1))).await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
-    // The right key, the wrong counter.
-    let r = call(&s.app, Method::DELETE, api::NET_HOOK_PATH, Some(&NET), Some(TOKEN), Some(del(2, 0))).await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
-    // Another network.
-    let r = call(&s.app, Method::DELETE, api::NET_HOOK_PATH, Some(&OTHER_NET), Some(&b64::encode(&OTHER_KEY)), Some(del(2, 1))).await;
+    let ek1 = EpochKeys::derive(&[1; 32]);
+    let ek2 = EpochKeys::derive(&[2; 32]);
+    // The old epoch's key (an ex-member's) can't delete; the right key with the wrong
+    // counter can't; another network can't; a hook that doesn't exist is 404.
+    assert_eq!(delete(&s.app, &h, HookSigner::Member, &ek1.member, 1).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(delete(&s.app, &h, HookSigner::Member, &ek2.member, 0).await.status, StatusCode::FORBIDDEN);
+    let body = serde_json::to_string(&HookDeleteRequest {
+        hook_id: B64(h.id().to_vec()),
+        counter: 1,
+        by: HookSigner::Member,
+        sig: B64(hook::sign_delete(&ek2.member, &h.id(), 1)),
+    })
+    .unwrap();
+    let r = net_call(&s.app, Method::POST, api::NET_HOOK_DELETE_PATH, &OTHER_NET, &b64::encode(&OTHER_KEY), body).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
-    let r = call(&s.app, Method::DELETE, api::NET_HOOK_PATH, Some(&NET), Some(TOKEN), Some(del(2, 1))).await;
-    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert_eq!(delete(&s.app, &Hook::new(), HookSigner::Member, &ek2.member, 1).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(delete(&s.app, &h, HookSigner::Member, &ek2.member, 1).await.status, StatusCode::NO_CONTENT);
     assert_eq!(pointer(&s.app, &h, &h.token_b64()).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(submit(&s.app, &h, 2, b"gone").await.status, StatusCode::UNAUTHORIZED);
     // The ID can be made again (a new hook under the same root).
@@ -423,15 +545,15 @@ async fn hooks_go_with_their_network_and_the_database_holds_no_secrets() {
     assert_eq!(submit(&s.app, &h, 1, b"secret build log").await.status, StatusCode::OK);
     let blobs = s.state.db().all_blobs().unwrap();
     let has = |needle: &[u8]| blobs.iter().any(|b| b.windows(needle.len()).any(|w| w == needle));
-    assert!(!has(h.token.as_bytes()), "the hook token must be stored only as a hash");
-    assert!(!has(h.attest.as_bytes()));
-    assert!(!has(h.delegated.as_bytes()));
-    assert!(!has(h.root.as_bytes()));
+    for secret in [&h.token, &h.attest, &h.delegated, &h.root] {
+        assert!(!has(secret.as_bytes()), "a secret in the database");
+        assert!(!has(b64::encode(secret.as_bytes()).as_bytes()), "a secret in the database, as base64");
+    }
     assert!(!has(b"secret build log"));
-    assert!(has(&kdf::key_hash(h.token.as_bytes())));
-    // The network is forgotten: its hooks go in the next sweep.
+    assert!(has(&kdf::key_hash(h.token.as_bytes())), "the token hash is what's kept");
+    // A live network keeps its hooks through a sweep; a forgotten one loses them.
+    assert_eq!(s.state.sweep().unwrap().hooks, 0);
     s.state.db().raw_execute("DELETE FROM networks WHERE id = ?1", &[&&NET.as_bytes()[..]]).unwrap();
-    let stats = s.state.sweep().unwrap();
-    assert_eq!(stats.hooks, 1);
+    assert_eq!(s.state.sweep().unwrap().hooks, 1);
     assert!(s.state.db().hook_get(&h.id()).unwrap().is_none());
 }

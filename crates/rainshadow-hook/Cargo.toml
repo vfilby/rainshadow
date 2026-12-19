@@ -1,0 +1,35 @@
+[package]
+name = "rainshadow-hook"
+description = "rainshadow webhook sealer: delivers a payload into a channel's webhook, sealed before the server sees it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "rainshadow-hook"
+path = "src/main.rs"
+
+[dependencies]
+rainshadow-proto.workspace = true
+rainshadow-version.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+sha2.workspace = true
+hmac = "0.12"
+clap = { version = "4", features = ["derive", "env"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+axum = "0.8"
+subtle = "2"
+hex = "0.4"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

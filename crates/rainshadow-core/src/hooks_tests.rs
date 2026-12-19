@@ -85,7 +85,8 @@ async fn a_hook_delivers_to_every_member_and_follows_the_epoch() {
     poll_all(&[&n.alice, &n.bob]).await;
     let bch = chan(&n.bob, n.net, "#builds").await;
     assert_eq!(n.bob.hooks(&bch).await.unwrap().len(), 1, "bob learned the hook from the channel");
-    assert_eq!(n.bob.hook_link(&bch, "ci").await.unwrap(), link.to_url());
+    assert!(n.bob.hook_link(&bch, "ci").await.is_err(), "only the maker has the link's attestation seed");
+    assert_eq!(n.alice.hook_link(&ch, "ci").await.unwrap(), link.to_url());
 
     assert!(matches!(sealer_send(&n.t, &link, "build 1 passed").await, HookSubmitOutcome::Appended { .. }));
     poll_all(&[&n.alice, &n.bob]).await;
@@ -121,6 +122,14 @@ async fn a_hook_delivers_to_every_member_and_follows_the_epoch() {
     assert!(!has(b"build 2 passed"));
     assert!(!has(link.token.as_bytes()));
     assert!(!has(link.attest.as_bytes()));
+    // The attestation seed never went to the channel either: bob has only the public key.
+    {
+        let e = n.bob.inner.engine.lock().await;
+        let g = e.t_chan(n.net, "#builds");
+        let h = &e.channel(n.net, &g.channel_id().unwrap()).unwrap().hooks[0];
+        assert!(h.attest.is_none() && h.root.is_none());
+        assert_eq!(h.attest_pk, hook::public_key(&link.attest));
+    }
     let d = n.alice.inner.engine.lock().await;
     let ch_rec = d.channel(n.net, &d.t_chan(n.net, "#builds").channel_id().unwrap()).unwrap();
     assert!(!has(ch_rec.hooks[0].delegated.as_bytes()));
@@ -194,7 +203,9 @@ async fn only_the_channels_managers_make_hooks_in_listed_channels() {
         .expect("carol is in #private");
     let link = n.carol.hook_add(&csch, "alerts").await.unwrap();
     poll_all(&[&n.alice, &n.carol]).await;
-    assert_eq!(n.alice.hooks(&sch).await.unwrap()[0].created_by, "carolnick");
+    let seen = &n.alice.hooks(&sch).await.unwrap()[0];
+    assert_eq!(seen.created_by, "carolnick");
+    assert!(seen.link.is_none(), "alice didn't make it: no link");
     // alice (the channel's creator) may remove it; afterwards the link is dead everywhere.
     n.alice.hook_remove(&sch, "alerts").await.unwrap();
     poll_all(&[&n.alice, &n.carol]).await;
@@ -217,7 +228,7 @@ async fn only_the_channels_managers_make_hooks_in_listed_channels() {
                 delegated: d,
                 created_epoch: 0,
                 token: Secret32::random(),
-                attest: Secret32::random(),
+                attest_pk: [1; 32],
                 wake_pk: [0; 32],
             }),
         )
@@ -226,6 +237,70 @@ async fn only_the_channels_managers_make_hooks_in_listed_channels() {
     }
     poll_all(&[&n.alice, &n.bob, &n.carol]).await;
     assert!(n.alice.hooks(&ch).await.unwrap().is_empty(), "carol can't add hooks to alice's listed channel");
+}
+
+/// bob keeps the delegated key after leaving and, in the window before alice's rotation
+/// lands, points the hook at a mailbox of his own as far forward as the server allows.
+/// alice's client sees a pointer ahead of the channel and takes the hook back with the root.
+#[tokio::test]
+async fn the_maker_takes_back_a_hook_an_ex_member_moved() {
+    let n = setup().await;
+    let ch = n.alice.create_channel(n.net, "#builds", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.bob.join_channel(n.net, "#builds").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let link = HookLink::parse(&n.alice.hook_add(&ch, "ci").await.unwrap()).unwrap();
+    poll_all(&[&n.alice, &n.bob]).await;
+    // bob's theft: a pointer at a group of his own, signed with the delegated key he has.
+    let (stolen_chain, stolen_key) = {
+        let mut e = n.bob.inner.engine.lock().await;
+        let g = e.t_chan(n.net, "#builds");
+        let h = e.channel(n.net, &g.channel_id().unwrap()).unwrap().hooks[0].clone();
+        let ek = rainshadow_proto::epoch::EpochKeys::derive(&[0x42; 32]);
+        let p = rainshadow_proto::hook::HookPointer {
+            hook_id: h.id,
+            counter: rainshadow_proto::hook::MAX_COUNTER_JUMP,
+            hook_pk: hook::epoch_hook_keypair(&[0x42; 32]).public_key(),
+            member_pk: ek.member_pub(),
+            join_pk: ek.join_pub(),
+            signed_ms: now_ms(),
+        };
+        let req = rainshadow_proto::hook::PointerRequest::sign(&p, &ek.member, &h.chain, &h.delegated);
+        let t = e.transport_for_net(n.net).unwrap();
+        assert_eq!(t.hook_repoint(req).await.unwrap(), crate::transport::HookRepointOutcome::Ok, "the server can't tell");
+        (h.chain.clone(), h.delegated.clone())
+    };
+    // bob leaves. alice's client commits his removal, rotates the key and re-points; the
+    // server says "stale", the pointer it holds is ahead of the channel, so she takes the
+    // hook back with the root.
+    let bch = chan(&n.bob, n.net, "#builds").await;
+    n.bob.part(&bch, None).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let view = n.t.hook_pointer(&link.token, link.hook_id).await.unwrap();
+    let (public, chain) = view.verify(&link.hook_id, &link.root).unwrap();
+    assert_eq!(public.counter, 1, "pointed back at the channel's epoch (one commit: the removal)");
+    assert_eq!(chain.certs.len(), 1, "a fresh chain from the root");
+    assert!(matches!(sealer_send(&n.t, &link, "home again").await, HookSubmitOutcome::Appended { .. }));
+    poll_all(&[&n.alice]).await;
+    assert_eq!(hook_lines(&n.alice, &ch, "ci").await, vec!["home again"]);
+    let warned = n.alice.history(&ch, 100).await.unwrap().into_iter().any(|l| l.text.contains("taking it back"));
+    assert!(warned);
+    // bob's stolen key signs a fork now.
+    {
+        let mut e = n.bob.inner.engine.lock().await;
+        let ek = rainshadow_proto::epoch::EpochKeys::derive(&[0x43; 32]);
+        let p = rainshadow_proto::hook::HookPointer {
+            hook_id: link.hook_id,
+            counter: 2,
+            hook_pk: hook::epoch_hook_keypair(&[0x43; 32]).public_key(),
+            member_pk: ek.member_pub(),
+            join_pk: ek.join_pub(),
+            signed_ms: now_ms(),
+        };
+        let req = rainshadow_proto::hook::PointerRequest::sign(&p, &ek.member, &stolen_chain, &stolen_key);
+        let t = e.transport_for_net(n.net).unwrap();
+        assert_eq!(t.hook_repoint(req).await.unwrap(), crate::transport::HookRepointOutcome::Fork);
+    }
 }
 
 #[tokio::test]

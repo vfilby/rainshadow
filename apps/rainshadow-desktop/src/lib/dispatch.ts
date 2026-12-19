@@ -543,6 +543,13 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
     case "notify_block":
       // Wake permissions are handed out only by devices with push notifications (SPEC §8.9).
       return fail("this Mac doesn't get push notifications, so nobody wakes it; block people from waking your phone in its app");
+    case "hook_add":
+    case "hook_list":
+    case "hook_link":
+    case "hook_remove":
+      // Webhooks (SPEC §8.12) are managed from the terminal client for now; their entries
+      // show here like any line.
+      return fail("webhooks are managed from the terminal client for now: run `rainshadow` and use /hook add|list|link|remove in the channel");
     case "verify":
     case "unverify": {
       const net = needNet(t);

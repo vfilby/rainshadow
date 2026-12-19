@@ -38,8 +38,8 @@ use rainshadow_proto::api::{
 };
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::hook::{
-    HookCreateRequest, HookCreateResponse, HookDeleteRequest, HookFetchRequest, HookId, HookSubmitRequest,
-    HookSubmitResponse, PointerRequest, PointerView,
+    HookCreateRequest, HookCreateResponse, HookDeleteRequest, HookId, HookSigner, HookSubmitRequest, HookSubmitResponse,
+    PointerRequest, PointerVerdict, PointerView,
 };
 use rainshadow_proto::ids::{MailboxId, Secret32, ServerNetId};
 use rainshadow_proto::epoch::EpochWriter;
@@ -219,12 +219,12 @@ pub trait Transport: Send + Sync {
         let _ = (net, key, req);
         Err(TransportError::Unsupported)
     }
-    /// `DELETE /v2/n/hook`.
+    /// `POST /v2/n/hook/delete`.
     async fn hook_delete(&self, net: &ServerNetId, key: &Secret32, req: HookDeleteRequest) -> Result<(), TransportError> {
         let _ = (net, key, req);
         Err(TransportError::Unsupported)
     }
-    /// `POST /v2/hook/pointer` with the hook token: where the hook delivers.
+    /// `GET /v2/hook/pointer` with the hook token: where the hook delivers.
     async fn hook_pointer(&self, token: &Secret32, hook_id: HookId) -> Result<PointerView, TransportError> {
         let _ = (token, hook_id);
         Err(TransportError::Unsupported)
@@ -1029,7 +1029,7 @@ impl Transport for HttpTransport {
     async fn hook_delete(&self, net: &ServerNetId, key: &Secret32, req: HookDeleteRequest) -> Result<(), TransportError> {
         let resp = self
             .send_ids(|| {
-                self.route(reqwest::Method::DELETE, api::NET_HOOK_PATH, Some(net), None)
+                self.route(reqwest::Method::POST, api::NET_HOOK_DELETE_PATH, Some(net), None)
                     .header("Authorization", Self::bearer(key))
                     .json(&req)
             })
@@ -1038,12 +1038,11 @@ impl Transport for HttpTransport {
     }
 
     async fn hook_pointer(&self, token: &Secret32, hook_id: HookId) -> Result<PointerView, TransportError> {
-        let body = HookFetchRequest { hook_id: B64(hook_id.to_vec()) };
         let resp = self
             .send_ids(|| {
-                self.route(reqwest::Method::POST, api::HOOK_POINTER_PATH, None, None)
+                self.route(reqwest::Method::GET, api::HOOK_POINTER_PATH, None, None)
+                    .header(api::HOOK_HEADER, rainshadow_proto::b64::encode(&hook_id))
                     .header("Authorization", Self::bearer(token))
-                    .json(&body)
             })
             .await?;
         if !resp.status().is_success() {
@@ -1053,10 +1052,11 @@ impl Transport for HttpTransport {
     }
 
     async fn hook_submit(&self, token: &Secret32, hook_id: HookId, sealed: Vec<u8>) -> Result<HookSubmitOutcome, TransportError> {
-        let body = HookSubmitRequest { hook_id: B64(hook_id.to_vec()), payload: B64(sealed) };
+        let body = HookSubmitRequest { payload: B64(sealed) };
         let resp = self
             .send_ids(|| {
                 self.route(reqwest::Method::POST, api::HOOK_PATH, None, None)
+                    .header(api::HOOK_HEADER, rainshadow_proto::b64::encode(&hook_id))
                     .header("Authorization", Self::bearer(token))
                     .json(&body)
             })
@@ -1088,6 +1088,8 @@ struct MemEntry {
     e: FetchedEntry,
     /// Signed with the join key (capped per mailbox).
     join: bool,
+    /// A hook entry (its own cap per mailbox).
+    hook: bool,
 }
 
 struct MemKpStore {
@@ -1292,6 +1294,10 @@ impl MemTransport {
 
     /// `signed`: `None` for an unsigned append, else whether the join key signed it.
     fn append_in(s: &mut MemState, id: MailboxId, sealed: Vec<u8>, signed: Option<bool>) -> Result<AppendOutcome, TransportError> {
+        Self::append_kind(s, id, sealed, signed, false)
+    }
+
+    fn append_kind(s: &mut MemState, id: MailboxId, sealed: Vec<u8>, signed: Option<bool>, hook: bool) -> Result<AppendOutcome, TransportError> {
         let log = s.logs.entry(id).or_default();
         match (log.signed, signed) {
             (Some(true), None) => return Err(TransportError::Unauthorized),
@@ -1305,7 +1311,9 @@ impl MemTransport {
         {
             return Ok(AppendOutcome::Appended { seq: had.e.seq });
         }
-        if log.entries.len() as u64 >= api::MAX_ENTRIES_PER_MAILBOX {
+        if log.entries.len() as u64 >= api::MAX_ENTRIES_PER_MAILBOX
+            || (hook && log.entries.iter().filter(|e| e.hook).count() as u64 >= rainshadow_proto::hook::MAX_HOOK_ENTRIES_PER_MAILBOX)
+        {
             return Err(TransportError::Server {
                 status: 507,
                 message: "mailbox_full".into(),
@@ -1323,6 +1331,7 @@ impl MemTransport {
         log.entries.push(MemEntry {
             e: FetchedEntry { seq, sealed },
             join,
+            hook,
         });
         Ok(AppendOutcome::Appended { seq })
     }
@@ -1680,12 +1689,11 @@ impl Transport for MemTransport {
         let Some(h) = s.hooks.get_mut(&v.pointer.hook_id).filter(|h| h.net == *net) else {
             return Err(TransportError::Server { status: 404, message: "not_found".into() });
         };
-        if v.pointer.counter <= h.counter {
-            return Ok(HookRepointOutcome::Stale);
-        }
-        let prev = hook::HookChain::decode(&h.pointer.chain.0).expect("stored chain decodes");
-        if !v.chain.extends(&prev) {
-            return Ok(HookRepointOutcome::Fork);
+        let prev = h.pointer.verify().expect("the stored pointer verified when stored");
+        match PointerRequest::accepts(&prev, &v) {
+            PointerVerdict::Ok => {}
+            PointerVerdict::Stale => return Ok(HookRepointOutcome::Stale),
+            PointerVerdict::Fork => return Ok(HookRepointOutcome::Fork),
         }
         h.counter = v.pointer.counter;
         h.mailbox = kdf::scoped_id(net, &v.mailbox);
@@ -1710,7 +1718,14 @@ impl Transport for MemTransport {
         let Some(h) = s.hooks.get(&id).filter(|h| h.net == *net) else {
             return Err(TransportError::Server { status: 404, message: "not_found".into() });
         };
-        if req.counter != h.counter || !hook::verify_delete(&h.member_pk, &id, req.counter, &req.member_sig.0) {
+        let ok = match req.by {
+            HookSigner::Member => req.counter == h.counter && hook::verify_delete(&h.member_pk, &id, req.counter, &req.sig.0),
+            HookSigner::Root => {
+                let root = h.pointer.verify().expect("stored pointer verifies").chain.root;
+                hook::verify_delete(&root, &id, req.counter, &req.sig.0)
+            }
+        };
+        if !ok {
             return Err(TransportError::Server { status: 403, message: "bad_signature".into() });
         }
         s.hooks.remove(&id);
@@ -1747,7 +1762,7 @@ impl Transport for MemTransport {
         if header.pk_hash != pk_hash {
             return Ok(HookSubmitOutcome::StaleKey);
         }
-        match Self::append_in(&mut s, mailbox, sealed, Some(false))? {
+        match Self::append_kind(&mut s, mailbox, sealed, Some(false), true)? {
             AppendOutcome::Appended { seq } => Ok(HookSubmitOutcome::Appended { seq }),
             AppendOutcome::CommitConflict { .. } => Err(TransportError::Server { status: 507, message: "mailbox_full".into() }),
         }

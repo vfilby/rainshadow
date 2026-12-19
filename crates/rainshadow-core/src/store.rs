@@ -315,7 +315,11 @@ pub struct HookRec {
     pub delegated: Secret32,
     pub created_epoch: u64,
     pub token: Secret32,
-    pub attest: Secret32,
+    /// The attestation public key (what entries are checked against).
+    pub attest_pk: [u8; 32],
+    /// The attestation seed: only where the hook was made (it is in the hook link).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attest: Option<Secret32>,
     pub wake_pk: [u8; 32],
     /// The root seed: only where the hook was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]

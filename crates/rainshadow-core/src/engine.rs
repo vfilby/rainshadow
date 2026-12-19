@@ -1770,11 +1770,16 @@ impl Engine {
                     if mine {
                         continue;
                     }
+                    // A rejected hook entry isn't a member's junk: anyone with the hook
+                    // token could post those, so they never count toward the join cap.
+                    let hook_entry = rainshadow_proto::hook::is_hook_envelope(&e.sealed);
                     match self.process_entry(g, &cur, &e)? {
                         Outcome::Normal => {}
                         Outcome::Invalid(why) => {
                             self.ignored(g, &why);
-                            self.note_rejected(g, &cur.mailbox);
+                            if !hook_entry {
+                                self.note_rejected(g, &cur.mailbox);
+                            }
                         }
                         o => {
                             outcome = o;

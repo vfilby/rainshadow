@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use db::Db;
-pub use http::{BATCH_BODY, SMALL_BODY, router, with_limits};
+pub use http::{BATCH_BODY, HOOK_BODY, HOOK_SUBMIT_BODY, SMALL_BODY, router, with_limits};
 pub use limits::{ConnectionLimit, DEFAULT_MAX_CONNECTIONS};
 
 /// Source of "now" in whole seconds. Injected so tests can move time forward for TTL.

@@ -293,6 +293,7 @@ mod tests {
             crate::hook::HOOK_CHAIN_SIG_DOMAIN,
             crate::hook::HOOK_DELETE_DOMAIN,
             crate::hook::HOOK_ATTEST_DOMAIN,
+            crate::hook::HOOK_ROOT_SIG_DOMAIN,
             crate::hook::HOOK_SEAL_INFO,
         ];
         for (i, a) in labels.iter().enumerate() {

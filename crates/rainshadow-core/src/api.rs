@@ -224,8 +224,10 @@ pub struct HookInfo {
     pub name: String,
     /// The hook ID, base64url.
     pub id: String,
-    /// The hook link for a sealer. A bearer capability: whoever holds it can post here.
-    pub link: String,
+    /// The hook link for a sealer, on the device that made the hook (the link holds the
+    /// attestation seed, which never went to the channel). A bearer capability: whoever
+    /// holds it can post here.
+    pub link: Option<String>,
     /// Who made it, as shown now.
     pub created_by: String,
     pub mine: bool,

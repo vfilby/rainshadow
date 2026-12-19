@@ -27,12 +27,13 @@
 //! | GET    | `/v2/mailbox?after=&limit=` | id | –         | → 200 [`FetchResponse`] (unknown mailbox = empty) |
 //! | GET    | `/v2/slot`         | id          | –           | → 200 [`SlotBody`] / 404                         |
 //! | POST   | `/v2/n/hook`       | net         | network key | [`crate::hook::HookCreateRequest`] → 200 [`crate::hook::HookCreateResponse`] / 403 bad_signature / 409 hook_exists |
-//! | PUT    | `/v2/n/hook`       | net         | network key | [`crate::hook::PointerRequest`] → 204 / 403 bad_signature / 409 stale_pointer (SPEC §8.12) |
-//! | DELETE | `/v2/n/hook`       | net         | network key | [`crate::hook::HookDeleteRequest`] → 204 / 403 bad_signature |
-//! | POST   | `/v2/hook/pointer` |             | hook token  | [`crate::hook::HookFetchRequest`] → 200 [`crate::hook::PointerView`] |
-//! | POST   | `/v2/hook`         |             | hook token  | [`crate::hook::HookSubmitRequest`] → 200 [`crate::hook::HookSubmitResponse`] / 409 stale_key / 429 too_many |
+//! | PUT    | `/v2/n/hook`       | net         | network key | [`crate::hook::PointerRequest`] → 204 / 403 bad_signature, chain_fork / 409 stale_pointer (SPEC §8.12) |
+//! | POST   | `/v2/n/hook/delete` | net        | network key | [`crate::hook::HookDeleteRequest`] → 204 / 403 bad_signature |
+//! | GET    | `/v2/hook/pointer` | hook        | hook token  | → 200 [`crate::hook::PointerView`] |
+//! | POST   | `/v2/hook`         | hook        | hook token  | [`crate::hook::HookSubmitRequest`] → 200 [`crate::hook::HookSubmitResponse`] / 409 stale_key / 429 too_many / 507 mailbox_full |
 //!
-//! Servers with the hook routes list [`FEATURE_HOOKS`] in [`ServerInfo::features`].
+//! `hook` = the 16-byte hook ID in [`HOOK_HEADER`]. Servers with the hook routes list
+//! [`FEATURE_HOOKS`] in [`ServerInfo::features`].
 //!
 //! Older releases also had routes with the IDs as path segments (`/v2/mailbox/{id}` and so
 //! on). Servers no longer answer them, and clients refuse a server without
@@ -55,6 +56,9 @@ pub const NET_HEADER: &str = "x-rainshadow-net";
 /// Header carrying the object ID ([`MailboxId`], base64url): inner on `/v2/n/…` writes,
 /// stored on reads, raw on `/v2/invite`.
 pub const ID_HEADER: &str = "x-rainshadow-id";
+/// Header carrying a hook ID (16 bytes, base64url) on the token-authenticated hook routes
+/// (SPEC §8.12), so the token is checked before any body is read.
+pub const HOOK_HEADER: &str = "x-rainshadow-hook";
 /// [`ServerInfo::features`] entry: the server answers the ID-free routes, with IDs in
 /// [`NET_HEADER`] and [`ID_HEADER`] (SPEC §6.2). Clients refuse a server that doesn't
 /// list it.
@@ -358,8 +362,10 @@ pub const SLOT_PATH: &str = "/v2/slot";
 pub const INFO_PATH: &str = "/v2/info";
 pub const NETWORKS_PATH: &str = "/v2/networks";
 pub const FETCH_PATH: &str = "/v2/fetch";
-/// Webhooks (SPEC §8.12): a network member makes, re-points or deletes a hook.
+/// Webhooks (SPEC §8.12): a network member makes (POST) or re-points (PUT) a hook.
 pub const NET_HOOK_PATH: &str = "/v2/n/hook";
+/// A network member deletes a hook (a POST: DELETE bodies don't travel well).
+pub const NET_HOOK_DELETE_PATH: &str = "/v2/n/hook/delete";
 /// A sealer reads where a hook delivers (hook token).
 pub const HOOK_POINTER_PATH: &str = "/v2/hook/pointer";
 /// A sealer submits a sealed entry (hook token).
@@ -371,6 +377,7 @@ pub const ID_FREE_PATHS: &[&str] = &[
     NETWORKS_PATH,
     FETCH_PATH,
     NET_HOOK_PATH,
+    NET_HOOK_DELETE_PATH,
     HOOK_POINTER_PATH,
     HOOK_PATH,
     KEY_PATH,
