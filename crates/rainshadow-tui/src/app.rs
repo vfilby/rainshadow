@@ -3848,6 +3848,49 @@ impl App {
                     format!("{nick} can wake this device through {title} again")
                 });
             }
+            Command::HookAdd(name) => {
+                let b = self.need_channel("/hook add")?;
+                let link = be.hook_add(&b, &name).await?;
+                let copied = copy_to_clipboard(&link);
+                self.push_local(None, "==", &format!("webhook {name}"), false);
+                self.info("give this link to whatever will post here: `rainshadow-hook send --link <link> --text ...` in a script or a GitHub Action step, or `rainshadow-hook serve` in front of a provider that only POSTs plain webhooks:");
+                self.info(&link);
+                if copied {
+                    self.info("the link is on your clipboard (don't select it above; just paste it).");
+                }
+                self.info("whoever holds the link can post into this channel; the server can't read what they post. /hook remove revokes it.");
+            }
+            Command::HookList => {
+                let b = self.need_channel("/hook")?;
+                let hooks = be.hooks(&b).await?;
+                if hooks.is_empty() {
+                    self.info("no webhooks here; /hook add <name> makes one");
+                }
+                for h in hooks {
+                    let by = if h.mine { "you".to_string() } else { h.created_by.clone() };
+                    self.info(&format!(
+                        "{}  (added by {by}; key rotated {} time{})  /hook link {} shows its link",
+                        h.name,
+                        h.rotations,
+                        if h.rotations == 1 { "" } else { "s" },
+                        h.name
+                    ));
+                }
+            }
+            Command::HookLink(name) => {
+                let b = self.need_channel("/hook link")?;
+                let link = be.hook_link(&b, &name).await?;
+                let copied = copy_to_clipboard(&link);
+                self.info(&link);
+                if copied {
+                    self.info("the link is on your clipboard.");
+                }
+            }
+            Command::HookRemove(name) => {
+                let b = self.need_channel("/hook remove")?;
+                be.hook_remove(&b, &name).await?;
+                self.info(&format!("webhook {name} removed; its link no longer works"));
+            }
             Command::HighlightAdd(w) | Command::HighlightDel(w) if w.is_empty() => {
                 return Err(ClientError::Invalid("/highlight add|del <word>".into()));
             }

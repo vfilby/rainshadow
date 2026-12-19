@@ -119,6 +119,14 @@ pub enum Command {
     /// `/notify block <nick>` (`true`) / `/notify unblock <nick>`: whether `nick` may wake
     /// this device's notifications through this conversation (SPEC §8.9).
     NotifyBlock { nick: String, block: bool },
+    /// `/hook add <name>`: a webhook delivering into this channel (SPEC §8.12).
+    HookAdd(String),
+    /// `/hook list` (or bare `/hook`): this channel's webhooks.
+    HookList,
+    /// `/hook link <name>`: the hook link again.
+    HookLink(String),
+    /// `/hook remove <name>`.
+    HookRemove(String),
     /// `/highlight add <word>` (C17).
     HighlightAdd(String),
     /// `/highlight del <word>` (C17).
@@ -255,6 +263,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("follow", "/follow [msgid-prefix]   (new replies count as for you)"),
     ("unfollow", "/unfollow [msgid-prefix]"),
     ("notify", "/notify [all|you|quiet] | block <nick> | unblock <nick>"),
+    ("hook", "/hook add <name> | list | link <name> | remove <name>   (webhooks into this channel: give the link to rainshadow-hook, a GitHub Action step or a small service; the server can't read what they post; creator or op in listed channels)"),
     ("highlight", "/highlight [list] | add <word> | del <word>"),
     ("verify", "/verify <nick>   (you compared their fingerprint; only on this device)"),
     ("unverify", "/unverify <nick>"),
@@ -615,6 +624,24 @@ pub fn parse(input: &str) -> Result<Command, String> {
             };
             if name == "follow" { Command::Follow(p) } else { Command::Unfollow(p) }
         }
+        "hook" | "hooks" | "webhook" => match word(args) {
+            ("", "") | ("list", "") => Command::HookList,
+            (a, n) if a.eq_ignore_ascii_case("add") => match word(n) {
+                (n, "") if !n.is_empty() => Command::HookAdd(n.into()),
+                _ => return bad(),
+            },
+            (a, n) if a.eq_ignore_ascii_case("link") || a.eq_ignore_ascii_case("url") => match word(n) {
+                (n, "") if !n.is_empty() => Command::HookLink(n.into()),
+                _ => return bad(),
+            },
+            (a, n) if a.eq_ignore_ascii_case("remove") || a.eq_ignore_ascii_case("rm") || a.eq_ignore_ascii_case("del") => {
+                match word(n) {
+                    (n, "") if !n.is_empty() => Command::HookRemove(n.into()),
+                    _ => return bad(),
+                }
+            }
+            _ => return bad(),
+        },
         "notify" => match word(args) {
             (b, n) if b.eq_ignore_ascii_case("block") || b.eq_ignore_ascii_case("unblock") => match word(n) {
                 (n, "") if !n.is_empty() => Command::NotifyBlock { nick: n.into(), block: b.eq_ignore_ascii_case("block") },
@@ -928,6 +955,13 @@ mod tests {
         assert_eq!(parse("/notify UNBLOCK orca"), Ok(Command::NotifyBlock { nick: "orca".into(), block: false }));
         assert!(parse("/notify block").is_err() && parse("/notify block a b").is_err());
         assert!(parse("/notify loud").is_err());
+        assert_eq!(parse("/hook"), Ok(Command::HookList));
+        assert_eq!(parse("/hook list"), Ok(Command::HookList));
+        assert_eq!(parse("/hook add github-ci"), Ok(Command::HookAdd("github-ci".into())));
+        assert_eq!(parse("/hook link github-ci"), Ok(Command::HookLink("github-ci".into())));
+        assert_eq!(parse("/hook remove github-ci"), Ok(Command::HookRemove("github-ci".into())));
+        assert_eq!(parse("/hooks rm github-ci"), Ok(Command::HookRemove("github-ci".into())));
+        assert!(parse("/hook add").is_err() && parse("/hook add a b").is_err() && parse("/hook frob x").is_err());
         assert_eq!(parse("/highlight"), Ok(Command::HighlightList));
         assert_eq!(parse("/highlight list"), Ok(Command::HighlightList));
         assert_eq!(parse("/highlight add Vincent Filby"), Ok(Command::HighlightAdd("Vincent Filby".into())));

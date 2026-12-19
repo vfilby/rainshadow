@@ -217,6 +217,22 @@ pub struct ChannelInfo {
     pub can_manage: bool,
 }
 
+/// A webhook of a channel (SPEC §8.12), from [`Client::hooks`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookInfo {
+    /// Shown as the sender of its entries.
+    pub name: String,
+    /// The hook ID, base64url.
+    pub id: String,
+    /// The hook link for a sealer. A bearer capability: whoever holds it can post here.
+    pub link: String,
+    /// Who made it, as shown now.
+    pub created_by: String,
+    pub mine: bool,
+    /// Times its delegated key was rotated (after removals).
+    pub rotations: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Member {
     pub id: MemberId,
@@ -1424,6 +1440,31 @@ impl Client {
     /// none (its creator or a network op).
     pub async fn set_channel_group(&self, channel: &BufferId, group: Option<&str>) -> Result<()> {
         with_engine_net!(self, |e| e.set_channel_group(channel, group).await)
+    }
+
+    // ----- webhooks (SPEC §8.12) -----
+
+    /// `/hook add <name>`: a webhook delivering into this channel (its creator or a network
+    /// op; any member of a secret channel). Returns the hook link to give the sealer: the
+    /// `rainshadow-hook` CLI, a GitHub Action step, or a small service in front of a provider
+    /// that only speaks plain webhooks. Whoever holds the link can post here.
+    pub async fn hook_add(&self, channel: &BufferId, name: &str) -> Result<String> {
+        with_engine_net!(self, |e| e.hook_add(channel, name).await)
+    }
+
+    /// `/hook list`: this channel's webhooks.
+    pub async fn hooks(&self, channel: &BufferId) -> Result<Vec<HookInfo>> {
+        self.inner.engine.lock().await.hook_list(channel)
+    }
+
+    /// `/hook link <name>`: the hook link again.
+    pub async fn hook_link(&self, channel: &BufferId, name: &str) -> Result<String> {
+        self.inner.engine.lock().await.hook_link_of(channel, name)
+    }
+
+    /// `/hook remove <name>`: delete the hook (its creator, the channel's creator or an op).
+    pub async fn hook_remove(&self, channel: &BufferId, name: &str) -> Result<()> {
+        with_engine_net!(self, |e| e.hook_remove(channel, name).await)
     }
 
     // ----- queries -----

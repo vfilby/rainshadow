@@ -2338,6 +2338,22 @@ impl Backend for FakeBackend {
         Ok(())
     }
 
+    async fn hook_add(&self, _buffer: &BufferId, _name: &str) -> Result<String> {
+        Err(ClientError::Invalid("the fake backend has no server to take webhooks".into()))
+    }
+
+    async fn hooks(&self, _buffer: &BufferId) -> Result<Vec<rainshadow_core::HookInfo>> {
+        Ok(vec![])
+    }
+
+    async fn hook_link(&self, _buffer: &BufferId, name: &str) -> Result<String> {
+        Err(ClientError::Invalid(format!("no hook named {name} here")))
+    }
+
+    async fn hook_remove(&self, _buffer: &BufferId, name: &str) -> Result<()> {
+        Err(ClientError::Invalid(format!("no hook named {name} here")))
+    }
+
     async fn set_notify(&self, buffer: &BufferId, level: NotifyLevel) -> Result<()> {
         let info = {
             let mut st = self.lock();

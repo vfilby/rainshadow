@@ -37,6 +37,10 @@ use rainshadow_proto::api::{
     SlotBody,
 };
 use rainshadow_proto::b64::B64;
+use rainshadow_proto::hook::{
+    HookCreateRequest, HookCreateResponse, HookDeleteRequest, HookFetchRequest, HookId, HookSubmitRequest,
+    HookSubmitResponse, PointerRequest, PointerView,
+};
 use rainshadow_proto::ids::{MailboxId, Secret32, ServerNetId};
 use rainshadow_proto::epoch::EpochWriter;
 use rainshadow_proto::kdf;
@@ -75,6 +79,24 @@ pub enum AppendOutcome {
     /// A join-signed append, and the epoch mailbox is at its cap for those
     /// ([`api::MAX_JOINS_PER_MAILBOX`]); `commit_seq` is the first.
     CommitConflict { commit_seq: u64 },
+}
+
+/// Result of [`Transport::hook_repoint`] (SPEC §8.12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HookRepointOutcome {
+    Ok,
+    /// The server holds a pointer with this counter or a higher one.
+    Stale,
+    /// The chain doesn't extend the server's.
+    Fork,
+}
+
+/// Result of [`Transport::hook_submit`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HookSubmitOutcome {
+    Appended { seq: u64 },
+    /// Sealed to a key the pointer has moved past: refetch the pointer and reseal.
+    StaleKey,
 }
 
 /// One fetched mailbox entry (payload still sealed).
@@ -174,6 +196,44 @@ pub trait Transport: Send + Sync {
         inner: &MailboxId,
         req: KpCountRequest,
     ) -> Result<KpCountResponse, TransportError>;
+
+    // ----- webhooks (SPEC §8.12); servers without them answer `Unsupported` -----
+
+    /// `POST /v2/n/hook`: make a hook with its first pointer.
+    async fn hook_create(
+        &self,
+        net: &ServerNetId,
+        key: &Secret32,
+        req: HookCreateRequest,
+    ) -> Result<HookCreateResponse, TransportError> {
+        let _ = (net, key, req);
+        Err(TransportError::Unsupported)
+    }
+    /// `PUT /v2/n/hook`: move a hook to the current epoch.
+    async fn hook_repoint(
+        &self,
+        net: &ServerNetId,
+        key: &Secret32,
+        req: PointerRequest,
+    ) -> Result<HookRepointOutcome, TransportError> {
+        let _ = (net, key, req);
+        Err(TransportError::Unsupported)
+    }
+    /// `DELETE /v2/n/hook`.
+    async fn hook_delete(&self, net: &ServerNetId, key: &Secret32, req: HookDeleteRequest) -> Result<(), TransportError> {
+        let _ = (net, key, req);
+        Err(TransportError::Unsupported)
+    }
+    /// `POST /v2/hook/pointer` with the hook token: where the hook delivers.
+    async fn hook_pointer(&self, token: &Secret32, hook_id: HookId) -> Result<PointerView, TransportError> {
+        let _ = (token, hook_id);
+        Err(TransportError::Unsupported)
+    }
+    /// `POST /v2/hook` with the hook token: a sealed entry.
+    async fn hook_submit(&self, token: &Secret32, hook_id: HookId, sealed: Vec<u8>) -> Result<HookSubmitOutcome, TransportError> {
+        let _ = (token, hook_id, sealed);
+        Err(TransportError::Unsupported)
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -261,6 +321,21 @@ impl Link {
     pub async fn kp_count(&self, id: &MailboxId, req: KpCountRequest) -> Result<KpCountResponse, TransportError> {
         let (net, key) = self.net_key()?;
         self.t.kp_count(&net, &key, id, req).await
+    }
+    pub async fn hook_create(&self, req: HookCreateRequest) -> Result<HookCreateResponse, TransportError> {
+        let (net, key) = self.net_key()?;
+        self.t.hook_create(&net, &key, req).await
+    }
+    pub async fn hook_repoint(&self, req: PointerRequest) -> Result<HookRepointOutcome, TransportError> {
+        let (net, key) = self.net_key()?;
+        self.t.hook_repoint(&net, &key, req).await
+    }
+    pub async fn hook_delete(&self, req: HookDeleteRequest) -> Result<(), TransportError> {
+        let (net, key) = self.net_key()?;
+        self.t.hook_delete(&net, &key, req).await
+    }
+    pub async fn hook_pointer(&self, token: &Secret32, hook_id: HookId) -> Result<PointerView, TransportError> {
+        self.t.hook_pointer(token, hook_id).await
     }
 }
 
@@ -906,6 +981,95 @@ impl Transport for HttpTransport {
         }
         read_json(resp).await
     }
+
+    async fn hook_create(
+        &self,
+        net: &ServerNetId,
+        key: &Secret32,
+        req: HookCreateRequest,
+    ) -> Result<HookCreateResponse, TransportError> {
+        let resp = self
+            .send_ids(|| {
+                self.route(reqwest::Method::POST, api::NET_HOOK_PATH, Some(net), None)
+                    .header("Authorization", Self::bearer(key))
+                    .json(&req)
+            })
+            .await?;
+        match resp.status().as_u16() {
+            200 => read_json(resp).await,
+            // The route itself is missing: a server from before webhooks.
+            404 => Err(TransportError::Unsupported),
+            _ => Err(Self::error_for(resp).await),
+        }
+    }
+
+    async fn hook_repoint(
+        &self,
+        net: &ServerNetId,
+        key: &Secret32,
+        req: PointerRequest,
+    ) -> Result<HookRepointOutcome, TransportError> {
+        let resp = self
+            .send_ids(|| {
+                self.route(reqwest::Method::PUT, api::NET_HOOK_PATH, Some(net), None)
+                    .header("Authorization", Self::bearer(key))
+                    .json(&req)
+            })
+            .await?;
+        if resp.status().is_success() {
+            return Ok(HookRepointOutcome::Ok);
+        }
+        match Self::error_for(resp).await {
+            TransportError::Server { status: 409, message } if message == "stale_pointer" => Ok(HookRepointOutcome::Stale),
+            TransportError::Server { status: 403, message } if message == "chain_fork" => Ok(HookRepointOutcome::Fork),
+            e => Err(e),
+        }
+    }
+
+    async fn hook_delete(&self, net: &ServerNetId, key: &Secret32, req: HookDeleteRequest) -> Result<(), TransportError> {
+        let resp = self
+            .send_ids(|| {
+                self.route(reqwest::Method::DELETE, api::NET_HOOK_PATH, Some(net), None)
+                    .header("Authorization", Self::bearer(key))
+                    .json(&req)
+            })
+            .await?;
+        Self::no_content(resp).await
+    }
+
+    async fn hook_pointer(&self, token: &Secret32, hook_id: HookId) -> Result<PointerView, TransportError> {
+        let body = HookFetchRequest { hook_id: B64(hook_id.to_vec()) };
+        let resp = self
+            .send_ids(|| {
+                self.route(reqwest::Method::POST, api::HOOK_POINTER_PATH, None, None)
+                    .header("Authorization", Self::bearer(token))
+                    .json(&body)
+            })
+            .await?;
+        if !resp.status().is_success() {
+            return Err(Self::error_for(resp).await);
+        }
+        read_json(resp).await
+    }
+
+    async fn hook_submit(&self, token: &Secret32, hook_id: HookId, sealed: Vec<u8>) -> Result<HookSubmitOutcome, TransportError> {
+        let body = HookSubmitRequest { hook_id: B64(hook_id.to_vec()), payload: B64(sealed) };
+        let resp = self
+            .send_ids(|| {
+                self.route(reqwest::Method::POST, api::HOOK_PATH, None, None)
+                    .header("Authorization", Self::bearer(token))
+                    .json(&body)
+            })
+            .await?;
+        if resp.status().is_success() {
+            let r: HookSubmitResponse = read_json(resp).await?;
+            return Ok(HookSubmitOutcome::Appended { seq: r.seq });
+        }
+        match Self::error_for(resp).await {
+            TransportError::Server { status: 409, message } if message == "stale_key" => Ok(HookSubmitOutcome::StaleKey),
+            e => Err(e),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -947,6 +1111,19 @@ struct MemState {
     keys: HashMap<(ServerNetId, [u8; 32]), Option<u64>>,
     /// Raw invite mailbox → (invite key hash, expiry).
     invites: HashMap<MailboxId, ([u8; 32], u64)>,
+    /// Webhooks (SPEC §8.12), like the server's `hooks` table.
+    hooks: HashMap<HookId, MemHook>,
+}
+
+struct MemHook {
+    net: ServerNetId,
+    token_hash: [u8; 32],
+    counter: u64,
+    /// Outer ID of the epoch mailbox.
+    mailbox: MailboxId,
+    pk_hash: [u8; 32],
+    member_pk: [u8; 32],
+    pointer: PointerRequest,
 }
 
 /// In-memory transport with the same semantics as the server: seq numbering, signed epoch
@@ -1170,7 +1347,7 @@ impl Transport for MemTransport {
             protocol: rainshadow_proto::PROTOCOL_VERSION.into(),
             ttl_secs: 14 * 24 * 3600,
             max_payload: api::MAX_PAYLOAD as u64,
-            features: vec![api::FEATURE_IDS_IN_HEADERS.into()],
+            features: vec![api::FEATURE_IDS_IN_HEADERS.into(), api::FEATURE_HOOKS.into()],
         })
     }
 
@@ -1443,6 +1620,137 @@ impl Transport for MemTransport {
             return Err(TransportError::Server { status: 403, message: "bad_signature".into() });
         }
         Ok(Self::kp_status(&s, &kdf::scoped_id(net, inner)))
+    }
+
+    async fn hook_create(
+        &self,
+        net: &ServerNetId,
+        key: &Secret32,
+        req: HookCreateRequest,
+    ) -> Result<HookCreateResponse, TransportError> {
+        use rainshadow_proto::hook;
+        tokio::task::yield_now().await;
+        self.check_up()?;
+        let mut s = self.state.lock().unwrap();
+        self.require_key(&s, net, key)?;
+        let Some(v) = req.pointer.verify() else {
+            return Err(TransportError::Server { status: 403, message: "bad_signature".into() });
+        };
+        let token_hash: [u8; 32] = req
+            .token_hash
+            .0
+            .as_slice()
+            .try_into()
+            .map_err(|_| TransportError::Server { status: 400, message: "bad_hash".into() })?;
+        if s.hooks.contains_key(&v.pointer.hook_id) {
+            return Err(TransportError::Server { status: 409, message: "hook_exists".into() });
+        }
+        let wake_seed = Secret32::random();
+        s.hooks.insert(
+            v.pointer.hook_id,
+            MemHook {
+                net: *net,
+                token_hash,
+                counter: v.pointer.counter,
+                mailbox: kdf::scoped_id(net, &v.mailbox),
+                pk_hash: hook::hook_pk_hash(&v.pointer.hook_pk),
+                member_pk: v.pointer.member_pk,
+                pointer: req.pointer,
+            },
+        );
+        Ok(HookCreateResponse {
+            wake_pk: B64(rainshadow_proto::wake::SenderKey::from_seed(wake_seed.0).public().to_vec()),
+        })
+    }
+
+    async fn hook_repoint(
+        &self,
+        net: &ServerNetId,
+        key: &Secret32,
+        req: PointerRequest,
+    ) -> Result<HookRepointOutcome, TransportError> {
+        use rainshadow_proto::hook;
+        tokio::task::yield_now().await;
+        self.check_up()?;
+        let mut s = self.state.lock().unwrap();
+        self.require_key(&s, net, key)?;
+        let Some(v) = req.verify() else {
+            return Err(TransportError::Server { status: 403, message: "bad_signature".into() });
+        };
+        let Some(h) = s.hooks.get_mut(&v.pointer.hook_id).filter(|h| h.net == *net) else {
+            return Err(TransportError::Server { status: 404, message: "not_found".into() });
+        };
+        if v.pointer.counter <= h.counter {
+            return Ok(HookRepointOutcome::Stale);
+        }
+        let prev = hook::HookChain::decode(&h.pointer.chain.0).expect("stored chain decodes");
+        if !v.chain.extends(&prev) {
+            return Ok(HookRepointOutcome::Fork);
+        }
+        h.counter = v.pointer.counter;
+        h.mailbox = kdf::scoped_id(net, &v.mailbox);
+        h.pk_hash = hook::hook_pk_hash(&v.pointer.hook_pk);
+        h.member_pk = v.pointer.member_pk;
+        h.pointer = req;
+        Ok(HookRepointOutcome::Ok)
+    }
+
+    async fn hook_delete(&self, net: &ServerNetId, key: &Secret32, req: HookDeleteRequest) -> Result<(), TransportError> {
+        use rainshadow_proto::hook;
+        tokio::task::yield_now().await;
+        self.check_up()?;
+        let mut s = self.state.lock().unwrap();
+        self.require_key(&s, net, key)?;
+        let id: HookId = req
+            .hook_id
+            .0
+            .as_slice()
+            .try_into()
+            .map_err(|_| TransportError::Server { status: 400, message: "bad_hook_id".into() })?;
+        let Some(h) = s.hooks.get(&id).filter(|h| h.net == *net) else {
+            return Err(TransportError::Server { status: 404, message: "not_found".into() });
+        };
+        if req.counter != h.counter || !hook::verify_delete(&h.member_pk, &id, req.counter, &req.member_sig.0) {
+            return Err(TransportError::Server { status: 403, message: "bad_signature".into() });
+        }
+        s.hooks.remove(&id);
+        Ok(())
+    }
+
+    async fn hook_pointer(&self, token: &Secret32, hook_id: HookId) -> Result<PointerView, TransportError> {
+        tokio::task::yield_now().await;
+        self.check_up()?;
+        let s = self.state.lock().unwrap();
+        match s.hooks.get(&hook_id) {
+            Some(h) if h.token_hash == kdf::key_hash(&token.0) => {
+                h.pointer.view().map_err(|_| TransportError::Server { status: 500, message: "internal".into() })
+            }
+            _ => Err(TransportError::Unauthorized),
+        }
+    }
+
+    async fn hook_submit(&self, token: &Secret32, hook_id: HookId, sealed: Vec<u8>) -> Result<HookSubmitOutcome, TransportError> {
+        use rainshadow_proto::hook;
+        tokio::task::yield_now().await;
+        self.check_up()?;
+        if sealed.len() > hook::MAX_HOOK_SEALED {
+            return Err(TransportError::TooLarge);
+        }
+        let mut s = self.state.lock().unwrap();
+        let (mailbox, pk_hash) = match s.hooks.get(&hook_id) {
+            Some(h) if h.token_hash == kdf::key_hash(&token.0) => (h.mailbox, h.pk_hash),
+            _ => return Err(TransportError::Unauthorized),
+        };
+        let Some(header) = hook::hook_header(&sealed).filter(|h| h.hook_id == hook_id) else {
+            return Err(TransportError::Server { status: 400, message: "bad_hook_envelope".into() });
+        };
+        if header.pk_hash != pk_hash {
+            return Ok(HookSubmitOutcome::StaleKey);
+        }
+        match Self::append_in(&mut s, mailbox, sealed, Some(false))? {
+            AppendOutcome::Appended { seq } => Ok(HookSubmitOutcome::Appended { seq }),
+            AppendOutcome::CommitConflict { .. } => Err(TransportError::Server { status: 507, message: "mailbox_full".into() }),
+        }
     }
 }
 

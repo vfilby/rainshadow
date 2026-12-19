@@ -291,6 +291,42 @@ pub struct ChannelRec {
     #[serde(alias = "invite_only")]
     pub closed: bool,
     pub topic: String,
+    /// Webhooks delivering into this channel (SPEC §8.12). Empty in older data dirs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<HookRec>,
+    /// Someone joined and may not know the hooks: when (ms) this device re-announces them,
+    /// unless another member does first. 0 = nothing pending.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hooks_announce_ms: u64,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+/// A webhook of a channel, as every member keeps it (SPEC §8.12): what the `Hook` app
+/// message carried, plus, on the creator's device, the root seed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HookRec {
+    pub id: [u8; 16],
+    pub name: String,
+    pub chain: rainshadow_proto::hook::HookChain,
+    /// Seed of the chain's newest key.
+    pub delegated: Secret32,
+    pub created_epoch: u64,
+    pub token: Secret32,
+    pub attest: Secret32,
+    pub wake_pk: [u8; 32],
+    /// The root seed: only where the hook was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<Secret32>,
+    pub created_by: MemberId,
+    /// The counter this device last pointed the server at, or saw it at.
+    #[serde(default)]
+    pub pointed: u64,
+    /// When the pointer was last checked against the server (ms).
+    #[serde(default)]
+    pub checked_ms: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

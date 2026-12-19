@@ -1622,10 +1622,16 @@ impl Engine {
                         self.settle_recovery(net, &leaves(&group));
                     }
                     self.kick_reasons.clear();
-                    if let GroupRef::Channel(..) = g
-                        && let Err(e) = self.publish_join_info(g).await
-                    {
-                        self.report(Some(g.buffer()), &e);
+                    if let GroupRef::Channel(..) = g {
+                        if let Err(e) = self.publish_join_info(g).await {
+                            self.report(Some(g.buffer()), &e);
+                        }
+                        // Webhooks follow the epoch (SPEC §8.12); a removed leaf held the
+                        // delegated key, so it is rotated too, and an added one is told.
+                        let now_leaves = leaves(&group);
+                        let removed = before_leaves.iter().any(|l| !now_leaves.contains(l));
+                        let added = now_leaves.iter().any(|l| !before_leaves.contains(l));
+                        self.hooks_after_commit(g, removed, added).await;
                     }
                     if new_gen {
                         // Committer first: register the new key right away (SPEC §7.4).
@@ -2118,6 +2124,11 @@ impl Engine {
         mb: &MailboxCursor,
         e: &FetchedEntry,
     ) -> Result<Outcome> {
+        // A webhook entry (SPEC §8.12): sealed by a sealer to the epoch's hook key, not by a
+        // member to the seal key. Its version byte says so.
+        if rainshadow_proto::hook::is_hook_envelope(&e.sealed) {
+            return Ok(self.process_hook_entry(g, mb, e));
+        }
         let payload = match seal::open(&mb.seal, &mb.mailbox, &e.sealed) {
             Ok(p) => p,
             Err(err) => return Ok(Outcome::Invalid(format!("seal: {err}"))),
@@ -2238,6 +2249,13 @@ impl Engine {
                 if matches!(g, GroupRef::Network(_)) {
                     self.note_departures(net, &before, &group);
                     self.settle_recovery(net, &leaves(&group));
+                }
+                if let GroupRef::Channel(..) = g {
+                    let now_leaves = leaves(&group);
+                    if now_leaves.iter().any(|l| !before_leaves.contains(l)) {
+                        // A newcomer doesn't have the channel's hooks yet (SPEC §8.12).
+                        self.hooks_joined(g, &group);
+                    }
                 }
                 Ok(Outcome::Advanced(epoch_secret(&group, &self.provider)?))
             }
@@ -2670,6 +2688,11 @@ impl Engine {
                 // C16: in progress until someone commits their self-remove (SPEC §8.7).
                 let c = local::change(ChangeKind::Leaving, Some(sender), &nick, None, reason, None);
                 self.seam(&b, "<--", format!("{nick} has left {where_}{r}"), c);
+            }
+            body @ (AppBody::Hook(_) | AppBody::HookKey(_) | AppBody::HookRemove { .. }) => {
+                if let GroupRef::Channel(..) = g {
+                    self.apply_hook_body(g, sender, body);
+                }
             }
             body => {
                 if let GroupRef::Network(_) = g {
@@ -3169,6 +3192,11 @@ impl Engine {
         }
         if self.net(net).is_ok()
             && let Err(e) = self.epoch_gossip_upkeep(net).await
+        {
+            self.report(nb.clone(), &e);
+        }
+        if self.net(net).is_ok()
+            && let Err(e) = self.hook_upkeep(net).await
         {
             self.report(nb, &e);
         }
@@ -3863,6 +3891,8 @@ impl Engine {
                     },
                     closed,
                     topic: dir.as_ref().map(|d| d.topic.clone()).unwrap_or_default(),
+                    hooks: vec![],
+                    hooks_announce_ms: 0,
                 });
                 self.dirty = true;
                 let b = BufferId::Channel {
@@ -4506,6 +4536,8 @@ impl Engine {
             group: grec,
             closed,
             topic: String::new(),
+            hooks: vec![],
+            hooks_announce_ms: 0,
         };
         let id = cid(&rec);
         self.net_mut(net)?.channels.push(rec);
@@ -4740,6 +4772,8 @@ impl Engine {
                 },
                 closed: false,
                 topic: ann.topic.clone(),
+                hooks: vec![],
+                hooks_announce_ms: 0,
             });
             self.dirty = true;
             let g = GroupRef::Channel(net, id);
@@ -5553,6 +5587,8 @@ pub(crate) mod kpstores;
 use kpstores::{Claimed, InboxRef};
 #[path = "joinheal.rs"]
 mod joinheal;
+#[path = "hooks.rs"]
+mod hooks;
 #[path = "gossip.rs"]
 mod gossip;
 

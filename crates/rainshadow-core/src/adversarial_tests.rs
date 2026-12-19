@@ -1645,3 +1645,6 @@ mod signed_epoch_tests;
 
 #[path = "gossip_tests.rs"]
 mod gossip_tests;
+
+#[path = "hooks_tests.rs"]
+mod hooks_tests;

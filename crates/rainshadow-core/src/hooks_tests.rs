@@ -1,0 +1,260 @@
+//! Webhooks (SPEC §8.12) against the in-memory server: a hook made in a channel delivers
+//! sealed entries that every member reads, follows the channel through joins and removals
+//! (pointer and delegated key), and only those allowed can make or remove one.
+
+use rainshadow_proto::hook::{self, HookBody};
+use rainshadow_proto::invite::HookLink;
+
+use super::*;
+use crate::transport::HookSubmitOutcome;
+
+impl GroupRef {
+    fn channel_id(&self) -> Option<ChannelId> {
+        match self {
+            GroupRef::Channel(_, id) => Some(*id),
+            _ => None,
+        }
+    }
+}
+
+impl Engine {
+    /// A commit that lands on the server and is merged here, with none of the follow-ups
+    /// (no re-point): what a client that crashed right after `merge_pending_commit` leaves.
+    async fn t_commit_no_followups(&mut self, g: &GroupRef) {
+        self.sync_group(g).await.unwrap();
+        let net = g.net();
+        let t = self.transport_for_net(net).unwrap();
+        let signer = self.signer(net).unwrap();
+        let rec = self.grec(g).unwrap().clone();
+        let mut group = self.load_group(&rec.group_id.0).unwrap();
+        let params = LeafNodeParameters::builder().with_capabilities(capabilities(&[])).build();
+        let b = group.self_update(&self.provider, &signer, params).unwrap();
+        let sealed = seal::seal(&rec.cur.seal, &rec.cur.mailbox, &Payload::Mls(to_bytes(b.commit()).unwrap())).unwrap();
+        let AppendOutcome::Appended { seq } = t.append_epoch(&rec.cur, sealed).await.unwrap() else {
+            panic!("append refused");
+        };
+        group.merge_pending_commit(&self.provider).unwrap();
+        let keys = epoch_secret(&group, &self.provider).unwrap();
+        let gr = self.grec_mut(g).unwrap();
+        let mut old = gr.cur.clone();
+        old.my_seqs.insert(seq);
+        gr.prev = Some(old);
+        gr.prev_until_ms = now_ms() + PREV_WINDOW_MS;
+        gr.cur = MailboxCursor::for_epoch(keys);
+        self.dirty = true;
+    }
+}
+
+/// What `rainshadow-hook send` does: read the pointer, check it against the link's root,
+/// seal, submit; on a stale key, once more.
+async fn sealer_send(t: &MemTransport, link: &HookLink, text: &str) -> HookSubmitOutcome {
+    for _ in 0..2 {
+        let view = t.hook_pointer(&link.token, link.hook_id).await.unwrap();
+        let (public, _) = view.verify(&link.hook_id, &link.root).expect("pointer verifies against the root in the link");
+        let body = HookBody::new("text/plain".into(), vec![], text.as_bytes().to_vec());
+        let sealed = hook::seal_hook(&link.hook_id, &public.hook_pk, &body, Some(&link.attest)).unwrap();
+        match t.hook_submit(&link.token, link.hook_id, sealed).await.unwrap() {
+            HookSubmitOutcome::StaleKey => continue,
+            o => return o,
+        }
+    }
+    panic!("the pointer kept moving");
+}
+
+/// Lines in `b` on `c` that came from hook `name`.
+async fn hook_lines(c: &crate::Client, b: &BufferId, name: &str) -> Vec<String> {
+    c.history(b, 500)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|l| l.kind == LineKind::Privmsg && l.nick == name && l.from.is_none())
+        .map(|l| l.text)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_hook_delivers_to_every_member_and_follows_the_epoch() {
+    let n = setup().await;
+    let ch = n.alice.create_channel(n.net, "#builds", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.bob.join_channel(n.net, "#builds").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let link = n.alice.hook_add(&ch, "ci").await.unwrap();
+    assert!(HookLink::is_hook_link(&link));
+    let link = HookLink::parse(&link).unwrap();
+    poll_all(&[&n.alice, &n.bob]).await;
+    let bch = chan(&n.bob, n.net, "#builds").await;
+    assert_eq!(n.bob.hooks(&bch).await.unwrap().len(), 1, "bob learned the hook from the channel");
+    assert_eq!(n.bob.hook_link(&bch, "ci").await.unwrap(), link.to_url());
+
+    assert!(matches!(sealer_send(&n.t, &link, "build 1 passed").await, HookSubmitOutcome::Appended { .. }));
+    poll_all(&[&n.alice, &n.bob]).await;
+    assert_eq!(hook_lines(&n.alice, &ch, "ci").await, vec!["build 1 passed"]);
+    assert_eq!(hook_lines(&n.bob, &bch, "ci").await, vec!["build 1 passed"]);
+
+    // carol joins by external commit: the epoch moves and she has no hooks. The members
+    // re-point, and one of them re-announces the hooks to her.
+    n.carol.join_channel(n.net, "#builds").await.unwrap();
+    for _ in 0..3 {
+        poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let cch = chan(&n.carol, n.net, "#builds").await;
+    // The announce is staggered by rank (up to 2 s per rank); wait it out.
+    for _ in 0..60 {
+        if !n.carol.hooks(&cch).await.unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    }
+    assert_eq!(n.carol.hooks(&cch).await.unwrap().len(), 1, "carol was told about the hook");
+    assert!(matches!(sealer_send(&n.t, &link, "build 2 passed").await, HookSubmitOutcome::Appended { .. }));
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    for (c, b) in [(&n.alice, &ch), (&n.bob, &bch), (&n.carol, &cch)] {
+        let lines = hook_lines(c, b, "ci").await;
+        assert!(lines.contains(&"build 2 passed".to_string()), "{lines:?}");
+    }
+    // The server never held the text, the token, the delegated or attestation seeds.
+    let all = n.t.dump_all();
+    let has = |needle: &[u8]| all.iter().any(|b| b.windows(needle.len()).any(|w| w == needle));
+    assert!(!has(b"build 2 passed"));
+    assert!(!has(link.token.as_bytes()));
+    assert!(!has(link.attest.as_bytes()));
+    let d = n.alice.inner.engine.lock().await;
+    let ch_rec = d.channel(n.net, &d.t_chan(n.net, "#builds").channel_id().unwrap()).unwrap();
+    assert!(!has(ch_rec.hooks[0].delegated.as_bytes()));
+    assert!(!has(ch_rec.hooks[0].root.as_ref().unwrap().as_bytes()));
+}
+
+#[tokio::test]
+async fn a_removal_rotates_the_delegated_key_and_locks_the_ex_member_out() {
+    let n = setup().await;
+    let ch = n.alice.create_channel(n.net, "#builds", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.bob.join_channel(n.net, "#builds").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let link = HookLink::parse(&n.alice.hook_add(&ch, "ci").await.unwrap()).unwrap();
+    poll_all(&[&n.alice, &n.bob]).await;
+    let bch = chan(&n.bob, n.net, "#builds").await;
+    assert_eq!(n.bob.hooks(&bch).await.unwrap()[0].rotations, 0);
+    // bob keeps what he knows and leaves; alice commits his removal.
+    let (bob_delegated, bob_epoch) = {
+        let e = n.bob.inner.engine.lock().await;
+        let g = e.t_chan(n.net, "#builds");
+        let h = e.channel(n.net, &g.channel_id().unwrap()).unwrap().hooks[0].clone();
+        (h.delegated.clone(), e.grec(&g).unwrap().cur.epoch.clone().unwrap())
+    };
+    n.bob.part(&bch, None).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let hooks = n.alice.hooks(&ch).await.unwrap();
+    assert_eq!(hooks[0].rotations, 1, "alice's commit rotated the key");
+    // A sealer with the link still delivers: the chain grew from the root in the link.
+    assert!(matches!(sealer_send(&n.t, &link, "after bob left").await, HookSubmitOutcome::Appended { .. }));
+    poll_all(&[&n.alice, &n.bob]).await;
+    assert_eq!(hook_lines(&n.alice, &ch, "ci").await, vec!["after bob left"]);
+    // bob can't read it: his epoch key is old, and the server's pointer moved past it.
+    let view = n.t.hook_pointer(&link.token, link.hook_id).await.unwrap();
+    let (public, chain) = view.verify(&link.hook_id, &link.root).unwrap();
+    assert_eq!(chain.certs.len(), 2);
+    assert_ne!(public.hook_pk, hook::epoch_hook_keypair(bob_epoch.as_bytes()).public_key());
+    // Nor can he re-point it with the key he kept: it isn't the chain's newest.
+    assert_ne!(chain.current_key(), Some(hook::public_key(&bob_delegated)));
+    // An entry sealed to bob's old epoch key is refused.
+    let body = HookBody::new(String::new(), vec![], b"stale".to_vec());
+    let stale = hook::seal_hook(&link.hook_id, &hook::epoch_hook_keypair(bob_epoch.as_bytes()).public_key(), &body, None).unwrap();
+    assert_eq!(n.t.hook_submit(&link.token, link.hook_id, stale).await.unwrap(), HookSubmitOutcome::StaleKey);
+}
+
+#[tokio::test]
+async fn only_the_channels_managers_make_hooks_in_listed_channels() {
+    let n = setup().await;
+    let ch = n.alice.create_channel(n.net, "#builds", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.carol.join_channel(n.net, "#builds").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let cch = chan(&n.carol, n.net, "#builds").await;
+    let e = n.carol.hook_add(&cch, "mine").await.unwrap_err();
+    assert!(matches!(e, ClientError::NotPermitted(_)), "{e}");
+    // Names are checked, and so is where.
+    assert!(n.alice.hook_add(&ch, "no spaces").await.is_err());
+    assert!(n.alice.hook_add(&BufferId::Network(n.net), "x").await.is_err());
+    // In a secret channel any member may.
+    let sch = n.alice.create_channel(n.net, "#private", true).await.unwrap();
+    n.alice.invite(&sch, "carolnick").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let csch = n
+        .carol
+        .list_channels(n.net)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "#private" && c.closed)
+        .and_then(|c| c.buffer)
+        .expect("carol is in #private");
+    let link = n.carol.hook_add(&csch, "alerts").await.unwrap();
+    poll_all(&[&n.alice, &n.carol]).await;
+    assert_eq!(n.alice.hooks(&sch).await.unwrap()[0].created_by, "carolnick");
+    // alice (the channel's creator) may remove it; afterwards the link is dead everywhere.
+    n.alice.hook_remove(&sch, "alerts").await.unwrap();
+    poll_all(&[&n.alice, &n.carol]).await;
+    assert!(n.carol.hooks(&csch).await.unwrap().is_empty());
+    let link = HookLink::parse(&link).unwrap();
+    assert!(matches!(n.t.hook_pointer(&link.token, link.hook_id).await, Err(TransportError::Unauthorized)));
+    // A hook announcement forged by someone who may not make one is ignored by the others.
+    {
+        let mut e = n.carol.inner.engine.lock().await;
+        let g = e.t_chan(n.net, "#builds");
+        let root = Secret32::random();
+        let d = Secret32::random();
+        let chain = hook::HookChain::new(&root, &d);
+        e.send_app(
+            &g,
+            AppBody::Hook(hook::HookAnnounce {
+                hook_id: chain.hook_id(),
+                name: "forged".into(),
+                chain,
+                delegated: d,
+                created_epoch: 0,
+                token: Secret32::random(),
+                attest: Secret32::random(),
+                wake_pk: [0; 32],
+            }),
+        )
+        .await
+        .unwrap();
+    }
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    assert!(n.alice.hooks(&ch).await.unwrap().is_empty(), "carol can't add hooks to alice's listed channel");
+}
+
+#[tokio::test]
+async fn a_stale_pointer_is_fixed_by_whoever_notices() {
+    let n = setup().await;
+    let ch = n.alice.create_channel(n.net, "#builds", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.bob.join_channel(n.net, "#builds").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let link = HookLink::parse(&n.alice.hook_add(&ch, "ci").await.unwrap()).unwrap();
+    poll_all(&[&n.alice, &n.bob]).await;
+    // alice commits (a leaf refresh) but "crashes" before re-pointing: her hooks_after_commit
+    // is skipped by committing through the raw group, as a crashed client would leave it.
+    {
+        let mut e = n.alice.inner.engine.lock().await;
+        let g = e.t_chan(n.net, "#builds");
+        e.t_commit_no_followups(&g).await;
+    }
+    let before = n.t.hook_pointer(&link.token, link.hook_id).await.unwrap();
+    let (p0, _) = before.verify(&link.hook_id, &link.root).unwrap();
+    assert_eq!(p0.counter, 0, "the server still points at the epoch before alice's commit");
+    // bob syncs, sees the channel moved past what he pointed, asks the server, and re-points.
+    poll_all(&[&n.bob]).await;
+    let after = n.t.hook_pointer(&link.token, link.hook_id).await.unwrap();
+    let (p1, _) = after.verify(&link.hook_id, &link.root).unwrap();
+    assert_eq!(p1.counter, 1, "bob moved the pointer");
+    assert!(matches!(sealer_send(&n.t, &link, "fixed").await, HookSubmitOutcome::Appended { .. }));
+    poll_all(&[&n.alice, &n.bob]).await;
+    let bch = chan(&n.bob, n.net, "#builds").await;
+    assert_eq!(hook_lines(&n.bob, &bch, "ci").await, vec!["fixed"]);
+    assert_eq!(hook_lines(&n.alice, &ch, "ci").await, vec!["fixed"]);
+}

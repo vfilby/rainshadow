@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use rainshadow_core::{
     BufferId, BufferInfo, CatchUp, ChannelInfo, ChatLine, Client, DevNetworkInfo, DeviceInfo, RecoveryStatus, Event, HistoryPage,
-    InviteInfo, KeyStatus, Member, MessagePath, MsgId, NetworkId, NetworkInfo, NotifyLevel, PendingInfo,
+    HookInfo, InviteInfo, KeyStatus, Member, MessagePath, MsgId, NetworkId, NetworkInfo, NotifyLevel, PendingInfo,
     PendingJoinInfo, Result, ServerConnectivity, ServerEntry, ThreadSummary,
 };
 use tokio::sync::broadcast;
@@ -120,6 +120,14 @@ pub trait Backend: Send + Sync {
     async fn set_notify(&self, buffer: &BufferId, level: NotifyLevel) -> Result<()>;
     /// `/notify block|unblock <nick>` (SPEC §8.9).
     async fn set_wake_blocked(&self, buffer: &BufferId, nick: &str, blocked: bool) -> Result<()>;
+    /// `/hook add <name>` (SPEC §8.12): returns the hook link.
+    async fn hook_add(&self, buffer: &BufferId, name: &str) -> Result<String>;
+    /// `/hook list`.
+    async fn hooks(&self, buffer: &BufferId) -> Result<Vec<HookInfo>>;
+    /// `/hook link <name>`.
+    async fn hook_link(&self, buffer: &BufferId, name: &str) -> Result<String>;
+    /// `/hook remove <name>`.
+    async fn hook_remove(&self, buffer: &BufferId, name: &str) -> Result<()>;
     /// C17 `/highlight add|del <word>`: returns the list.
     async fn set_highlight(&self, network: NetworkId, word: &str, add: bool) -> Result<Vec<String>>;
     /// C17 `/highlight list`.
@@ -407,6 +415,18 @@ impl Backend for Client {
     }
     async fn set_wake_blocked(&self, buffer: &BufferId, nick: &str, blocked: bool) -> Result<()> {
         Client::set_wake_blocked(self, buffer, nick, blocked).await.map(|_| ())
+    }
+    async fn hook_add(&self, buffer: &BufferId, name: &str) -> Result<String> {
+        Client::hook_add(self, buffer, name).await
+    }
+    async fn hooks(&self, buffer: &BufferId) -> Result<Vec<HookInfo>> {
+        Client::hooks(self, buffer).await
+    }
+    async fn hook_link(&self, buffer: &BufferId, name: &str) -> Result<String> {
+        Client::hook_link(self, buffer, name).await
+    }
+    async fn hook_remove(&self, buffer: &BufferId, name: &str) -> Result<()> {
+        Client::hook_remove(self, buffer, name).await
     }
     async fn set_highlight(&self, network: NetworkId, word: &str, add: bool) -> Result<Vec<String>> {
         if add {
