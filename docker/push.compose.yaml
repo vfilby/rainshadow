@@ -3,8 +3,7 @@
 # pins its Web Push (VAPID) key.
 #
 #   docker compose -f docker/push.compose.yaml run --rm push key new    # once: the relay's key
-#   docker compose -f docker/push.compose.yaml run --rm push key vapid  # once: Web Push for Android
-#   docker compose -f docker/push.compose.yaml up -d
+#   docker compose -f docker/push.compose.yaml up -d                    # first start adds the Web Push (VAPID) key
 #
 # Needs the APNs auth key next to this file as apns.p8 (or RAINSHADOW_PUSH_APNS_KEY_FILE) and
 # RAINSHADOW_PUSH_APNS_KEY_ID / _TEAM_ID in the environment or a .env file. (For development

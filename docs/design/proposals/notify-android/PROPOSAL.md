@@ -66,8 +66,8 @@ already notify on macOS, Windows and Linux. The wiki understated this (macOS onl
   address: paused for an hour and counted toward the bulk slowdown, like `BadDeviceToken`.
   Residual: a host whose DNS answer changes between the check and the connection (rebinding)
   gets one request; the allowlist closes that.
-* **Keys.** The relay's key file gains a `vapid` seed (`key vapid` makes it; `key list`
-  prints its public key; `/v1/info` lists it). Android builds pin it like the relay's HPKE
+* **Keys.** The relay's key file gains a `vapid` seed (made on the relay's first start, or
+  by `key vapid`; `key list` prints its public key; `/v1/info` lists it). Android builds pin it like the relay's HPKE
   key, so it is not rotated casually: distributors bind registrations to it.
 * **Core.** `PushSettings.address: PushAddress` (state files from before load as APNs).
   `MyWake` keeps the address it was sealed with; `token` stays the retraction proof.
@@ -117,7 +117,7 @@ already notify on macOS, Windows and Linux. The wiki understated this (macOS onl
 4. Android: connector, service, store, notifier, settings, CI variables.
 5. Docs: SPEC, wiki (Notifications, Android app, Run a push relay), changelog, READMEs.
 6. **Not done:** an end-to-end run on a phone with a distributor against the production relay
-   (needs the relay deployed with `key vapid` and an app build with the variables set); the
+   (needs the relay deployed and an app build with the variables set); the
    Android FCM path (needs a Firebase project and the Play-services decision).
 
 ## Open questions

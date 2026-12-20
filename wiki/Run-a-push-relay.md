@@ -57,21 +57,16 @@ The image is `ghcr.io/vfilby/rainshadow-push`. Its only state is the relay's key
    ```
 
    The command prints a key ID and a public key. You need both to build the app.
-1. Make the relay's Web Push key, for Android. Run this once:
-
-   ```sh
-   docker compose -f docker/push.compose.yaml run --rm push key vapid
-   ```
-
-   It prints the VAPID public key the Android build pins. Keep it: distributors bind
-   registrations to it, so a new key means every Android user turns notifications off and on.
 1. Start the relay:
 
    ```sh
    docker compose -f docker/push.compose.yaml up -d
    ```
 
-   It listens on `127.0.0.1:7979`.
+   It listens on `127.0.0.1:7979`. On its first start it also makes its Web Push (VAPID)
+   key, for Android; `key list` prints its public key, which the Android build pins. Keep
+   it: distributors bind registrations to it, so a new key means every Android user turns
+   notifications off and on.
 1. Put public HTTPS in front of `127.0.0.1:7979`, and turn off its access log. Request timing
    by IP address is exactly what the relay shouldn't keep.
 
@@ -84,11 +79,11 @@ The image is `ghcr.io/vfilby/rainshadow-push`. Its only state is the relay's key
    brew install --HEAD rainshadow-push
    ```
 
-1. Create the relay's key pair, and its Web Push key for Android:
+1. Create the relay's key pair (the Web Push key for Android is made when the relay first
+   starts; `key vapid` prints it):
 
    ```sh
    rainshadow-push --keys relay-keys.json key new
-   rainshadow-push --keys relay-keys.json key vapid
    ```
 
 1. Start the relay:
@@ -106,7 +101,8 @@ Every option can also be an environment variable, such as `RAINSHADOW_PUSH_LISTE
 `RAINSHADOW_PUSH_APNS_TEAM_ID`, and `RAINSHADOW_PUSH_APNS_TOPIC`, or a line in a TOML file
 passed with `--config`.
 
-Web Push is on whenever the key file holds a VAPID key. Two options go with it:
+Web Push is on whenever the key file holds a VAPID key, which the relay makes on its first
+start. Two options go with it:
 
 | Option | Does |
 |---|---|
@@ -140,7 +136,7 @@ and Android workflows:
 | `RS_PUSH_RELAY_URL` | The relay's public HTTPS URL | iOS, Android |
 | `RS_PUSH_RELAY_KEY_ID` | The key ID from `key new` | iOS, Android |
 | `RS_PUSH_RELAY_KEY` | The public key from `key new` | iOS, Android |
-| `RS_PUSH_VAPID_KEY` | The public key from `key vapid` | Android |
+| `RS_PUSH_VAPID_KEY` | The `vapid` line of `key list` | Android |
 
 To print them again, run `key list`. If the URL or key is empty, the build has no
 notifications. If only the VAPID key is empty, UnifiedPush apps that insist on one (Sunup

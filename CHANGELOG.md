@@ -17,8 +17,8 @@ Still no Google Play services. Settings → Notifications has the same choices a
 "Delivered by". `/notify block` works on Android.
 
 - The push relay reaches three kinds of address: APNs (as before), Web Push (new) and FCM
-  (new, for a future Play-services build; the Android app has no FCM path yet). Run
-  `rainshadow-push key vapid` once to make the relay's VAPID key; Android builds pin its
+  (new, for a future Play-services build; the Android app has no FCM path yet). The relay
+  makes its VAPID key on its first start (`key list` prints it); Android builds pin its
   public key (`RS_PUSH_VAPID_KEY`) next to the relay's URL and HPKE key. The relay posts
   only to `https` endpoints on public addresses, never follows redirects, and can be held
   to a host allowlist (`--webpush-hosts`). FCM needs a Firebase service account

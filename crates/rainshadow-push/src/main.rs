@@ -7,8 +7,9 @@
 //! `bad_token_burst`, `trust_proxy`), then defaults.
 //!
 //! Which devices the relay can reach depends on what it is given: APNs needs the `.p8`
-//! key, FCM a Firebase service account, Web Push (UnifiedPush on Android) the VAPID key in
-//! the key file (`key vapid`). Kinds without a key are logged, not sent.
+//! key, FCM a Firebase service account. Web Push (UnifiedPush on Android) needs the VAPID
+//! key in the key file, which `serve` makes on its first start (`key vapid` prints it).
+//! Kinds without a key are logged, not sent.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -135,9 +136,9 @@ enum KeyCmd {
     /// Print key IDs and public keys (base64url): what the app pins. The last line is the
     /// VAPID public key, if there is one.
     List,
-    /// Add the VAPID key (RFC 8292) if the file has none, and print its public key: what
-    /// the Android app registers with its UnifiedPush distributor. Never rotate it casually:
-    /// existing registrations are bound to it.
+    /// Print the VAPID public key (RFC 8292): what the Android app registers with its
+    /// UnifiedPush distributor. `serve` makes the key on its first start; this adds it to a
+    /// file that has none. Never rotate it casually: existing registrations are bound to it.
     Vapid,
     /// Remove a key. Only once every cap sealed to it has expired (30 days after the next
     /// key was added).
@@ -247,6 +248,15 @@ async fn main() -> anyhow::Result<()> {
     if matches!(cli.cmd, Some(Cmd::Health)) {
         return health(listen);
     }
+    // The VAPID key is made here rather than by a separate step: a relay that serves at all
+    // should reach Android phones, and the key lives next to the HPKE keys in the same file.
+    {
+        let mut f = KeyFile::read(&keys_path)?;
+        if f.ensure_vapid() {
+            f.write(&keys_path)?;
+            tracing::info!(keys = %keys_path.display(), "made the relay's VAPID key (Web Push); `key list` prints it");
+        }
+    }
     let keys = RelayKeys::load(&keys_path)?;
     let mut multi = MultiPusher::default();
     match s.apns_key.or(f.apns_key) {
@@ -282,7 +292,7 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!(vapid = p.public_key(), "Web Push on");
             multi.webpush = Some(Arc::new(p));
         }
-        None => tracing::warn!("no VAPID key in the key file (`key vapid`): Web Push pushes are logged, not sent"),
+        None => tracing::warn!("no VAPID key in the key file: Web Push pushes are logged, not sent"),
     }
     let pusher: Arc<dyn Pusher> = if multi.is_empty() { Arc::new(NoopPusher) } else { Arc::new(multi) };
 

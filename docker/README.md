@@ -129,16 +129,16 @@ the server image: static binary on distroless, UID 65532, read-only root, a heal
 cp ~/Downloads/AuthKey_XXXXXXXXXX.p8 docker/apns.p8 && chmod 0644 docker/apns.p8
 export RAINSHADOW_PUSH_APNS_KEY_ID=XXXXXXXXXX RAINSHADOW_PUSH_APNS_TEAM_ID=XXXXXXXXXX
 docker compose -f docker/push.compose.yaml run --rm push key new    # once; prints the public key
-docker compose -f docker/push.compose.yaml run --rm push key vapid  # once; the Android build's RS_PUSH_VAPID_KEY
-docker compose -f docker/push.compose.yaml up -d
+docker compose -f docker/push.compose.yaml up -d                    # first start also makes the Web Push (VAPID) key
+docker compose -f docker/push.compose.yaml run --rm push key list   # …whose public key is the Android build's RS_PUSH_VAPID_KEY
 ```
 
 * The `.p8` is mounted as a compose secret with its host permissions; the container's user
   (65532) has to be able to read it (`chmod 0644`, or `chown 65532`), and nothing else needs to.
 * `key new` prints the key ID and public key the apps are built with
-  (`RS_PUSH_RELAY_KEY_ID`, `RS_PUSH_RELAY_KEY`; `apps/rainshadow-ios/README.md`), `key vapid`
-  the Web Push public key the Android app pins (`RS_PUSH_VAPID_KEY`). `key list` prints them
-  again. Keep `/data` backed up: a new key means a new app build (and, for the VAPID key,
+  (`RS_PUSH_RELAY_KEY_ID`, `RS_PUSH_RELAY_KEY`; `apps/rainshadow-ios/README.md`); the relay's
+  first start adds the Web Push (VAPID) key, whose public half the Android app pins
+  (`RS_PUSH_VAPID_KEY`). `key list` prints them all. Keep `/data` backed up: a new key means a new app build (and, for the VAPID key,
   every Android user re-registering).
 * Web Push options: `RAINSHADOW_PUSH_WEBPUSH_CONTACT` (a `mailto:` for push-server
   operators) and `RAINSHADOW_PUSH_WEBPUSH_HOSTS` (restrict endpoints to these hosts). FCM, for
