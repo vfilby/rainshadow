@@ -60,6 +60,7 @@ import type {
   EventDto,
   FileDto,
   HistoryPageDto,
+  HookDto,
   InviteDto,
   KeyStatusDto,
   LineKindDto,
@@ -175,6 +176,8 @@ interface MockChan {
   members?: string[];
   /** Sidebar group (listed channels). */
   group: string | null;
+  /** Webhooks (SPEC §8.12); `link` only on the device that made one. */
+  hooks?: HookDto[];
 }
 
 /** A channel with defaults (listed, not joined, ungrouped, a random group ID). */
@@ -1564,6 +1567,62 @@ export class MockBackend implements Backend {
     this.notice(channel, "--", `${n.dto.my_nick} set the topic: ${topic}`);
   }
 
+  /**
+   * Core's `hook_manager` (SPEC §8.12): a channel I'm in where I may make or remove hooks:
+   * its creator or a network op in a listed channel, any member in a secret one.
+   */
+  private hookChannel(channel: BufferRef, what: string): { n: Net; c: MockChan } {
+    if (channel.kind !== "channel") throw err("invalid", `invalid input: ${what} works in channels`);
+    const n = this.net(channel.network);
+    const c = this.chan(channel);
+    if (!c || !c.joined) throw err("no_such_buffer", "no such buffer");
+    return { n, c };
+  }
+
+  private hookManager(channel: BufferRef, what: string): { n: Net; c: MockChan } {
+    const { n, c } = this.hookChannel(channel, what);
+    this.needOnline(what);
+    if (!c.closed && !n.dto.i_am_op && !c.i_created) {
+      throw err("not_permitted", `not permitted: only ${c.name}'s creator or a network op can ${what}`);
+    }
+    return { n, c };
+  }
+
+  async hookAdd(channel: BufferRef, name: string): Promise<string> {
+    const { n, c } = this.hookManager(channel, "add a webhook");
+    if (!/^[^\s\p{C}]{1,32}$/u.test(name)) throw err("invalid", "invalid input: a hook name is 1-32 characters with no spaces");
+    const hooks = (c.hooks ??= []);
+    if (hooks.some((h) => h.name === name)) throw err("invalid", `invalid input: this channel already has a hook named ${name}`);
+    if (n.members.some((m) => m.nick === name)) throw err("invalid", `invalid input: ${name} is a member's nick; pick another name for the hook`);
+    if (hooks.length >= 16) throw err("invalid", "invalid input: a channel has at most 16 hooks");
+    const link = `rainshadow://${SERVER_HOST}/hook?v=3&tls=0&id=${hex(16)}&r=${hex(32)}&t=${hex(16)}&a=${hex(32)}`;
+    hooks.push({ name, id: hex(16), link, created_by: n.dto.my_nick, mine: true, rotations: 0 });
+    this.notice(channel, "==", `webhook ~${name} added by ${n.dto.my_nick}`);
+    return link;
+  }
+
+  async hooks(channel: BufferRef): Promise<HookDto[]> {
+    const { c } = this.hookChannel(channel, "/hook");
+    return (c.hooks ?? []).map((h) => ({ ...h }));
+  }
+
+  async hookLink(channel: BufferRef, name: string): Promise<string> {
+    const { c } = this.hookChannel(channel, "/hook link");
+    const h = c.hooks?.find((x) => x.name === name);
+    if (!h) throw err("invalid", `invalid input: no webhook named ${name} here`);
+    if (!h.link) throw err("not_permitted", `not permitted: the link for ${name} is on the device that made it`);
+    return h.link;
+  }
+
+  async hookRemove(channel: BufferRef, name: string): Promise<void> {
+    const { n, c } = this.hookChannel(channel, "remove a webhook");
+    const h = c.hooks?.find((x) => x.name === name);
+    if (!h) throw err("invalid", `invalid input: no webhook named ${name} here`);
+    if (!h.mine) this.hookManager(channel, "remove a webhook");
+    c.hooks = c.hooks!.filter((x) => x !== h);
+    this.notice(channel, "==", `webhook ~${name} removed by ${n.dto.my_nick}`);
+  }
+
   /** Core's `manageable`: a listed channel I'm in, and I created it or I'm an op. */
   private manageable(channel: BufferRef, what: string): { n: Net; c: MockChan; name: string } {
     if (channel.kind !== "channel") throw err("invalid", `invalid input: ${what} works in channels`);
@@ -2527,6 +2586,19 @@ export function parseMock(input: string): Command {
       if (sub === "name" && rest) return { kind: "device_name", args: rest };
       if (sub === "history" && !rest) return { kind: "device_history", args: 30 };
       if (sub === "history" && /^\d+$/.test(rest) && +rest >= 1 && +rest <= 3650) return { kind: "device_history", args: +rest };
+      throw usage();
+    }
+    case "hook":
+    case "hooks":
+    case "webhook": {
+      const [sub = ""] = args.split(/\s+/);
+      const rest = args.slice(sub.length).trim();
+      const one = rest && !/\s/.test(rest) ? rest : null;
+      const s = sub.toLowerCase();
+      if ((s === "" || s === "list") && !rest) return { kind: "hook_list" };
+      if (s === "add" && one) return { kind: "hook_add", args: one };
+      if ((s === "link" || s === "url") && one) return { kind: "hook_link", args: one };
+      if ((s === "remove" || s === "rm" || s === "del") && one) return { kind: "hook_remove", args: one };
       throw usage();
     }
     case "recovery": {

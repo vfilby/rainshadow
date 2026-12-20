@@ -89,7 +89,9 @@ export type DialogKind =
   /** A recovery link for a member who lost every device: `network`, `nick`, `link`. */
   | "recovery_link"
   /** `/device remove` where gating is on: `network`, `value` = the device; asks for the key. */
-  | "device_remove";
+  | "device_remove"
+  /** A webhook's link (`/hook add`, `/hook link`): `channel`, `value` = its name, `link`, `flag` = just made. */
+  | "hook_link";
 
 export interface DialogState {
   kind: DialogKind;

@@ -24,6 +24,7 @@ import type {
   EncryptionDto,
   EventDto,
   HistoryPageDto,
+  HookDto,
   InviteDto,
   KeyStatusDto,
   MemberDto,
@@ -133,6 +134,10 @@ export class TauriBackend implements Backend {
     invoke<void>("kick", { channel, nick, reason });
   part = (buffer: BufferRef, reason: string | null) => invoke<void>("part", { buffer, reason });
   setTopic = (channel: BufferRef, topic: string) => invoke<void>("set_topic", { channel, topic });
+  hookAdd = (channel: BufferRef, name: string) => invoke<string>("hook_add", { channel, name });
+  hooks = (channel: BufferRef) => invoke<HookDto[]>("hooks", { channel });
+  hookLink = (channel: BufferRef, name: string) => invoke<string>("hook_link", { channel, name });
+  hookRemove = (channel: BufferRef, name: string) => invoke<void>("hook_remove", { channel, name });
   renameChannel = (channel: BufferRef, newName: string) =>
     invoke<BufferRef>("rename_channel", { channel, newName });
   setChannelInviteOnly = (channel: BufferRef, inviteOnly: boolean) =>

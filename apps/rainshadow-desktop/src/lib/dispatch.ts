@@ -543,13 +543,38 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
     case "notify_block":
       // Wake permissions are handed out only by devices with push notifications (SPEC §8.9).
       return fail("this Mac doesn't get push notifications, so nobody wakes it; block people from waking your phone in its app");
-    case "hook_add":
-    case "hook_list":
-    case "hook_link":
-    case "hook_remove":
-      // Webhooks (SPEC §8.12) are managed from the terminal client for now; their entries
-      // show here like any line.
-      return fail("webhooks are managed from the terminal client for now: run `rainshadow` and use /hook add|list|link|remove in the channel");
+    case "hook_add": {
+      // Webhooks (SPEC §8.12). The sheet shows the link with a Copy button; nothing goes to
+      // the clipboard or into the buffer unasked: whoever holds the link can post here.
+      const ch = hereChannel(t, "/hook add");
+      const link = await be.hookAdd(ch, cmd.args);
+      app.open({ kind: "hook_link", network: ch.network, channel: ch, value: cmd.args, link, flag: true });
+      return;
+    }
+    case "hook_list": {
+      const ch = hereChannel(t, "/hook");
+      const hs = await be.hooks(ch);
+      if (hs.length === 0) app.info("no webhooks here; /hook add <name> makes one");
+      for (const h of hs) {
+        const by = h.mine ? "you" : h.created_by;
+        const rotated = `key rotated ${h.rotations} time${h.rotations === 1 ? "" : "s"}`;
+        const link = h.link ? `  /hook link ${h.name} shows its link` : "  (its link is on the device that made it)";
+        app.info(`~${h.name}  (added by ${by}; ${rotated})${link}`);
+      }
+      return;
+    }
+    case "hook_link": {
+      const ch = hereChannel(t, "/hook link");
+      const link = await be.hookLink(ch, cmd.args);
+      app.open({ kind: "hook_link", network: ch.network, channel: ch, value: cmd.args, link, flag: false });
+      return;
+    }
+    case "hook_remove": {
+      const ch = hereChannel(t, "/hook remove");
+      await be.hookRemove(ch, cmd.args);
+      app.info(`webhook ~${cmd.args} removed; its link no longer works`);
+      return;
+    }
     case "verify":
     case "unverify": {
       const net = needNet(t);

@@ -27,6 +27,7 @@ import type {
   EncryptionDto,
   EventDto,
   HistoryPageDto,
+  HookDto,
   HistoryTransferDto,
   InviteDto,
   KeyStatusDto,
@@ -192,6 +193,16 @@ export interface Backend {
   kick(channel: BufferRef, nick: string, reason: string | null): Promise<void>;
   part(buffer: BufferRef, reason: string | null): Promise<void>;
   setTopic(channel: BufferRef, topic: string): Promise<void>;
+  /** `/hook add <name>` (SPEC §8.12): make a webhook into this channel; returns its link, a
+   *  bearer capability for whatever will post. Creator or op in a listed channel; any member
+   *  in a secret one. */
+  hookAdd(channel: BufferRef, name: string): Promise<string>;
+  /** `/hook list`: the channel's webhooks. */
+  hooks(channel: BufferRef): Promise<HookDto[]>;
+  /** `/hook link <name>`: the link again; only on the device that made the hook. */
+  hookLink(channel: BufferRef, name: string): Promise<string>;
+  /** `/hook remove <name>`: revoke it (its maker, the channel's creator or an op). */
+  hookRemove(channel: BufferRef, name: string): Promise<void>;
   /** Listed channels only, by their creator or a network op (`can_manage` in listChannels).
    *  Returns the same buffer (a channel is its group); a `buffer_renamed` event brings the new title. */
   renameChannel(channel: BufferRef, newName: string): Promise<BufferRef>;

@@ -981,6 +981,33 @@ pub async fn set_channel_invite_only(state: State<'_, AppState>, channel: Buffer
     Ok(())
 }
 
+/// `/hook add <name>`: a webhook posting into this channel (SPEC §8.12). Returns the hook
+/// link: a bearer capability for whatever will post, shown in a sheet, never put anywhere
+/// unasked.
+#[tauri::command]
+pub async fn hook_add(state: State<'_, AppState>, channel: BufferRef, name: String) -> R<String> {
+    Ok(state.client().await?.hook_add(&buf(&channel)?, &name).await?)
+}
+
+/// `/hook list`: this channel's webhooks.
+#[tauri::command]
+pub async fn hooks(state: State<'_, AppState>, channel: BufferRef) -> R<Vec<HookDto>> {
+    Ok(state.client().await?.hooks(&buf(&channel)?).await?.iter().map(HookDto::from).collect())
+}
+
+/// `/hook link <name>`: the link again (only on the device that made the hook).
+#[tauri::command]
+pub async fn hook_link(state: State<'_, AppState>, channel: BufferRef, name: String) -> R<String> {
+    Ok(state.client().await?.hook_link(&buf(&channel)?, &name).await?)
+}
+
+/// `/hook remove <name>`: revoke a webhook (its maker, the channel's creator or an op).
+#[tauri::command]
+pub async fn hook_remove(state: State<'_, AppState>, channel: BufferRef, name: String) -> R<()> {
+    state.client().await?.hook_remove(&buf(&channel)?, &name).await?;
+    Ok(())
+}
+
 /// `/group <name>` / `/ungroup`: file a listed channel under a sidebar group (`None` or
 /// empty = ungroup).
 #[tauri::command]
@@ -1542,6 +1569,10 @@ macro_rules! bridge_handlers {
             $crate::bridge::rename_channel,
             $crate::bridge::set_channel_invite_only,
             $crate::bridge::set_channel_group,
+            $crate::bridge::hook_add,
+            $crate::bridge::hooks,
+            $crate::bridge::hook_link,
+            $crate::bridge::hook_remove,
             $crate::bridge::open_query,
             $crate::bridge::send,
             $crate::bridge::send_action,

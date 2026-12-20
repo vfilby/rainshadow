@@ -16,7 +16,7 @@
 use rainshadow_core::{
     BufferCatchUp, BufferId, BufferInfo, CatchUp, ChannelId, ChannelInfo, ChatLine, ClientError, Compared,
     ComparedMark, DevGroup, DevInvite, DevMailbox, DevMember, DevNetworkInfo, Event, ForYouItem, ForYouReason,
-    HistoryPage, InviteInfo, KeyStatus, LineKind, LineState, Member, MemberChange, MemberChangeKind, MessagePath,
+    HistoryPage, HookInfo, InviteInfo, KeyStatus, LineKind, LineState, Member, MemberChange, MemberChangeKind, MessagePath,
     NetworkId, NetworkInfo, NotifyLevel, PendingInfo, PendingJoinInfo, Reaction, ReadPosition, ServerConnectivity,
     ServerEntry, ThreadSummary,
 };
@@ -1486,5 +1486,35 @@ impl From<ClientError> for ErrorDto {
             ClientError::RecoveryKeyRequired(_) => "recovery_key_required",
         };
         ErrorDto { kind: kind.into(), message: e.to_string() }
+    }
+}
+
+/// A channel's webhook (SPEC §8.12): `/hook list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct HookDto {
+    /// Shown as the sender of its entries, as `~name`.
+    pub name: String,
+    /// Hook ID, base64url.
+    pub id: String,
+    /// The hook link, only on the device that made the hook (it holds the attestation seed,
+    /// which never went to the channel). A bearer capability: whoever holds it can post.
+    pub link: Option<String>,
+    /// Who made it, as shown now.
+    pub created_by: String,
+    pub mine: bool,
+    /// Times its delegated key was rotated (after removals).
+    pub rotations: u32,
+}
+
+impl From<&HookInfo> for HookDto {
+    fn from(h: &HookInfo) -> Self {
+        HookDto {
+            name: clean(&h.name),
+            id: h.id.clone(),
+            link: h.link.clone(),
+            created_by: clean(&h.created_by),
+            mine: h.mine,
+            rotations: u32::try_from(h.rotations).unwrap_or(u32::MAX),
+        }
     }
 }

@@ -6,6 +6,7 @@
   import DeviceLinkDialog from "./dialogs/DeviceLinkDialog.svelte";
   import DevDialog from "./dialogs/DevDialog.svelte";
   import DirectoryDialog from "./dialogs/DirectoryDialog.svelte";
+  import HookLinkDialog from "./dialogs/HookLinkDialog.svelte";
   import InviteDialog from "./dialogs/InviteDialog.svelte";
   import InviteToChannelDialog from "./dialogs/InviteToChannelDialog.svelte";
   import MiscDialogs from "./dialogs/MiscDialogs.svelte";
@@ -49,6 +50,8 @@
       <RecoveryKeyDialog key={d.value} rotated={d.flag ?? false} />
     {:else if d.kind === "recovery_link" && d.network && d.nick && d.link}
       <RecoveryLinkDialog network={d.network} nick={d.nick} link={d.link} />
+    {:else if d.kind === "hook_link" && d.channel && d.value && d.link}
+      <HookLinkDialog channel={d.channel} name={d.value} link={d.link} fresh={d.flag ?? false} />
     {:else if d.kind === "settings"}
       <SettingsDialog section={d.value ?? null} />
     {:else if d.kind === "switcher"}

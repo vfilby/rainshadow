@@ -435,6 +435,86 @@
     "input": "/recovery bogus"
   },
   {
+    "input": "/hook",
+    "ok": {
+      "kind": "hook_list"
+    }
+  },
+  {
+    "input": "/hook list",
+    "ok": {
+      "kind": "hook_list"
+    }
+  },
+  {
+    "input": "/hooks",
+    "ok": {
+      "kind": "hook_list"
+    }
+  },
+  {
+    "input": "/webhook add ci",
+    "ok": {
+      "args": "ci",
+      "kind": "hook_add"
+    }
+  },
+  {
+    "input": "/hook add ci",
+    "ok": {
+      "args": "ci",
+      "kind": "hook_add"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/hook add"
+  },
+  {
+    "error": "usage",
+    "input": "/hook add two words"
+  },
+  {
+    "input": "/hook link ci",
+    "ok": {
+      "args": "ci",
+      "kind": "hook_link"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/hook link"
+  },
+  {
+    "input": "/hook remove ci",
+    "ok": {
+      "args": "ci",
+      "kind": "hook_remove"
+    }
+  },
+  {
+    "input": "/hook rm ci",
+    "ok": {
+      "args": "ci",
+      "kind": "hook_remove"
+    }
+  },
+  {
+    "input": "/hook del ci",
+    "ok": {
+      "args": "ci",
+      "kind": "hook_remove"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/hook remove"
+  },
+  {
+    "error": "usage",
+    "input": "/hook bogus"
+  },
+  {
     "error": "usage",
     "input": "/network bogus"
   },

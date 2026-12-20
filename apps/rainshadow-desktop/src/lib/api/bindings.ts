@@ -449,6 +449,29 @@ export type DeviceDto = { name: string,
  */
 fingerprint: string, this_device: boolean, };
 
+export type HookDto = { 
+/**
+ * Shown as the sender of its entries, as `~name`.
+ */
+name: string, 
+/**
+ * Hook ID, base64url.
+ */
+id: string, 
+/**
+ * The hook link, only on the device that made the hook (it holds the attestation seed,
+ * which never went to the channel). A bearer capability: whoever holds it can post.
+ */
+link: string | null, 
+/**
+ * Who made it, as shown now.
+ */
+created_by: string, mine: boolean, 
+/**
+ * Times its delegated key was rotated (after removals).
+ */
+rotations: number, };
+
 export type DeviceLinkRequestDto = { network: string, name: string, 
 /**
  * Grouped hex.

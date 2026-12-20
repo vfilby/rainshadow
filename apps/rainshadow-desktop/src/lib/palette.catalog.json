@@ -366,6 +366,30 @@
     "args": "optional"
   },
   {
+    "name": "hook add",
+    "usage": "/hook add <name>",
+    "what": "make a webhook that posts into this channel; its link goes to rainshadow-hook",
+    "args": "required"
+  },
+  {
+    "name": "hook list",
+    "usage": "/hook list",
+    "what": "this channel's webhooks",
+    "args": "none"
+  },
+  {
+    "name": "hook link",
+    "usage": "/hook link <name>",
+    "what": "a webhook's link again (only where it was made)",
+    "args": "required"
+  },
+  {
+    "name": "hook remove",
+    "usage": "/hook remove <name>",
+    "what": "revoke a webhook: its link stops working",
+    "args": "required"
+  },
+  {
     "name": "highlight",
     "usage": "/highlight [list] | add <word> | del <word>",
     "what": "words that count as mentioning you",

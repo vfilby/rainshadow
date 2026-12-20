@@ -117,6 +117,39 @@ describe("dispatch", () => {
     expect(await submit(app, "/whois nobody", here())).toMatch(/no such nick/);
   });
 
+  it("/hook add opens the link sheet and puts nothing in the buffer; list, link and remove follow", async () => {
+    const { app, be, here } = await boot();
+    expect(app.current!.dto.title).toBe("#general"); // mine: creator or op may add hooks
+    expect(await submit(app, "/hook add ci", here())).toBeNull();
+    expect(app.dialog).toMatchObject({ kind: "hook_link", channel: here().buffer, value: "ci", flag: true });
+    expect(app.dialog!.link).toMatch(/^rainshadow:\/\/.+\/hook\?/);
+    // the link is a bearer capability: never printed where scrollback would keep it
+    expect(app.current!.lines.some((l) => l.text.includes("rainshadow://"))).toBe(false);
+    app.close();
+    expect(await submit(app, "/hook add ci", here())).toMatch(/already has a hook named ci/);
+    expect(await submit(app, "/hook add blackberry", here())).toMatch(/member's nick/);
+    expect(await submit(app, "/hook", here())).toBeNull();
+    await tick();
+    expect(app.current!.lines.at(-1)!.text).toMatch(/^~ci {2}\(added by you; key rotated 0 times\)/);
+    expect(await submit(app, "/hook link ci", here())).toBeNull();
+    expect(app.dialog).toMatchObject({ kind: "hook_link", value: "ci", flag: false });
+    app.close();
+    expect(await submit(app, "/hook link nope", here())).toMatch(/no webhook named nope/);
+    expect(await submit(app, "/hook remove ci", here())).toBeNull();
+    await tick();
+    expect(app.current!.lines.at(-1)!.text).toMatch(/webhook ~ci removed/);
+    expect(await submit(app, "/hook list", here())).toBeNull();
+    await tick();
+    expect(app.current!.lines.at(-1)!.text).toMatch(/no webhooks here/);
+    // offline: the error shows under the composer and no sheet opens
+    be.setReachable(false);
+    expect(await submit(app, "/hook add later", here())).toMatch(/offline|reach/i);
+    expect(app.dialog).toBeNull();
+    // not in a channel: told so
+    await app.switchTo("status");
+    expect(await submit(app, "/hook add ci", here())).toMatch(/works in channels/);
+  });
+
   it("/device link opens the sheet with the link, and puts nothing in the buffer", async () => {
     const { app, be, here } = await boot();
     const lines = app.current!.lines.length;

@@ -31,6 +31,10 @@ older clients ignore webhook entries but count them toward the join cap (SPEC §
   relays on its `--push-relays` list (`RAINSHADOW_PUSH_RELAYS`); empty by default.
 - New binary `rainshadow-hook`, in the Linux release tarballs; new server options; schema 5
   (migrated in place).
+- Desktop: the `/hook` commands work there too. `/hook add` and `/hook link` open a sheet
+  with the link and a Copy button (concealed and cleared like a device link; nothing goes
+  into the buffer); `/hook list` and `/hook remove` print in the channel. The command
+  palette lists them. Phones show webhook entries but don't manage webhooks yet.
 
 ### Notification bursts, one entry per message
 

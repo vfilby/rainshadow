@@ -11,22 +11,24 @@ and plain text are formatted; anything else shows its size and type.
 
 ## Make a webhook
 
-In the channel, in the terminal client:
+In the channel, in the desktop app or the terminal client:
 
 ```
 /hook add ci
 ```
 
-You get a **hook link** that starts with `rainshadow://` and ends in `/hook?…`. It is put
-on your clipboard where that works. Whoever holds the link can post into the channel, so
-treat it like a password. Only the device that ran `/hook add` can show the link again
+You get a **hook link** that starts with `rainshadow://` and ends in `/hook?…`. The
+terminal client prints it and puts it on your clipboard where that works; the desktop app
+opens a sheet with the link and a Copy button, and the copy is hidden from clipboard
+history and cleared after two minutes. Whoever holds the link can post into the channel,
+so treat it like a password. Only the device that ran `/hook add` can show the link again
 (`/hook link ci`). If the link is lost, `/hook remove ci` and make a new one.
 
 In a listed channel, its creator or a network op can add webhooks. In a secret channel, any
 member can. A channel has at most 16, and a hook can't be named like a member.
 
-The desktop and phone apps show webhook entries but don't manage webhooks yet; use the
-terminal client for `/hook` commands.
+The phone apps show webhook entries but don't manage webhooks yet; use the desktop app or
+the terminal client for `/hook` commands.
 
 ## Post to it
 

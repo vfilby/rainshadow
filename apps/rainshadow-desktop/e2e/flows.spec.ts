@@ -200,6 +200,36 @@ test.describe("device link (SPEC §3.2)", () => {
     expect(await page.getByTestId("line").count()).toBe(lines);
   });
 
+  test("/hook add shows the link in a sheet with a copy button; nothing lands in the buffer @webkit", async ({ page }) => {
+    await shell(page);
+    await page.locator('[data-testid^="buf-#general"]').first().click();
+    const lines = await page.getByTestId("line").count();
+    await page.getByTestId("composer").fill("/hook add ci");
+    await page.getByTestId("composer").press("Enter");
+    const dlg = page.getByTestId("hook-link-dialog");
+    await expect(dlg).toBeVisible();
+    await expect(dlg).toContainText("~ci can post into #general now");
+    await expect(page.getByTestId("hook-link")).toHaveValue(/^rainshadow:\/\/.+\/hook\?/);
+    await expect(dlg).toContainText("rainshadow-hook send");
+    await expect(page.getByTestId("copy-hook-link")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dlg).toBeHidden();
+    // the channel is told who added it, but never the link
+    const messages = page.getByTestId("messages");
+    await expect(messages).toContainText("webhook ~ci added by tahlequah");
+    await expect(messages).not.toContainText("rainshadow://");
+    expect(await page.getByTestId("line").count()).toBeGreaterThanOrEqual(lines);
+    // /hook link opens it again; /hook remove says so in the buffer
+    await page.getByTestId("composer").fill("/hook link ci");
+    await page.getByTestId("composer").press("Enter");
+    await expect(dlg).toBeVisible();
+    await expect(dlg).toContainText("The link for ~ci");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("composer").fill("/hook remove ci");
+    await page.getByTestId("composer").press("Enter");
+    await expect(messages).toContainText("webhook ~ci removed; its link no longer works");
+  });
+
   test("quitting while the new device's history is still going out asks first @webkit", async ({ page }) => {
     await shell(page);
     await page.locator('[data-testid^="buf-#general"]').first().click();
