@@ -53,6 +53,7 @@ impl TempDb {
              ALTER TABLE mailboxes DROP COLUMN kind",
         )
         .unwrap();
+        c.execute_batch("DROP INDEX entries_hooks; ALTER TABLE entries DROP COLUMN is_hook").unwrap();
         c.pragma_update(None, "user_version", 0u32).unwrap();
     }
 
@@ -60,8 +61,13 @@ impl TempDb {
     /// mailboxes) wrote.
     fn make_schema_2(&self) {
         let c = rusqlite::Connection::open(&self.path).unwrap();
-        c.execute_batch("DROP INDEX entries_digest; ALTER TABLE entries DROP COLUMN digest")
-            .unwrap();
+        // Undo what schemas 3 and 5 added to `entries` (4 and 5's tables are created
+        // idempotently, so they may stay).
+        c.execute_batch(
+            "DROP INDEX entries_digest; ALTER TABLE entries DROP COLUMN digest;
+             DROP INDEX entries_hooks; ALTER TABLE entries DROP COLUMN is_hook",
+        )
+        .unwrap();
         c.pragma_update(None, "user_version", 2u32).unwrap();
     }
 }
