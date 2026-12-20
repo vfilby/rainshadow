@@ -29,7 +29,8 @@ older clients ignore webhook entries but count them toward the join cap (SPEC §
   moves it. What the server learns about a hooked channel is in SPEC §13.
 - Phones that want every line are woken for webhook entries: the server posts wakes to
   relays on its `--push-relays` list (`RAINSHADOW_PUSH_RELAYS`); empty by default.
-- New binary `rainshadow-hook`; new server options; schema 5 (migrated in place).
+- New binary `rainshadow-hook`, in the Linux release tarballs; new server options; schema 5
+  (migrated in place).
 
 ### Notification bursts, one entry per message
 

@@ -111,8 +111,9 @@ To update later, run `brew upgrade rainshadow`. The same formula also installs
 
 #### Linux
 
-On Linux, every release includes a tarball with `rainshadow` and `rainshadow-server`. The
-binaries are statically linked and run on any distribution, on x86_64 and 64-bit Arm.
+On Linux, every release includes a tarball with `rainshadow`, `rainshadow-server` and the
+webhook sealer `rainshadow-hook`. The binaries are statically linked and run on any
+distribution, on x86_64 and 64-bit Arm.
 
 1. From the [latest release](https://github.com/vfilby/rainshadow/releases/latest), download
    `rainshadow-X.Y.Z-linux-x86_64.tar.gz` or `rainshadow-X.Y.Z-linux-aarch64.tar.gz` for your

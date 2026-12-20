@@ -30,8 +30,10 @@ terminal client for `/hook` commands.
 
 ## Post to it
 
-Install `rainshadow-hook` (it ships with the server and client releases). It needs the link,
-as `--link` or in `RAINSHADOW_HOOK_LINK`.
+Install `rainshadow-hook`. Linux release tarballs carry it next to `rainshadow` and
+`rainshadow-server`; elsewhere build it with `cargo build --release -p rainshadow-hook`
+(see [Build from source](Build-from-source)). It needs the link, as `--link` or in
+`RAINSHADOW_HOOK_LINK`.
 
 **From a script, a cron job, or CI.** The payload is encrypted where it is made, so nothing
 but your own machine ever holds it in the clear:

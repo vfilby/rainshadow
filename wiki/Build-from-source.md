@@ -173,7 +173,7 @@ Every push to `main` is a release. GitHub Actions does the following:
 | `images.yml` | Runs the server-side tests, then publishes the server and push relay images to GHCR, tagged `X.Y.Z`, `X.Y`, and `latest`. |
 | `desktop.yml` | Builds the desktop app and publishes GitHub release `vX.Y.Z` with a universal macOS `.dmg` and `.zip` (`SHA256SUMS`), a Windows installer and `.msi` (`SHA256SUMS-windows`), and a Linux AppImage and `.deb` (`SHA256SUMS-linux-desktop`). |
 | `android.yml` | Builds the APK and attaches it to the same release, once a release key exists. |
-| `linux.yml` | Builds static `rainshadow` and `rainshadow-server` binaries for x86_64 and aarch64 Linux and attaches the tarballs and `SHA256SUMS-linux` to the same release. |
+| `linux.yml` | Builds static `rainshadow`, `rainshadow-server` and `rainshadow-hook` binaries for x86_64 and aarch64 Linux and attaches the tarballs and `SHA256SUMS-linux` to the same release. |
 | `ios-testflight.yml` | Tests the iOS bridge, then uploads a build to TestFlight, once signing secrets exist. |
 | `wiki.yml` | Publishes the `wiki/` directory to this wiki. |
 
