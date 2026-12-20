@@ -144,9 +144,12 @@ struct ChatView: View {
         }
     }
 
-    /// Same sender within five minutes: no repeated nick header (Letter layout).
+    /// Same sender within five minutes: no repeated nick header (Letter layout). A webhook
+    /// entry (nick `~name`, no member behind it) is its own event: it never joins a run,
+    /// so each keeps its name and time.
     private func continues(_ prev: ChatLine?, _ l: ChatLine) -> Bool {
-        guard let p = prev, p.kind == .privmsg, l.kind == .privmsg, p.from == l.from, p.change == nil else { return false }
+        guard let p = prev, p.kind == .privmsg, l.kind == .privmsg, p.change == nil else { return false }
+        guard let from = l.from, p.from == from else { return false }
         return l.tsMs - p.tsMs < 5 * 60 * 1000
     }
 

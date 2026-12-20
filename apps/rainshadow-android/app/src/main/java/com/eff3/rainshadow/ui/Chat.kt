@@ -190,9 +190,12 @@ private fun Messages(buffer: BufferRef, lines: List<ChatLine>, modifier: Modifie
     }
 }
 
-/** Same sender within five minutes: no repeated nick header (Letter layout). */
+/** Same sender within five minutes: no repeated nick header (Letter layout). A webhook entry
+ *  (nick `~name`, no member behind it) is its own event: it never joins a run, so each keeps
+ *  its name and time. */
 private fun continues(prev: ChatLine?, l: ChatLine): Boolean {
-    if (prev == null || prev.kind != "privmsg" || l.kind != "privmsg" || prev.from != l.from || prev.change != null) return false
+    if (prev == null || prev.kind != "privmsg" || l.kind != "privmsg" || prev.change != null) return false
+    if (l.from == null || prev.from != l.from) return false
     return l.tsMs - prev.tsMs < 5 * 60 * 1000
 }
 

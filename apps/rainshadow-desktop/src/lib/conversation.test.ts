@@ -55,6 +55,13 @@ describe("run grouping", () => {
     expect(rows.map((r) => r.type === "line" && r.head)).toEqual([true, false, false, true, true]);
   });
 
+  it("webhook entries never fold: each keeps its name and time", () => {
+    const hook = (atMin: number) => line("~ci", atMin, { from: null });
+    const ls = [hook(0), hook(1), hook(2), line("blackberry", 3), line("blackberry", 4), hook(5), line("blackberry", 6)];
+    const rows = buildRows(ls, { density: "letter" }).filter((r) => r.type === "line");
+    expect(rows.map((r) => r.type === "line" && r.head)).toEqual([true, true, true, true, false, true, true]);
+  });
+
   it("a gap of 5 minutes or more starts a new run", () => {
     const rows = buildRows([line("blackberry", 0), line("blackberry", 5)], { density: "letter" }).filter((r) => r.type === "line");
     expect(rows.map((r) => r.type === "line" && r.head)).toEqual([true, true]);

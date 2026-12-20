@@ -44,6 +44,15 @@ function sender(l: RowLine): string {
   return l.from ?? `nick:${l.nick}`;
 }
 
+/** How a webhook's lines name their sender (core `HOOK_NICK_PREFIX`); no nick starts like this. */
+export const HOOK_NICK_PREFIX = "~";
+
+/** A webhook entry (SPEC §8.12). Each one is its own event, so it never joins a run: it
+ *  keeps its name and time, and the line after it starts fresh too. */
+export function isHookLine(l: Pick<RowLine, "kind" | "nick">): boolean {
+  return l.kind === "privmsg" && l.nick.startsWith(HOOK_NICK_PREFIX);
+}
+
 /** A line's seam: core's member change (C16, `change`), else derived from a channel's
  *  membership notice (lines from before C16 was recorded). */
 export function seamOf(l: RowLine, channel: boolean, myNick: string | null): Seam | null {
@@ -150,6 +159,8 @@ export function buildRows<L extends RowLine>(
       prev.kind !== l.kind ||
       l.kind !== "privmsg" ||
       sender(prev) !== sender(l) ||
+      isHookLine(l) ||
+      isHookLine(prev) ||
       l.ts_ms - prev.ts_ms >= RUN_GAP_MS ||
       out[out.length - 1]!.type !== "line";
     out.push({ type: "line", key: l._k, line: l, head });

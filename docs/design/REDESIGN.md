@@ -106,6 +106,7 @@ Shorthand: `calm P1` = proposal calm, item P1. Core gaps continue GUI.md §8's n
 
 - **Letter** (calm P1): 66ch measure centred with a 64px time gutter; runs (same sender, < 5 min,
   no day break or event between) with one name + time; per-line time on hover/focus in the gutter.
+  Webhook entries (`~name`) never form runs: each is its own event with its own name and time.
   Body 14.5/1.55.
 - **Log** (calm P2): today's IRC line, with ghost timestamps, quiet colours, same dividers.
 - **Weather line** (calm P5): adjacent joins/parts/nick/topic notices fold into one faint line, click
