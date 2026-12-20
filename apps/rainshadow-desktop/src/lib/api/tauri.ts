@@ -168,6 +168,7 @@ export class TauriBackend implements Backend {
   fileMedia = (buffer: BufferRef, id: string) => invoke<ArrayBuffer>("file_media", { buffer, id });
   filePdf = (buffer: BufferRef, id: string) => invoke<ArrayBuffer>("file_pdf", { buffer, id });
   openFile = (path: string) => invoke<void>("open_file", { path });
+  openLink = (url: string) => invoke<void>("open_link", { url });
 
   buffers = () => invoke<BufferDto[]>("buffers");
   markRead = (buffer: BufferRef) => invoke<void>("mark_read", { buffer });

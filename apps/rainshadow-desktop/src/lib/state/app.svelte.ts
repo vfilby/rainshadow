@@ -1381,6 +1381,16 @@ export class AppState {
     }
   }
 
+  /** Open a link from a message in the browser (a click on it, or `o` on a selected line
+   *  without a file). Only http(s); the bridge refuses the rest (toasted). */
+  async openLink(url: string): Promise<void> {
+    try {
+      await this.backend.openLink(url);
+    } catch (e) {
+      this.toast(errText(e));
+    }
+  }
+
   /** My last editable line in a buffer (↑ in an empty composer). */
   lastMine(key: string = this.currentKey): UiLine | undefined {
     const v = this.view(key);

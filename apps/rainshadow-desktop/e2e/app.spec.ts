@@ -400,6 +400,21 @@ test.describe("rainshadow desktop", () => {
     await expect(l.locator(".md-link")).toHaveText("docs");
     await expect(l.locator(".md-href")).toHaveText(" (https://ex.org/d)");
     await expect(l).not.toContainText("**");
+    // a click opens the link through the bridge, never in the webview
+    await expect(l.locator("a.md-link")).toHaveAttribute("href", "https://ex.org/d");
+    await l.locator("a.md-link").click();
+    type Mock = { __rainshadowMock: { linksOpened: string[] } };
+    await expect.poll(() => page.evaluate(() => (globalThis as unknown as Mock).__rainshadowMock.linksOpened)).toEqual(["https://ex.org/d"]);
+    await expect(page).toHaveURL(/localhost|127\.0\.0\.1/);
+    await expect(composer(page)).toBeVisible();
+    // `o` on the selected line opens its first link too (⌥↑ lands on the bot's reply; one up is mine)
+    await composer(page).press("Alt+ArrowUp");
+    const mode = page.getByTestId("select-mode");
+    for (let i = 0; i < 3 && !(await mode.textContent())?.includes("open link"); i++) await page.keyboard.press("ArrowUp");
+    await expect(mode).toContainText("open link");
+    await page.keyboard.press("o");
+    await expect.poll(() => page.evaluate(() => (globalThis as unknown as Mock).__rainshadowMock.linksOpened.length)).toBe(2);
+    await page.keyboard.press("Escape");
     // blocks: lists, quotes, code
     await composer(page).fill("steps:");
     await composer(page).press("Shift+Enter");

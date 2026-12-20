@@ -5,7 +5,8 @@
 // Line-oriented like chat: every line is its own block. Blocks: paragraphs, `#`–`###`
 // headings, `> ` quotes, `- `/`* `/`+ ` and `1.`/`1)` list items, fenced ``` code (unclosed
 // stays literal). Inline: **bold**, *italic*/_italic_, ***both***, ~~strike~~, `code`,
-// [text](https://…) and bare http(s) links, `\` escapes. Links are data: never opened or fetched.
+// [text](https://…) and bare http(s) links, `\` escapes. Links are data here: never fetched;
+// the desktop opens one in the browser when the reader clicks it (Markdown.svelte, `open_link`).
 
 export interface MdSpan {
   text: string;
@@ -315,6 +316,16 @@ function inlineInto(c: string[], st: Style, link: string | null, out: MdSpan[]):
     i++;
   }
   flush();
+}
+
+/** The first link in a message (`o` on a selected line opens it), or null. */
+export function firstLink(text: string): string | null {
+  for (const b of parseMarkdown(text)) {
+    if (b.kind === "code") continue;
+    const s = b.spans.find((x) => x.link);
+    if (s?.link) return s.link;
+  }
+  return null;
 }
 
 /** Text with the markup removed (reply quotes, snippets). */

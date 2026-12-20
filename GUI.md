@@ -97,8 +97,10 @@ and ⌘0, not from the sidebar. It holds global notices and errors.
   the app's `src/lib/markdown.ts` is a port checked against Rust-generated fixtures):
   `**bold**`, `*italic*`/`_italic_`, `~~strike~~`, `` `code` ``, fenced code blocks, `> ` quotes,
   `-`/`1.` lists, `#`–`###` headings, `[text](https://…)` and bare links. Line-oriented (every
-  line stays a line); `_` only on word boundaries. Links are never opened or fetched, and a
-  label that differs from its URL shows the URL after it. Notices, reply quotes, search
+  line stays a line); `_` only on word boundaries. Links are never fetched; a label that
+  differs from its URL shows the URL after it. A click (or `o` on a selected line without a
+  file) opens the link in the browser through the bridge (`open_link`, http(s) only, never
+  the webview). Notices, reply quotes, search
   snippets and notifications show plain text. Topics render inline markdown.
 - `/me` → `* nick text` in italics; notices (`-->`, `<--`, `--`) dimmed, full-width.
 - Replies: a one-line `↳ parent-nick: snippet` quote above the text (click → scroll to parent).

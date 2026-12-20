@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import fuzzyCases from "./fuzzy.fixture.json";
 import { fuzzyScore } from "./format";
 import fixture from "./markdown.fixture.json";
-import { mdPlain, parseMarkdown } from "./markdown";
+import { firstLink, mdPlain, parseMarkdown } from "./markdown";
 
 describe("parseMarkdown matches rainshadow-commands", () => {
   for (const c of fixture) {
@@ -13,6 +13,16 @@ describe("parseMarkdown matches rainshadow-commands", () => {
       expect(mdPlain(c.input)).toBe(c.plain);
     });
   }
+});
+
+describe("firstLink", () => {
+  it("finds the first link, labelled or bare, outside code", () => {
+    expect(firstLink("see [the run](https://a.b/r/1) and https://a.b/r/2")).toBe("https://a.b/r/1");
+    expect(firstLink("ci failed: https://github.com/x/y/actions/runs/5.")).toBe("https://github.com/x/y/actions/runs/5");
+    expect(firstLink("`https://a.b/in-code` then https://a.b/real")).toBe("https://a.b/real");
+    expect(firstLink("```\nhttps://a.b/fenced\n```\nhttps://a.b/after")).toBe("https://a.b/after");
+    expect(firstLink("no links here")).toBeNull();
+  });
 });
 
 describe("bare URLs", () => {

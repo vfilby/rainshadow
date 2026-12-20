@@ -235,6 +235,8 @@ export interface Backend {
   filePdf(buffer: BufferRef, id: string): Promise<ArrayBuffer>;
   /** Open a path `saveFile` returned with its default app; rejects `not_permitted` for apps/scripts. */
   openFile(path: string): Promise<void>;
+  /** Open an http(s) link from a message in the browser; any other scheme rejects `invalid`. */
+  openLink(url: string): Promise<void>;
 
   // local state
   buffers(): Promise<BufferDto[]>;

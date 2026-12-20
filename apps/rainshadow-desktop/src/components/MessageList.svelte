@@ -25,7 +25,7 @@
     type Row,
   } from "../lib/conversation";
   import { dayLabel, hhmm } from "../lib/format";
-  import { mdPlain } from "../lib/markdown";
+  import { firstLink, mdPlain } from "../lib/markdown";
   import { threadRoot, type BufView, type UiLine } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
   import {
@@ -273,7 +273,8 @@
     const k = t.parentElement?.dataset.k;
     const l = selectable.find((x) => x._k === k);
     if (!l) return;
-    const a = selectAction(e, { mine: l.mine, id: l.id, hasThread: l.reply_count > 0, hasFile: !!l.file });
+    const link = l.file ? null : firstLink(l.text);
+    const a = selectAction(e, { mine: l.mine, id: l.id, hasThread: l.reply_count > 0, hasFile: !!l.file, hasLink: !!link });
     if (!a) return;
     e.preventDefault();
     e.stopPropagation();
@@ -298,7 +299,8 @@
         if (l.id) void app.saveFile(view.dto.id, l.id).catch(() => {}); // toasted
         return;
       case "open":
-        if (l.id) void app.openFile(view.dto.id, l.id).catch(() => {});
+        if (link) void app.openLink(link);
+        else if (l.id) void app.openFile(view.dto.id, l.id).catch(() => {});
         return;
       case "copy":
         if (l.id) void copyText(app.backend, l.id).then((ok) => ok && app.toast(`copied message id ${l.id!.slice(0, 6)}`));

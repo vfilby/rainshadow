@@ -1192,6 +1192,19 @@ pub async fn open_file(state: State<'_, AppState>, path: String) -> R<()> {
         .map_err(|e| ErrorDto { kind: "io".into(), message: format!("opening {path}: {e}") })
 }
 
+/// Open a link from a message in the default browser (the platform's opener, as
+/// [`open_file`]). Only `http` and `https` (`dto::web_link`): no `file:`, no custom schemes,
+/// nothing that could run a program or hand a URL to another app. rainshadow itself still
+/// never fetches a link; the browser does, when the reader clicks.
+#[tauri::command]
+pub async fn open_link(url: String) -> R<()> {
+    if !crate::dto::web_link(&url) {
+        return Err(ErrorDto::invalid("only http and https links are opened"));
+    }
+    tauri_plugin_opener::open_url(&url, None::<&str>)
+        .map_err(|e| ErrorDto { kind: "io".into(), message: format!("opening the link: {e}") })
+}
+
 /// `%XX` decoding (UTF-8), for the file metadata header.
 fn percent_decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
@@ -1583,6 +1596,7 @@ macro_rules! bridge_handlers {
             $crate::bridge::file_media,
             $crate::bridge::file_pdf,
             $crate::bridge::open_file,
+            $crate::bridge::open_link,
             $crate::bridge::edit,
             $crate::bridge::react,
             $crate::bridge::buffers,

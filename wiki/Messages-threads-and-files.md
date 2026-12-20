@@ -30,8 +30,10 @@ Messages use Markdown in every client:
 | Heading | `# ` at the start of a line |
 | Link | `[text](https://…)` |
 
-Links are shown but never opened or fetched by rainshadow, and the full URL is always
-visible. This means a link's label can't hide where it points.
+rainshadow never fetches a link (no previews), and the full URL is always visible, so a
+label can't hide where it points. On the desktop, click a link to open it in your browser,
+or select the line (⌥↑) and press `o`. Only `http` and `https` links open. The phone apps
+show links but don't open them yet.
 
 ## Message IDs
 

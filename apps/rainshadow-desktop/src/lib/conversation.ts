@@ -343,7 +343,7 @@ export type SelectAction =
  */
 export function selectAction(
   e: { key: string; code?: string; altKey?: boolean; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean },
-  line: { mine: boolean; id: string | null; hasThread: boolean; hasFile?: boolean },
+  line: { mine: boolean; id: string | null; hasThread: boolean; hasFile?: boolean; hasLink?: boolean },
 ): SelectAction | null {
   if (e.metaKey || e.ctrlKey) return null;
   if (e.key === "ArrowUp") return "up";
@@ -372,7 +372,7 @@ export function selectAction(
     case "s":
       return line.hasFile ? "save" : null;
     case "o":
-      return line.hasFile ? "open" : null;
+      return line.hasFile || line.hasLink ? "open" : null;
   }
   return null;
 }
@@ -381,14 +381,16 @@ export function selectAction(
 export type LineCommand = { action: "react" | "edit" | "why" | "copy" | "unread"; n: number };
 
 /** The composer's mode line while selecting: which keys apply to this line (s and o only
- *  on a line with a file). */
+ *  on a line with a file; o alone on a line with a link). */
 export function selectKeys(line: {
   mine: boolean;
   id: string | null;
   file?: unknown;
+  link?: boolean;
 }): Array<{ key: string; word: string; on: boolean }> {
   const id = !!line.id;
   const file = id && !!line.file;
+  const link = id && !file && !!line.link;
   return [
     { key: "r", word: "reply", on: id },
     { key: "t", word: "thread", on: id },
@@ -402,6 +404,8 @@ export function selectKeys(line: {
           { key: "s", word: "save", on: true },
           { key: "o", word: "open", on: true },
         ]
-      : []),
+      : link
+        ? [{ key: "o", word: "open link", on: true }]
+        : []),
   ];
 }

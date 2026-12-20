@@ -98,7 +98,7 @@ export const KEYS: KeyRow[] = [
   { id: "back", section: "move around", what: "back / forward through where you've been", mac: ["⌘[", "⌘]"], terminal: [], command: [], change: "changed" },
   { id: "regions", section: "move around", what: "move between sidebar, messages and composer", mac: ["F6"], terminal: [], command: [], change: "new" },
   { id: "select_line", section: "lines", what: "select a line, then r reply · t thread · + react · e edit · y copy id · u unread · i why", mac: ["⌥↑", "⌥↓"], terminal: ["Alt-↑", "Alt-↓"], command: ["/reply", "/thread", "/react", "/edit", "/why"], change: "changed" },
-  { id: "file_line", section: "lines", what: "on a selected file line: s save to Downloads · o open", mac: ["s", "o"], terminal: ["s", "o"], command: ["/save", "/open"], change: "new" },
+  { id: "file_line", section: "lines", what: "on a selected file line: s save to Downloads · o open · on a line with a link: o open it in the browser", mac: ["s", "o"], terminal: ["s", "o"], command: ["/save", "/open"], change: "new" },
   { id: "complete", section: "lines", what: "complete a nick, #channel, /command or :emoji", mac: ["⇥"], terminal: ["Tab"], command: [] },
   { id: "history", section: "lines", what: "input history (in an empty composer)", mac: ["↑", "↓"], terminal: ["↑", "↓"], command: [], change: "changed" },
   { id: "edit_last", section: "lines", what: "edit your last message", mac: ["⌥↑", "e"], terminal: ["Alt-↑", "e"], command: ["/edit"] },

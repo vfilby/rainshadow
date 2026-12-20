@@ -250,6 +250,15 @@ describe("select mode keys", () => {
     ]);
     expect(selectKeys({ ...theirs, file: null }).map((k) => k.key)).not.toContain("s");
   });
+  it("o opens the first link on a line without a file", () => {
+    const linked = { ...theirs, hasLink: true };
+    expect(selectAction({ key: "o", code: "KeyO" }, linked)).toBe("open");
+    expect(selectAction({ key: "s", code: "KeyS" }, linked)).toBeNull();
+    expect(selectKeys({ ...theirs, link: true }).slice(-1)).toEqual([{ key: "o", word: "open link", on: true }]);
+    // a file line keeps save/open; the link goes through its anchor
+    expect(selectKeys({ ...theirs, file: {}, link: true }).map((k) => k.word)).toContain("save");
+    expect(selectKeys({ ...theirs, id: null, link: true }).map((k) => k.key)).not.toContain("o");
+  });
   it("mode line dims keys that don't apply", () => {
     const on = selectKeys(theirs).filter((k) => k.on).map((k) => k.key);
     expect(on).toEqual(["r", "t", "+", "y", "u", "i"]);

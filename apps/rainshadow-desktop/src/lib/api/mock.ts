@@ -254,6 +254,7 @@ const NO_CORE = new Set([
   "updateStatus",
   "checkForUpdates",
   "openUpdate",
+  "openLink",
   "mockUpdate",
   "useDataDir",
   "onEvent",
@@ -1817,6 +1818,14 @@ export class MockBackend implements Backend {
     if (!this.saved.includes(path)) throw err("invalid", "invalid input: only files saved from rainshadow can be opened");
     if (!openableName(path)) throw err("not_permitted", `not opened: rainshadow only opens documents, pictures, audio and video from others; it's saved, use Show in ${fileManager()}`);
     this.opened.push(path);
+  }
+
+  /** What openLink "opened" (tests read it). */
+  linksOpened: string[] = [];
+
+  async openLink(url: string) {
+    if (!/^https?:\/\/\S+$/i.test(url)) throw err("invalid", "invalid input: only http and https links are opened");
+    this.linksOpened.push(url);
   }
 
   // ----- local state -----

@@ -326,8 +326,10 @@ All clients treat everything from the network as hostile:
 
 - Control characters, bidirectional overrides, zero-width characters, and similar are removed
   from nicks, messages, topics, and names before display.
-- Links in messages are shown but never opened or fetched. If a link's text differs from its
-  URL, the URL is shown.
+- Links in messages are never fetched, so no preview and no request until you choose. If a
+  link's text differs from its URL, the URL is shown. On the desktop a click hands an `http`
+  or `https` link to your default browser; other schemes are refused, and the app's own
+  window never navigates. The phone apps show links but don't open them yet.
 - Received files are never opened or run automatically. On macOS, saved files are quarantined so
   Gatekeeper checks them. Inline images are shown only if their bytes are PNG, JPEG, GIF, or
   WebP, never SVG.

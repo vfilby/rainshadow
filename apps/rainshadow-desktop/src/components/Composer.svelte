@@ -19,6 +19,7 @@
 <script lang="ts">
   import { bufferKey, humanSize, MAX_FILE_SIZE, shortId, type BufferRef } from "../lib/api";
   import { selectKeys } from "../lib/conversation";
+  import { firstLink } from "../lib/markdown";
   import { submit } from "../lib/dispatch";
   import { pastedName } from "../lib/files";
   import { emojiQueryAt, searchEmoji, shortcodeAt, type EmojiHit } from "../lib/emoji";
@@ -666,7 +667,7 @@
           <b style:color={nickColorVar(sel.nick)}>{sel.nick}</b>
           <span class="mono t">{hhmm(sel.ts_ms)}</span>
           {#if sel.id}<span class="mono id">{shortId(sel.id)}</span>{/if}
-          {#each selectKeys(sel) as k (k.key)}
+          {#each selectKeys({ mine: sel.mine, id: sel.id, file: sel.file, link: !!firstLink(sel.text) }) as k (k.key)}
             <span class="key" class:off={!k.on}><kbd>{k.key}</kbd> {k.word}</span>
           {/each}
           <span class="key right"><kbd>↑↓</kbd> move</span>

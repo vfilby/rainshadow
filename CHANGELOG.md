@@ -8,6 +8,13 @@ release lists its commits.
 
 ## Unreleased
 
+### Desktop: links open
+
+Links in messages and topics are clickable on the desktop: a click opens the link in your
+default browser, and `o` on a selected line opens its first link (`o` still opens the file
+on a file line). Only `http` and `https` links open; the app never fetches a link itself and
+its own window never navigates. The URL is still shown after any label that differs from it.
+
 ### Notifications on Android
 
 The Android app gets notifications through [UnifiedPush](https://unifiedpush.org): a

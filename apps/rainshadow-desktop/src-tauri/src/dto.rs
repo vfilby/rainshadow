@@ -265,6 +265,25 @@ pub fn bindings() -> String {
     out
 }
 
+/// An `http://` or `https://` URL fit to hand to the browser (`open_link`): one line, no
+/// control, format (zero-width, bidi) or space characters, not absurdly long. Every other
+/// scheme is refused, so a message can't open a file, a program or a custom handler.
+pub fn web_link(url: &str) -> bool {
+    use rainshadow_proto::names::is_format_char;
+    const MAX: usize = 8 * 1024;
+    let lower = url.get(..8).map(str::to_ascii_lowercase).unwrap_or_default();
+    let scheme = if lower.starts_with("https://") {
+        8
+    } else if lower.starts_with("http://") {
+        7
+    } else {
+        return false;
+    };
+    url.len() > scheme
+        && url.len() <= MAX
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace() || is_format_char(c))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,6 +307,27 @@ mod tests {
         for bad in ["Installer.app", "run.command", "x.SH", "setup.pkg", "a.dmg", "Makefile", "link.webloc", "a.zip"] {
             assert!(!openable_name(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn web_links_are_http_only() {
+        assert!(web_link("https://github.com/vfilby/rainshadow/actions/runs/1"));
+        assert!(web_link("HTTP://a.b/x?y=1#z"));
+        for bad in [
+            "",
+            "https://",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "rainshadow://x/hook?k",
+            "ftp://a.b/",
+            "https://a.b/x y",
+            "https://a.b/x\u{200b}",
+            "https://a.b/\n",
+            "xhttps://a.b/",
+        ] {
+            assert!(!web_link(bad), "{bad:?}");
+        }
+        assert!(!web_link(&format!("https://a.b/{}", "x".repeat(8 * 1024))));
     }
 
     #[test]
