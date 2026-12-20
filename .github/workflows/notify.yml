@@ -109,6 +109,8 @@ jobs:
           printf 'line=%s\n' "$text" >> "$GITHUB_OUTPUT"
           echo "posting: $text"
 
+      # The newest release that has the tarball: a release is made by whichever build
+      # workflow finishes first, so the latest one may not have its Linux files yet.
       - name: Fetch rainshadow-hook from the latest release
         if: steps.line.outputs.line != ''
         env:
@@ -116,7 +118,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p hook && cd hook
-          gh release download -R "$GITHUB_REPOSITORY" --pattern 'rainshadow-*-linux-x86_64.tar.gz' --pattern SHA256SUMS-linux
+          tag="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" \
+            --jq '[.[] | select(.draft | not) | select(any(.assets[]; .name | test("-linux-x86_64\\.tar\\.gz$")))][0].tag_name // empty')"
+          [ -n "$tag" ] || { echo "no release carries a Linux tarball"; exit 1; }
+          echo "rainshadow-hook from $tag"
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" --pattern 'rainshadow-*-linux-x86_64.tar.gz' --pattern SHA256SUMS-linux
           sha256sum --check --ignore-missing SHA256SUMS-linux
           tar xzf rainshadow-*-linux-x86_64.tar.gz rainshadow-hook
           ./rainshadow-hook --version
