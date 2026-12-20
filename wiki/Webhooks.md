@@ -49,7 +49,10 @@ some-command | rainshadow-hook send --link "$LINK" --stdin
 Add `-H X-GitHub-Event=push` and a GitHub-shaped JSON body if you want it formatted as a
 GitHub event. In a GitHub Actions workflow, put the link in a repository secret and run
 `rainshadow-hook send` as a step; this is the way to connect GitHub without a service of
-your own.
+your own. This repository does that:
+[`notify.yml`](https://github.com/vfilby/rainshadow/blob/main/.github/workflows/notify.yml)
+posts its pull requests and builds to a channel, fetching `rainshadow-hook` from the latest
+release.
 
 **From a provider that can only POST to a URL** (Grafana, Alertmanager, GitHub webhooks
 without Actions). Run a small endpoint somewhere the provider can reach and you control, and

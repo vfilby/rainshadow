@@ -176,6 +176,7 @@ Every push to `main` is a release. GitHub Actions does the following:
 | `linux.yml` | Builds static `rainshadow`, `rainshadow-server` and `rainshadow-hook` binaries for x86_64 and aarch64 Linux and attaches the tarballs and `SHA256SUMS-linux` to the same release. |
 | `ios-testflight.yml` | Tests the iOS bridge, then uploads a build to TestFlight, once signing secrets exist. |
 | `wiki.yml` | Publishes the `wiki/` directory to this wiki. |
+| `notify.yml` | Posts pull requests and finished builds to a rainshadow channel through a [webhook](Webhooks), when the `TFOS_RAINSHADOW_CI_HOOK` secret holds a hook link. |
 
 Release notes by minor version are in
 [`CHANGELOG.md`](https://github.com/vfilby/rainshadow/blob/main/CHANGELOG.md).

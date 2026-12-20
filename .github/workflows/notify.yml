@@ -1,0 +1,128 @@
+# Posts to the project's rainshadow channel through a webhook (wiki: Webhooks) when a pull
+# request opens, comes out of draft or closes, and when a build on main finishes. The hook
+# link is the TFOS_RAINSHADOW_CI_HOOK repository secret; without it the workflow does
+# nothing. The line is sealed on the runner by `rainshadow-hook send` (taken from the
+# latest Linux release tarball), so the rainshadow server never sees it in the clear.
+#
+# What gets posted:
+#   pull request  opened, reopened, marked ready for review, merged, closed without merging.
+#                 pull_request_target so the secret is there for Dependabot and fork PRs;
+#                 nothing from the pull request is checked out or run.
+#   builds        linux, desktop, android, ios-testflight and images, when their run on
+#                 main ends: built, or failed with the run's link. ci only when it fails.
+#   by hand       Run workflow with a line of text, to check the hook works.
+name: notify
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, closed]
+  workflow_run:
+    workflows: [ci, linux, desktop, android, ios-testflight, images]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      text:
+        description: The line to post
+        default: hello from GitHub Actions
+
+permissions:
+  contents: read
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RAINSHADOW_HOOK_LINK: ${{ secrets.TFOS_RAINSHADOW_CI_HOOK }}
+    steps:
+      # The build messages carry the version, which scripts/version.sh counts from the
+      # history, so a build event checks out its own commit on main (never a pull request).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'workflow_run'
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+
+      - name: Work out the line
+        id: line
+        env:
+          INPUT_TEXT: ${{ inputs.text }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RAINSHADOW_HOOK_LINK" ]; then
+            echo "::notice::TFOS_RAINSHADOW_CI_HOOK is not set; nothing posted"
+            exit 0
+          fi
+          text=""
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch)
+              text="$INPUT_TEXT"
+              ;;
+            pull_request_target)
+              action="$(jq -r .action "$GITHUB_EVENT_PATH")"
+              draft="$(jq -r .pull_request.draft "$GITHUB_EVENT_PATH")"
+              merged="$(jq -r .pull_request.merged "$GITHUB_EVENT_PATH")"
+              who="$(jq -r .sender.login "$GITHUB_EVENT_PATH")"
+              number="$(jq -r .number "$GITHUB_EVENT_PATH")"
+              title="$(jq -r .pull_request.title "$GITHUB_EVENT_PATH" | head -1)"
+              url="$(jq -r .pull_request.html_url "$GITHUB_EVENT_PATH")"
+              case "$action" in
+                opened|reopened)
+                  # A draft comes back as ready_for_review when it's worth a look.
+                  [ "$draft" = true ] && exit 0
+                  verb="$action"
+                  ;;
+                ready_for_review) verb="marked ready for review" ;;
+                closed)
+                  if [ "$merged" = true ]; then verb="merged"; else verb="closed without merging"; fi
+                  ;;
+                *) exit 0 ;;
+              esac
+              text="$who $verb pull request #$number: $title $url"
+              ;;
+            workflow_run)
+              run="$(jq -c .workflow_run "$GITHUB_EVENT_PATH")"
+              name="$(jq -r .name <<<"$run")"
+              branch="$(jq -r .head_branch <<<"$run")"
+              event="$(jq -r .event <<<"$run")"
+              conclusion="$(jq -r .conclusion <<<"$run")"
+              url="$(jq -r .html_url <<<"$run")"
+              subject="$(jq -r .head_commit.message <<<"$run" | head -1)"
+              # Only runs of main itself: not ci/images on a pull request, not a branch.
+              { [ "$branch" = main ] && [ "$event" != pull_request ]; } || exit 0
+              case "$conclusion" in cancelled|skipped) exit 0 ;; esac
+              # ci passing is the normal state of main; say so only when it isn't.
+              { [ "$name" = ci ] && [ "$conclusion" = success ]; } && exit 0
+              version="$(scripts/version.sh)"
+              release="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$version"
+              case "$name:$conclusion" in
+                ci:failure)            text="ci failed on main at v$version ($subject): $url" ;;
+                ci:*)                  text="ci $conclusion on main at v$version ($subject): $url" ;;
+                images:success)        text="images v$version pushed to ghcr.io ($subject): $url" ;;
+                ios-testflight:success) text="ios-testflight v$version uploaded to TestFlight ($subject): $url" ;;
+                *:success)             text="$name v$version built ($subject): $release" ;;
+                *)                     text="$name v$version $conclusion ($subject): $url" ;;
+              esac
+              ;;
+          esac
+          [ -n "$text" ] || exit 0
+          printf 'line=%s\n' "$text" >> "$GITHUB_OUTPUT"
+          echo "posting: $text"
+
+      - name: Fetch rainshadow-hook from the latest release
+        if: steps.line.outputs.line != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p hook && cd hook
+          gh release download -R "$GITHUB_REPOSITORY" --pattern 'rainshadow-*-linux-x86_64.tar.gz' --pattern SHA256SUMS-linux
+          sha256sum --check --ignore-missing SHA256SUMS-linux
+          tar xzf rainshadow-*-linux-x86_64.tar.gz rainshadow-hook
+          ./rainshadow-hook --version
+
+      - name: Post it
+        if: steps.line.outputs.line != ''
+        env:
+          LINE: ${{ steps.line.outputs.line }}
+        run: hook/rainshadow-hook send --text "$LINE"

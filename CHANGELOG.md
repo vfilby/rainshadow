@@ -55,6 +55,9 @@ older clients ignore webhook entries but count them toward the join cap (SPEC §
   with the link and a Copy button (concealed and cleared like a device link; nothing goes
   into the buffer); `/hook list` and `/hook remove` print in the channel. The command
   palette lists them. Phones show webhook entries but don't manage webhooks yet.
+- The repository's own CI posts to a rainshadow channel through a webhook
+  (`.github/workflows/notify.yml`): pull requests as they open, come out of draft and
+  close, and each build on main as it finishes.
 
 ### Notification bursts, one entry per message
 
