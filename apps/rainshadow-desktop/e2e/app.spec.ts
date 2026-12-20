@@ -465,9 +465,51 @@ test.describe("rainshadow desktop", () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await page.getByTestId("theme-system").click();
     await expect(page.locator("html")).not.toHaveAttribute("data-theme", /./);
-    await page.getByTestId("font-mono").click();
+    await page.getByTestId("font-monospace").click();
     await expect(page.locator("html")).toHaveAttribute("data-font", "monospace");
     await expect(page.getByTestId("about")).toContainText("mock backend");
+  });
+
+  test("message font, message size and text size in settings", async ({ page }) => {
+    await open(page);
+    await page.getByTestId("open-settings").click();
+    const html = page.locator("html");
+    const fontOf = (sel: string) => page.evaluate((s) => getComputedStyle(document.querySelector(s)!).fontFamily, sel);
+    // the composer and message text follow --font-msg
+    await page.getByTestId("font-serif").click();
+    await expect(html).toHaveAttribute("data-font", "serif");
+    expect(await fontOf("[data-testid=composer]")).toMatch(/serif|New York|Georgia/i);
+    // a custom family: quoted, with the system stack behind it; a bogus one falls back to it
+    await page.getByTestId("font-custom").click();
+    await expect(page.getByTestId("custom-font")).toBeVisible();
+    await page.getByTestId("custom-font").fill('Iosevka"; } body { color: red');
+    await page.getByTestId("custom-font").press("Enter");
+    await expect(page.getByTestId("custom-font")).toHaveValue("Iosevka body color red");
+    expect(await html.evaluate((el) => el.style.getPropertyValue("--font-custom"))).toBe('"Iosevka body color red"');
+    expect(await fontOf("[data-testid=composer]")).toContain('"Iosevka body color red"');
+    expect(await page.evaluate(() => getComputedStyle(document.body).color)).not.toBe("rgb(255, 0, 0)");
+    await page.getByTestId("font-system").click();
+    await expect(html).toHaveAttribute("data-font", "system");
+    expect(await html.evaluate((el) => el.style.getPropertyValue("--font-custom"))).toBe("");
+    // message size reaches the Letter layout (it used to be fixed at 14.5px) and Log
+    const sizeOf = (sel: string) => page.evaluate((s) => getComputedStyle(document.querySelector(s)!).fontSize, sel);
+    await page.getByTestId("font-size").fill("17");
+    await expect(page.getByTestId("settings-dialog")).toContainText("17px");
+    expect(await html.evaluate((el) => el.style.getPropertyValue("--msg-size"))).toBe("17px");
+    expect(await sizeOf("[data-testid=messages] .line.letter")).toBe("18.5px");
+    // text size: CSS zoom on the root in a browser (the app zooms the webview natively)
+    await page.getByTestId("ui-scale").fill("120");
+    await expect(page.getByTestId("settings-dialog")).toContainText("120%");
+    expect(await html.evaluate((el) => el.style.getPropertyValue("zoom"))).toBe("1.2");
+    await page.keyboard.press("ControlOrMeta+=");
+    await expect(page.getByTestId("settings-dialog")).toContainText("130%");
+    await page.keyboard.press("ControlOrMeta+-");
+    await page.keyboard.press("ControlOrMeta+-");
+    await expect(page.getByTestId("settings-dialog")).toContainText("110%");
+    await page.getByTestId("ui-scale-reset").click();
+    await expect(page.getByTestId("settings-dialog")).toContainText("100%");
+    expect(await html.evaluate((el) => el.style.getPropertyValue("zoom"))).toBe("");
+    await expect(page.getByTestId("ui-scale-reset")).toHaveCount(0);
   });
 
   test("search finds messages and jumps to them", async ({ page }) => {

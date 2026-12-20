@@ -406,7 +406,7 @@
   }
   .letter.notice {
     padding-top: 4px;
-    font-size: 12.5px;
+    font-size: calc(var(--read-size, 14.5px) - 2px);
   }
   .run-head {
     display: flex;

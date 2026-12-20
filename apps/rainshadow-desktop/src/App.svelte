@@ -99,6 +99,12 @@
         return void app.updateSettings({ theme: "dark" });
       case "theme_light":
         return void app.updateSettings({ theme: "light" });
+      case "zoom_in":
+        return app.zoom(1);
+      case "zoom_out":
+        return app.zoom(-1);
+      case "zoom_reset":
+        return app.zoom(0);
       case "status_buffer":
         return void shell.go("status");
       case "catch_up":
@@ -184,6 +190,8 @@
     "join_network",
     "invite",
     "new_channel",
+    "zoom_in",
+    "zoom_out",
   ]);
 
   /** The same action from the menu and the webview within this many ms is one keypress. */
@@ -259,6 +267,10 @@
         return menuOnce("invite");
       case "new_channel":
         return menuOnce("new_channel");
+      case "zoom_in":
+        return menuOnce("zoom_in");
+      case "zoom_out":
+        return menuOnce("zoom_out");
     }
   }
 
@@ -282,9 +294,12 @@
     const field = (e.target as HTMLElement | null)?.closest?.("input, textarea") as HTMLInputElement | HTMLTextAreaElement | null;
     const a = matchKey(e, !!field && field.value.length > 0);
     if (!a) return;
-    if (native && isMac() && MENU_OWNED.has(a.kind)) return; // the menu bar sends these as rainshadow://app actions
-    // a sheet is open: only navigation closes it and moves; the rest stays inside the sheet
-    if (app.dialog && !["buffer", "catch_up", "next_for_you", "previous_buffer", "palette", "keys"].includes(a.kind)) return;
+    // The menu bar sends these as rainshadow://app actions. Its Zoom In is ⌘=; ⌘⇧= (⌘+ on a US
+    // keyboard) never reaches it, so the webview acts on that one itself.
+    if (native && isMac() && MENU_OWNED.has(a.kind) && !(a.kind === "zoom_in" && e.shiftKey)) return;
+    // a sheet is open: only navigation closes it and moves (and text size works anywhere);
+    // the rest stays inside the sheet
+    if (app.dialog && !["buffer", "catch_up", "next_for_you", "previous_buffer", "palette", "keys", "zoom_in", "zoom_out"].includes(a.kind)) return;
     e.preventDefault();
     run(a);
   }

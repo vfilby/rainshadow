@@ -644,7 +644,9 @@
        pane (owner feedback 2026-12-14: centring it left a wide empty band on a big window);
        the space a wide window has left over is on the right. */
     --gutter: 64px;
-    --read-size: 14.5px;
+    /* Settings → Message size (--msg-size, Log's size); Letter reads 1.5px larger (P1's 14.5 at
+       the default 13). */
+    --read-size: calc(var(--msg-size, 13px) + 1.5px);
   }
   .col {
     position: relative;

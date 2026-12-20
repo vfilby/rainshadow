@@ -57,14 +57,36 @@ pub enum CatchUpOnLaunch {
     Never,
 }
 
+/// The face message text and the composer use. The rest of the UI keeps the system font.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageFont {
+    /// The proportional UI font.
+    System,
+    /// The display serif (New York, Palatino, Georgia, …).
+    Serif,
+    /// The IRC look.
+    #[default]
+    Monospace,
+    /// A family installed on this computer, named in `custom_font`.
+    Custom,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct SettingsDto {
     pub theme: ThemeDto,
-    /// Message-pane font size in px.
+    /// Message-pane font size in px (10..=24). Letter layout reads 1.5 px larger.
     pub font_size: u32,
-    /// Monospace message pane (IRC look) instead of the proportional UI font.
-    pub monospace: bool,
+    /// The face for message text (see [`MessageFont`]). Replaces `monospace: bool`, which
+    /// older files carry and `load` migrates.
+    pub message_font: MessageFont,
+    /// The family name used when `message_font` is `Custom`: letters, digits, spaces, `-`,
+    /// `_` and `.`, at most 64 characters. Empty falls back to the system font.
+    pub custom_font: String,
+    /// Whole-window text size in percent (80..=200, steps of 10): webview zoom, so every
+    /// panel scales. ⌘= / ⌘- and View › Zoom step it.
+    pub ui_scale: u32,
     /// Native notifications for mentions and queries.
     pub notifications: bool,
     /// What notifications reveal (see [`NotificationDetail`]).
@@ -111,6 +133,11 @@ pub struct SettingsDto {
 }
 
 pub const MIN_POLL_MS: u64 = 250;
+pub const FONT_SIZE: std::ops::RangeInclusive<u32> = 10..=24;
+/// Text size in percent. Zoom In / Out step by [`UI_SCALE_STEP`].
+pub const UI_SCALE: std::ops::RangeInclusive<u32> = 80..=200;
+pub const UI_SCALE_STEP: u32 = 10;
+pub const CUSTOM_FONT_MAX: usize = 64;
 pub const NICK_WIDTH: std::ops::RangeInclusive<u32> = 6..=24;
 pub const SIDEBAR_WIDTH: std::ops::RangeInclusive<u32> = 180..=480;
 pub const THREAD_WIDTH: std::ops::RangeInclusive<u32> = 320..=900;
@@ -120,7 +147,9 @@ impl Default for SettingsDto {
         SettingsDto {
             theme: ThemeDto::System,
             font_size: 13,
-            monospace: true,
+            message_font: MessageFont::Monospace,
+            custom_font: String::new(),
+            ui_scale: 100,
             notifications: true,
             notification_detail: NotificationDetail::NameOnly,
             nick_width: 10,
@@ -151,7 +180,8 @@ pub fn path_in(dir: &Path) -> PathBuf {
 
 /// Load settings; a missing or unreadable file gives the defaults. Files from before
 /// `notification_detail` carry `notification_body: bool`; an explicit `true` keeps text in
-/// notifications, `false` maps to name-only.
+/// notifications, `false` maps to name-only. Files from before `message_font` carry
+/// `monospace: bool`, which maps to Monospace or System.
 pub fn load(dir: &Path) -> SettingsDto {
     let Some(v) = std::fs::read(path_in(dir))
         .ok()
@@ -166,6 +196,11 @@ pub fn load(dir: &Path) -> SettingsDto {
         s.notification_detail =
             if body { NotificationDetail::NameAndText } else { NotificationDetail::NameOnly };
     }
+    if v.get("message_font").is_none()
+        && let Some(mono) = v.get("monospace").and_then(|b| b.as_bool())
+    {
+        s.message_font = if mono { MessageFont::Monospace } else { MessageFont::System };
+    }
     s.clamp();
     s
 }
@@ -177,8 +212,36 @@ impl SettingsDto {
         self.nick_width = self.nick_width.clamp(*NICK_WIDTH.start(), *NICK_WIDTH.end());
         self.sidebar_width = self.sidebar_width.clamp(*SIDEBAR_WIDTH.start(), *SIDEBAR_WIDTH.end());
         self.thread_width = self.thread_width.clamp(*THREAD_WIDTH.start(), *THREAD_WIDTH.end());
-        self.font_size = self.font_size.clamp(9, 32);
+        self.font_size = self.font_size.clamp(*FONT_SIZE.start(), *FONT_SIZE.end());
+        self.ui_scale = self.ui_scale.clamp(*UI_SCALE.start(), *UI_SCALE.end());
+        self.custom_font = clean_font_name(&self.custom_font);
     }
+}
+
+/// A font family name as the webview may receive it: letters, digits, spaces, `-`, `_` and
+/// `.`, single-spaced, trimmed, at most [`CUSTOM_FONT_MAX`] characters. Anything else (quotes,
+/// semicolons, braces) is dropped, so the name can go into a CSS custom property as is.
+pub fn clean_font_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    for c in name.chars() {
+        if c.is_whitespace() {
+            space = !out.is_empty();
+            continue;
+        }
+        if !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+            continue;
+        }
+        if out.chars().count() >= CUSTOM_FONT_MAX {
+            break;
+        }
+        if space {
+            out.push(' ');
+            space = false;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Save atomically (write a temp file, then rename).
@@ -247,6 +310,9 @@ mod tests {
         let s = SettingsDto {
             theme: ThemeDto::Light,
             font_size: 15,
+            message_font: MessageFont::Custom,
+            custom_font: "Iosevka Aile".into(),
+            ui_scale: 120,
             show_msgids: true,
             collapsed_groups: vec!["0a0b/Projects".into()],
             dev_mode: true,
@@ -309,8 +375,44 @@ mod tests {
         )
         .unwrap();
         let s = load(dir.path());
-        assert_eq!((s.nick_width, s.poll_ms, s.font_size), (24, MIN_POLL_MS, 9));
+        assert_eq!((s.nick_width, s.poll_ms, s.font_size), (24, MIN_POLL_MS, 10));
         assert_eq!((s.sidebar_width, s.thread_width), (180, 900));
+        std::fs::write(path_in(dir.path()), r#"{"font_size":99,"ui_scale":5}"#).unwrap();
+        let s = load(dir.path());
+        assert_eq!((s.font_size, s.ui_scale), (24, 80));
+        std::fs::write(path_in(dir.path()), r#"{"ui_scale":999,"custom_font":" \"Iosevka\"; } body { x: y "}"#).unwrap();
+        let s = load(dir.path());
+        assert_eq!((s.ui_scale, s.custom_font.as_str()), (200, "Iosevka body x y"));
+    }
+
+    /// `monospace: bool` from before `message_font` maps to Monospace or System; a file that
+    /// has both keeps `message_font`.
+    #[test]
+    fn old_monospace_migrates() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(path_in(dir.path()), r#"{"monospace":false}"#).unwrap();
+        assert_eq!(load(dir.path()).message_font, MessageFont::System);
+        std::fs::write(path_in(dir.path()), r#"{"monospace":true}"#).unwrap();
+        assert_eq!(load(dir.path()).message_font, MessageFont::Monospace);
+        std::fs::write(path_in(dir.path()), r#"{"monospace":true,"message_font":"serif"}"#).unwrap();
+        assert_eq!(load(dir.path()).message_font, MessageFont::Serif);
+        let s = load(dir.path());
+        assert_eq!((s.ui_scale, s.custom_font.as_str()), (100, ""));
+        let json = serde_json::to_value(SettingsDto::default()).unwrap();
+        assert_eq!(json["message_font"].as_str(), Some("monospace"));
+        assert!(json.get("monospace").is_none());
+    }
+
+    #[test]
+    fn font_names_are_cleaned() {
+        assert_eq!(clean_font_name("  Iosevka   Aile "), "Iosevka Aile");
+        assert_eq!(clean_font_name("\"SF Mono\""), "SF Mono");
+        assert_eq!(clean_font_name("Noto Sans CJK JP"), "Noto Sans CJK JP");
+        assert_eq!(clean_font_name("Fira_Code-Retina.2"), "Fira_Code-Retina.2");
+        assert_eq!(clean_font_name("x; } body { color: red"), "x body color red");
+        assert_eq!(clean_font_name(""), "");
+        assert_eq!(clean_font_name(&"a".repeat(100)).chars().count(), CUSTOM_FONT_MAX);
+        assert_eq!(clean_font_name("源ノ角ゴシック"), "源ノ角ゴシック");
     }
 
     #[cfg(unix)]

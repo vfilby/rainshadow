@@ -598,10 +598,10 @@ pub async fn get_settings(state: State<'_, AppState>) -> R<SettingsDto> {
     Ok(state.settings.lock().expect("settings lock").clone())
 }
 
-/// Save settings and apply what the native side owns (poll interval) immediately.
-/// Returns the stored value (poll_ms is clamped to ≥ 250).
+/// Save settings and apply what the native side owns (poll interval, text size)
+/// immediately. Returns the stored value (clamped: `SettingsDto::clamp`).
 #[tauri::command]
-pub async fn set_settings(state: State<'_, AppState>, settings: SettingsDto) -> R<SettingsDto> {
+pub async fn set_settings(app: AppHandle, state: State<'_, AppState>, settings: SettingsDto) -> R<SettingsDto> {
     let mut s = settings;
     s.clamp();
     settings::save(&state.config_dir, &s)?;
@@ -609,7 +609,17 @@ pub async fn set_settings(state: State<'_, AppState>, settings: SettingsDto) -> 
     if let Ok(c) = state.client().await {
         c.set_poll_interval(Duration::from_millis(s.poll_ms));
     }
+    apply_ui_scale(&app, s.ui_scale);
     Ok(s)
+}
+
+/// Text size (`ui_scale`, percent) as webview zoom on the main window: page zoom (WKWebView
+/// `pageZoom`, WebView2 `ZoomFactor`, WebKitGTK `zoom-level`), so viewport units and layout
+/// stay right. Also called at launch with the saved value (lib.rs).
+pub fn apply_ui_scale(app: &AppHandle, percent: u32) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_zoom(f64::from(percent) / 100.0);
+    }
 }
 
 /// Tell the native side which buffer the main pane shows (null = none / a dialog), so

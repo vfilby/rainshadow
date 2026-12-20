@@ -96,13 +96,18 @@ pub enum MenuAction {
     SearchAll,
     /// rainshadow menu: look for a newer release now (update.rs).
     CheckForUpdates,
+    /// ⌘= / ⌘-: text size (settings `ui_scale`, webview zoom) one step up or down.
+    ZoomIn,
+    ZoomOut,
+    /// View › Actual Size: text size back to 100%.
+    ZoomReset,
     /// ⌘Q. Ours, not the predefined item, so the webview can warn first when history for a
     /// newly linked device is still going out; it then calls `quit`.
     Quit,
 }
 
 impl MenuAction {
-    pub const ALL: [MenuAction; 23] = [
+    pub const ALL: [MenuAction; 26] = [
         MenuAction::Settings,
         MenuAction::NewNetwork,
         MenuAction::JoinNetwork,
@@ -125,6 +130,9 @@ impl MenuAction {
         MenuAction::KeysSheet,
         MenuAction::SearchAll,
         MenuAction::CheckForUpdates,
+        MenuAction::ZoomIn,
+        MenuAction::ZoomOut,
+        MenuAction::ZoomReset,
         MenuAction::Quit,
     ];
 
@@ -245,6 +253,7 @@ pub fn bindings() -> String {
         UpdateDto::decl(&cfg),
         UpdateCheckDto::decl(&cfg),
         crate::settings::ThemeDto::decl(&cfg),
+        crate::settings::MessageFont::decl(&cfg),
         crate::settings::NotificationDetail::decl(&cfg),
         crate::settings::Density::decl(&cfg),
         crate::settings::CatchUpOnLaunch::decl(&cfg),

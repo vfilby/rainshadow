@@ -208,7 +208,9 @@ its footer ("or type `/network join <link> <nick>`").
    `rename_channel` (a rename keeps the buffer, only its title changes); the footer shows the slash forms
    (`/rename #new`, `/mode invite|open`, `/group <name>`, `/ungroup`; `/mode` and `/group`
    alone print the current state).
-9. **Settings** (⌘,): theme (system/light/dark), message font (proportional/monospace),
+9. **Settings** (⌘,): theme (system/light/dark), message font (system/serif/monospace/a
+   custom family), message size (px, Letter reads 1.5 px larger), text size (whole-window
+   webview zoom in percent; ⌘= / ⌘- and View › Zoom step it),
    show msgids always, notifications (mentions+queries / all / none), developer mode, poll interval
    (restart required until core supports changing it live), data directory (read-only
    display + "Reveal in Finder"), **Encryption** (SPEC §9.1: encrypt with a passcode, change
@@ -250,7 +252,7 @@ The items below describe macOS.
   Set via `app.set_badge_count` / `set_badge_label` from the Rust side on unread changes.
 - **Menu bar**: rainshadow (About, Settings ⌘,, Quit), File (New network ⌘N, Join network ⌘J,
   Invite ⌘I, New channel ⌘T), Edit (standard), View (Toggle nicklist ⌘⇧L, Show msgids,
-  Theme), Window (Status ⌘0, Command palette ⌘K).
+  Theme, Zoom In ⌘= / Zoom Out ⌘- / Actual Size), Window (Status ⌘0, Command palette ⌘K).
 - **Keyboard**: ⌘K command palette (TUI: Ctrl-K at the end of the input, or Ctrl-G): one fuzzy
   list of buffers, people (→ open a DM), directory channels (→ join), slash commands from the
   shared catalog (`rainshadow_commands::palette`; no-argument ones run, others fill the

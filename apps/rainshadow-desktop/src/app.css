@@ -18,7 +18,7 @@
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
   --font-display: ui-serif, "New York", "Iowan Old Style", "Palatino", Georgia, serif; /* new */
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
-  --font-msg: var(--font-ui);
+  --font-msg: var(--font-ui); /* Settings → Message font sets data-font (below) */
   --text-xs: 11px;   /* new: mono meta (time, tags, ids, kbd) */
   --text-sm: 12px;   /* new: secondary UI, section labels */
   --text-md: 13px;   /* new: body, messages, sidebar rows (the html base) */
@@ -248,6 +248,14 @@
 
 :root[data-font="monospace"] {
   --font-msg: var(--font-mono);
+}
+:root[data-font="serif"] {
+  --font-msg: var(--font-display);
+}
+/* A family named in Settings (settings.ts sets --font-custom, quoted); the system font when
+   it isn't installed, or isn't set. */
+:root[data-font="custom"] {
+  --font-msg: var(--font-custom, var(--font-ui)), var(--font-ui);
 }
 
 /* The real app on a Mac draws under a transparent title bar (titleBarStyle Overlay, a macOS-only

@@ -8,6 +8,16 @@ release lists its commits.
 
 ## Unreleased
 
+### Desktop: font and text size
+
+Settings → appearance on the desktop lets you pick the message font (System, Serif,
+Monospace, or a Custom family installed on your computer), the message size, and a new
+**Text size** for the whole window (80% to 200%, as webview zoom, so every panel and dialog
+scales). ⌘= and ⌘- step the text size and View › Actual Size resets it; the keys sheet
+(⌘/) lists them. The message size slider now reaches the Letter layout too (it was fixed at
+14.5 px), and its range is 10 to 24 px everywhere. `settings.json` keeps `monospace` from
+older files: it becomes `message_font`.
+
 ### Desktop: links open
 
 Links in messages and topics are clickable on the desktop: a click opens the link in your

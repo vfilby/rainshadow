@@ -116,6 +116,7 @@ In **Jump to or run…**, type a number to open that conversation, `#` to search
 | <kbd>Command</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Search everything on this computer |
 | <kbd>Command</kbd>+<kbd>/</kbd> | Show keyboard shortcuts |
 | <kbd>Command</kbd>+<kbd>,</kbd> | Open Settings |
+| <kbd>Command</kbd>+<kbd>=</kbd>, <kbd>Command</kbd>+<kbd>-</kbd> | Make all text bigger or smaller (**Text size** in Settings) |
 | <kbd>Esc</kbd> | Close the topmost panel or sheet |
 
 ### Menu bar
@@ -125,7 +126,7 @@ In **Jump to or run…**, type a number to open that conversation, `#` to search
 | **rainshadow** (macOS only) | About, **Check for Updates…**, Settings (<kbd>Command</kbd>+<kbd>,</kbd>). On Windows and Linux, Settings and **Quit rainshadow** are in **File**, and About and **Check for Updates…** in **Help**. |
 | **File** | **New Network** (<kbd>Command</kbd>+<kbd>N</kbd>), **Join** (<kbd>Command</kbd>+<kbd>J</kbd>), **Invite** (<kbd>Command</kbd>+<kbd>I</kbd>), **New Channel** (<kbd>Command</kbd>+<kbd>T</kbd>) |
 | **Edit** | Standard editing, Find (<kbd>Command</kbd>+<kbd>F</kbd>) |
-| **View** | Nicklist (<kbd>Command</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>), Msgids (<kbd>Command</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>), Theme |
+| **View** | Who Can Read (<kbd>Command</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>), Letter / Log (<kbd>Command</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>), Show Message IDs (<kbd>Command</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>), Theme, **Zoom In** (<kbd>Command</kbd>+<kbd>=</kbd>), **Zoom Out** (<kbd>Command</kbd>+<kbd>-</kbd>), **Actual Size** |
 | **Window** | Quick Switcher (<kbd>Command</kbd>+<kbd>K</kbd>), Catch-up (<kbd>Command</kbd>+<kbd>0</kbd>), back and forward, unread navigation |
 
 ## Layouts
@@ -145,7 +146,7 @@ To open Settings, choose **rainshadow** > **Settings** or press
 
 | Section | Settings |
 |---|---|
-| **appearance** | Theme (**System**, **Light**, **Dark**), message font and size, **Always show message ids**, **Also show thread replies in the channel** |
+| **appearance** | Theme (**System**, **Light**, **Dark**). **Message font**: **System**, **Serif**, **Monospace**, or **Custom** with the name of a font installed on your computer (messages and the composer; the system font shows if the name isn't installed). **Message size** (10 to 24 px; the Letter layout reads 1.5 px larger than the Log layout). **Text size** (80% to 200%): everything in the window, like zooming a web page; <kbd>Command</kbd>+<kbd>=</kbd> and <kbd>Command</kbd>+<kbd>-</kbd> step it, **Reset** or **View** > **Actual Size** puts it back. **Always show message ids**, **Also show thread replies in the channel** |
 | **messages** | Message layout; **When rainshadow opens**: Catch-up when something is for you, always Catch-up, or the conversation you left open |
 | **notifications** | Turn notifications on or off and choose **What notifications show**. See [Notifications](Notifications). |
 | **highlight words** | Words that count as mentions of you, per network |

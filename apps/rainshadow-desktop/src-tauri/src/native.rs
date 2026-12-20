@@ -51,6 +51,10 @@ pub fn menu_spec(a: MenuAction) -> (&'static str, Option<&'static str>) {
         ToggleDensity => ("Letter / Log", Some("CmdOrCtrl+Shift+D")),
         KeysSheet => ("Keyboard Shortcuts", Some("CmdOrCtrl+/")),
         CheckForUpdates => ("Check for Updates…", None),
+        // ⌘= shows as ⌘= (Safari's ⌘+ is the same key). ⌘0, the Mac's Actual Size, is Catch-up.
+        ZoomIn => ("Zoom In", Some("CmdOrCtrl+=")),
+        ZoomOut => ("Zoom Out", Some("CmdOrCtrl+-")),
+        ZoomReset => ("Actual Size", None),
         Quit => ("Quit rainshadow", Some("CmdOrCtrl+Q")),
     }
 }
@@ -130,7 +134,11 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&item(MenuAction::ToggleDensity)?)
         .item(&item(MenuAction::ToggleMsgids)?)
         .separator()
-        .item(&theme);
+        .item(&theme)
+        .separator()
+        .item(&item(MenuAction::ZoomIn)?)
+        .item(&item(MenuAction::ZoomOut)?)
+        .item(&item(MenuAction::ZoomReset)?);
     if mac {
         // "Enter Full Screen" is a macOS predefined item (disabled elsewhere by muda).
         view = view.separator().fullscreen();

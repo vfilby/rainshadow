@@ -5,6 +5,7 @@
   import { copyText, type CatchUpOnLaunch, type Density, type NotificationDetail, type ThemeDto } from "../../lib/api";
   import { errText } from "../../lib/state/app.svelte";
   import { useApp } from "../../lib/state/context";
+  import { FONT_SIZE, MESSAGE_FONTS, UI_SCALE } from "../../lib/state/settings";
   import Dialog from "../Dialog.svelte";
   import Icon from "../Icon.svelte";
   import Mountains from "../Mountains.svelte";
@@ -66,6 +67,11 @@
   ];
   // svelte-ignore state_referenced_locally
   let poll = $state(String(app.settings.poll_ms));
+  // svelte-ignore state_referenced_locally
+  let customFont = $state(app.settings.custom_font);
+  function applyCustomFont() {
+    void app.updateSettings({ custom_font: customFont }).then(() => (customFont = app.settings.custom_font));
+  }
 
   const THEMES: Array<[ThemeDto, string]> = [
     ["system", "System"],
@@ -109,23 +115,69 @@
       {/each}
     </div>
     <div class="seg" role="radiogroup" aria-label="Message font">
-      <button role="radio" aria-checked={!app.settings.monospace} class:on={!app.settings.monospace} onclick={() => app.updateSettings({ monospace: false })}>Proportional</button>
-      <button role="radio" aria-checked={app.settings.monospace} class:on={app.settings.monospace} onclick={() => app.updateSettings({ monospace: true })} data-testid="font-mono">Monospace</button>
+      {#each MESSAGE_FONTS as [v, label] (v)}
+        <button
+          role="radio"
+          aria-checked={app.settings.message_font === v}
+          class:on={app.settings.message_font === v}
+          data-testid="font-{v}"
+          onclick={() => app.updateSettings({ message_font: v })}>{label}</button
+        >
+      {/each}
     </div>
+    {#if app.settings.message_font === "custom"}
+      <label class="field">
+        <span>Font name</span>
+        <div class="row">
+          <input
+            class="input"
+            bind:value={customFont}
+            placeholder="a family installed here, e.g. Iosevka"
+            style="width: 260px"
+            aria-label="Custom font name"
+            data-testid="custom-font"
+            onchange={applyCustomFont}
+          />
+          <button class="btn" onclick={applyCustomFont}>Apply</button>
+        </div>
+        <small>For messages and the composer. If the name isn't installed on {here()}, the system font shows instead.</small>
+      </label>
+    {/if}
     <label class="field size">
       <span>Message size</span>
       <div class="row">
         <input
           type="range"
-          min="11"
-          max="18"
+          min={FONT_SIZE.min}
+          max={FONT_SIZE.max}
           step="1"
           value={app.settings.font_size}
           aria-label="Message font size"
+          data-testid="font-size"
           onchange={(e) => app.updateSettings({ font_size: Number(e.currentTarget.value) })}
         />
         <span class="mono dim">{app.settings.font_size}px</span>
       </div>
+    </label>
+    <label class="field size">
+      <span>Text size</span>
+      <div class="row">
+        <input
+          type="range"
+          min={UI_SCALE.min}
+          max={UI_SCALE.max}
+          step={UI_SCALE.step}
+          value={app.settings.ui_scale}
+          aria-label="Text size"
+          data-testid="ui-scale"
+          onchange={(e) => app.updateSettings({ ui_scale: Number(e.currentTarget.value) })}
+        />
+        <span class="mono dim">{app.settings.ui_scale}%</span>
+        {#if app.settings.ui_scale !== UI_SCALE.def}
+          <button class="btn ghost" onclick={() => app.zoom(0)} data-testid="ui-scale-reset">Reset</button>
+        {/if}
+      </div>
+      <small>Everything in the window, like zooming a web page. <kbd>{keys("⌘=")}</kbd> and <kbd>{keys("⌘-")}</kbd> step it; View › Actual Size resets it.</small>
     </label>
     <label class="check">
       <input type="checkbox" checked={app.settings.show_msgids} onchange={(e) => app.updateSettings({ show_msgids: e.currentTarget.checked })} />

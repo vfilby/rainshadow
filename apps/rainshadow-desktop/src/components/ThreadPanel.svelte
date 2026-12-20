@@ -130,7 +130,7 @@
     background: var(--bg-chat);
     --gutter: 0px;
     --measure: 100%;
-    --read-size: 14px;
+    --read-size: calc(var(--msg-size, 13px) + 1px);
   }
   header {
     display: flex;

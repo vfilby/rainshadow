@@ -90,6 +90,9 @@ pub fn run() {
             e2e::maybe_spawn_stdin_driver(&handle);
             update::spawn_periodic(&handle);
             let state = app.state::<bridge::AppState>();
+            // Text size from the saved settings, before the page shows.
+            let ui_scale = state.settings.lock().expect("settings lock").ui_scale;
+            bridge::apply_ui_scale(&handle, ui_scale);
             // A locked data dir (TUI running) is not fatal: the UI shows the error + Retry.
             if let Err(e) = tauri::async_runtime::block_on(state.start(&handle)) {
                 eprintln!("rainshadow: core not started: {e}");

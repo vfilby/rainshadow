@@ -75,6 +75,7 @@ export type KeyId =
   | "search_all"
   | "keys"
   | "settings"
+  | "zoom"
   | "close";
 
 export interface KeyRow {
@@ -109,6 +110,7 @@ export const KEYS: KeyRow[] = [
   { id: "search_all", section: "panels", what: () => `search everything on ${here()}`, mac: ["⌘⇧F"], terminal: [], command: ["/search"], change: "new" },
   { id: "keys", section: "panels", what: "this sheet", mac: ["⌘/"], terminal: [], command: ["/help"], change: "new" },
   { id: "settings", section: "panels", what: "settings", mac: ["⌘,"], terminal: [], command: ["/set"] },
+  { id: "zoom", section: "panels", what: "text size: bigger, smaller (Settings → Text size resets it)", mac: ["⌘=", "⌘-"], terminal: [], command: [], change: "new" },
   { id: "close", section: "panels", what: "close the topmost thing", mac: ["esc"], terminal: ["Esc"], command: [] },
 ];
 
@@ -131,7 +133,9 @@ export type ShortcutAction =
   | { kind: "new_network" }
   | { kind: "join_network" }
   | { kind: "invite" }
-  | { kind: "new_channel" };
+  | { kind: "new_channel" }
+  | { kind: "zoom_in" }
+  | { kind: "zoom_out" };
 
 type KeyLike = Pick<KeyboardEvent, "code" | "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
 
@@ -170,6 +174,8 @@ export function matchKey(e: KeyLike, composing: boolean): ShortcutAction | null 
         return { kind: "msgids" };
       case "KeyF":
         return { kind: "search_all" };
+      case "Equal": // ⌘+ is ⇧ on the = key
+        return { kind: "zoom_in" };
     }
     return null;
   }
@@ -194,6 +200,13 @@ export function matchKey(e: KeyLike, composing: boolean): ShortcutAction | null 
       return { kind: "invite" };
     case "KeyT":
       return { kind: "new_channel" };
+    // ⌘= (⌘+ on the same key) and ⌘-, with the numpad's + and -: text size (View › Zoom).
+    case "Equal":
+    case "NumpadAdd":
+      return { kind: "zoom_in" };
+    case "Minus":
+    case "NumpadSubtract":
+      return { kind: "zoom_out" };
   }
   return null;
 }

@@ -96,7 +96,9 @@ export const LOCKED_MESSAGE =
 export const DEFAULT_SETTINGS: SettingsDto = {
   theme: "system",
   font_size: 13,
-  monospace: false,
+  message_font: "system",
+  custom_font: "",
+  ui_scale: 100,
   notifications: true,
   notification_detail: "name_only",
   nick_width: 10,
@@ -1012,7 +1014,9 @@ export class MockBackend implements Backend {
     this.settings = {
       ...s,
       poll_ms: Math.max(250, Math.round(s.poll_ms)),
-      font_size: Math.min(22, Math.max(10, Math.round(s.font_size))),
+      font_size: Math.min(24, Math.max(10, Math.round(s.font_size))),
+      ui_scale: Math.min(200, Math.max(80, Math.round(s.ui_scale))),
+      custom_font: s.custom_font.replace(/[^\p{L}\p{N} _.-]/gu, "").replace(/\s+/g, " ").trim().slice(0, 64),
       sidebar_width: Math.min(480, Math.max(180, Math.round(s.sidebar_width))),
       thread_width: Math.min(900, Math.max(320, Math.round(s.thread_width))),
     };

@@ -20,7 +20,7 @@ import type {
 } from "../api";
 import { bufferKey, DEFAULT_SETTINGS, sameBuffer } from "../api";
 import { isNewer } from "../version";
-import { applySettings } from "./settings";
+import { applySettings, zoomStep } from "./settings";
 import { CATCHUP, ShellState } from "./shell.svelte";
 import { errInfo } from "../errors";
 import { keys, setOs } from "../platform";
@@ -1440,6 +1440,12 @@ export class AppState {
     } catch (e) {
       this.toast(errText(e));
     }
+  }
+
+  /** Text size one step up (1), down (-1) or back to 100% (0): View › Zoom, ⌘= / ⌘-. */
+  zoom(dir: 1 | -1 | 0): void {
+    const ui_scale = zoomStep(this.settings.ui_scale, dir);
+    if (ui_scale !== this.settings.ui_scale) void this.updateSettings({ ui_scale });
   }
 
   // ----- helpers for components -----

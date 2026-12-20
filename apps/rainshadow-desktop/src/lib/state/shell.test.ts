@@ -43,6 +43,14 @@ describe("keymap", () => {
     expect(matchKey(key({ code: "KeyD", key: "D", metaKey: true, shiftKey: true }), false)).toEqual({ kind: "density" });
     expect(matchKey(key({ code: "KeyF", key: "F", metaKey: true, shiftKey: true }), false)).toEqual({ kind: "search_all" });
     expect(matchKey(key({ code: "Slash", key: "/", metaKey: true }), false)).toEqual({ kind: "keys" });
+    // text size: ⌘= and ⌘+ (⇧ on the same key), ⌘-, the numpad's + and -; plain = and - type
+    expect(matchKey(key({ code: "Equal", key: "=", metaKey: true }), true)).toEqual({ kind: "zoom_in" });
+    expect(matchKey(key({ code: "Equal", key: "+", metaKey: true, shiftKey: true }), true)).toEqual({ kind: "zoom_in" });
+    expect(matchKey(key({ code: "Minus", key: "-", metaKey: true }), true)).toEqual({ kind: "zoom_out" });
+    expect(matchKey(key({ code: "NumpadAdd", key: "+", metaKey: true }), false)).toEqual({ kind: "zoom_in" });
+    expect(matchKey(key({ code: "NumpadSubtract", key: "-", metaKey: true }), false)).toEqual({ kind: "zoom_out" });
+    expect(matchKey(key({ code: "Equal", key: "=" }), true)).toBeNull();
+    expect(matchKey(key({ code: "Minus", key: "-", altKey: true, metaKey: true }), false)).toBeNull();
     expect(matchKey(key({ code: "F6", key: "F6", shiftKey: true }), false)).toEqual({ kind: "regions", back: true });
     expect(matchKey(key({ code: "Tab", key: "Tab", altKey: true }), true)).toEqual({ kind: "previous_buffer" });
   });

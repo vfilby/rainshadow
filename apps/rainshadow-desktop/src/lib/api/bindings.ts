@@ -641,7 +641,7 @@ touch_id_available: boolean,
  */
 touch_id_unavailable_reason: string | null, min_passcode_len: number, };
 
-export type MenuAction = "settings" | "new_network" | "join_network" | "invite" | "new_channel" | "toggle_nicklist" | "toggle_msgids" | "theme_system" | "theme_dark" | "theme_light" | "status_buffer" | "quick_switcher" | "prev_buffer" | "next_buffer" | "next_unread" | "prev_unread" | "find" | "catch_up" | "toggle_density" | "keys_sheet" | "search_all" | "check_for_updates" | "quit";
+export type MenuAction = "settings" | "new_network" | "join_network" | "invite" | "new_channel" | "toggle_nicklist" | "toggle_msgids" | "theme_system" | "theme_dark" | "theme_light" | "status_buffer" | "quick_switcher" | "prev_buffer" | "next_buffer" | "next_unread" | "prev_unread" | "find" | "catch_up" | "toggle_density" | "keys_sheet" | "search_all" | "check_for_updates" | "zoom_in" | "zoom_out" | "zoom_reset" | "quit";
 
 export type AppEventDto = { "type": "menu", action: MenuAction, } | { "type": "open_buffer", buffer: BufferRef, } | { "type": "update_available", update: UpdateDto, } | { "type": "update_checked", check: UpdateCheckDto, };
 
@@ -675,6 +675,8 @@ update?: UpdateDto, };
 
 export type ThemeDto = "system" | "dark" | "light";
 
+export type MessageFont = "system" | "serif" | "monospace" | "custom";
+
 export type NotificationDetail = "name_and_text" | "name_only" | "hidden";
 
 export type Density = "letter" | "log";
@@ -683,13 +685,24 @@ export type CatchUpOnLaunch = "when_for_you" | "always" | "never";
 
 export type SettingsDto = { theme: ThemeDto, 
 /**
- * Message-pane font size in px.
+ * Message-pane font size in px (10..=24). Letter layout reads 1.5 px larger.
  */
 font_size: number, 
 /**
- * Monospace message pane (IRC look) instead of the proportional UI font.
+ * The face for message text (see [`MessageFont`]). Replaces `monospace: bool`, which
+ * older files carry and `load` migrates.
  */
-monospace: boolean, 
+message_font: MessageFont, 
+/**
+ * The family name used when `message_font` is `Custom`: letters, digits, spaces, `-`,
+ * `_` and `.`, at most 64 characters. Empty falls back to the system font.
+ */
+custom_font: string, 
+/**
+ * Whole-window text size in percent (80..=200, steps of 10): webview zoom, so every
+ * panel scales. ⌘= / ⌘- and View › Zoom step it.
+ */
+ui_scale: number, 
 /**
  * Native notifications for mentions and queries.
  */
