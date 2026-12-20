@@ -277,7 +277,10 @@ async fn previews_push_one_by_one_in_order_and_the_rest_fold() {
             },
         )
         .await;
-        advance(Duration::from_millis(10)).await;
+        // Let the relay take the wake, but don't move the clock: a batch opens a random
+        // 0..3 s later, and advancing between wakes could let one leave (and start a
+        // 10 s token window) before the next content-free wake arrived.
+        tokio::task::yield_now().await;
     }
     advance(Duration::from_secs(6)).await;
     let p = f.rec.take();

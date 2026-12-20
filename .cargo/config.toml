@@ -1,0 +1,8 @@
+# Threads that programs cargo runs spawn without an explicit stack size (tokio's workers in
+# tests and `cargo run`) get 8 MiB instead of Rust's 2 MiB. Debug builds of the engine's
+# async paths (OpenMLS commits, serde, nested futures materialised on the stack) sit just
+# under 2 MiB in the e2e tests: `e2e_http::full_flow_over_http_leaks_no_plaintext` overflowed
+# on Linux CI on 2026-12-19 from a change that added a few bytes to the wake-cap records. The
+# apps build the core optimized, where the same paths take a fraction of this.
+[env]
+RUST_MIN_STACK = "8388608"
