@@ -30,8 +30,9 @@ use crate::{ProtoError, Result, names};
 pub const PUBLIC_KEY_LEN: usize = 1216;
 /// X-Wing encapsulated secret length.
 pub const ENC_LEN: usize = 1120;
-/// Longest `cap` a client accepts or the relay opens. An APNs device token is 32 bytes
-/// today; this leaves room for longer ones.
+/// Longest `cap` a client accepts or the relay opens: room for a [`PushAddress`] of the
+/// largest shape (a Web Push endpoint of [`MAX_ENDPOINT_LEN`] with its keys) next to the
+/// IDs and the sender key.
 pub const MAX_CAP_LEN: usize = ENC_LEN + 1 + 512;
 /// Longest sealed preview. Keeps the APNs payload (4 KiB, base64 inside JSON) in bounds.
 pub const MAX_PREVIEW_LEN: usize = 2048;
@@ -54,7 +55,10 @@ pub const MAX_SENDERS: usize = 1024;
 /// Length of a sender token.
 pub const SENDER_TOKEN_LEN: usize = 16;
 
-const CAP_INFO: &[u8] = b"rainshadow/v1/wake-cap";
+/// Caps with a [`PushAddress`] (current).
+const CAP_INFO: &[u8] = b"rainshadow/v2/wake-cap";
+/// Caps from before (APNs only); opened, never sealed.
+const CAP_INFO_V1: &[u8] = b"rainshadow/v1/wake-cap";
 const PREVIEW_INFO: &[u8] = b"rainshadow/v1/preview";
 const PREVIEW_SIG_DOMAIN: &[u8] = b"rainshadow/v1/preview-sig\0";
 /// Marks a signature after the preview body (padding is zeros).
@@ -89,6 +93,83 @@ pub enum PreviewTier {
 pub enum ApnsEnv {
     Sandbox,
     Production,
+}
+
+/// Longest APNs or FCM token in a cap (APNs tokens are 32 bytes, FCM tokens about 160).
+pub const MAX_PUSH_TOKEN_LEN: usize = 256;
+/// Longest Web Push endpoint URL in a cap. UnifiedPush allows 1000 bytes; the ones in use
+/// are under 250 (Mozilla's autopush) and the cap has room for this much next to the keys.
+pub const MAX_ENDPOINT_LEN: usize = 320;
+/// Web Push (RFC 8291) recipient keys: an uncompressed P-256 point and the auth secret.
+pub const WEBPUSH_P256DH_LEN: usize = 65;
+pub const WEBPUSH_AUTH_LEN: usize = 16;
+
+/// Where a device is reached. Inside the sealed cap, so only the relay sees it; the
+/// relay's rate table, bad-address pause and the publisher's retraction proof all key on
+/// [`PushAddress::key`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PushAddress {
+    /// iOS: APNs device token and environment.
+    Apns { token: Vec<u8>, env: ApnsEnv },
+    /// Android with Google Play services: an FCM registration token.
+    Fcm { token: String },
+    /// Android through UnifiedPush (or any Web Push client): the push resource URL
+    /// (RFC 8030) and the recipient's RFC 8291 keys. The relay encrypts each push to
+    /// `p256dh` / `auth` and signs the request with its VAPID key (RFC 8292).
+    WebPush {
+        endpoint: String,
+        p256dh: Vec<u8>,
+        auth: Vec<u8>,
+    },
+}
+
+impl PushAddress {
+    pub fn apns(token: Vec<u8>, env: ApnsEnv) -> Self {
+        Self::Apns { token, env }
+    }
+
+    /// `apns` | `fcm` | `webpush` (logs, settings; never the address itself).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Apns { .. } => "apns",
+            Self::Fcm { .. } => "fcm",
+            Self::WebPush { .. } => "webpush",
+        }
+    }
+
+    /// The bytes that identify the device at the relay: the APNs or FCM token, or the Web
+    /// Push endpoint. Known to the device and the relay only (and, for Web Push, the push
+    /// server), never to other members, so presenting them proves the publisher
+    /// (`POST /v1/retract`).
+    pub fn key(&self) -> &[u8] {
+        match self {
+            Self::Apns { token, .. } => token,
+            Self::Fcm { token } => token.as_bytes(),
+            Self::WebPush { endpoint, .. } => endpoint.as_bytes(),
+        }
+    }
+
+    /// Shape check: lengths, and an `https` endpoint. Clients refuse bad settings, the relay
+    /// ignores a cap that fails it.
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::Apns { token, .. } => !token.is_empty() && token.len() <= MAX_PUSH_TOKEN_LEN,
+            Self::Fcm { token } => {
+                !token.is_empty()
+                    && token.len() <= MAX_PUSH_TOKEN_LEN
+                    && token.bytes().all(|b| b.is_ascii_graphic())
+            }
+            Self::WebPush { endpoint, p256dh, auth } => {
+                endpoint.len() <= MAX_ENDPOINT_LEN
+                    && endpoint.starts_with("https://")
+                    && endpoint.len() > "https://".len()
+                    && endpoint.bytes().all(|b| b.is_ascii_graphic())
+                    && p256dh.len() == WEBPUSH_P256DH_LEN
+                    && p256dh[0] == 4
+                    && auth.len() == WEBPUSH_AUTH_LEN
+            }
+        }
+    }
 }
 
 /// The app message a member sends into a group to be woken for it (`AppBody::WakeCap`).
@@ -194,24 +275,44 @@ pub fn normalize_relay_url(url: &str) -> String {
 pub struct CapInner {
     /// Random per (group, device): the relay's rate-limit key.
     pub cap_id: [u8; 16],
-    pub apns_token: Vec<u8>,
-    pub apns_env: ApnsEnv,
+    pub address: PushAddress,
     pub expires_ms: u64,
     /// Random per cap: the key of its sender tokens ([`sender_token`]). Only the publisher
     /// and the relay know it.
     pub sender_key: [u8; 32],
 }
 
+/// The layout before [`PushAddress`] (caps sealed with info `rainshadow/v1/wake-cap`, APNs
+/// only). The relay still opens these; clients no longer seal them.
+#[derive(Serialize, Deserialize)]
+struct CapInnerV1 {
+    cap_id: [u8; 16],
+    apns_token: Vec<u8>,
+    apns_env: ApnsEnv,
+    expires_ms: u64,
+    sender_key: [u8; 32],
+}
+
+impl From<CapInnerV1> for CapInner {
+    fn from(v: CapInnerV1) -> Self {
+        Self {
+            cap_id: v.cap_id,
+            address: PushAddress::Apns { token: v.apns_token, env: v.apns_env },
+            expires_ms: v.expires_ms,
+            sender_key: v.sender_key,
+        }
+    }
+}
+
 impl CapInner {
-    pub fn new(apns_token: Vec<u8>, apns_env: ApnsEnv, expires_ms: u64) -> Self {
+    pub fn new(address: PushAddress, expires_ms: u64) -> Self {
         let mut cap_id = [0u8; 16];
         rand::rngs::OsRng.fill_bytes(&mut cap_id);
         let mut sender_key = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut sender_key);
         Self {
             cap_id,
-            apns_token,
-            apns_env,
+            address,
             expires_ms,
             sender_key,
         }
@@ -485,8 +586,34 @@ pub fn open_cap(key: &KeyPair, cap: &[u8]) -> Result<CapInner> {
         return Err(ProtoError::TooLarge);
     }
     let (&key_id, sealed) = cap.split_first().ok_or(ProtoError::Seal)?;
-    let pt = hpke_open(key, CAP_INFO, &[key_id], sealed)?;
-    postcard::from_bytes(&pt).map_err(|e| ProtoError::Encoding(e.to_string()))
+    // The info string tells the layouts apart: a cap opens under exactly one of them.
+    if let Ok(pt) = hpke_open(key, CAP_INFO, &[key_id], sealed) {
+        return postcard::from_bytes(&pt).map_err(|e| ProtoError::Encoding(e.to_string()));
+    }
+    let pt = hpke_open(key, CAP_INFO_V1, &[key_id], sealed)?;
+    postcard::from_bytes::<CapInnerV1>(&pt)
+        .map(CapInner::from)
+        .map_err(|e| ProtoError::Encoding(e.to_string()))
+}
+
+/// Seal a v1-layout cap: what clients before `PushAddress` publish and relays must keep
+/// opening until those clients are gone. Tests only.
+#[doc(hidden)]
+pub fn seal_cap_v1(key_id: u8, relay_pk: &[u8], inner: &CapInner) -> Result<Vec<u8>> {
+    let PushAddress::Apns { token, env } = &inner.address else {
+        return Err(ProtoError::Encoding("v1 caps are APNs only".into()));
+    };
+    let v1 = CapInnerV1 {
+        cap_id: inner.cap_id,
+        apns_token: token.clone(),
+        apns_env: *env,
+        expires_ms: inner.expires_ms,
+        sender_key: inner.sender_key,
+    };
+    let pt = postcard::to_stdvec(&v1).map_err(|e| ProtoError::Encoding(e.to_string()))?;
+    let mut out = vec![key_id];
+    out.extend(hpke_seal(relay_pk, CAP_INFO_V1, &[key_id], &pt)?);
+    Ok(out)
 }
 
 /// Seal a preview to a recipient's notify key, bound to the recipient's wake `cap` (the
@@ -637,9 +764,10 @@ pub struct WakeRequest {
 }
 
 /// `POST /v1/retract`: the cap's publisher asks the relay to stop honouring the cap until
-/// it would have expired. Proof of being the publisher is the APNs token the cap seals:
-/// every member holds the cap, but only the device (and the relay) knows the token, so a
-/// member can't silence another's notifications. The relay answers 202 whatever happens.
+/// it would have expired. Proof of being the publisher is the address the cap seals
+/// ([`PushAddress::key`]): every member holds the cap, but only the device (and the relay)
+/// knows the token or endpoint, so a member can't silence another's notifications. The
+/// relay answers 202 whatever happens.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetractRequest {
     pub cap: B64,
@@ -652,6 +780,10 @@ pub struct RelayInfo {
     /// `"rainshadow-push"`.
     pub software: String,
     pub keys: Vec<RelayKey>,
+    /// The relay's VAPID public key (RFC 8292; an uncompressed P-256 point), when it sends
+    /// Web Push: what an Android app registers with its UnifiedPush distributor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vapid: Option<B64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -660,7 +792,8 @@ pub struct RelayKey {
     pub public_key: B64,
 }
 
-/// What the relay puts in the APNs payload next to `aps`: the sealed preview, if any.
+/// What the relay puts in the push next to the platform's own fields (APNs: beside `aps`;
+/// FCM: the `data` map; Web Push: the encrypted JSON body): the sealed preview, if any.
 pub const APNS_PREVIEW_FIELD: &str = "p";
 /// How many wakes a folded (content-free, collapsing) push stands for, when more than one.
 pub const APNS_COUNT_FIELD: &str = "n";
@@ -683,7 +816,7 @@ mod tests {
     fn cap_round_trip() {
         let relay = KeyPair::generate();
         assert_eq!(relay.public_key().len(), PUBLIC_KEY_LEN);
-        let inner = CapInner::new(vec![7; 32], ApnsEnv::Sandbox, now_ms() + 1000);
+        let inner = CapInner::new(PushAddress::apns(vec![7; 32], ApnsEnv::Sandbox), now_ms() + 1000);
         let cap = seal_cap(3, &relay.public_key(), &inner).unwrap();
         assert_eq!(cap_key_id(&cap), Some(3));
         assert!(cap.len() <= MAX_CAP_LEN);
@@ -694,9 +827,55 @@ mod tests {
     }
 
     #[test]
+    fn relay_still_opens_v1_caps() {
+        let relay = KeyPair::generate();
+        let inner = CapInner::new(PushAddress::apns(vec![7; 32], ApnsEnv::Production), 5);
+        let v1 = seal_cap_v1(2, &relay.public_key(), &inner).unwrap();
+        assert_eq!(open_cap(&relay, &v1).unwrap(), inner);
+        let v2 = seal_cap(2, &relay.public_key(), &inner).unwrap();
+        assert_eq!(open_cap(&relay, &v2).unwrap(), inner);
+        assert_ne!(v1, v2);
+    }
+
+    #[test]
+    fn largest_addresses_fit_a_cap() {
+        let relay = KeyPair::generate();
+        let web = PushAddress::WebPush {
+            endpoint: format!("https://{}", "x".repeat(MAX_ENDPOINT_LEN - 8)),
+            p256dh: vec![4; WEBPUSH_P256DH_LEN],
+            auth: vec![9; WEBPUSH_AUTH_LEN],
+        };
+        assert!(web.is_valid());
+        for addr in [
+            web,
+            PushAddress::Fcm { token: "f".repeat(MAX_PUSH_TOKEN_LEN) },
+            PushAddress::apns(vec![1; MAX_PUSH_TOKEN_LEN], ApnsEnv::Production),
+        ] {
+            let inner = CapInner::new(addr, u64::MAX);
+            let cap = seal_cap(0, &relay.public_key(), &inner).unwrap();
+            assert!(cap.len() <= MAX_CAP_LEN, "{} bytes for {}", cap.len(), inner.address.kind());
+            assert_eq!(open_cap(&relay, &cap).unwrap(), inner);
+        }
+    }
+
+    #[test]
+    fn address_shapes() {
+        assert!(!PushAddress::apns(vec![], ApnsEnv::Sandbox).is_valid());
+        assert!(!PushAddress::Fcm { token: "a b".into() }.is_valid());
+        assert!(PushAddress::Fcm { token: "abc:def-ghi_jkl".into() }.is_valid());
+        let ok = PushAddress::WebPush { endpoint: "https://ntfy.sh/upAbc".into(), p256dh: vec![4; 65], auth: vec![0; 16] };
+        assert!(ok.is_valid());
+        assert_eq!(ok.key(), b"https://ntfy.sh/upAbc");
+        assert!(!PushAddress::WebPush { endpoint: "http://ntfy.sh/upAbc".into(), p256dh: vec![4; 65], auth: vec![0; 16] }.is_valid());
+        assert!(!PushAddress::WebPush { endpoint: "https://ntfy.sh/upAbc".into(), p256dh: vec![2; 65], auth: vec![0; 16] }.is_valid());
+        assert!(!PushAddress::WebPush { endpoint: "https://ntfy.sh/upAbc".into(), p256dh: vec![4; 33], auth: vec![0; 16] }.is_valid());
+        assert!(!PushAddress::WebPush { endpoint: "https://".into(), p256dh: vec![4; 65], auth: vec![0; 16] }.is_valid());
+    }
+
+    #[test]
     fn caps_for_the_same_token_are_unlinkable_bytes() {
         let relay = KeyPair::generate();
-        let inner = CapInner::new(vec![7; 32], ApnsEnv::Production, 1);
+        let inner = CapInner::new(PushAddress::apns(vec![7; 32], ApnsEnv::Production), 1);
         let a = seal_cap(0, &relay.public_key(), &inner).unwrap();
         let b = seal_cap(0, &relay.public_key(), &inner).unwrap();
         assert_ne!(a, b);
@@ -707,7 +886,7 @@ mod tests {
     fn cap_rejects_wrong_key_tampering_and_key_id_swap() {
         let relay = KeyPair::generate();
         let other = KeyPair::generate();
-        let inner = CapInner::new(vec![1; 32], ApnsEnv::Sandbox, 1);
+        let inner = CapInner::new(PushAddress::apns(vec![1; 32], ApnsEnv::Sandbox), 1);
         let cap = seal_cap(1, &relay.public_key(), &inner).unwrap();
         assert!(open_cap(&other, &cap).is_err());
         let mut bad = cap.clone();
@@ -839,7 +1018,7 @@ mod tests {
         let cap = seal_cap(
             0,
             &relay.public_key(),
-            &CapInner::new(vec![0; 32], ApnsEnv::Sandbox, 1),
+            &CapInner::new(PushAddress::apns(vec![0; 32], ApnsEnv::Sandbox), 1),
         )
         .unwrap();
         let ok = WakeCap {
@@ -913,7 +1092,7 @@ mod tests {
     /// from the cap; another device's seed, or a device without a slot, gets nothing.
     #[test]
     fn sender_tokens_reach_only_their_device() {
-        let inner = CapInner::new(vec![1; 32], ApnsEnv::Sandbox, 1);
+        let inner = CapInner::new(PushAddress::apns(vec![1; 32], ApnsEnv::Sandbox), 1);
         let keys: Vec<SenderKey> = (1..=3u8).map(|i| SenderKey::from_seed([i; 32])).collect();
         let pks: Vec<[u8; 32]> = keys[..2].iter().map(SenderKey::public).collect();
         let s = issue_sender_tokens(&inner, &pks).unwrap();
@@ -931,7 +1110,7 @@ mod tests {
         let (_, t) = claim_sender_token(&keys[1], &stolen).unwrap();
         assert_ne!(t, inner.sender_token(0), "slot 0's token doesn't unmask under device 1's key");
         // Tokens are bound to the cap: another cap's key gives other tokens.
-        let other = CapInner::new(vec![1; 32], ApnsEnv::Sandbox, 1);
+        let other = CapInner::new(PushAddress::apns(vec![1; 32], ApnsEnv::Sandbox), 1);
         assert_ne!(other.sender_token(0), inner.sender_token(0));
         assert!(issue_sender_tokens(&inner, &vec![[1; 32]; MAX_SENDERS + 1]).is_err());
     }

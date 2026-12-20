@@ -398,8 +398,7 @@ async fn hook_entries_can_wake_members_who_asked() {
             relay_url: "https://relay.test".into(),
             relay_key_id: 3,
             relay_public_key: relay.public_key(),
-            apns_token: vec![0x5a; 32],
-            apns_env: ApnsEnv::Sandbox,
+            address: rainshadow_proto::wake::PushAddress::apns(vec![0x5a; 32], ApnsEnv::Sandbox),
             tier: PreviewTier::Activity,
             level: WakeLevel::All,
         }))
@@ -416,7 +415,7 @@ async fn hook_entries_can_wake_members_who_asked() {
     let wakes = n.t.hook_wakes(&link.hook_id);
     assert_eq!(wakes.len(), 1, "one device asked for everything");
     let inner = open_cap(&relay, &wakes[0].cap.0).expect("bob's cap, sealed to the relay");
-    assert_eq!(inner.apns_token, vec![0x5a; 32]);
+    assert_eq!(inner.address.key(), &[0x5a; 32]);
     assert_eq!(wakes[0].token.0, inner.sender_token(wakes[0].sender).to_vec(), "the hook's slot token, unmasked");
     // alice has no push settings: nothing registered for her. bob quieting the channel
     // retracts his cap there, and the registration goes with it.

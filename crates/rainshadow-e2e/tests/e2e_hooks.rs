@@ -19,7 +19,7 @@ use rainshadow_hook::Sealer;
 use rainshadow_hook::serve::{Gate, router};
 use rainshadow_proto::hook::HookBody;
 use rainshadow_proto::invite::HookLink;
-use rainshadow_proto::wake::{ApnsEnv, KeyPair, PreviewTier, WakeLevel};
+use rainshadow_proto::wake::{ApnsEnv, KeyPair, PreviewTier, PushAddress, WakeLevel};
 use rainshadow_push::{Limits, Push, PushOutcome, Pusher, Relay, RelayKeys};
 use rainshadow_server::{AppState, Clock, Db, ServerConfig, SystemClock};
 
@@ -128,8 +128,7 @@ async fn a_webhook_reaches_the_channel_sealed_and_survives_a_removal() {
         relay_url: relay.clone(),
         relay_key_id: 7,
         relay_public_key: relay_key.public_key(),
-        apns_token: BOB_TOKEN.to_vec(),
-        apns_env: ApnsEnv::Sandbox,
+        address: PushAddress::apns(BOB_TOKEN.to_vec(), ApnsEnv::Sandbox),
         tier: PreviewTier::Activity,
         level: WakeLevel::All,
     }))
@@ -174,7 +173,7 @@ async fn a_webhook_reaches_the_channel_sealed_and_survives_a_removal() {
     // The server woke bob's phone through the relay, with no preview (it has nothing to say).
     let got = pushes(&rec, 1).await;
     assert_eq!(got.len(), 1, "{got:?}");
-    assert_eq!(got[0].token, BOB_TOKEN.to_vec());
+    assert_eq!(got[0].token(), BOB_TOKEN);
     assert!(got[0].preview.is_none());
     poll(&[&alice, &bob]).await;
     let want = format!("orca pushed 1 commit to jpod/kelp:main: {PUSH_TEXT}");

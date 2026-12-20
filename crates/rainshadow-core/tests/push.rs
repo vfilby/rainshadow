@@ -69,8 +69,7 @@ impl World {
             relay_url: RELAY.into(),
             relay_key_id: 0,
             relay_public_key: self.relay.public_key(),
-            apns_token: vec![token; 32],
-            apns_env: ApnsEnv::Sandbox,
+            address: pw::PushAddress::apns(vec![token; 32], ApnsEnv::Sandbox),
             tier,
             level,
         }
@@ -93,7 +92,7 @@ impl World {
                     inner.sender_token(req.sender),
                     "the waker's slot token, as the relay checks it"
                 );
-                (inner.apns_token[0], req.preview.map(|p| p.0))
+                (inner.address.key()[0], req.preview.map(|p| p.0))
             })
             .collect();
         v.sort();
@@ -110,8 +109,8 @@ impl World {
             .map(|(url, req)| {
                 assert_eq!(url, RELAY);
                 let inner = open_cap(&self.relay, &req.cap.0).expect("retracted cap opens");
-                assert_eq!(inner.apns_token, req.token.0, "proof is the cap's own token");
-                (inner.apns_token[0], req.cap.0)
+                assert_eq!(inner.address.key(), &req.token.0[..], "proof is the cap's own address");
+                (inner.address.key()[0], req.cap.0)
             })
             .collect()
     }
@@ -562,7 +561,7 @@ async fn settings_survive_a_restart_and_bad_settings_are_refused() {
     bad.relay_public_key = vec![0; 3];
     assert!(alice.set_push(Some(bad)).await.is_err());
     let mut bad = w.settings(1, PreviewTier::Activity, WakeLevel::All);
-    bad.apns_token.clear();
+    bad.address = pw::PushAddress::apns(Vec::new(), ApnsEnv::Sandbox);
     assert!(alice.set_push(Some(bad)).await.is_err());
     let good = w.settings(1, PreviewTier::Full, WakeLevel::All);
     alice.set_push(Some(good.clone())).await.unwrap();

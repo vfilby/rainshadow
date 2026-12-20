@@ -12,6 +12,7 @@ fragment = "1.8.9"
 camerax = "1.6.2"
 zxing = "3.5.4"
 exifinterface = "1.4.1"
+unifiedpush = "3.3.6"
 
 [libraries]
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
@@ -39,6 +40,11 @@ androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 # Photos are re-encoded before sending (drops EXIF/GPS); this reads the orientation first.
 androidx-exifinterface = { module = "androidx.exifinterface:exifinterface", version.ref = "exifinterface" }
+# Notifications (SPEC §8.9) through UnifiedPush: a distributor app the user already has
+# (ntfy, Sunup, NextPush, …) hands us a Web Push endpoint; the push relay posts to it. The
+# connector decrypts the messages (RFC 8291) and keeps the registration. Still no Google
+# Play services: FCM would be a second, optional path (see docs/design/proposals/notify-android).
+unifiedpush-connector = { module = "org.unifiedpush.android:connector", version.ref = "unifiedpush" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

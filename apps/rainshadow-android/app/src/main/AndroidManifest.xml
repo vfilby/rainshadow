@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Scanning invite and device QR codes. Asked for only when Scan is tapped. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Notifications (Android 13+ asks). Only requested when notifications are turned on in Settings. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <!-- Tablets and Chromebooks without a touchscreen are fine. -->
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -16,8 +18,9 @@
         state would fork groups, and nothing here should leave the device in a backup or a phone-to-phone
         transfer. The data dir is also under noBackupFilesDir.
       * No intent filters for rainshadow:// links: other apps can't push links into rainshadow.
-      * The activity isn't exported beyond the launcher entry, and there's no other component but the
-        FileProvider (not exported; grants are per share, read-only).
+      * The activity isn't exported beyond the launcher entry, and the only other components are the
+        FileProvider (not exported; grants are per share, read-only) and the UnifiedPush service (not
+        exported; the connector's own receiver hands it the distributor's broadcasts).
     -->
     <application
         android:name=".App"
@@ -45,6 +48,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Notifications (SPEC §8.9): what the UnifiedPush distributor's messages arrive at (push/PushServiceImpl.kt). -->
+        <service
+            android:name=".push.PushServiceImpl"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+            </intent-filter>
+        </service>
 
         <!-- Files handed to another app (Share) are a temporary copy under cache/exports, deleted on lock. -->
         <provider

@@ -9,7 +9,7 @@
 use rainshadow_core::push::{NetworkPush, PushRoster, PushSettings, RosterMember};
 use rainshadow_dto::{ErrorDto, network_from_str, network_to_str};
 use rainshadow_proto::b64;
-use rainshadow_proto::wake::{ApnsEnv, KeyPair, PreviewTier, WakeLevel};
+use rainshadow_proto::wake::{ApnsEnv, KeyPair, PreviewTier, PushAddress, WakeLevel};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -47,7 +47,9 @@ fn level_str(l: WakeLevel) -> &'static str {
     }
 }
 
-/// `set_push` argument (camelCase like every argument).
+/// `set_push` argument (camelCase like every argument). Exactly one address: `apnsToken`
+/// with `apnsEnv` (iOS), `fcmToken` (Android with Google Play services) or `webPush`
+/// (Android through UnifiedPush).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PushIn {
@@ -56,13 +58,30 @@ pub struct PushIn {
     /// Base64url.
     pub relay_public_key: String,
     /// Hex, as iOS hands it out.
-    pub apns_token: String,
+    #[serde(default)]
+    pub apns_token: Option<String>,
     /// `sandbox` | `production`.
-    pub apns_env: String,
+    #[serde(default)]
+    pub apns_env: Option<String>,
+    /// The FCM registration token, as Firebase hands it out.
+    #[serde(default)]
+    pub fcm_token: Option<String>,
+    #[serde(default)]
+    pub web_push: Option<WebPushIn>,
     /// `activity` | `where` | `full`.
     pub tier: String,
     /// `all` | `direct`.
     pub level: String,
+}
+
+/// A Web Push registration (RFC 8030 / RFC 8291), as a UnifiedPush distributor hands it
+/// to the app: the endpoint URL, the app's P-256 public key and auth secret (base64url).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WebPushIn {
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
 }
 
 impl PushIn {
@@ -79,17 +98,33 @@ impl PushIn {
                 })
                 .collect()
         };
+        let address = match (self.apns_token, self.fcm_token, self.web_push) {
+            (Some(token), None, None) => PushAddress::Apns {
+                token: hex(&token)?,
+                env: match self.apns_env.as_deref() {
+                    Some("sandbox") => ApnsEnv::Sandbox,
+                    Some("production") => ApnsEnv::Production,
+                    Some(e) => return Err(ErrorDto::invalid(format!("unknown APNs environment {e:?}"))),
+                    None => return Err(ErrorDto::invalid("apnsToken needs apnsEnv")),
+                },
+            },
+            (None, Some(token), None) => PushAddress::Fcm { token },
+            (None, None, Some(w)) => PushAddress::WebPush {
+                endpoint: w.endpoint,
+                p256dh: b64::decode(&w.p256dh).map_err(|_| ErrorDto::invalid("p256dh isn't base64url"))?,
+                auth: b64::decode(&w.auth).map_err(|_| ErrorDto::invalid("auth isn't base64url"))?,
+            },
+            _ => return Err(ErrorDto::invalid("set_push takes exactly one of apnsToken, fcmToken, webPush")),
+        };
+        if !address.is_valid() {
+            return Err(ErrorDto::invalid(format!("bad {} address", address.kind())));
+        }
         Ok(PushSettings {
             relay_url: self.relay_url,
             relay_key_id: self.relay_key_id,
             relay_public_key: b64::decode(&self.relay_public_key)
                 .map_err(|_| ErrorDto::invalid("relay public key isn't base64url"))?,
-            apns_token: hex(&self.apns_token)?,
-            apns_env: match self.apns_env.as_str() {
-                "sandbox" => ApnsEnv::Sandbox,
-                "production" => ApnsEnv::Production,
-                e => return Err(ErrorDto::invalid(format!("unknown APNs environment {e:?}"))),
-            },
+            address,
             tier: tier_from(&self.tier)?,
             level: level_from(&self.level)?,
         })
@@ -120,6 +155,8 @@ impl NetworkPushIn {
 pub struct PushOut {
     pub enabled: bool,
     pub relay_url: Option<String>,
+    /// `apns` | `fcm` | `webpush` when enabled.
+    pub transport: Option<&'static str>,
     pub tier: &'static str,
     pub level: &'static str,
     pub networks: Vec<NetworkPushOut>,
@@ -142,6 +179,7 @@ pub fn settings_out(
     PushOut {
         enabled: s.is_some(),
         relay_url: s.as_ref().map(|s| s.relay_url.clone()),
+        transport: s.as_ref().map(|s| s.address.kind()),
         tier: tier_str(s.as_ref().map_or(PreviewTier::Activity, |s| s.tier)),
         level: level_str(s.as_ref().map_or(WakeLevel::Direct, |s| s.level)),
         networks: nets
@@ -438,7 +476,34 @@ mod tests {
         }))
         .unwrap();
         let s = p.into_settings().unwrap();
-        assert_eq!(s.apns_token, vec![0, 255, 16]);
+        assert_eq!(s.address, PushAddress::apns(vec![0, 255, 16], ApnsEnv::Sandbox));
         assert_eq!(s.tier, PreviewTier::Where);
+
+        let base = serde_json::json!({
+            "relayUrl": "https://push.example", "relayKeyId": 0,
+            "relayPublicKey": b64::encode(&k.public_key()), "tier": "activity", "level": "all",
+        });
+        let with = |extra: serde_json::Value| {
+            let mut v = base.clone();
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            serde_json::from_value::<PushIn>(v).unwrap().into_settings()
+        };
+        let s = with(serde_json::json!({ "fcmToken": "abc:DEF-ghi" })).unwrap();
+        assert_eq!(s.address, PushAddress::Fcm { token: "abc:DEF-ghi".into() });
+        let s = with(serde_json::json!({ "webPush": {
+            "endpoint": "https://ntfy.sh/upXYZ", "p256dh": b64::encode(&[4u8; 65]), "auth": b64::encode(&[1u8; 16]),
+        } }))
+        .unwrap();
+        assert_eq!(s.address, PushAddress::WebPush { endpoint: "https://ntfy.sh/upXYZ".into(), p256dh: vec![4; 65], auth: vec![1; 16] });
+        // Exactly one address; shapes are checked.
+        assert!(with(serde_json::json!({})).is_err());
+        assert!(with(serde_json::json!({ "fcmToken": "a", "apnsToken": "00", "apnsEnv": "sandbox" })).is_err());
+        assert!(with(serde_json::json!({ "apnsToken": "00" })).is_err(), "needs apnsEnv");
+        assert!(with(serde_json::json!({ "webPush": {
+            "endpoint": "http://ntfy.sh/upXYZ", "p256dh": b64::encode(&[4u8; 65]), "auth": b64::encode(&[1u8; 16]),
+        } }))
+        .is_err());
     }
 }

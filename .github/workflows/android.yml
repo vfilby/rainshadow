@@ -94,9 +94,24 @@ jobs:
           CARGO_CMD=clippy "$APP_DIR/scripts/build-rust.sh" arm64-v8a
           "$APP_DIR/scripts/build-rust.sh"
 
+      # The push relay this build uses (SPEC §8.9): the same repository variables as the
+      # iOS build, plus the relay's VAPID public key (`rainshadow-push key vapid`) that
+      # UnifiedPush distributors are told. Nothing here is secret. Unset: a build without
+      # notifications.
       - name: Build the APK (unsigned)
         working-directory: ${{ env.APP_DIR }}
-        run: ./gradlew assembleRelease -PskipRust=true -PunsignedRelease=true --no-configuration-cache
+        env:
+          RS_PUSH_RELAY_URL: ${{ vars.RS_PUSH_RELAY_URL }}
+          RS_PUSH_RELAY_KEY_ID: ${{ vars.RS_PUSH_RELAY_KEY_ID }}
+          RS_PUSH_RELAY_KEY: ${{ vars.RS_PUSH_RELAY_KEY }}
+          RS_PUSH_VAPID_KEY: ${{ vars.RS_PUSH_VAPID_KEY }}
+        run: |
+          if [ -z "$RS_PUSH_RELAY_URL" ]; then
+            echo "::notice::RS_PUSH_RELAY_URL is not set: this build has no notifications"
+          elif [ -z "$RS_PUSH_VAPID_KEY" ]; then
+            echo "::warning::RS_PUSH_VAPID_KEY is not set: UnifiedPush apps that insist on VAPID will refuse this build"
+          fi
+          ./gradlew assembleRelease -PskipRust=true -PunsignedRelease=true --no-configuration-cache
 
       - name: Sign
         id: sign

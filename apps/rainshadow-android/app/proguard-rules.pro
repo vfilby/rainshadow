@@ -5,3 +5,5 @@
 -keepclassmembers class * implements com.eff3.rainshadow.core.Native$Callback {
     void onResult(boolean, byte[]);
 }
+# The UnifiedPush connector finds the app's PushService by its manifest entry.
+-keep class com.eff3.rainshadow.push.PushServiceImpl { *; }

@@ -1677,6 +1677,7 @@ dependencies = [
  "digest 0.11.3",
  "ff 0.14.0",
  "group 0.14.0",
+ "hkdf 0.13.0",
  "hybrid-array",
  "pem-rfc7468 1.0.0",
  "pkcs8 0.11.0",
@@ -5324,12 +5325,16 @@ dependencies = [
 name = "rainshadow-push"
 version = "0.2.0"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "axum-server",
+ "base64 0.23.1",
  "clap",
  "hex",
+ "hkdf 0.12.4",
  "http-body-util",
  "hyper-util",
  "p256 0.14.0",
@@ -5340,6 +5345,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "toml",

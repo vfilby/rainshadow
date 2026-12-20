@@ -32,6 +32,14 @@ object Native {
     @JvmStatic external fun init(dataDir: String, pollMs: Long, events: Callback): Boolean
 
     @JvmStatic external fun call(method: String, args: ByteArray?, body: ByteArray?, done: Callback)
+
+    /**
+     * Open a notification preview without a core (SPEC §8.9; the push handler runs while
+     * the app is locked): the stored `push_notify_keys` bytes, the stored `push_rosters`
+     * bytes and the push's `p`. Synchronous. Preview JSON, or a 0 byte followed by an error
+     * JSON (`no_key`, `unverified`, `stale`). The caller wipes [keys] afterwards.
+     */
+    @JvmStatic external fun openPreview(keys: ByteArray, rosters: ByteArray, preview: ByteArray): ByteArray?
 }
 
 /**

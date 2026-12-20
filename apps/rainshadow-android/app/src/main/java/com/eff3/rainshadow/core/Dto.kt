@@ -295,6 +295,10 @@ data class UpdateCheck(val current: String, val latest: String? = null, val url:
 @Serializable
 data class BiometricAccount(val account: String)
 
+/** `push_settings`: what Settings shows (never the endpoint or keys). */
+@Serializable
+data class PushSettingsDTO(val enabled: Boolean, val relayUrl: String? = null, val transport: String? = null, val tier: String = "activity", val level: String = "direct")
+
 /** Core events (`EventDto`, tagged by `type`). Unknown types are [Other]. */
 sealed interface CoreEvent {
     data class Line(val line: ChatLine) : CoreEvent
@@ -318,6 +322,8 @@ sealed interface CoreEvent {
     data class DeviceLinkRequest(val request: DeviceLinkRequestDTO) : CoreEvent
     data class DeviceLinkCode(val code: String) : CoreEvent
     data object RecoverySuggested : CoreEvent
+    /** The notify keys or rosters changed (SPEC §8.9): copy them for the push handler. */
+    data object PushKeysChanged : CoreEvent
     /** Someone was admitted on my invite: [nick] is what they asked for, [shownAs] how the roster shows them now (short hex until their nick arrives); fingerprints grouped. */
     data class InviteAdmitted(val network: String, val nick: String, val shownAs: String, val fingerprint: String, val myFingerprint: String) : CoreEvent
     data object Resync : CoreEvent
@@ -353,6 +359,7 @@ sealed interface CoreEvent {
                 "device_link_request" -> DeviceLinkRequest(get("request", DeviceLinkRequestDTO.serializer()))
                 "device_link_code" -> DeviceLinkCode(str("code"))
                 "recovery_suggested" -> RecoverySuggested
+                "push_keys_changed" -> PushKeysChanged
                 "invite_admitted" -> InviteAdmitted(str("network"), str("nick"), str("shown_as"), str("fingerprint"), str("my_fingerprint"))
                 "resync", "history_changed" -> Resync
                 else -> Other

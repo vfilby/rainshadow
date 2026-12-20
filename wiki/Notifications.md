@@ -5,9 +5,9 @@ and what turning them on reveals. It's for everyone using rainshadow.
 
 | Client | Notifications |
 |---|---|
-| Desktop app | macOS notifications while the app is running |
+| Desktop app | System notifications (macOS, Windows, Linux) while the app is running, even when its window is hidden or minimised |
 | iOS app | Push notifications through a push relay, even when the app is closed |
-| Android app | Not available yet. Messages arrive while the app is open and unlocked. |
+| Android app | Push notifications through a push relay and a UnifiedPush app on your phone, even when rainshadow is closed |
 | Terminal client | A terminal bell on mentions, while the client is running |
 
 ## Desktop app
@@ -92,6 +92,53 @@ it on the lock screen. A preview is shown only when a member of that conversatio
 it, with the names your app knows them by; anything else shows as plain activity. Previews
 older than an hour are never shown, so the push relay can't show you an old message as new.
 
+## Android app
+
+Notifications on Android are off until you turn them on. Delivery goes through a
+**UnifiedPush** app on your phone: an app such as [ntfy](https://ntfy.sh), Sunup or NextPush
+that keeps one connection to a push server of its (or your) choosing and hands messages to
+the apps that registered with it. rainshadow doesn't use Google Play services, so it needs
+one of these. If none is installed, the switch tells you.
+
+To turn on notifications, do the following:
+
+1. Install a UnifiedPush app if you don't have one. ntfy from F-Droid or the Play Store
+   works as it comes.
+2. Open **Settings** in rainshadow.
+3. Under **Notifications**, turn on **Notifications**.
+4. Allow notifications when Android asks (Android 13 and later).
+5. If more than one UnifiedPush app is installed, pick one.
+6. In **Notify me about**, choose **Mentions and direct messages** (the default) or
+   **Every message**.
+7. In **Notifications show**, choose one of the following:
+
+   | Option | Shows |
+   |---|---|
+   | **Only that something happened** (default) | "New activity". Nothing about the network, channel, or sender. |
+   | **Network, channel and who** | Where the message is and who sent it. |
+   | **The message itself** | Also the message text, up to 300 bytes. |
+
+**Delivered by** shows the UnifiedPush app in use. **Choose another app…** appears when
+several are installed. Until the app hands over an address, Settings says it's waiting;
+until the other members have your new settings, that it's telling them.
+
+Everything else works as on iOS: you're always notified of invitations; **Quiet** on a
+conversation stops its wake-ups for this phone; `/notify block <nick>` and `/notify unblock
+<nick>` take one member's wake-ups away and give them back; bursts come through whole with
+the same limits; opening the app fetches the messages, and it doesn't fetch in the
+background because it locks when it leaves the foreground. With **Only that something
+happened**, one entry counts the messages since you last opened the app; with the other
+options each message is its own entry, grouped by conversation.
+
+If Settings says notifications aren't in this build, the build wasn't set up with a push
+relay.
+
+**Caution:** As on iOS, with **Network, channel and who** or **The message itself** the
+notification text lives outside rainshadow's encryption, in Android's notification shade.
+Your UnifiedPush app and its server see when your phone is woken and from where (the push
+relay), never what was said or where. They can't read the notification: it's encrypted to
+your phone, and only rainshadow can open it.
+
 ## Terminal client
 
 The terminal client rings the terminal bell on mentions. To change it, enter
@@ -103,8 +150,8 @@ The server learns nothing new when you turn on notifications. Others learn a lit
 
 - Members of each conversation can see that you have notifications on there, and your
   settings.
-- The push relay and Apple see when your iPhone is woken. They never see the message,
-  the conversation, or the server.
+- The push relay, and Apple (iPhone) or your UnifiedPush app's server (Android), see when
+  your phone is woken. They never see the message, the conversation, or the server.
 - Someone who could combine the push relay's view with the server's view could work out
   which devices are in conversations together.
 
@@ -115,3 +162,4 @@ If that matters to you, leave notifications off. For details, see the
 
 - [Messages, threads, and files](Messages-threads-and-files)
 - [iOS app](iOS-app)
+- [Android app](Android-app)

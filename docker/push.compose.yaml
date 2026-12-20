@@ -1,7 +1,9 @@
 # rainshadow-push (the push relay for notifications) with Docker Compose. See docker/README.md,
-# "Push relay". One relay per app build: it needs that app's APNs key.
+# "Push relay". One relay per app build: it needs that app's APNs key, and the Android build
+# pins its Web Push (VAPID) key.
 #
 #   docker compose -f docker/push.compose.yaml run --rm push key new    # once: the relay's key
+#   docker compose -f docker/push.compose.yaml run --rm push key vapid  # once: Web Push for Android
 #   docker compose -f docker/push.compose.yaml up -d
 #
 # Needs the APNs auth key next to this file as apns.p8 (or RAINSHADOW_PUSH_APNS_KEY_FILE) and
@@ -27,6 +29,11 @@ services:
       # Behind a reverse proxy that sets X-Forwarded-For, set this to true so the per-source
       # rate limit sees client addresses rather than the proxy's (wiki: Run a push relay).
       RAINSHADOW_PUSH_TRUST_PROXY: ${RAINSHADOW_PUSH_TRUST_PROXY:-false}
+      # Web Push (Android through UnifiedPush): on when the key file has a VAPID key. A contact
+      # for push-server operators, and optionally the only endpoint hosts to post to
+      # (comma-separated; unset = any public host).
+      RAINSHADOW_PUSH_WEBPUSH_CONTACT: ${RAINSHADOW_PUSH_WEBPUSH_CONTACT:-}
+      RAINSHADOW_PUSH_WEBPUSH_HOSTS: ${RAINSHADOW_PUSH_WEBPUSH_HOSTS:-}
       RUST_LOG: ${RUST_LOG:-info}
     secrets:
       - apns_key

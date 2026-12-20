@@ -1,5 +1,4 @@
-//! Sending pushes: the [`Pusher`] trait, the APNs implementation and a no-op one for
-//! development without an Apple key.
+//! APNs (iOS): the [`Pusher`] for [`PushAddress::Apns`].
 //!
 //! APNs uses token auth: an ES256 JWT (`iss` = team ID, `kid` = key ID) signed with the
 //! `.p8` key, reused for up to an hour (Apple rejects refreshing it more than every 20 min).
@@ -14,46 +13,9 @@ use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use p256::pkcs8::DecodePrivateKey;
 use rainshadow_proto::b64;
-use rainshadow_proto::wake::{APNS_COUNT_FIELD, APNS_PAUSED_FIELD, APNS_PREVIEW_FIELD, ApnsEnv};
+use rainshadow_proto::wake::{ApnsEnv, PushAddress};
 
-/// One push to one device.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Push {
-    pub env: ApnsEnv,
-    pub token: Vec<u8>,
-    /// Sealed preview, passed through opaque.
-    pub preview: Option<Vec<u8>>,
-    /// A folded push: replaces the device's previous one (one collapse ID) instead of
-    /// adding an entry. Preview pushes don't collapse, so each message shows.
-    pub collapse: bool,
-    /// Wakes this push stands for (1 for a preview push).
-    pub folded: u32,
-    /// The sender (or the device) hit its limit with this wake: more is waiting, and
-    /// nothing more comes for the pause.
-    pub paused: bool,
-}
-
-/// What the lock screen says when the extension can't do better.
-pub const BODY_ACTIVITY: &str = "New activity";
-pub const BODY_PAUSED: &str = "More messages are waiting. Notifications paused for a minute.";
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum PushOutcome {
-    Sent,
-    /// The token is dead (app removed, token rotated). Nothing to do: the relay keeps no
-    /// table, and the device republishes caps with its new token.
-    Gone,
-    /// Apple says the token never was one of ours (`BadDeviceToken`, or a token for another
-    /// app): what a cap minted for a made-up token looks like. The relay pauses the token
-    /// and, in bulk, slows all pushing.
-    BadToken,
-    Failed(String),
-}
-
-#[async_trait]
-pub trait Pusher: Send + Sync + 'static {
-    async fn push(&self, push: Push) -> PushOutcome;
-}
+use crate::pusher::{BODY_ACTIVITY, BODY_PAUSED, Push, PushOutcome, Pusher, fields};
 
 /// The JSON body Apple gets: fixed text (the Notification Service Extension replaces it
 /// when it can open the preview), the opaque preview, the fold count when more than one
@@ -67,14 +29,8 @@ pub fn payload(push: &Push) -> serde_json::Value {
             "mutable-content": 1,
         }
     });
-    if let Some(p) = &push.preview {
-        v[APNS_PREVIEW_FIELD] = serde_json::Value::String(b64::encode(p));
-    }
-    if push.folded > 1 {
-        v[APNS_COUNT_FIELD] = serde_json::Value::from(push.folded);
-    }
-    if push.paused {
-        v[APNS_PAUSED_FIELD] = serde_json::Value::Bool(true);
+    for (k, val) in fields(push) {
+        v[k] = val;
     }
     v
 }
@@ -84,24 +40,6 @@ fn env_name(env: ApnsEnv) -> &'static str {
     match env {
         ApnsEnv::Sandbox => "sandbox",
         ApnsEnv::Production => "production",
-    }
-}
-
-/// Used when no APNs key is configured: counts pushes, sends nothing.
-pub struct NoopPusher;
-
-#[async_trait]
-impl Pusher for NoopPusher {
-    async fn push(&self, push: Push) -> PushOutcome {
-        tracing::info!(
-            env = env_name(push.env),
-            preview = push.preview.is_some(),
-            collapse = push.collapse,
-            folded = push.folded,
-            paused = push.paused,
-            "push not sent: no APNs key configured"
-        );
-        PushOutcome::Sent
     }
 }
 
@@ -129,7 +67,7 @@ const PRODUCTION: &str = "https://api.push.apple.com";
 /// (X25519MLKEM768), against Mozilla's root store, on the aws-lc-rs provider the server and
 /// the core use (the core's `transport::tls_config`, with HTTP/2 first in ALPN: APNs needs
 /// it, and reqwest doesn't set ALPN on a preconfigured config).
-fn tls_config() -> anyhow::Result<rustls::ClientConfig> {
+pub(crate) fn tls_config() -> anyhow::Result<rustls::ClientConfig> {
     use rustls::crypto::aws_lc_rs::{self as provider, kx_group};
     let mut p = provider::default_provider();
     p.kx_groups = vec![kx_group::X25519MLKEM768, kx_group::X25519, kx_group::SECP256R1];
@@ -197,14 +135,14 @@ impl ApnsPusher {
         format!("{base}/3/device/{}", hex::encode(token))
     }
 
-    async fn send_once(&self, push: &Push, jwt: &str) -> Result<reqwest::Response, reqwest::Error> {
+    async fn send_once(&self, push: &Push, env: ApnsEnv, token: &[u8], jwt: &str) -> Result<reqwest::Response, reqwest::Error> {
         let expiration = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() + 3600)
             .unwrap_or(0);
         let mut req = self
             .http
-            .post(self.url(push.env, &push.token))
+            .post(self.url(env, token))
             .header("authorization", format!("bearer {jwt}"))
             .header("apns-topic", &self.cfg.topic)
             .header("apns-push-type", "alert")
@@ -233,10 +171,13 @@ pub fn provider_token(key: &SigningKey, team_id: &str, key_id: &str, iat: u64) -
 #[async_trait]
 impl Pusher for ApnsPusher {
     async fn push(&self, push: Push) -> PushOutcome {
+        let PushAddress::Apns { token, env } = push.address.clone() else {
+            return PushOutcome::Failed(format!("apns: not an APNs address ({})", push.address.kind()));
+        };
         let mut force_new = false;
         for _ in 0..2 {
             let jwt = self.jwt(force_new);
-            let resp = match self.send_once(&push, &jwt).await {
+            let resp = match self.send_once(&push, env, &token, &jwt).await {
                 Ok(r) => r,
                 // reqwest's error text ends in the request URL, which names the device
                 // token: strip it (SPEC §8.9: nothing about tokens is logged).
@@ -265,7 +206,7 @@ impl Pusher for ApnsPusher {
                         "apns {} {} ({})",
                         status.as_u16(),
                         reason,
-                        env_name(push.env)
+                        env_name(env)
                     ));
                 }
             }
@@ -278,6 +219,7 @@ impl Pusher for ApnsPusher {
 mod tests {
     use super::*;
     use p256::ecdsa::VerifyingKey;
+    use rainshadow_proto::wake::{APNS_COUNT_FIELD, APNS_PAUSED_FIELD, APNS_PREVIEW_FIELD};
     use p256::ecdsa::signature::Verifier;
 
     /// A fixed P-256 key for tests (any 32-byte scalar below the group order).
@@ -319,8 +261,7 @@ mod tests {
         drop(closed);
         let p = ApnsPusher::with_key(cfg, key, Some(format!("http://127.0.0.1:{port}"))).unwrap();
         let push = Push {
-            env: ApnsEnv::Sandbox,
-            token: vec![0xab; 32],
+            address: PushAddress::apns(vec![0xab; 32], ApnsEnv::Sandbox),
             preview: None,
             collapse: true,
             folded: 1,
@@ -405,8 +346,7 @@ mod tests {
         )
         .unwrap();
         let push = |b: u8| Push {
-            env: ApnsEnv::Sandbox,
-            token: vec![b; 32],
+            address: PushAddress::apns(vec![b; 32], ApnsEnv::Sandbox),
             // `bb…` and `dd…` go as preview pushes, the others folded.
             preview: (b == 0xbb || b == 0xdd).then(|| vec![1, 2, 3]),
             collapse: !(b == 0xbb || b == 0xdd),
@@ -430,8 +370,7 @@ mod tests {
     #[test]
     fn payload_shape() {
         let base = Push {
-            env: ApnsEnv::Sandbox,
-            token: vec![1; 32],
+            address: PushAddress::apns(vec![1; 32], ApnsEnv::Sandbox),
             preview: None,
             collapse: true,
             folded: 1,

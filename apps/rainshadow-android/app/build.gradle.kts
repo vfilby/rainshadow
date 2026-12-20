@@ -30,6 +30,18 @@ val appVersion: String = runCatching {
 }.getOrNull()?.takeIf { Regex("""\d+\.\d+\.\d+""").matches(it) } ?: "0.0.0"
 val appBuild: Int = git("rev-list", "--count", "HEAD")?.toIntOrNull() ?: 1
 
+// The push relay this build talks to (SPEC §8.9), like the iOS app's RS_PUSH_RELAY_* build
+// settings: the relay's base URL, the ID and X-Wing public key of the key caps are sealed
+// to, and the relay's VAPID public key (what UnifiedPush distributors are told). From
+// Gradle properties (-PrsPushRelayUrl=…) or the environment (CI: repository variables).
+// Nothing here is secret. Unset: a build without notifications ("Not in this build").
+fun pushVar(prop: String, env: String): String =
+    (findProperty(prop) as String?)?.trim().takeUnless { it.isNullOrEmpty() } ?: System.getenv(env)?.trim().orEmpty()
+val pushRelayUrl = pushVar("rsPushRelayUrl", "RS_PUSH_RELAY_URL")
+val pushRelayKeyId = pushVar("rsPushRelayKeyId", "RS_PUSH_RELAY_KEY_ID").ifEmpty { "0" }
+val pushRelayKey = pushVar("rsPushRelayKey", "RS_PUSH_RELAY_KEY")
+val pushVapidKey = pushVar("rsPushVapidKey", "RS_PUSH_VAPID_KEY")
+
 android {
     namespace = "com.eff3.rainshadow"
     compileSdk = 36
@@ -47,6 +59,10 @@ android {
             // Phones and tablets (arm64, older 32-bit arm), x86_64 for emulators and Chromebooks.
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
+        buildConfigField("String", "PUSH_RELAY_URL", "\"$pushRelayUrl\"")
+        buildConfigField("int", "PUSH_RELAY_KEY_ID", pushRelayKeyId)
+        buildConfigField("String", "PUSH_RELAY_KEY", "\"$pushRelayKey\"")
+        buildConfigField("String", "PUSH_VAPID_KEY", "\"$pushVapidKey\"")
     }
 
     buildTypes {
@@ -119,4 +135,5 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.zxing.core)
     implementation(libs.androidx.exifinterface)
+    implementation(libs.unifiedpush.connector)
 }

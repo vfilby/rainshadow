@@ -119,8 +119,9 @@ recreate their networks.
 ## Push relay
 
 `ghcr.io/vfilby/rainshadow-push` (`docker/push.Dockerfile`) runs the push relay for the
-iOS app's notifications (SPEC §8.9). It is separate from any rainshadow server: one relay per
-app build, because it needs that app's APNs key, serving users on every server. Same shape as
+iOS and Android apps' notifications (SPEC §8.9). It is separate from any rainshadow server:
+one relay per app build, because it needs that app's APNs key and the Android build pins its
+Web Push (VAPID) key, serving users on every server. Same shape as
 the server image: static binary on distroless, UID 65532, read-only root, a health check
 (`rainshadow-push health`). Its only state is the relay key in `/data/relay-keys.json`.
 
@@ -128,14 +129,21 @@ the server image: static binary on distroless, UID 65532, read-only root, a heal
 cp ~/Downloads/AuthKey_XXXXXXXXXX.p8 docker/apns.p8 && chmod 0644 docker/apns.p8
 export RAINSHADOW_PUSH_APNS_KEY_ID=XXXXXXXXXX RAINSHADOW_PUSH_APNS_TEAM_ID=XXXXXXXXXX
 docker compose -f docker/push.compose.yaml run --rm push key new    # once; prints the public key
+docker compose -f docker/push.compose.yaml run --rm push key vapid  # once; the Android build's RS_PUSH_VAPID_KEY
 docker compose -f docker/push.compose.yaml up -d
 ```
 
 * The `.p8` is mounted as a compose secret with its host permissions; the container's user
   (65532) has to be able to read it (`chmod 0644`, or `chown 65532`), and nothing else needs to.
-* `key new` prints the key ID and public key the iOS app is built with
-  (`RS_PUSH_RELAY_KEY_ID`, `RS_PUSH_RELAY_KEY`; `apps/rainshadow-ios/README.md`). `key list`
-  prints them again. Keep `/data` backed up: a new key means a new app build.
+* `key new` prints the key ID and public key the apps are built with
+  (`RS_PUSH_RELAY_KEY_ID`, `RS_PUSH_RELAY_KEY`; `apps/rainshadow-ios/README.md`), `key vapid`
+  the Web Push public key the Android app pins (`RS_PUSH_VAPID_KEY`). `key list` prints them
+  again. Keep `/data` backed up: a new key means a new app build (and, for the VAPID key,
+  every Android user re-registering).
+* Web Push options: `RAINSHADOW_PUSH_WEBPUSH_CONTACT` (a `mailto:` for push-server
+  operators) and `RAINSHADOW_PUSH_WEBPUSH_HOSTS` (restrict endpoints to these hosts). FCM, for
+  a future Play-services build: mount a Firebase service-account JSON and point
+  `RAINSHADOW_PUSH_FCM_SERVICE_ACCOUNT` at it.
 * It listens on `127.0.0.1:7979`. Phones reach it from anywhere, so it needs **public** HTTPS:
   a reverse proxy, or Tailscale Funnel. Its URL is `RS_PUSH_RELAY_URL` in the app build.
   Don't keep its access log: request timing per IP is exactly what it shouldn't remember.

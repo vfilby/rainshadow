@@ -1,8 +1,8 @@
 # Run a push relay
 
-This page shows how to run `rainshadow-push`, the relay that wakes the iOS app when someone
-mentions you, sends you a direct message, or invites you. It's for whoever builds and
-distributes the iOS app. Most people never need one.
+This page shows how to run `rainshadow-push`, the relay that wakes the iOS and Android apps
+when someone mentions you, sends you a direct message, or invites you. It's for whoever
+builds and distributes the apps. Most people never need one.
 
 ## How the push relay works
 
@@ -13,17 +13,21 @@ notifications.
    capability**, inside MLS. The capability is encrypted to the relay's public key, so only the
    relay can read the device token inside it.
 1. When someone sends a message, their client posts your capability to the relay.
-1. The relay opens it, merges wake-ups for the same device, and sends one content-free push
-   through Apple Push Notification service (APNs).
+1. The relay opens it, merges wake-ups for the same device, and sends one content-free push:
+   through Apple Push Notification service (APNs) to an iPhone, or as an encrypted Web Push
+   message to the UnifiedPush app on an Android phone. (It can also send through Firebase
+   Cloud Messaging, for a future Android build with Google Play services.)
 
-There's one relay per app build, because it needs that app's APNs key. One relay serves users on
-every rainshadow server. For what the relay can learn, see
+There's one relay per app build, because it needs that app's APNs key and signs Web Push
+messages with a key the Android build pins. One relay serves users on every rainshadow
+server. For what the relay can learn, see
 [Security deep dive](Security-deep-dive#notifications).
 
 ## Before you begin
 
-- An Apple Developer account with the Push Notifications capability for the app's bundle ID.
-- An APNs authentication key (`.p8` file), its key ID, and your team ID.
+- For iOS: an Apple Developer account with the Push Notifications capability for the app's
+  bundle ID, and an APNs authentication key (`.p8` file), its key ID, and your team ID.
+- For Android: nothing to sign up for. The relay makes its own Web Push (VAPID) key.
 - A public HTTPS URL for the relay. Phones reach it from anywhere, so a tailnet-only address
   won't work. Use a reverse proxy or Tailscale Funnel.
 
@@ -53,6 +57,14 @@ The image is `ghcr.io/vfilby/rainshadow-push`. Its only state is the relay's key
    ```
 
    The command prints a key ID and a public key. You need both to build the app.
+1. Make the relay's Web Push key, for Android. Run this once:
+
+   ```sh
+   docker compose -f docker/push.compose.yaml run --rm push key vapid
+   ```
+
+   It prints the VAPID public key the Android build pins. Keep it: distributors bind
+   registrations to it, so a new key means every Android user turns notifications off and on.
 1. Start the relay:
 
    ```sh
@@ -72,10 +84,11 @@ The image is `ghcr.io/vfilby/rainshadow-push`. Its only state is the relay's key
    brew install --HEAD rainshadow-push
    ```
 
-1. Create the relay's key pair:
+1. Create the relay's key pair, and its Web Push key for Android:
 
    ```sh
    rainshadow-push --keys relay-keys.json key new
+   rainshadow-push --keys relay-keys.json key vapid
    ```
 
 1. Start the relay:
@@ -93,7 +106,19 @@ Every option can also be an environment variable, such as `RAINSHADOW_PUSH_LISTE
 `RAINSHADOW_PUSH_APNS_TEAM_ID`, and `RAINSHADOW_PUSH_APNS_TOPIC`, or a line in a TOML file
 passed with `--config`.
 
-Without `--apns-key`, the relay logs wake-ups instead of sending them. Use this for development.
+Web Push is on whenever the key file holds a VAPID key. Two options go with it:
+
+| Option | Does |
+|---|---|
+| `--webpush-contact mailto:you@example.org` | Put in every Web Push request, so a push server's operator can reach you. Optional. |
+| `--webpush-hosts ntfy.sh,push.example.org` | Only post to these hosts (and their subdomains). Unset, the relay posts to any public host; private and local addresses are always refused. |
+
+To send through Firebase Cloud Messaging as well, pass `--fcm-service-account` with the
+JSON key of a Firebase service account (Firebase console > Project settings > Service
+accounts). No shipped Android build uses FCM yet.
+
+Without `--apns-key`, a VAPID key, or a service account, the relay logs wake-ups of that
+kind instead of sending them. Use this for development.
 
 ### Behind a reverse proxy
 
@@ -104,18 +129,22 @@ or `trust_proxy = true` in the config file). The relay then uses the last addres
 header, which is the one your proxy appended. Don't set it without such a proxy: anyone can
 send the header and pick their own limit.
 
-## Build the app with your relay
+## Build the apps with your relay
 
-Set these build settings in `apps/rainshadow-ios/project.yml`, or as repository variables for the
-TestFlight workflow:
+Set these build settings in `apps/rainshadow-ios/project.yml`, as Gradle properties for the
+Android app (`-PrsPushRelayUrl=…` and so on), or as repository variables for the TestFlight
+and Android workflows:
 
-| Setting | Value |
-|---|---|
-| `RS_PUSH_RELAY_URL` | The relay's public HTTPS URL |
-| `RS_PUSH_RELAY_KEY_ID` | The key ID from `key new` |
-| `RS_PUSH_RELAY_KEY` | The public key from `key new` |
+| Setting | Value | Used by |
+|---|---|---|
+| `RS_PUSH_RELAY_URL` | The relay's public HTTPS URL | iOS, Android |
+| `RS_PUSH_RELAY_KEY_ID` | The key ID from `key new` | iOS, Android |
+| `RS_PUSH_RELAY_KEY` | The public key from `key new` | iOS, Android |
+| `RS_PUSH_VAPID_KEY` | The public key from `key vapid` | Android |
 
-To print them again, run `key list`. If they're empty, the build has no notifications.
+To print them again, run `key list`. If the URL or key is empty, the build has no
+notifications. If only the VAPID key is empty, UnifiedPush apps that insist on one (Sunup
+does, ntfy doesn't) refuse to register the app.
 
 ## Let the desktop and terminal clients wake people
 
@@ -192,6 +221,9 @@ them; the phone republishes within its normal cycle, and the old cap expires on 
 Clients accept a relay URL only in the form `https://host[:port]`, with no path.
 
 ## Rotate the relay's key
+
+The VAPID key isn't rotated: Android registrations are bound to it, and a new one means
+every Android user turns notifications off and on again. The HPKE keys are:
 
 1. Run `key new` to add a key. App builds seal to the newest key they were built with.
 1. Ship an app build with the new key.

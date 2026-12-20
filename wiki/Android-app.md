@@ -1,7 +1,7 @@
 # Android app
 
 This page describes the rainshadow app for Android phones and tablets: getting in,
-locking, biometric unlock, QR codes, files, and what isn't available yet. It's for people
+locking, biometric unlock, notifications, QR codes, files, and what isn't available yet. It's for people
 who use rainshadow on Android. The app needs Android 7.0 or later and doesn't use Google
 Play services, so it also runs on phones without them, such as GrapheneOS or LineageOS. To
 install it, see [Getting started](Getting-started#android-app).
@@ -108,9 +108,17 @@ update it; until they do, everything keeps working.
 To remove everything from the device, tap **Erase everything on this device…** in Settings
 and enter your passcode, if you have one. This can't be undone.
 
+## Notifications
+
+The app can wake you for mentions, direct messages and invitations even when it's closed,
+through a UnifiedPush app on your phone such as ntfy. Turn it on in **Settings** >
+**Notifications**. For the choices and what they reveal, see
+[Notifications](Notifications#android-app).
+
 ## What's not in the Android app yet
 
-- **Notifications.** Messages arrive only while the app is open and unlocked.
+- **Notifications without a UnifiedPush app.** rainshadow doesn't use Google Play services,
+  so it needs an app such as ntfy to deliver notifications.
 - The Catch-up screen, search, highlight words, and following threads. **For you** is
   available.
 - Commands that take a message ID, such as `/reply`, `/edit`, `/react`, and `/why`. Touch
@@ -122,4 +130,5 @@ You can't copy an existing identity to the device. Link it as another device ins
 
 - [Getting started](Getting-started)
 - [iOS app](iOS-app)
+- [Notifications](Notifications)
 - [Build from source](Build-from-source)

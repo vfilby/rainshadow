@@ -1521,18 +1521,31 @@ secret). What the server learns: §13.
 
 ### 8.9 Notifications (`rainshadow_proto::wake`, `engine/wake.rs`, `rainshadow-push`)
 
-Optional, per device. Only the iOS app has a push token, so only it asks to be woken; every
-client wakes others. Design and threat analysis: `docs/design/proposals/notify/PROPOSAL.md`.
+Optional, per device. The iOS and Android apps ask to be woken; every client wakes others.
+Design and threat analysis: `docs/design/proposals/notify/PROPOSAL.md` (the sender-wake
+design) and `docs/design/proposals/notify-android/PROPOSAL.md` (addresses other than APNs).
 
 * **Relay.** `rainshadow-push`, one per app publisher (only the holder of the app's APNs key
-  can push to it), serving every rainshadow server. It holds X-Wing key pairs with IDs 0-255
-  (32-byte seeds); the app is built with the relay's URL, key ID and public key.
+  and Firebase account can push through them), serving every rainshadow server. It holds
+  X-Wing key pairs with IDs 0-255 (32-byte seeds) and one VAPID key (P-256, RFC 8292); the
+  app is built with the relay's URL, key ID and public key, and (Android) the VAPID public
+  key.
+* **Address.** A device is reached at a `PushAddress`: `Apns{token, env}` (iOS),
+  `Fcm{token}` (Android with Google Play services) or `WebPush{endpoint, p256dh, auth}`
+  (Android through UnifiedPush, or anything else that speaks Web Push, RFC 8030/8291).
+  Tokens are at most 256 bytes; an endpoint is `https://…` of at most 320 bytes; `p256dh` is
+  an uncompressed P-256 point (65 bytes) and `auth` 16 bytes. Its **key** is the token or
+  endpoint bytes: what the relay's rate table and bad-address pause key on, and what proves
+  the publisher at retraction. Only the device and the relay know it.
 * **HPKE** everywhere below: RFC 9180 base mode, KEM X-Wing draft-06 (`0x647a`), HKDF-SHA256,
   ChaCha20-Poly1305; sealed form `enc (1120) ‖ ciphertext`.
 * **`WakeCap{cap, tier, notify_pk, level, expires_ms, relay, senders}`** (app message, any
-  group). `cap = key_id ‖ HPKE-Seal(relay key, info "rainshadow/v1/wake-cap", aad key_id,
-  postcard(CapInner{cap_id[16] random, apns_token, apns_env, expires_ms, sender_key[32]
-  random}))`, at most 1633 bytes. `cap = None` retracts. `tier` is `Activity | Where |
+  group). `cap = key_id ‖ HPKE-Seal(relay key, info "rainshadow/v2/wake-cap", aad key_id,
+  postcard(CapInner{cap_id[16] random, address, expires_ms, sender_key[32] random}))`, at
+  most 1633 bytes. (Caps sealed with info `"rainshadow/v1/wake-cap"` hold the earlier
+  `CapInner{cap_id, apns_token, apns_env, expires_ms, sender_key}`; the relay opens both
+  layouts, trying v2 first, so devices on earlier builds keep being woken until their caps
+  expire. Clients seal only v2.) `cap = None` retracts. `tier` is `Activity | Where |
   Full`; `notify_pk` (X-Wing, 1216 bytes) is present iff the tier isn't `Activity`. `level` is
   `All | Direct`. `relay` is the relay's base URL (≤ 256 bytes). `expires_ms` ≤ now + 7 days.
   `senders` (below) is present iff `cap` is, with at most 1024 slots. Every publication is
@@ -1616,8 +1629,9 @@ client wakes others. Design and threat analysis: `docs/design/proposals/notify/P
   hands over the keychain's own buffer and zeroes it after; Rust decodes, uses and wipes one
   seed at a time. The rosters (not secret) are a second item in the same keychain group.
 * **Relay behaviour.** `POST /v1/wake` answers 202 to every well-formed request, live cap or
-  not; `GET /v1/info` lists `{key_id, public_key}`. A cap that names an unknown key, fails to
-  open, has expired or was retracted is ignored, and so is a wake whose `token` isn't its
+  not; `GET /v1/info` lists `{key_id, public_key}` and the relay's `vapid` public key when it
+  has one. A cap that names an unknown key, fails to open, has expired, was retracted or
+  holds an address of the wrong shape is ignored, and so is a wake whose `token` isn't its
   slot's token (constant-time). **Sender buckets:** each (cap, slot) has a token bucket of
   `sender_burst` wakes (default 20) that refills over `sender_pause` (default 60 s), so a
   burst goes through whole. The wake that finds the bucket empty is the **notice**: it is
@@ -1647,26 +1661,57 @@ client wakes others. Design and threat analysis: `docs/design/proposals/notify/P
   timing is logged.
   The APNs push is an alert ("New activity", `mutable-content`, one constant collapse ID,
   1 h expiration) with the sealed preview, if any, as `p`.
+  **Other addresses** carry the same three fields and nothing else. **FCM:** HTTP v1, a
+  data-only message (`data` = `{p?, n?, paused?}` as strings) at `HIGH` priority with
+  `ttl: 3600s`, `collapse_key: rainshadow` on folded pushes; the relay authenticates with
+  a service-account assertion (RS256, RFC 7523) traded for a bearer token; `UNREGISTERED`
+  is a gone address, `INVALID_ARGUMENT` and `SENDER_ID_MISMATCH` are bad ones. **Web Push:**
+  the JSON body is encrypted to the device's `p256dh`/`auth` (RFC 8291, `aes128gcm` per
+  RFC 8188, one record, record size 4096, a fresh salt and P-256 key per push) and posted
+  with `Content-Encoding: aes128gcm`, `TTL: 3600`, `Urgency: high`, `Topic: rainshadow` on
+  folded pushes (the push server keeps one) and `Authorization: vapid t=<ES256 JWT, aud =
+  the endpoint's origin, exp 12 h, reused 1 h>, k=<VAPID public key>` (RFC 8292). 404 and
+  410 are a gone address; 400, 401, 403 and 413 are a bad one.
+  **The relay as a POST oracle.** Anyone with the relay's public key can mint a cap naming
+  any URL, so the relay posts only to `https` endpoints whose host resolves to public
+  addresses only (no loopback, private, link-local, CGNAT, multicast, documentation,
+  unspecified or IPv4-mapped forms of these), never follows redirects, and can be
+  restricted to a host allowlist (`--webpush-hosts`). A host that doesn't resolve, a
+  private one, or one off the allowlist is treated as a bad address (paused, counted
+  toward the bulk slowdown) without a request being made. Residual: a host whose answer
+  changes between the check and the connection gets one request; the allowlist closes it.
 * **Retraction.** `POST /v1/retract {cap, token}` (JSON, base64url) asks the relay to stop
   honouring `cap` until it would have expired. The relay opens the cap and records its
-  `cap_id` only if `token` equals the APNs token inside (constant-time): every member holds
-  the cap, but only the publishing device and the relay know the token, so a member can't
-  silence another's notifications. Retractions live in a bounded in-memory deny-list
+  `cap_id` only if `token` equals the address's key inside (constant-time): every member
+  holds the cap, but only the publishing device and the relay know the token or endpoint,
+  so a member can't silence another's notifications. Retractions live in a bounded in-memory deny-list
   (`max_retracted`, default 65 536; when full, the one expiring soonest goes). 202 whatever
   happened. This is the one call a device makes to the relay itself, so the relay can tie
   that device's IP to its token (§13.2).
 * **Minted caps.** The relay's public key is public and nothing proves a cap came from the
   app, so the relay bounds what a source can cost it: a token bucket per client IP for every
   `POST` (default 10/s sustained, 100 at once; 429 beyond; the connection's peer, or the
-  last `X-Forwarded-For` entry only when run with `trust_proxy`); when APNs answers
-  `BadDeviceToken` (or `DeviceTokenNotForTopic`) for a token, wakes for it are dropped for
-  `bad_token_pause` (default 1 h, in a bounded table); and `bad_token_burst` such answers
-  within a minute (default 32) hold every push back for 30 s. A real token that stopped
-  existing (410 `Unregistered`) is not a bad token.
+  last `X-Forwarded-For` entry only when run with `trust_proxy`); when the platform calls
+  an address bad (APNs `BadDeviceToken` or `DeviceTokenNotForTopic`, FCM `INVALID_ARGUMENT`
+  or `SENDER_ID_MISMATCH`, a Web Push endpoint that is refused outright or that the relay
+  won't post to), wakes for it are dropped for `bad_token_pause` (default 1 h, in a bounded
+  table); and `bad_token_burst` such answers within a minute (default 32) hold every push
+  back for 30 s. A real address that stopped existing (APNs 410 `Unregistered`, FCM
+  `UNREGISTERED`, Web Push 404/410) is not a bad one.
 * **The rainshadow server** is not involved: no API, no stored state, nothing new to see.
 * **Several devices** (§3.2): caps are kept per (group, sender's device key), so each device
   of a member that asked is woken; a cap from a device that is no longer in the group is
   dropped. An invitation wakes every device of the invitee with a network cap.
+* **Android** (`apps/rainshadow-android/.../push/`). The app registers with a UnifiedPush
+  distributor (the saved one, the only one installed, or the one the user picks), passing
+  the relay's VAPID public key; the distributor's endpoint and Web Push keys become the
+  device's `WebPush` address through `set_push {webPush: {endpoint, p256dh, auth}}`. The
+  connector decrypts each message; the app's `PushService` shows it. What it needs while the
+  app is locked (notify keys as `push_notify_keys` returned them, rosters, the registration,
+  the unseen count) is under `noBackupFilesDir/notify`, sealed with an AndroidKeyStore
+  AES-GCM key that needs no user authentication, the twin of the iOS keychain group (#20
+  holds: Kotlin hands the keys' bytes to `Native.openPreview` and wipes them). An FCM path
+  for the app is not built; the relay and core take `Fcm` addresses already.
 
 ### 8.10 Between my devices (`engine/devsync.rs`)
 
@@ -2161,7 +2206,8 @@ opened and unlocked. Nothing is fetched in the background.
 | The relay batches pushes (§8.9), but it and Apple can still tell which devices are woken in the same batch, i.e. likely co-membership (§13.2) | Decoy wakes, mixing at scale; OHTTP for wakes is the hoster's option |
 | One wake request per recipient per message: O(N) in big channels | Relay-side fan-out (careful: a fan-out token is a membership list) |
 | Caps are republished on every membership change, so a join or leave in a big channel makes every member with notifications send a `WakeCap` | Batch republishing; caps derived per epoch instead of sent |
-| Notifications only on iOS (APNs) | FCM through the same relay |
+| Android notifications through UnifiedPush only; the relay and core take FCM addresses but the Android app has no FCM path | `firebase-messaging` behind a build flag: FCM where Play services exist, UnifiedPush elsewhere |
+| The push relay trusts DNS once per Web Push (a rebinding window of one request to a private host) | Pin the resolved address for the connection; or require `--webpush-hosts` |
 | Webhooks (§8.12): a channel with a hook needs every member on a release that knows them (older clients count hook entries toward the join cap and heal the epoch); a pointer stale across several epochs loses entries; only the hook's maker can reclaim or show the link | A `HooksCapable` announce gating `/hook add` like `MultiDevice`; keeping the last few epochs' hook keys; a root held by every op |
 
 ## 13. What the server learns (POC)
@@ -2285,6 +2331,14 @@ The rainshadow server learns nothing new: caps travel inside MLS and wakes go el
   device's IP next to its token, once per republish. It never sees groups, mailboxes, names,
   text or which server.
 * **Apple** sees that the app on a device it can tie to an Apple ID got pushes, and when.
+* **The push server behind a Web Push endpoint** (ntfy.sh, Mozilla's autopush behind Sunup,
+  a Nextcloud, the user's own ntfy) stands where Apple does for an Android device: it sees
+  that the device got pushes and when, the relay's IP, and one size for all (the record
+  pads). It can't read the body. Unlike Apple it is the user's choice. **Google** stands
+  there for an FCM address. The relay additionally sees the endpoint's host, i.e. which push
+  service a device uses, and other members can tell a Web Push cap from an APNs cap by its
+  length (about 200 bytes more), i.e. an Android device from an iPhone; devices groups name
+  the platform anyway.
 * **Relay and rainshadow server together** could match an append at *t* to pushes at
   *t* + ε and so tie a mailbox's group to device tokens. The server already infers
   co-membership by IP from polling (M6); this would tie it to tokens, and with Apple's help to

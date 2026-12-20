@@ -568,8 +568,17 @@ private suspend fun runCommand(text: String, buffer: BufferRef, state: ComposerS
             AppModel.confirmDeviceLink(c.string ?: "")
             state.notice = "Adding the device that showed that code. It joins in a moment."
         }
-        // Wake permissions are handed out only by phones with push notifications (the iPhone app).
-        "notify_block" -> state.notice = "This phone doesn't get push notifications, so nobody wakes it. Block people from waking your iPhone in its app."
+        "notify_block" -> {
+            val nick = c.field("nick") ?: ""
+            val block = c.flag("block") ?: true
+            if (!AppModel.pushOn) {
+                state.notice = "Notifications are off on this phone, so nobody wakes it. Turn them on in Settings first."
+            } else {
+                Core.run("set_wake_blocked", args("buffer" to buffer, "nick" to nick, "blocked" to block))
+                state.notice = if (block) "$nick can no longer wake this phone through this conversation. They aren't told."
+                else "$nick can wake this phone through this conversation again."
+            }
+        }
         "device_name" -> {
             Core.run("set_device_name", args("name" to (c.string ?: "")))
             state.notice = "Your other devices will call this one ${c.string ?: ""}."

@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 use jni::JNIEnv;
 use jni::JavaVM;
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jlong};
+use jni::sys::{jboolean, jbyteArray, jlong};
 use rainshadow_dto::ErrorDto;
 
 use crate::state::{EventSink, State};
@@ -92,4 +92,41 @@ pub extern "system" fn Java_com_eff3_rainshadow_core_Native_call(
         return fail(&vm, ErrorDto::invalid("Native.call: couldn't read body"));
     };
     crate::spawn_call(state, method, args, body, move |ok, data| deliver(&vm, &target, ok, data));
+}
+
+/// `Native.openPreview(keys: ByteArray, rosters: ByteArray, preview: ByteArray): ByteArray`.
+/// The same as `rs_open_preview` (lib.rs): for the push handler, which runs while the app
+/// is locked and has no core. `keys` is the stored `push_notify_keys` answer, `rosters` the
+/// stored `push_rosters` answer, `preview` the push's `p`. Returns the preview JSON, or an
+/// `ErrorDto` JSON prefixed with a 0 byte (`no_key`, `unverified`, `stale`). Synchronous;
+/// the copies made here are wiped before it returns. Kotlin wipes its own `keys` after.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_eff3_rainshadow_core_Native_openPreview(
+    mut env: JNIEnv,
+    _class: JClass,
+    keys: JByteArray,
+    rosters: JByteArray,
+    preview: JByteArray,
+) -> jbyteArray {
+    let copy = |env: &mut JNIEnv, a: &JByteArray| -> zeroize::Zeroizing<Vec<u8>> {
+        zeroize::Zeroizing::new(if a.is_null() { Vec::new() } else { env.convert_byte_array(a).unwrap_or_default() })
+    };
+    let keys = copy(&mut env, &keys);
+    let rosters = copy(&mut env, &rosters);
+    let preview = copy(&mut env, &preview);
+    let out = match crate::push::open_preview(&keys, &rosters, &preview) {
+        Ok(p) => serde_json::to_vec(&p).unwrap_or_default(),
+        Err(e) => {
+            let mut v = vec![0u8];
+            v.extend(serde_json::to_vec(&e).unwrap_or_default());
+            v
+        }
+    };
+    match env.byte_array_from_slice(&out) {
+        Ok(arr) => arr.into_raw(),
+        Err(_) => {
+            let _ = env.exception_clear();
+            std::ptr::null_mut()
+        }
+    }
 }

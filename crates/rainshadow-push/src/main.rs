@@ -2,8 +2,13 @@
 //!
 //! Settings come from flags, then environment variables, then `--config <file.toml>`
 //! (same names, snake_case: `listen`, `keys`, `apns_key`, `apns_key_id`, `apns_team_id`,
-//! `apns_topic`, `max_tokens`, `batch_window`, `sender_burst`, `device_burst`,
-//! `source_rate`, `source_burst`, `bad_token_burst`, `trust_proxy`), then defaults.
+//! `apns_topic`, `fcm_service_account`, `webpush_contact`, `webpush_hosts`, `max_tokens`,
+//! `batch_window`, `sender_burst`, `device_burst`, `source_rate`, `source_burst`,
+//! `bad_token_burst`, `trust_proxy`), then defaults.
+//!
+//! Which devices the relay can reach depends on what it is given: APNs needs the `.p8`
+//! key, FCM a Firebase service account, Web Push (UnifiedPush on Android) the VAPID key in
+//! the key file (`key vapid`). Kinds without a key are logged, not sent.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -14,8 +19,8 @@ use anyhow::Context;
 use clap::{Args as ClapArgs, Parser, Subcommand};
 use rainshadow_proto::b64;
 use rainshadow_push::{
-    ApnsConfig, ApnsPusher, KeyFile, Limits, NoopPusher, Pusher, Relay, RelayKeys, router,
-    spawn_sweeper,
+    ApnsConfig, ApnsPusher, FcmPusher, KeyFile, Limits, MultiPusher, NoopPusher, Pusher, Relay,
+    RelayKeys, WebPushConfig, WebPushPusher, router, spawn_sweeper, webpush,
 };
 use serde::Deserialize;
 
@@ -55,6 +60,19 @@ struct ServeArgs {
     /// The iOS app's bundle ID.
     #[arg(long, env = "RAINSHADOW_PUSH_APNS_TOPIC")]
     apns_topic: Option<String>,
+    /// Firebase service account key (JSON) for FCM (Android with Google Play services).
+    /// Without it FCM pushes are logged, not sent.
+    #[arg(long, env = "RAINSHADOW_PUSH_FCM_SERVICE_ACCOUNT")]
+    fcm_service_account: Option<PathBuf>,
+    /// VAPID contact (`mailto:…` or `https://…`) put in Web Push requests so a push
+    /// server's operator can reach this relay's. Optional.
+    #[arg(long, env = "RAINSHADOW_PUSH_WEBPUSH_CONTACT")]
+    webpush_contact: Option<String>,
+    /// Web Push endpoint hosts the relay posts to, comma-separated (a host or a parent
+    /// domain: `ntfy.sh` allows `up.ntfy.sh`). Unset: any public host. Private, loopback
+    /// and link-local addresses are always refused.
+    #[arg(long, env = "RAINSHADOW_PUSH_WEBPUSH_HOSTS", value_delimiter = ',')]
+    webpush_hosts: Option<Vec<String>>,
     /// Devices tracked in the rate table at once; bounds the relay's memory [default: 16384].
     #[arg(long, env = "RAINSHADOW_PUSH_MAX_TOKENS")]
     max_tokens: Option<usize>,
@@ -102,7 +120,7 @@ struct ConfigFile {
 enum Cmd {
     /// Run the relay (the default).
     Serve,
-    /// Manage the relay's HPKE keys.
+    /// Manage the relay's keys: the HPKE keys caps are sealed to, and the VAPID key.
     #[command(subcommand)]
     Key(KeyCmd),
     /// Check that the relay at --listen answers, for container health checks. Exits 0 if
@@ -114,8 +132,13 @@ enum Cmd {
 enum KeyCmd {
     /// Add a key (creating the file if needed). Clients seal to the newest key.
     New,
-    /// Print key IDs and public keys (base64url): what the app pins.
+    /// Print key IDs and public keys (base64url): what the app pins. The last line is the
+    /// VAPID public key, if there is one.
     List,
+    /// Add the VAPID key (RFC 8292) if the file has none, and print its public key: what
+    /// the Android app registers with its UnifiedPush distributor. Never rotate it casually:
+    /// existing registrations are bound to it.
+    Vapid,
     /// Remove a key. Only once every cap sealed to it has expired (30 days after the next
     /// key was added).
     Retire { key_id: u8 },
@@ -155,8 +178,12 @@ fn health(mut addr: SocketAddr) -> anyhow::Result<()> {
 }
 
 fn list_keys(path: &Path) -> anyhow::Result<()> {
-    for k in RelayKeys::load(path)?.public() {
+    let keys = RelayKeys::load(path)?;
+    for k in keys.public() {
         println!("{}\t{}", k.key_id, b64::encode(&k.public_key.0));
+    }
+    if let Some(seed) = keys.vapid_seed() {
+        println!("vapid\t{}", webpush::vapid_public(&webpush::vapid_key(seed)?));
     }
     Ok(())
 }
@@ -190,6 +217,17 @@ async fn main() -> anyhow::Result<()> {
             return list_keys(&keys_path);
         }
         Some(Cmd::Key(KeyCmd::List)) => return list_keys(&keys_path),
+        Some(Cmd::Key(KeyCmd::Vapid)) => {
+            let mut f = KeyFile::read(&keys_path)?;
+            if f.ensure_vapid() {
+                f.write(&keys_path)?;
+                eprintln!("added the VAPID key to {}", keys_path.display());
+            }
+            let keys = RelayKeys::load(&keys_path)?;
+            let seed = keys.vapid_seed().context("no VAPID key")?;
+            println!("{}", webpush::vapid_public(&webpush::vapid_key(seed)?));
+            return Ok(());
+        }
         Some(Cmd::Key(KeyCmd::Retire { key_id })) => {
             let mut f = KeyFile::read(&keys_path)?;
             f.retire(key_id)?;
@@ -210,7 +248,8 @@ async fn main() -> anyhow::Result<()> {
         return health(listen);
     }
     let keys = RelayKeys::load(&keys_path)?;
-    let pusher: Arc<dyn Pusher> = match s.apns_key.or(f.apns_key) {
+    let mut multi = MultiPusher::default();
+    match s.apns_key.or(f.apns_key) {
         Some(p8) => {
             let need = |v: Option<String>, name: &str| {
                 v.with_context(|| format!("--apns-key needs --{name} too"))
@@ -220,13 +259,32 @@ async fn main() -> anyhow::Result<()> {
                 team_id: need(s.apns_team_id.or(f.apns_team_id), "apns-team-id")?,
                 topic: need(s.apns_topic.or(f.apns_topic), "apns-topic")?,
             };
-            Arc::new(ApnsPusher::new(cfg, &p8)?)
+            multi.apns = Some(Arc::new(ApnsPusher::new(cfg, &p8)?));
         }
-        None => {
-            tracing::warn!("no --apns-key: pushes are logged, not sent");
-            Arc::new(NoopPusher)
+        None => tracing::warn!("no --apns-key: APNs pushes are logged, not sent"),
+    }
+    match s.fcm_service_account.or(f.fcm_service_account) {
+        Some(path) => multi.fcm = Some(Arc::new(FcmPusher::new(&path)?)),
+        None => tracing::warn!("no --fcm-service-account: FCM pushes are logged, not sent"),
+    }
+    match keys.vapid_seed() {
+        Some(seed) => {
+            // Empty values (an unset compose variable) mean "not set", not "nothing allowed".
+            let cfg = WebPushConfig {
+                contact: s.webpush_contact.or(f.webpush_contact).map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()),
+                hosts: s
+                    .webpush_hosts
+                    .or(f.webpush_hosts)
+                    .map(|h| h.into_iter().map(|x| x.trim().to_owned()).filter(|x| !x.is_empty()).collect::<Vec<_>>())
+                    .filter(|h| !h.is_empty()),
+            };
+            let p = WebPushPusher::new(cfg, webpush::vapid_key(seed)?)?;
+            tracing::info!(vapid = p.public_key(), "Web Push on");
+            multi.webpush = Some(Arc::new(p));
         }
-    };
+        None => tracing::warn!("no VAPID key in the key file (`key vapid`): Web Push pushes are logged, not sent"),
+    }
+    let pusher: Arc<dyn Pusher> = if multi.is_empty() { Arc::new(NoopPusher) } else { Arc::new(multi) };
 
     let mut limits = Limits::default();
     if let Some(n) = s.max_tokens.or(f.max_tokens) {

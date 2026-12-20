@@ -8,6 +8,26 @@ release lists its commits.
 
 ## Unreleased
 
+### Notifications on Android
+
+The Android app gets notifications through [UnifiedPush](https://unifiedpush.org): a
+distributor app on the phone (ntfy, Sunup, NextPush, …) hands rainshadow an address, and
+other members' apps ask the push relay to post there, encrypted to the phone (SPEC §8.9).
+Still no Google Play services. Settings → Notifications has the same choices as iOS, plus
+"Delivered by". `/notify block` works on Android.
+
+- The push relay reaches three kinds of address: APNs (as before), Web Push (new) and FCM
+  (new, for a future Play-services build; the Android app has no FCM path yet). Run
+  `rainshadow-push key vapid` once to make the relay's VAPID key; Android builds pin its
+  public key (`RS_PUSH_VAPID_KEY`) next to the relay's URL and HPKE key. The relay posts
+  only to `https` endpoints on public addresses, never follows redirects, and can be held
+  to a host allowlist (`--webpush-hosts`). FCM needs a Firebase service account
+  (`--fcm-service-account`).
+- Caps changed layout (an address instead of an APNs token). The relay still opens the old
+  layout, so iOS builds from before keep working through the upgrade; **deploy the relay
+  before shipping clients built from this release**, or their caps won't open.
+- The desktop app notifies on Windows and Linux as well as macOS; the docs said macOS only.
+
 ### Webhooks
 
 Server and clients change together (API v4 stays; the server gains routes and schema 5,

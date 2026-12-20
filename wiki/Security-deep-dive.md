@@ -51,6 +51,7 @@ rainshadow doesn't protect:
 | Network observers | Your ISP, Wi-Fi operator, or anyone on the path | Nothing beyond what TLS exposes |
 | Push relay operator | Whoever runs `rainshadow-push` for an app build | Delivering content-free wake-ups |
 | Apple | Delivers iOS notifications | That your app received a push |
+| Your UnifiedPush app's server | Delivers Android notifications (ntfy.sh, or a server you choose) | That your app received a push |
 
 ## What each party can see
 
@@ -336,20 +337,24 @@ All clients treat everything from the network as hostile:
 
 ## Notifications
 
-Notifications are optional. Only the iOS app receives them today. The rainshadow server learns
-nothing new from them: wake capabilities travel inside MLS, and wake-ups go to a separate push
-relay.
+Notifications are optional. The iOS and Android apps receive them. The rainshadow server
+learns nothing new from them: wake capabilities travel inside MLS, and wake-ups go to a
+separate push relay.
 
 With notifications on:
 
 - **Members of a group** see that you have notifications on there, at which level and preview
-  tier. They don't see your device token.
+  tier. They don't see your device token or push address. (They can tell an Android device
+  from an iPhone by the size of the capability.)
 - **The push relay** sees device tokens and when each is woken, and the IP address of each
   sender. From timing, it can infer which devices are woken together, which suggests who shares
   a group. The relay sends pushes in batches every few seconds, in random order, so this
   narrows to devices woken in the same batch. It sees which slot of a wake permission each wake-up uses, a number that means
   nothing outside that permission.
-- **Apple** sees that your app received pushes, and when.
+- **Apple** (iPhone) or **your UnifiedPush app's server** (Android: ntfy.sh unless you pick
+  another, or your own) sees that your app received pushes, and when, from the relay's IP
+  address. On Android the push is encrypted to your phone, so the server can't read even the
+  "new activity" count. The relay sees which push server your phone uses.
 - **The push relay and the rainshadow server together** could match a message at one time with
   pushes a moment later, tying a group's mailbox to device tokens, and with Apple's help, to
   Apple IDs.

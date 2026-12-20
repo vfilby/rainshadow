@@ -1,5 +1,9 @@
 package com.eff3.rainshadow.ui
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -58,6 +62,7 @@ import com.eff3.rainshadow.core.MemberDTO
 import com.eff3.rainshadow.core.MessagePathDTO
 import com.eff3.rainshadow.core.Sheet
 import com.eff3.rainshadow.core.args
+import com.eff3.rainshadow.push.Notifier
 import kotlinx.coroutines.launch
 
 // ----- image -----
@@ -315,9 +320,7 @@ fun SettingsSheet(activity: FragmentActivity) {
         FormSection("Privacy", "With this on, Android doesn't allow screenshots or screen recordings of rainshadow, and the app switcher shows a blank card. Off, you can screenshot an error to send it to someone.") {
             SwitchRow("Block screenshots", AppModel.blockScreenshots) { AppModel.changeBlockScreenshots(it) }
         }
-        FormSection("Notifications", "Not available on Android yet. rainshadow checks its mailboxes only while it's open and unlocked.") {
-            LabeledValue("Notifications", "Not in this build")
-        }
+        NotificationsSection(activity)
         FormSection("Advanced", "Developer mode shows IDs, epochs and mailboxes in Network details (never secrets).") {
             Text("Check for messages", color = T.fg)
             for ((ms, label) in listOf(1000 to "Every second", 2000 to "Every 2 seconds", 5000 to "Every 5 seconds", 15000 to "Every 15 seconds")) {
@@ -342,6 +345,70 @@ fun SettingsSheet(activity: FragmentActivity) {
                 "MLS with the X-Wing post-quantum ciphersuite, relayed through a server that stores only sealed blobs. Keys never leave this device.",
                 color = T.muted, fontSize = 12.sp,
             )
+        }
+    }
+}
+
+/**
+ * Settings → Notifications (SPEC §8.9): the same choices as the iOS app. Delivery is
+ * UnifiedPush: a distributor app on the phone (ntfy, Sunup, NextPush, …) gives rainshadow
+ * an endpoint, and other members' apps ask the push relay to post there when they write.
+ */
+@Composable
+private fun NotificationsSection(activity: FragmentActivity) {
+    val footer = buildString {
+        append("When someone writes, their app asks rainshadow's push relay to wake this phone through your UnifiedPush app. ")
+        append("The relay and that app's server see when that happens, never what was said or where. Members of each group can see that you have notifications on.")
+        if (AppModel.pushWanted && AppModel.pushTier != "activity") {
+            append(" Each message is its own notification, kept by Android outside rainshadow's encryption. A preview shows only when a member of that conversation signed it.")
+        } else if (AppModel.pushWanted) {
+            append(" The notification shade holds one entry that counts the messages since you last opened the app.")
+        }
+    }
+    if (!AppModel.pushAvailable) {
+        FormSection("Notifications", "This build wasn't set up with a push relay.") {
+            LabeledValue("Notifications", "Not in this build")
+        }
+        return
+    }
+    // Android 13+: the permission first, then the distributor. Denied: the switch stays off.
+    val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) AppModel.setPushWanted(true, activity)
+        else AppModel.onPushRegistrationFailed("Android didn't allow notifications. Allow them for rainshadow in the system settings, then try again.")
+    }
+    FormSection("Notifications", footer) {
+        SwitchRow("Notifications", AppModel.pushWanted) { on ->
+            if (!on) AppModel.setPushWanted(false, activity)
+            else if (Build.VERSION.SDK_INT >= 33 && !Notifier.allowed()) askPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else AppModel.setPushWanted(true, activity)
+        }
+        if (AppModel.pushWanted) {
+            val problem = AppModel.pushProblem
+            when {
+                problem != null -> Text(problem, color = T.danger, fontSize = 12.sp)
+                !AppModel.pushRegistered -> Text("Waiting for your UnifiedPush app to hand over an address…", color = T.muted, fontSize = 12.sp)
+                !AppModel.pushOn -> Text("Telling the other members…", color = T.muted, fontSize = 12.sp)
+            }
+            val distributors = remember(AppModel.pushDistributor, AppModel.pushProblem) { AppModel.pushDistributors() }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Delivered by", color = T.fg, modifier = Modifier.weight(1f))
+                Text(AppModel.pushDistributor?.let { AppModel.appName(it) } ?: "no UnifiedPush app", color = T.dim)
+            }
+            if (distributors.size > 1) ActionRow("Choose another app…") { AppModel.pickPushDistributor(activity) }
+            Text("Notify me about", color = T.fg)
+            for ((v, label) in listOf("direct" to "Mentions and direct messages", "all" to "Every message")) {
+                Row(Modifier.fillMaxWidth().clickable { AppModel.changePushLevel(v) }, verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = AppModel.pushLevel == v, onClick = { AppModel.changePushLevel(v) })
+                    Text(label, color = T.fg)
+                }
+            }
+            Text("Notifications show", color = T.fg)
+            for ((v, label) in listOf("activity" to "Only that something happened", "where" to "Network, channel and who", "full" to "The message itself")) {
+                Row(Modifier.fillMaxWidth().clickable { AppModel.changePushTier(v) }, verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = AppModel.pushTier == v, onClick = { AppModel.changePushTier(v) })
+                    Text(label, color = T.fg)
+                }
+            }
         }
     }
 }

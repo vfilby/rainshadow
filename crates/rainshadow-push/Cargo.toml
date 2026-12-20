@@ -1,6 +1,6 @@
 [package]
 name = "rainshadow-push"
-description = "rainshadow push relay: opens wake capabilities and sends content-free APNs pushes"
+description = "rainshadow push relay: opens wake capabilities and sends content-free pushes (APNs, FCM, Web Push)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -34,7 +34,15 @@ hex = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots-no-provider", "http2"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
 webpki-roots = "1"
-p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "pem"] }
+# ES256 for the APNs provider token and VAPID (Web Push); ECDH for RFC 8291.
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "pem", "ecdh"] }
+# Web Push content encryption (RFC 8291 / RFC 8188): HKDF-SHA256 and AES-128-GCM.
+hkdf.workspace = true
+sha2.workspace = true
+aes-gcm = "0.10"
+# FCM: the service account's RS256 assertion, on the provider rustls already links.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+base64.workspace = true
 # Request deadline, in-flight cap and header-read timeout, like the server's.
 axum-server = "0.9"
 hyper-util = { version = "0.1", features = ["tokio"] }

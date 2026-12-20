@@ -1,8 +1,10 @@
-//! The relay's HPKE keys (SPEC §8.9.3): a small JSON file of 32-byte seeds.
+//! The relay's keys (SPEC §8.9): a small JSON file of 32-byte seeds. The HPKE keys open
+//! caps; the VAPID key (one, optional) signs Web Push requests.
 //!
 //! Clients seal caps to the newest key (highest `key_id`). A key stays in the file until
 //! every cap sealed to it has expired (`CAP_LIFETIME_MS` after the next key was added),
-//! then `rainshadow-push key retire` removes it.
+//! then `rainshadow-push key retire` removes it. `rainshadow-push key vapid` adds the VAPID
+//! key; Android builds pin its public half, so it is never rotated casually.
 
 use std::path::Path;
 
@@ -14,6 +16,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Default, Serialize, Deserialize)]
 pub struct KeyFile {
     pub keys: Vec<KeyEntry>,
+    /// Base64url P-256 scalar: the VAPID key (RFC 8292). Secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vapid: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -27,11 +32,22 @@ pub struct KeyEntry {
 /// Loaded keys, ready to open caps.
 pub struct RelayKeys {
     keys: Vec<(u8, KeyPair)>,
+    vapid: Option<[u8; 32]>,
 }
 
 impl RelayKeys {
     pub fn new(keys: Vec<(u8, KeyPair)>) -> Self {
-        Self { keys }
+        Self { keys, vapid: None }
+    }
+
+    pub fn with_vapid(mut self, seed: [u8; 32]) -> Self {
+        self.vapid = Some(seed);
+        self
+    }
+
+    /// The VAPID seed, when the file has one.
+    pub fn vapid_seed(&self) -> Option<&[u8; 32]> {
+        self.vapid.as_ref()
     }
 
     pub fn load(path: &Path) -> anyhow::Result<Self> {
@@ -49,7 +65,13 @@ impl RelayKeys {
                 .map_err(|_| anyhow::anyhow!("key {} in {}: bad seed", k.key_id, path.display()))?;
             keys.push((k.key_id, KeyPair::from_seed(seed)));
         }
-        Ok(Self { keys })
+        let vapid = match &file.vapid {
+            Some(v) => Some(
+                b64::decode_array(v).map_err(|_| anyhow::anyhow!("vapid in {}: bad seed", path.display()))?,
+            ),
+            None => None,
+        };
+        Ok(Self { keys, vapid })
     }
 
     pub fn get(&self, key_id: u8) -> Option<&KeyPair> {
@@ -74,6 +96,15 @@ impl RelayKeys {
 }
 
 impl KeyFile {
+    /// Add a VAPID key if the file has none. Returns whether one was added.
+    pub fn ensure_vapid(&mut self) -> bool {
+        if self.vapid.is_some() {
+            return false;
+        }
+        self.vapid = Some(b64::encode(&crate::webpush::new_vapid_seed()));
+        true
+    }
+
     pub fn read(path: &Path) -> anyhow::Result<Self> {
         let s = std::fs::read_to_string(path)
             .with_context(|| format!("reading relay keys {}", path.display()))?;

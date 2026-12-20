@@ -247,8 +247,16 @@ pub struct GroupWake {
 pub struct MyWake {
     pub relay: String,
     pub relay_key_id: u8,
+    /// [`PushAddress::key`](rainshadow_proto::wake::PushAddress::key) of `address`: what
+    /// retracts the cap at the relay. (Before `address` existed this was the APNs token.)
     pub token: B64,
+    /// The APNs environment; `Production` as a placeholder for other addresses. Kept for
+    /// files written before `address`.
     pub env: rainshadow_proto::wake::ApnsEnv,
+    /// The address the cap was sealed with. `None` in records from before, which were
+    /// APNs: `token` and `env` then say it all ([`MyWake::address`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<rainshadow_proto::wake::PushAddress>,
     pub tier: rainshadow_proto::wake::PreviewTier,
     pub level: rainshadow_proto::wake::WakeLevel,
     pub expires_ms: u64,
@@ -266,6 +274,16 @@ pub struct MyWake {
     /// at the server so it can wake this device for their entries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hook_slots: Vec<HookSlot>,
+}
+
+impl MyWake {
+    /// The address this cap was sealed with.
+    pub fn address(&self) -> rainshadow_proto::wake::PushAddress {
+        self.address.clone().unwrap_or_else(|| rainshadow_proto::wake::PushAddress::Apns {
+            token: self.token.0.clone(),
+            env: self.env,
+        })
+    }
 }
 
 /// A webhook's slot in a wake cap (SPEC §8.12): the issue's ephemeral key, the slot index

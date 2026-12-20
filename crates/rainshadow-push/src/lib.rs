@@ -1,7 +1,8 @@
 //! rainshadow-push: the push relay (SPEC.md §8.9).
 //!
 //! Senders post a member's opaque wake capability; the relay opens it (only the relay can)
-//! and sends an APNs push. A wake that carries a sealed preview becomes a push of its own,
+//! and sends a push to the address inside: APNs (iOS), FCM or Web Push (Android, the
+//! latter through UnifiedPush). A wake that carries a sealed preview becomes a push of its own,
 //! without a collapse ID and in order per device, so the lock screen shows each message;
 //! content-free wakes are merged per device into one collapsing push that says how many it
 //! stands for. Pushes leave in batches at a jittered interval, devices in random order, so
@@ -16,9 +17,11 @@
 //! can't spend a cap's pushes. Each device has the same bucket for its preview pushes
 //! across all caps and senders (`device_burst`).
 //!
-//! Anyone with the relay's public key can mint caps for made-up tokens, so the relay also
-//! bounds what one source can cost it: a token bucket per client IP on every POST, a pause
-//! on tokens Apple calls bad, a brief slowdown of all pushing when bad tokens come in bulk,
+//! Anyone with the relay's public key can mint caps for made-up addresses, so the relay
+//! also bounds what one source can cost it: a token bucket per client IP on every POST, a
+//! pause on addresses the platform calls bad (and on Web Push endpoints it won't post to:
+//! private hosts, hosts that don't resolve), a brief slowdown of all pushing when bad
+//! addresses come in bulk,
 //! and a ceiling on preview pushes waiting to leave. A cap's publisher can retract it
 //! (`POST /v1/retract`), which the relay remembers until the cap would have expired.
 //!
@@ -26,7 +29,10 @@
 //! servers.
 
 pub mod apns;
+pub mod fcm;
 pub mod keys;
+pub mod pusher;
+pub mod webpush;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::IpAddr;
@@ -40,28 +46,32 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use rainshadow_proto::b64::B64;
 use rainshadow_proto::wake::{
-    self, ApnsEnv, CapInner, MAX_CAP_LEN, MAX_PREVIEW_LEN, RelayInfo, RetractRequest,
+    self, CapInner, MAX_CAP_LEN, MAX_PREVIEW_LEN, PushAddress, RelayInfo, RetractRequest,
     WakeRequest,
 };
 use rand::Rng;
 use rand::seq::SliceRandom;
 use tokio::time::Instant;
 
-pub use apns::{ApnsConfig, ApnsPusher, NoopPusher, Push, PushOutcome, Pusher};
+pub use apns::{ApnsConfig, ApnsPusher};
+pub use fcm::FcmPusher;
 pub use keys::{KeyFile, RelayKeys};
+pub use pusher::{MultiPusher, NoopPusher, Push, PushOutcome, Pusher};
+pub use webpush::{WebPushConfig, WebPushPusher};
 
 /// Largest request body: a max cap and a max preview as base64, plus JSON framing.
 pub const MAX_BODY: usize = (MAX_CAP_LEN + MAX_PREVIEW_LEN) / 3 * 4 + 256;
-/// Upper bound on what one tracked device costs in memory: token, a folded preview, folded
-/// caps, buckets and map overhead. `Limits::max_tokens` times this must fit the relay's
+/// Upper bound on what one tracked device costs in memory: address, a folded preview,
+/// folded caps, buckets and map overhead. `Limits::max_tokens` times this must fit the relay's
 /// container (anyone can mint caps for made-up tokens and fill the table with the largest
 /// state an entry holds).
-pub const MAX_TOKEN_STATE_BYTES: usize = 256 + MAX_PREVIEW_LEN + MAX_CAPS_PER_PUSH * 16 + 192;
-/// Upper bound on one preview push waiting in a batch: token, preview, framing.
-pub const MAX_PENDING_BYTES: usize = 256 + MAX_PREVIEW_LEN + 64;
-/// Longest APNs token the relay acts on (they are 32 bytes today).
-pub const MAX_TOKEN_LEN: usize = 256;
+pub const MAX_TOKEN_STATE_BYTES: usize = 2 * MAX_TOKEN_LEN + MAX_PREVIEW_LEN + MAX_CAPS_PER_PUSH * 16 + 192;
+/// Upper bound on one preview push waiting in a batch: address, preview, framing.
+pub const MAX_PENDING_BYTES: usize = MAX_TOKEN_LEN + MAX_PREVIEW_LEN + 64;
+/// Longest address key ([`PushAddress::key`]) the relay acts on: a Web Push endpoint.
+pub const MAX_TOKEN_LEN: usize = wake::MAX_ENDPOINT_LEN;
 /// A request has this long, head to response (SPEC §6.5 for the server's).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Requests in flight at once across all routes; more wait, then time out.
@@ -267,7 +277,7 @@ impl Limited {
 }
 
 struct TokenState {
-    env: ApnsEnv,
+    address: PushAddress,
     /// The last push of any kind (rate state is forgotten `FORGET_AFTER` after it).
     last_sent: Option<Instant>,
     /// The last folded push (`token_window`).
@@ -285,9 +295,9 @@ struct TokenState {
 }
 
 impl TokenState {
-    fn new(env: ApnsEnv, now: Instant, lim: &Limits) -> Self {
+    fn new(address: PushAddress, now: Instant, lim: &Limits) -> Self {
         Self {
-            env,
+            address,
             last_sent: None,
             last_folded: None,
             scheduled: false,
@@ -311,7 +321,7 @@ impl Job {
     fn token(&self) -> &[u8] {
         match self {
             Job::Folded(t) => t,
-            Job::Preview(p) => &p.token,
+            Job::Preview(p) => p.token(),
         }
     }
 }
@@ -406,7 +416,7 @@ impl Relay {
     }
 
     /// Open a cap; `None` for anything the relay won't act on (unknown key, bad seal,
-    /// expired, empty token). Callers can't tell these apart.
+    /// expired, an address of the wrong shape). Callers can't tell these apart.
     pub fn open(&self, cap: &[u8]) -> Option<CapInner> {
         let key = self.0.keys.get(wake::cap_key_id(cap)?)?;
         let inner = wake::open_cap(key, cap).ok()?;
@@ -416,8 +426,8 @@ impl Relay {
         // honoured until the relay key is retired.
         (inner.expires_ms > now
             && inner.expires_ms <= now + wake::CAP_LIFETIME_MS + CAP_EXPIRY_SLACK_MS
-            && !inner.apns_token.is_empty()
-            && inner.apns_token.len() <= MAX_TOKEN_LEN)
+            && inner.address.is_valid()
+            && inner.address.key().len() <= MAX_TOKEN_LEN)
             .then_some(inner)
     }
 
@@ -471,7 +481,7 @@ impl Relay {
     /// publisher (SPEC §8.9). Returns whether it was recorded (callers answer 202 anyway).
     pub fn retract(&self, inner: &CapInner, token: &[u8]) -> bool {
         let now = now_ms();
-        if inner.expires_ms <= now || !ct_eq(&inner.apns_token, token) {
+        if inner.expires_ms <= now || !ct_eq(inner.address.key(), token) {
             return false;
         }
         let lim = &self.0.limits;
@@ -508,8 +518,9 @@ impl Relay {
             .is_some_and(|until| *until > now)
     }
 
-    /// Apple said `token` is bad: pause it, and if bad answers are coming in bulk, hold
-    /// back every push for a while (a minting attack is spending our pushes).
+    /// The platform said `token` (an address key) is bad: pause it, and if bad answers are
+    /// coming in bulk, hold back every push for a while (a minting attack is spending our
+    /// pushes).
     fn note_bad_token(&self, token: Vec<u8>, now: Instant) {
         let lim = &self.0.limits;
         self.0.bad_token_answers.fetch_add(1, Ordering::Relaxed);
@@ -585,8 +596,9 @@ impl Relay {
     pub fn wake(&self, inner: CapInner, sender: u16, token: &[u8], preview: Option<Vec<u8>>) {
         let lim = &self.0.limits;
         let now = Instant::now();
+        let key = inner.address.key().to_vec();
         if self.is_retracted(&inner.cap_id)
-            || self.is_bad(&inner.apns_token, now)
+            || self.is_bad(&key, now)
             || !ct_eq(&inner.sender_token(sender), token)
         {
             return;
@@ -597,14 +609,16 @@ impl Relay {
             Admit::Go => false,
         };
         let mut tokens = self.0.tokens.lock().expect("tokens lock");
-        if !tokens.contains_key(&inner.apns_token) && tokens.len() >= lim.max_tokens {
+        if !tokens.contains_key(&key) && tokens.len() >= lim.max_tokens {
             tracing::warn!("rate table full; wake dropped");
             return;
         }
         let st = tokens
-            .entry(inner.apns_token.clone())
-            .or_insert_with(|| TokenState::new(inner.apns_env, now, lim));
-        st.env = inner.apns_env;
+            .entry(key.clone())
+            .or_insert_with(|| TokenState::new(inner.address.clone(), now, lim));
+        // Same key, possibly new details (an APNs environment, Web Push keys): the latest
+        // cap's address is the one to push to.
+        st.address = inner.address.clone();
         let slow = self.slow_until(now).unwrap_or(now);
         // A preview is a push of its own, unless too many are already waiting to leave.
         if preview.is_some() && self.0.pending.load(Ordering::Relaxed) < lim.max_pending {
@@ -614,8 +628,7 @@ impl Relay {
                 Admit::Go => {}
             }
             let push = Push {
-                env: inner.apns_env,
-                token: inner.apns_token,
+                address: inner.address,
                 preview,
                 collapse: false,
                 folded: 1,
@@ -650,9 +663,8 @@ impl Relay {
         let token_ready = st.last_folded.map(|t| t + lim.token_window).unwrap_or(now);
         let ready = now.max(cap_ready).max(token_ready).max(slow);
         st.scheduled = true;
-        let token = inner.apns_token;
         drop(tokens);
-        self.schedule(Job::Folded(token), ready);
+        self.schedule(Job::Folded(key), ready);
     }
 
     /// Put `job` in the first batch due within two windows after `ready`, or open one a
@@ -717,7 +729,7 @@ impl Relay {
             match job {
                 Job::Preview(p) => {
                     self.0.pending.fetch_sub(1, Ordering::Relaxed);
-                    if let Some(st) = tokens.get_mut(&p.token) {
+                    if let Some(st) = tokens.get_mut(p.token()) {
                         st.last_sent = Some(now);
                     }
                     p
@@ -734,8 +746,7 @@ impl Relay {
                         caps.insert(c, now);
                     }
                     let push = Push {
-                        env: st.env,
-                        token,
+                        address: st.address.clone(),
                         preview: st.preview.take(),
                         collapse: true,
                         folded: st.folded.max(1),
@@ -747,7 +758,7 @@ impl Relay {
                 }
             }
         };
-        let token = push.token.clone();
+        let token = push.token().to_vec();
         match self.0.pusher.push(push).await {
             PushOutcome::Sent | PushOutcome::Gone => {}
             PushOutcome::BadToken => self.note_bad_token(token, Instant::now()),
@@ -814,6 +825,12 @@ impl Relay {
         RelayInfo {
             software: "rainshadow-push".into(),
             keys: self.0.keys.public(),
+            vapid: self
+                .0
+                .keys
+                .vapid_seed()
+                .and_then(|s| webpush::vapid_key(s).ok())
+                .map(|k| B64(rainshadow_proto::b64::decode(&webpush::vapid_public(&k)).unwrap_or_default())),
         }
     }
 }

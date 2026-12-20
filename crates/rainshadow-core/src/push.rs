@@ -14,26 +14,61 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rainshadow_proto::wake::{
-    ApnsEnv, PreviewTier, RetractRequest, WakeLevel, WakeRequest, relay_retract_path,
-    relay_wake_path,
+    ApnsEnv, PreviewTier, PushAddress, RetractRequest, WakeLevel, WakeRequest,
+    relay_retract_path, relay_wake_path,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 /// How this device is woken. `None` everywhere = notifications off.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "PushSettingsWire")]
 pub struct PushSettings {
     /// Relay base URL (`https://push.example`), as built into the app.
     pub relay_url: String,
     /// The relay key to seal caps to, and its X-Wing public key (pinned in the app).
     pub relay_key_id: u8,
     pub relay_public_key: Vec<u8>,
-    /// APNs device token and environment.
-    pub apns_token: Vec<u8>,
-    pub apns_env: ApnsEnv,
+    /// Where the relay reaches this device: an APNs token (iOS), an FCM token or a Web
+    /// Push endpoint with its keys (Android).
+    pub address: PushAddress,
     /// Defaults for every network without its own [`NetworkPush`].
     pub tier: PreviewTier,
     pub level: WakeLevel,
+}
+
+/// `PushSettings` as stored: current files carry `address`; files from before carry the
+/// APNs token and environment as two fields.
+#[derive(Deserialize)]
+struct PushSettingsWire {
+    relay_url: String,
+    relay_key_id: u8,
+    relay_public_key: Vec<u8>,
+    #[serde(default)]
+    address: Option<PushAddress>,
+    #[serde(default)]
+    apns_token: Vec<u8>,
+    #[serde(default)]
+    apns_env: Option<ApnsEnv>,
+    tier: PreviewTier,
+    level: WakeLevel,
+}
+
+impl From<PushSettingsWire> for PushSettings {
+    fn from(w: PushSettingsWire) -> Self {
+        let address = w.address.unwrap_or(PushAddress::Apns {
+            token: w.apns_token,
+            env: w.apns_env.unwrap_or(ApnsEnv::Production),
+        });
+        Self {
+            relay_url: w.relay_url,
+            relay_key_id: w.relay_key_id,
+            relay_public_key: w.relay_public_key,
+            address,
+            tier: w.tier,
+            level: w.level,
+        }
+    }
 }
 
 /// Per-network override of [`PushSettings`].

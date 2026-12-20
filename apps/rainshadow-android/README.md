@@ -92,7 +92,8 @@ The iOS app's model (its README, "Security model"), with Android's mechanisms:
 | No URL scheme | No intent filters: other apps can't push links into rainshadow. |
 | Remote strings | Control and bidi characters are stripped in Rust before display. |
 | Plain-HTTP servers | Network details warn when the server doesn't use TLS. |
-| No Google services | Nothing from Google Play services: the app runs the same on de-Googled phones (GrapheneOS, LineageOS). Updates are checked against GitHub only, and can be turned off. |
+| No Google services | Nothing from Google Play services: the app runs the same on de-Googled phones (GrapheneOS, LineageOS). Updates are checked against GitHub only, and can be turned off. Notifications go through a UnifiedPush app the user installs (ntfy, …), not FCM. |
+| Notifications | SPEC §8.9 over UnifiedPush (`push/`): the distributor's endpoint and Web Push keys are the device's address in the wake caps; the relay posts encrypted (RFC 8291), VAPID-signed messages. What the handler needs while the app is locked (notify keys as the core handed them out, rosters, the registration, the unseen count) sits under `no_backup/notify`, sealed with a Keystore AES-GCM key that needs no user authentication (the handler runs with the screen locked), like the iOS keychain group. Kotlin never decodes the notify seeds: `Native.openPreview` takes the stored bytes and they are wiped after. |
 
 Why Android 7.0: it's the oldest Android where a Keystore key can be invalidated by a new
 fingerprint enrolment (otherwise someone who adds their own fingerprint could unlock) and
@@ -101,8 +102,10 @@ alignment that Android 15+ devices may need is in the native library too.
 
 ## Limits
 
-- No notifications yet. The push relay speaks APNs only; Android would need FCM (Google) or
-  UnifiedPush, both open decisions. Messages are fetched while the app is open and unlocked.
+- Notifications need a UnifiedPush app on the phone. There is no FCM path in the app (the
+  relay and core take FCM addresses; adding `firebase-messaging` is a decision about carrying
+  Play-services code). Messages are still fetched only while the app is open and unlocked;
+  the notification is the wake-up.
 - Tested on the Android 16 emulator (phone and tablet sizes) against a real server and a
   second client. Android 7–15 are covered by lint's API checks, not yet by a device run.
 - Not ported yet, as on iOS: catch-up screen (For you is), search, highlights, thread

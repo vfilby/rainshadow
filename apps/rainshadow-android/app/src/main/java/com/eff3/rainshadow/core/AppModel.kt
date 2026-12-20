@@ -15,6 +15,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.fragment.app.FragmentActivity
 import com.eff3.rainshadow.BuildConfig
+import com.eff3.rainshadow.push.NotifyStore
+import com.eff3.rainshadow.push.Notifier
+import com.eff3.rainshadow.push.PushConfig
+import com.eff3.rainshadow.push.Registration
+import org.unifiedpush.android.connector.UnifiedPush
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.async
@@ -124,6 +129,7 @@ object AppModel {
             syncBiometricAvailability()
             refreshInfo()
         }
+        bootPush()
         // Instances stay open a long time: re-ask while unlocked, not only at unlock.
         scope.launch {
             while (true) {
@@ -201,6 +207,7 @@ object AppModel {
                 }
                 if (typedPasscode) offerBiometricOnce()
                 reloadAll()
+                syncPush()
                 checkForUpdate()
             }
         } catch (e: CoreError) {
@@ -259,6 +266,7 @@ object AppModel {
         lockGen++
         wipeMemory()
         Biometric.forget()
+        forgetPush()
         info = i
     }
 
@@ -336,6 +344,188 @@ object AppModel {
             if (info == null) refreshInfo()
             if (live && phase == "running") checkForUpdate()
         }
+    }
+
+    // ----- notifications (SPEC §8.9) -----
+
+    /** This build has a push relay. Otherwise Settings says "Not in this build". */
+    val pushAvailable: Boolean get() = PushConfig.current != null
+    /** The user turned notifications on (Settings). Plain preference, known while locked. */
+    var pushWanted by mutableStateOf(Platform.prefs.getBoolean("pushWanted", false))
+        private set
+    /** `activity` | `where` | `full`: what the lock screen may show. */
+    var pushTier by mutableStateOf(Platform.prefs.getString("pushTier", null) ?: "activity")
+        private set
+    /** `direct` | `all`: which messages wake this phone. */
+    var pushLevel by mutableStateOf(Platform.prefs.getString("pushLevel", null) ?: "direct")
+        private set
+    /** The core has settings with an endpoint: caps are (being) published. */
+    var pushOn by mutableStateOf(false)
+        private set
+    /** The UnifiedPush registration, when the distributor has handed one over. */
+    var pushRegistered by mutableStateOf(NotifyStore.registration() != null)
+        private set
+    /** What's wrong, if anything (no distributor, a refusal), for Settings. */
+    var pushProblem by mutableStateOf<String?>(null)
+        private set
+    /** The distributor app in use, for Settings ("Delivered by ntfy"). */
+    var pushDistributor by mutableStateOf<String?>(null)
+        private set
+
+    /** UnifiedPush distributors installed on this phone (package names). */
+    fun pushDistributors(): List<String> = runCatching { UnifiedPush.getDistributors(Platform.app) }.getOrDefault(emptyList())
+
+    /** A distributor's app name for display. */
+    fun appName(pkg: String): String = runCatching {
+        val pm = Platform.app.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+    }.getOrDefault(pkg)
+
+    private fun refreshDistributor() {
+        pushDistributor = runCatching { UnifiedPush.getAckDistributor(Platform.app) ?: UnifiedPush.getSavedDistributor(Platform.app) }.getOrNull()
+    }
+
+    /**
+     * At start, locked or not: tell the core which relay this build trusts (so wakes to
+     * caps naming it go out: this phone wakes others whatever its own settings), and if
+     * notifications are wanted but the distributor hasn't answered yet, ask it again.
+     */
+    private fun bootPush() {
+        val cfg = PushConfig.current ?: return
+        Notifier.ensureChannel()
+        scope.launch { runCatching { Core.run("set_push_relays", args("relays" to listOf(cfg.relayUrl))) } }
+        refreshDistributor()
+        if (pushWanted && NotifyStore.registration() == null && pushDistributor != null) {
+            registerPush()
+        }
+    }
+
+    /** Ask the saved distributor for an endpoint (its answer comes through PushServiceImpl). */
+    private fun registerPush() {
+        val cfg = PushConfig.current ?: return
+        pushProblem = null
+        runCatching { UnifiedPush.register(Platform.app, vapid = cfg.vapidKey) }
+            .onFailure { pushProblem = "Couldn't ask your UnifiedPush app to register: ${it.message}" }
+    }
+
+    /**
+     * Turn notifications on or off. On needs a distributor: the saved one, the only one
+     * installed, or the one the user picks in the dialog UnifiedPush shows (hence the
+     * activity). The Android 13+ permission is the caller's job (Settings asks first).
+     */
+    fun setPushWanted(on: Boolean, activity: FragmentActivity) {
+        if (PushConfig.current == null) return
+        pushWanted = on
+        Platform.prefs.edit().putBoolean("pushWanted", on).apply()
+        pushProblem = null
+        if (!on) {
+            runCatching { UnifiedPush.unregister(Platform.app) }
+            forgetPush()
+            scope.launch { syncPush() }
+            return
+        }
+        UnifiedPush.tryUseCurrentOrDefaultDistributor(activity) { ok ->
+            main.post {
+                refreshDistributor()
+                if (ok) registerPush()
+                else pushProblem = "No UnifiedPush app is installed. Install one, such as ntfy, then turn notifications on again."
+            }
+        }
+    }
+
+    /** Settings → "Delivered by": choose another distributor. Re-registers with it. */
+    fun pickPushDistributor(activity: FragmentActivity) {
+        UnifiedPush.tryPickDistributor(activity) { ok ->
+            main.post {
+                refreshDistributor()
+                if (ok) {
+                    NotifyStore.saveRegistration(null)
+                    pushRegistered = false
+                    registerPush()
+                }
+            }
+        }
+    }
+
+    fun changePushTier(tier: String) {
+        pushTier = tier
+        Platform.prefs.edit().putString("pushTier", tier).apply()
+        scope.launch { syncPush() }
+    }
+
+    fun changePushLevel(level: String) {
+        pushLevel = level
+        Platform.prefs.edit().putString("pushLevel", level).apply()
+        scope.launch { syncPush() }
+    }
+
+    /** PushServiceImpl: the distributor handed over (or changed) our endpoint. */
+    fun onPushRegistration() {
+        pushRegistered = true
+        pushProblem = null
+        refreshDistributor()
+        scope.launch { syncPush() }
+    }
+
+    fun onPushRegistrationFailed(text: String) {
+        pushProblem = text
+    }
+
+    /** PushServiceImpl: the distributor dropped us (uninstalled, logged out). */
+    fun onPushUnregistered() {
+        pushRegistered = false
+        if (pushWanted) pushProblem = "Your UnifiedPush app dropped rainshadow's registration. Turn notifications off and on to register again."
+        scope.launch { syncPush() }
+    }
+
+    private fun forgetPush() {
+        NotifyStore.clear()
+        Notifier.clearAll()
+        pushRegistered = false
+        pushOn = false
+    }
+
+    /**
+     * Bring the core in line with the settings (after every unlock and on each change):
+     * settings with the endpoint when wanted and registered, none otherwise; then copy the
+     * notify keys and rosters for the push handler, and clear what the lock screen shows.
+     */
+    suspend fun syncPush() {
+        val cfg = PushConfig.current ?: return
+        if (!live || phase != "running") return
+        val reg = NotifyStore.registration()
+        pushRegistered = reg != null
+        val settings: Any? = if (pushWanted && reg != null) mapOf(
+            "relayUrl" to cfg.relayUrl,
+            "relayKeyId" to cfg.relayKeyId,
+            "relayPublicKey" to cfg.relayPublicKey,
+            "webPush" to mapOf("endpoint" to reg.endpoint, "p256dh" to reg.p256dh, "auth" to reg.auth),
+            "tier" to pushTier,
+            "level" to pushLevel,
+        ) else null
+        try {
+            Core.run("set_push", args("settings" to settings))
+            val s: PushSettingsDTO = Core.call("push_settings")
+            pushOn = s.enabled
+        } catch (e: CoreError) {
+            Log.w("rainshadow", "set_push: ${e.message}")
+            if (e.kind != "locked") pushProblem = e.message
+        } catch (e: Exception) {
+            Log.w("rainshadow", "set_push: $e")
+        }
+        syncNotifyKeys()
+        NotifyStore.resetUnseen()
+        Notifier.clearAll()
+    }
+
+    /** The core's notify keys and rosters, stored as they are for the push handler. */
+    suspend fun syncNotifyKeys() {
+        if (!live || phase != "running") return
+        runCatching {
+            val keys = Core.raw("push_notify_keys")
+            try { NotifyStore.saveKeys(keys) } finally { keys.fill(0) }
+            NotifyStore.saveRosters(Core.raw("push_rosters"))
+        }.onFailure { Log.w("rainshadow", "notify keys: $it") }
     }
 
     // ----- updates -----
@@ -463,6 +653,7 @@ object AppModel {
                 lines[ev.buffer.key]?.let { l -> lines[ev.buffer.key] = l.filter { it.id != ev.id } }
                 threadVersion++
             }
+            is CoreEvent.PushKeysChanged -> scope.launch { syncNotifyKeys() }
             is CoreEvent.BufferChanged -> buffers[ev.buffer.id.key] = ev.buffer
             is CoreEvent.BufferClosed -> {
                 buffers.remove(ev.buffer.key)

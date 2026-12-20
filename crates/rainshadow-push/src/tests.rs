@@ -7,7 +7,8 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::wake::{
-    ApnsEnv, CapInner, KeyPair, RelayInfo, RetractRequest, WakeRequest, seal_cap,
+    ApnsEnv, CapInner, KeyPair, PushAddress, RelayInfo, RetractRequest, WakeRequest, seal_cap,
+    seal_cap_v1,
 };
 use tower::ServiceExt;
 
@@ -20,7 +21,7 @@ struct Recorder(Mutex<Vec<(Instant, Push)>>);
 #[async_trait::async_trait]
 impl Pusher for Recorder {
     async fn push(&self, push: Push) -> PushOutcome {
-        let bad = push.token.first() == Some(&0xbb);
+        let bad = push.token().first() == Some(&0xbb);
         self.0.lock().unwrap().push((Instant::now(), push));
         if bad { PushOutcome::BadToken } else { PushOutcome::Sent }
     }
@@ -60,7 +61,7 @@ fn no_jitter() -> Limits {
 }
 
 fn cap(f: &Fixture, token: u8) -> (Vec<u8>, CapInner) {
-    let inner = CapInner::new(vec![token; 32], ApnsEnv::Sandbox, now_ms() + 60_000);
+    let inner = CapInner::new(PushAddress::apns(vec![token; 32], ApnsEnv::Sandbox), now_ms() + 60_000);
     (seal_cap(4, &f.key.public_key(), &inner).unwrap(), inner)
 }
 
@@ -132,8 +133,8 @@ async fn wake_pushes_once_and_passes_the_preview_through() {
     advance(Duration::from_millis(10)).await;
     let pushes = f.rec.take();
     assert_eq!(pushes.len(), 1);
-    assert_eq!(pushes[0].1.token, vec![1; 32]);
-    assert_eq!(pushes[0].1.env, ApnsEnv::Sandbox);
+    assert_eq!(pushes[0].1.token(), &[1; 32]);
+    assert_eq!(pushes[0].1.env(), Some(ApnsEnv::Sandbox));
     assert_eq!(pushes[0].1.preview, Some(vec![9; 100]));
     assert!(!pushes[0].1.collapse, "a preview push shows on its own");
     assert!(!pushes[0].1.paused);
@@ -144,13 +145,13 @@ async fn wake_pushes_once_and_passes_the_preview_through() {
 async fn bad_caps_get_202_and_no_push() {
     let f = fixture(no_jitter());
     let other = KeyPair::generate();
-    let inner = CapInner::new(vec![1; 32], ApnsEnv::Sandbox, now_ms() + 60_000);
+    let inner = CapInner::new(PushAddress::apns(vec![1; 32], ApnsEnv::Sandbox), now_ms() + 60_000);
     let wrong_key = seal_cap(4, &other.public_key(), &inner).unwrap();
     let unknown_id = seal_cap(9, &f.key.public_key(), &inner).unwrap();
     let expired = seal_cap(
         4,
         &f.key.public_key(),
-        &CapInner::new(vec![1; 32], ApnsEnv::Sandbox, now_ms() - 1),
+        &CapInner::new(PushAddress::apns(vec![1; 32], ApnsEnv::Sandbox), now_ms() - 1),
     )
     .unwrap();
     for c in [wrong_key, unknown_id, expired, vec![4], vec![]] {
@@ -211,7 +212,7 @@ async fn a_burst_folds_into_one_push_per_device() {
         .await;
     }
     advance(Duration::from_secs(3)).await; // past the batch window
-    let mut toks: Vec<Vec<u8>> = f.rec.take().into_iter().map(|(_, p)| p.token).collect();
+    let mut toks: Vec<Vec<u8>> = f.rec.take().into_iter().map(|(_, p)| p.token().to_vec()).collect();
     toks.sort();
     assert_eq!(toks, vec![vec![1; 32], vec![2; 32]]);
 }
@@ -439,7 +440,7 @@ async fn info_lists_public_keys() {
 fn caps_claiming_a_far_future_expiry_are_refused() {
     let f = fixture(no_jitter());
     let mk = |expires_ms: u64| {
-        let inner = CapInner::new(vec![1; 32], ApnsEnv::Sandbox, expires_ms);
+        let inner = CapInner::new(PushAddress::apns(vec![1; 32], ApnsEnv::Sandbox), expires_ms);
         seal_cap(4, &f.key.public_key(), &inner).unwrap()
     };
     let now = now_ms();
@@ -457,7 +458,7 @@ fn caps_claiming_a_far_future_expiry_are_refused() {
 async fn caps_folded_into_one_push_are_bounded() {
     let f = fixture(no_jitter());
     for i in 0..200u32 {
-        let mut inner = CapInner::new(vec![9; 32], ApnsEnv::Sandbox, now_ms() + 60_000);
+        let mut inner = CapInner::new(PushAddress::apns(vec![9; 32], ApnsEnv::Sandbox), now_ms() + 60_000);
         inner.cap_id = i.to_be_bytes().repeat(4).try_into().unwrap();
         wake0(&f, inner);
     }
@@ -514,7 +515,7 @@ async fn retracted_cap_no_longer_wakes() {
         IpAddr::from([10, 0, 0, 3]),
         &RetractRequest {
             cap: B64(a.clone()),
-            token: B64(inner_a.apns_token.clone()),
+            token: B64(inner_a.address.key().to_vec()),
         },
     )
     .await;
@@ -538,16 +539,16 @@ fn retractions_are_bounded() {
     });
     let now = now_ms();
     let mk = |i: u8, exp: u64| {
-        let mut inner = CapInner::new(vec![i; 32], ApnsEnv::Sandbox, exp);
+        let mut inner = CapInner::new(PushAddress::apns(vec![i; 32], ApnsEnv::Sandbox), exp);
         inner.cap_id = [i; 16];
         inner
     };
     for (i, exp) in [(1, now + 50_000), (2, now + 10_000), (3, now + 30_000)] {
         let inner = mk(i, exp);
-        assert!(f.relay.retract(&inner, &inner.apns_token));
+        assert!(f.relay.retract(&inner, inner.address.key()));
     }
     let late = mk(4, now + 40_000);
-    assert!(f.relay.retract(&late, &late.apns_token));
+    assert!(f.relay.retract(&late, late.address.key()));
     assert_eq!(f.relay.stats().retracted, 3);
     assert!(!f.relay.is_retracted(&[2; 16]), "the soonest to expire went");
     assert!(f.relay.is_retracted(&[1; 16]));
@@ -555,7 +556,7 @@ fn retractions_are_bounded() {
     let wrong = mk(5, now + 1000);
     assert!(!f.relay.retract(&wrong, &[9; 32]), "token mismatch records nothing");
     let expired = mk(6, now - 1);
-    assert!(!f.relay.retract(&expired, &expired.apns_token), "nothing to deny");
+    assert!(!f.relay.retract(&expired, expired.address.key()), "nothing to deny");
     assert_eq!(f.relay.stats().retracted, 3);
 }
 
@@ -666,7 +667,7 @@ async fn bad_device_tokens_are_paused() {
     advance(Duration::from_millis(1)).await;
     let p = f.rec.take();
     assert_eq!(p.len(), 1);
-    assert_eq!(p[0].1.token, vec![1; 32]);
+    assert_eq!(p[0].1.token(), &[1; 32]);
     // The pause ends.
     advance(Duration::from_secs(600)).await;
     f.relay.sweep();
@@ -688,7 +689,7 @@ async fn a_burst_of_bad_tokens_slows_all_pushing() {
     });
     // Three distinct bad tokens (0xbb first byte, different tails) within the window.
     for i in 0..3u8 {
-        let mut inner = CapInner::new(vec![0xbb, i, 0, 0], ApnsEnv::Sandbox, now_ms() + 60_000);
+        let mut inner = CapInner::new(PushAddress::apns(vec![0xbb, i, 0, 0], ApnsEnv::Sandbox), now_ms() + 60_000);
         inner.cap_id = [i; 16];
         wake0(&f, inner);
         advance(Duration::from_millis(1)).await;
@@ -879,7 +880,7 @@ async fn wakes_are_released_in_batches() {
     }
     advance(window * 2).await;
     let p = f.rec.take();
-    let mut toks: Vec<Vec<u8>> = p.iter().map(|(_, p)| p.token.clone()).collect();
+    let mut toks: Vec<Vec<u8>> = p.iter().map(|(_, p)| p.token().to_vec()).collect();
     toks.sort();
     assert_eq!(toks, (1..=5u8).map(|d| vec![d; 32]).collect::<Vec<_>>(), "one push per device");
     // Every device woken before the first batch left goes out in it, at the same instant.
@@ -903,4 +904,79 @@ async fn wakes_are_released_in_batches() {
     let p = f.rec.take();
     assert_eq!(p.len(), 1);
     assert!(p[0].0 - t1 < window);
+}
+
+/// A cap in the layout before `PushAddress` (an iOS build from before the Android work)
+/// still wakes its device.
+#[tokio::test(start_paused = true)]
+async fn v1_caps_still_open() {
+    let f = fixture(no_jitter());
+    let inner = CapInner::new(PushAddress::apns(vec![1; 32], ApnsEnv::Sandbox), now_ms() + 60_000);
+    let cap = seal_cap_v1(4, &f.key.public_key(), &inner).unwrap();
+    assert_eq!(post_wake(&f, &wake_req(&cap)).await, StatusCode::ACCEPTED);
+    advance(Duration::from_millis(10)).await;
+    let pushes = f.rec.take();
+    assert_eq!(pushes.len(), 1);
+    assert_eq!(pushes[0].1.token(), &[1; 32]);
+}
+
+/// Web Push and FCM addresses go through the same table: the device key is the endpoint
+/// or token, retraction proves itself with it, and a malformed address is ignored.
+#[tokio::test(start_paused = true)]
+async fn other_address_kinds() {
+    let f = fixture(no_jitter());
+    let web = PushAddress::WebPush {
+        endpoint: "https://ntfy.sh/upAbCdEf".into(),
+        p256dh: vec![4; 65],
+        auth: vec![7; 16],
+    };
+    let inner = CapInner::new(web.clone(), now_ms() + 60_000);
+    let cap = seal_cap(4, &f.key.public_key(), &inner).unwrap();
+    let req = wake_req(&cap);
+    assert_eq!(post_wake(&f, &req).await, StatusCode::ACCEPTED);
+    advance(Duration::from_millis(10)).await;
+    let pushes = f.rec.take();
+    assert_eq!(pushes.len(), 1);
+    assert_eq!(pushes[0].1.address, web);
+    assert_eq!(pushes[0].1.token(), b"https://ntfy.sh/upAbCdEf");
+
+    // Retraction: the endpoint is the proof.
+    assert!(!f.relay.retract(&inner, b"https://ntfy.sh/other"));
+    assert!(f.relay.retract(&inner, b"https://ntfy.sh/upAbCdEf"));
+    assert_eq!(post_wake(&f, &req).await, StatusCode::ACCEPTED);
+    advance(Duration::from_millis(50)).await;
+    assert_eq!(f.rec.count(), 0, "retracted");
+
+    // A plain-http endpoint never gets past `open`.
+    let bad = CapInner::new(
+        PushAddress::WebPush { endpoint: "http://ntfy.sh/up".into(), p256dh: vec![4; 65], auth: vec![7; 16] },
+        now_ms() + 60_000,
+    );
+    assert!(f.relay.open(&seal_cap(4, &f.key.public_key(), &bad).unwrap()).is_none());
+
+    let fcm = CapInner::new(PushAddress::Fcm { token: "dEvIcE:token-123".into() }, now_ms() + 60_000);
+    let fcm_cap = seal_cap(4, &f.key.public_key(), &fcm).unwrap();
+    assert_eq!(post_wake(&f, &wake_req(&fcm_cap)).await, StatusCode::ACCEPTED);
+    advance(Duration::from_millis(10)).await;
+    let pushes = f.rec.take();
+    assert_eq!(pushes.len(), 1);
+    assert_eq!(pushes[0].1.token(), b"dEvIcE:token-123");
+}
+
+/// `/v1/info` carries the VAPID public key when the relay has one.
+#[tokio::test]
+async fn info_lists_vapid() {
+    let key = KeyPair::generate();
+    let relay = Relay::new(
+        RelayKeys::new(vec![(4, KeyPair::from_seed(*key.seed()))]).with_vapid([0x42; 32]),
+        Arc::new(Recorder::default()),
+        no_jitter(),
+    );
+    let info = relay.info();
+    assert_eq!(info.vapid.as_ref().map(|v| v.0.len()), Some(65));
+    assert_eq!(info.vapid.as_ref().map(|v| v.0[0]), Some(4));
+    let json = serde_json::to_string(&info).unwrap();
+    assert!(json.contains("\"vapid\""));
+    let f = fixture(no_jitter());
+    assert!(f.relay.info().vapid.is_none());
 }

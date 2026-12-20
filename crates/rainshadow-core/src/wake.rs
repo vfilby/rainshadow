@@ -42,8 +42,7 @@ struct Desired {
     relay: String,
     key_id: u8,
     relay_pk: Vec<u8>,
-    token: Vec<u8>,
-    env: pw::ApnsEnv,
+    address: pw::PushAddress,
     tier: PreviewTier,
     level: WakeLevel,
 }
@@ -52,15 +51,11 @@ impl Desired {
     fn matches(&self, m: &MyWake) -> bool {
         m.relay == self.relay
             && m.relay_key_id == self.key_id
-            && m.token.0 == self.token
-            && m.env == self.env
+            && m.address() == self.address
             && m.tier == self.tier
             && m.level == self.level
     }
 }
-
-/// Longest APNs token accepted in settings (they are 32 bytes today).
-const MAX_TOKEN_LEN: usize = 256;
 /// A peer's cap may claim to live this much longer than the protocol allows (clock skew).
 const EXPIRY_SLACK_MS: u64 = 24 * 3600 * 1000;
 impl Engine {
@@ -74,8 +69,8 @@ impl Engine {
             if s.relay_public_key.len() != pw::PUBLIC_KEY_LEN {
                 return Err(ClientError::Invalid("bad relay public key".into()));
             }
-            if s.apns_token.is_empty() || s.apns_token.len() > MAX_TOKEN_LEN {
-                return Err(ClientError::Invalid("bad APNs token".into()));
+            if !s.address.is_valid() {
+                return Err(ClientError::Invalid(format!("bad {} address", s.address.kind())));
             }
         }
         let mut s = s;
@@ -181,8 +176,7 @@ impl Engine {
             relay: s.relay_url.clone(),
             key_id: s.relay_key_id,
             relay_pk: s.relay_public_key.clone(),
-            token: s.apns_token.clone(),
-            env: s.apns_env,
+            address: s.address.clone(),
             tier,
             level,
         })
@@ -264,7 +258,7 @@ impl Engine {
             return Ok(());
         };
         let expires_ms = now_ms() + CAP_LIFETIME_MS;
-        let inner = CapInner::new(d.token.clone(), d.env, expires_ms);
+        let inner = CapInner::new(d.address.clone(), expires_ms);
         let cap = pw::seal_cap(d.key_id, &d.relay_pk, &inner)?;
         let senders = pw::issue_sender_tokens(&inner, &self.wake_recipients(g)?)?;
         let hook_slots = self.hook_slots_in(g, &senders);
@@ -289,8 +283,12 @@ impl Engine {
         let old = w.mine.replace(MyWake {
             relay: d.relay.clone(),
             relay_key_id: d.key_id,
-            token: B64(d.token.clone()),
-            env: d.env,
+            token: B64(d.address.key().to_vec()),
+            env: match &d.address {
+                pw::PushAddress::Apns { env, .. } => *env,
+                _ => pw::ApnsEnv::Production,
+            },
+            address: Some(d.address.clone()),
             tier: d.tier,
             level: d.level,
             expires_ms,

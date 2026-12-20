@@ -571,7 +571,7 @@ impl rainshadow_server::HookWaker for Recorder {
 #[tokio::test]
 async fn hook_entries_wake_the_registered_devices_through_allowed_relays() {
     use rainshadow_proto::hook::{HookWakeReg, HookWakeRequest};
-    use rainshadow_proto::wake::{CapInner, ApnsEnv, SenderKey, issue_sender_tokens};
+    use rainshadow_proto::wake::{ApnsEnv, CapInner, PushAddress, SenderKey, issue_sender_tokens};
     let rec = Arc::new(Recorder::default());
     let clock = Arc::new(ManualClock::new(T0));
     let state = AppState::with_waker(
@@ -594,7 +594,7 @@ async fn hook_entries_wake_the_registered_devices_through_allowed_relays() {
     let mut regs = Vec::new();
     let mut inners = Vec::new();
     for (i, relay) in ["https://PUSH.example", "https://evil.example"].iter().enumerate() {
-        let inner = CapInner::new(vec![i as u8; 32], ApnsEnv::Sandbox, T0 * 1000 + 100_000);
+        let inner = CapInner::new(PushAddress::apns(vec![i as u8; 32], ApnsEnv::Sandbox), T0 * 1000 + 100_000);
         let senders = issue_sender_tokens(&inner, &[[9; 32], wake_pk]).unwrap();
         regs.push(HookWakeReg {
             cap: vec![0xCA; rainshadow_proto::wake::ENC_LEN + 60 + i],

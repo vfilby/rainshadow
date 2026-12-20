@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use rainshadow_core::push::PushSettings;
 use rainshadow_core::{BufferId, Client, ClientConfig, Event};
-use rainshadow_proto::wake::{ApnsEnv, KeyPair, PreviewTier, WakeLevel, open_preview};
+use rainshadow_proto::wake::{ApnsEnv, KeyPair, PreviewTier, PushAddress, WakeLevel, open_preview};
 use rainshadow_push::{Limits, Push, PushOutcome, Pusher, Relay, RelayKeys};
 use rainshadow_server::{AppState, Clock, Db, ServerConfig, SystemClock};
 
@@ -118,8 +118,7 @@ async fn a_mention_reaches_the_relay_and_only_bob_can_read_it() {
         relay_url: relay.clone(),
         relay_key_id: 7,
         relay_public_key: relay_key.public_key(),
-        apns_token: TOKEN.to_vec(),
-        apns_env: ApnsEnv::Sandbox,
+        address: PushAddress::apns(TOKEN.to_vec(), ApnsEnv::Sandbox),
         tier: PreviewTier::Full,
         level: WakeLevel::Direct,
     }))
@@ -133,8 +132,8 @@ async fn a_mention_reaches_the_relay_and_only_bob_can_read_it() {
     alice.send(&general, "blackberry: they're here", None).await.unwrap();
     let got = pushes(&rec, 1).await;
     assert_eq!(got.len(), 1, "{got:?}");
-    assert_eq!(got[0].token, TOKEN.to_vec());
-    assert_eq!(got[0].env, ApnsEnv::Sandbox);
+    assert_eq!(got[0].token(), TOKEN);
+    assert_eq!(got[0].env(), Some(ApnsEnv::Sandbox));
     let sealed = got[0].preview.clone().expect("Full tier: a preview");
     let keys = bob.push_notify_keys().await;
     let k = keys
