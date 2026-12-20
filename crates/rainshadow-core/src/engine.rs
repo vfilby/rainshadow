@@ -1631,7 +1631,10 @@ impl Engine {
                         let now_leaves = leaves(&group);
                         let removed = before_leaves.iter().any(|l| !now_leaves.contains(l));
                         let added = now_leaves.iter().any(|l| !before_leaves.contains(l));
-                        self.hooks_after_commit(g, removed, added).await;
+                        let epoch = self.grec(g)?.cur.epoch.clone();
+                        if let Some(epoch) = epoch {
+                            self.hooks_after_commit(g, &epoch, removed, added).await;
+                        }
                     }
                     if new_gen {
                         // Committer first: register the new key right away (SPEC §7.4).
@@ -1681,11 +1684,14 @@ impl Engine {
                 if mine {
                     continue;
                 }
+                let hook_entry = rainshadow_proto::hook::is_hook_envelope(&e.sealed);
                 match self.process_entry(g, &cur, &e)? {
                     Outcome::Normal => {}
                     Outcome::Invalid(why) => {
                         self.ignored(g, &why);
-                        self.note_rejected(g, &cur.mailbox);
+                        if !hook_entry {
+                            self.note_rejected(g, &cur.mailbox);
+                        }
                     }
                     Outcome::Removed => return Ok(true),
                     Outcome::Advanced(keys) => {
@@ -2255,14 +2261,16 @@ impl Engine {
                     self.note_departures(net, &before, &group);
                     self.settle_recovery(net, &leaves(&group));
                 }
+                let secret = epoch_secret(&group, &self.provider)?;
                 if let GroupRef::Channel(..) = g {
+                    // Webhooks follow the epoch (SPEC §8.12): a removed leaf held the
+                    // delegated key, a newcomer doesn't have the hooks yet.
                     let now_leaves = leaves(&group);
-                    if now_leaves.iter().any(|l| !before_leaves.contains(l)) {
-                        // A newcomer doesn't have the channel's hooks yet (SPEC §8.12).
-                        self.hooks_joined(g, &group);
-                    }
+                    let removed = before_leaves.iter().any(|l| !now_leaves.contains(l));
+                    let added = now_leaves.iter().any(|l| !before_leaves.contains(l));
+                    self.hooks_epoch_advanced(g, &group, &secret, removed, added);
                 }
-                Ok(Outcome::Advanced(epoch_secret(&group, &self.provider)?))
+                Ok(Outcome::Advanced(secret))
             }
             _ => Ok(Outcome::Normal),
         }

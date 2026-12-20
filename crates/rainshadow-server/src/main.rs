@@ -72,6 +72,11 @@ struct Args {
     /// are closed as they arrive.
     #[arg(long, env = "RAINSHADOW_MAX_CONNECTIONS", default_value_t = DEFAULT_MAX_CONNECTIONS)]
     max_connections: usize,
+    /// Push relays (base URLs, comma-separated) the server may post webhook wakes to
+    /// (SPEC §8.12). Members register caps naming a relay; only these relays are called.
+    /// Empty: webhook entries wake nobody.
+    #[arg(long, env = "RAINSHADOW_PUSH_RELAYS", value_delimiter = ',', default_value = "")]
+    push_relays: Vec<String>,
     /// Allow mailbox IDs in debug-level logs. Never enable this in production.
     #[arg(long)]
     debug_log_ids: bool,
@@ -114,6 +119,9 @@ async fn main() -> anyhow::Result<()> {
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
     let args = Args::parse();
+    // One process-wide TLS provider: the listener builds its config with aws-lc-rs
+    // explicitly, and the relay client (reqwest) takes the installed default.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     match &args.cmd {
         Some(Cmd::Health) => return health(&args),
@@ -157,6 +165,7 @@ async fn main() -> anyhow::Result<()> {
         db,
         ServerConfig {
             ttl_secs: args.ttl_secs,
+            push_relays: args.push_relays.iter().map(|r| r.trim()).filter(|r| !r.is_empty()).map(str::to_string).collect(),
             network_idle_days: args.network_idle_days,
             debug_log_ids: args.debug_log_ids,
             request_timeout: Duration::from_secs(args.request_timeout_secs),

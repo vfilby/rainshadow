@@ -557,3 +557,80 @@ async fn hooks_go_with_their_network_and_the_database_holds_no_secrets() {
     assert_eq!(s.state.sweep().unwrap().hooks, 1);
     assert!(s.state.db().hook_get(&h.id()).unwrap().is_none());
 }
+
+/// A waker that records what the server would send the relay.
+#[derive(Default)]
+struct Recorder(std::sync::Mutex<Vec<(String, rainshadow_proto::wake::WakeRequest)>>);
+
+impl rainshadow_server::HookWaker for Recorder {
+    fn wake(&self, relay: String, req: rainshadow_proto::wake::WakeRequest) {
+        self.0.lock().unwrap().push((relay, req));
+    }
+}
+
+#[tokio::test]
+async fn hook_entries_wake_the_registered_devices_through_allowed_relays() {
+    use rainshadow_proto::hook::{HookWakeReg, HookWakeRequest};
+    use rainshadow_proto::wake::{CapInner, ApnsEnv, SenderKey, issue_sender_tokens};
+    let rec = Arc::new(Recorder::default());
+    let clock = Arc::new(ManualClock::new(T0));
+    let state = AppState::with_waker(
+        Db::open(":memory:").unwrap(),
+        ServerConfig { ttl_secs: TTL, push_relays: vec!["https://push.example/".into()], ..Default::default() },
+        clock.clone(),
+        rec.clone(),
+    );
+    let db = state.db();
+    let t = kdf::key_hash(NET.as_bytes());
+    db.ticket_add(&t, T0).unwrap();
+    assert!(db.network_create(&t, &kdf::key_hash(&KEY), NET.as_bytes(), T0).unwrap());
+    let app = router(state.clone());
+    let h = Hook::new();
+    let r = create(&app, &h, 1).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let wake_pk: [u8; 32] = r.json::<HookCreateResponse>().wake_pk.0.try_into().unwrap();
+    // Two devices publish caps giving the hook a slot: one names the allowed relay, one a
+    // relay of its own. A member registers both.
+    let mut regs = Vec::new();
+    let mut inners = Vec::new();
+    for (i, relay) in ["https://PUSH.example", "https://evil.example"].iter().enumerate() {
+        let inner = CapInner::new(vec![i as u8; 32], ApnsEnv::Sandbox, T0 * 1000 + 100_000);
+        let senders = issue_sender_tokens(&inner, &[[9; 32], wake_pk]).unwrap();
+        regs.push(HookWakeReg {
+            cap: vec![0xCA; rainshadow_proto::wake::ENC_LEN + 60 + i],
+            relay: relay.to_string(),
+            epk: senders.epk,
+            slot: 1,
+            sealed: senders.slots[1].sealed,
+        });
+        inners.push(inner);
+    }
+    let ek1 = EpochKeys::derive(&[1; 32]);
+    // Signed for the wrong counter, or by another epoch's key: refused.
+    let bad = serde_json::to_string(&HookWakeRequest::sign(&ek1.member, &h.id(), 1, &regs)).unwrap();
+    assert_eq!(net_call(&app, Method::PUT, api::NET_HOOK_WAKE_PATH, &NET, TOKEN, bad).await.status, StatusCode::FORBIDDEN);
+    let bad = serde_json::to_string(&HookWakeRequest::sign(&EpochKeys::derive(&[2; 32]).member, &h.id(), 0, &regs)).unwrap();
+    assert_eq!(net_call(&app, Method::PUT, api::NET_HOOK_WAKE_PATH, &NET, TOKEN, bad).await.status, StatusCode::FORBIDDEN);
+    let good = serde_json::to_string(&HookWakeRequest::sign(&ek1.member, &h.id(), 0, &regs)).unwrap();
+    let r = net_call(&app, Method::PUT, api::NET_HOOK_WAKE_PATH, &NET, TOKEN, good).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", String::from_utf8_lossy(&r.body));
+    // An entry lands: one wake, to the allowed relay, with the hook's token for that cap.
+    assert_eq!(submit(&app, &h, 1, b"deploy").await.status, StatusCode::OK);
+    let wakes = std::mem::take(&mut *rec.0.lock().unwrap());
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    let (relay, w) = &wakes[0];
+    assert_eq!(relay, "https://push.example");
+    assert_eq!(w.cap.0, regs[0].cap);
+    assert_eq!(w.sender, 1);
+    assert_eq!(w.token.0, inners[0].sender_token(1).to_vec(), "the server unmasked the slot with the hook's wake key");
+    assert!(w.preview.is_none());
+    let _ = SenderKey::from_seed([0; 32]);
+    // A stale-key submission wakes nobody; a replay neither.
+    assert_eq!(submit(&app, &h, 2, b"stale").await.status, StatusCode::CONFLICT);
+    assert!(rec.0.lock().unwrap().is_empty());
+    // Clearing the registrations stops the wakes.
+    let none = serde_json::to_string(&HookWakeRequest::sign(&ek1.member, &h.id(), 0, &[])).unwrap();
+    assert_eq!(net_call(&app, Method::PUT, api::NET_HOOK_WAKE_PATH, &NET, TOKEN, none).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(submit(&app, &h, 1, b"quiet").await.status, StatusCode::OK);
+    assert!(rec.0.lock().unwrap().is_empty());
+}

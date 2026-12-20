@@ -39,7 +39,7 @@ use rainshadow_proto::api::{
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::hook::{
     HookCreateRequest, HookCreateResponse, HookDeleteRequest, HookId, HookSigner, HookSubmitRequest, HookSubmitResponse,
-    PointerRequest, PointerVerdict, PointerView,
+    HookWakeReg, HookWakeRequest, PointerRequest, PointerVerdict, PointerView,
 };
 use rainshadow_proto::ids::{MailboxId, Secret32, ServerNetId};
 use rainshadow_proto::epoch::EpochWriter;
@@ -224,6 +224,11 @@ pub trait Transport: Send + Sync {
         let _ = (net, key, req);
         Err(TransportError::Unsupported)
     }
+    /// `PUT /v2/n/hook/wake`: the devices to wake for the hook's entries (SPEC §8.9).
+    async fn hook_wake(&self, net: &ServerNetId, key: &Secret32, req: HookWakeRequest) -> Result<(), TransportError> {
+        let _ = (net, key, req);
+        Err(TransportError::Unsupported)
+    }
     /// `GET /v2/hook/pointer` with the hook token: where the hook delivers.
     async fn hook_pointer(&self, token: &Secret32, hook_id: HookId) -> Result<PointerView, TransportError> {
         let _ = (token, hook_id);
@@ -336,6 +341,10 @@ impl Link {
     }
     pub async fn hook_pointer(&self, token: &Secret32, hook_id: HookId) -> Result<PointerView, TransportError> {
         self.t.hook_pointer(token, hook_id).await
+    }
+    pub async fn hook_wake(&self, req: HookWakeRequest) -> Result<(), TransportError> {
+        let (net, key) = self.net_key()?;
+        self.t.hook_wake(&net, &key, req).await
     }
 }
 
@@ -1037,6 +1046,17 @@ impl Transport for HttpTransport {
         Self::no_content(resp).await
     }
 
+    async fn hook_wake(&self, net: &ServerNetId, key: &Secret32, req: HookWakeRequest) -> Result<(), TransportError> {
+        let resp = self
+            .send_ids(|| {
+                self.route(reqwest::Method::PUT, api::NET_HOOK_WAKE_PATH, Some(net), None)
+                    .header("Authorization", Self::bearer(key))
+                    .json(&req)
+            })
+            .await?;
+        Self::no_content(resp).await
+    }
+
     async fn hook_pointer(&self, token: &Secret32, hook_id: HookId) -> Result<PointerView, TransportError> {
         let resp = self
             .send_ids(|| {
@@ -1126,6 +1146,8 @@ struct MemHook {
     pk_hash: [u8; 32],
     member_pk: [u8; 32],
     pointer: PointerRequest,
+    wake_seed: Secret32,
+    wake_regs: Vec<HookWakeReg>,
 }
 
 /// In-memory transport with the same semantics as the server: seq numbering, signed epoch
@@ -1165,6 +1187,26 @@ impl MemTransport {
         rainshadow_proto::invite::CreateLink::new(url, &self.mint_ticket())
             .expect("valid url")
             .to_url()
+    }
+
+    /// What the server would wake for an entry of hook `id` (SPEC §8.12): each registered
+    /// cap with the hook's slot token unmasked, as the relay would receive it.
+    pub fn hook_wakes(&self, id: &HookId) -> Vec<rainshadow_proto::wake::WakeRequest> {
+        let s = self.state.lock().unwrap();
+        let Some(h) = s.hooks.get(id) else { return vec![] };
+        let key = rainshadow_proto::wake::SenderKey::from_seed(h.wake_seed.0);
+        h.wake_regs
+            .iter()
+            .filter_map(|r| {
+                let token = rainshadow_proto::wake::unmask_sender_token(&key, &r.epk, r.slot, &r.sealed)?;
+                Some(rainshadow_proto::wake::WakeRequest {
+                    cap: B64(r.cap.clone()),
+                    sender: r.slot,
+                    token: B64(token.to_vec()),
+                    preview: None,
+                })
+            })
+            .collect()
     }
 
     /// Move this server's clock forward (key grace, rekey window, invite expiry).
@@ -1665,6 +1707,8 @@ impl Transport for MemTransport {
                 pk_hash: hook::hook_pk_hash(&v.pointer.hook_pk),
                 member_pk: v.pointer.member_pk,
                 pointer: req.pointer,
+                wake_seed: wake_seed.clone(),
+                wake_regs: Vec::new(),
             },
         );
         Ok(HookCreateResponse {
@@ -1729,6 +1773,27 @@ impl Transport for MemTransport {
             return Err(TransportError::Server { status: 403, message: "bad_signature".into() });
         }
         s.hooks.remove(&id);
+        Ok(())
+    }
+
+    async fn hook_wake(&self, net: &ServerNetId, key: &Secret32, req: HookWakeRequest) -> Result<(), TransportError> {
+        tokio::task::yield_now().await;
+        self.check_up()?;
+        let mut s = self.state.lock().unwrap();
+        self.require_key(&s, net, key)?;
+        let id: HookId = req
+            .hook_id
+            .0
+            .as_slice()
+            .try_into()
+            .map_err(|_| TransportError::Server { status: 400, message: "bad_hook_id".into() })?;
+        let Some(h) = s.hooks.get_mut(&id).filter(|h| h.net == *net) else {
+            return Err(TransportError::Server { status: 404, message: "not_found".into() });
+        };
+        let Some((_, regs)) = req.verify(&h.member_pk, h.counter) else {
+            return Err(TransportError::Server { status: 403, message: "bad_signature".into() });
+        };
+        h.wake_regs = regs;
         Ok(())
     }
 

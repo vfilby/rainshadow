@@ -1469,6 +1469,12 @@ impl Client {
         with_engine_net!(self, |e| e.hook_remove(channel, name).await)
     }
 
+    /// Test hook: take the hook back as its maker does after a hijack (SPEC §8.12).
+    #[doc(hidden)]
+    pub async fn t_reclaim_hook(&self, channel: &BufferId, name: &str) -> Result<()> {
+        with_engine_net!(self, |e| e.t_reclaim_hook(channel, name).await)
+    }
+
     // ----- queries -----
 
     /// `/query <nick>`: open (or return the existing) DM buffer with a network member.

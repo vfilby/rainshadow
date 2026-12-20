@@ -286,6 +286,7 @@ mod tests {
             MSGID_DOMAIN,
             FINGERPRINT_DOMAIN,
             crate::hook::INFO_HOOK_KEM,
+            crate::hook::INFO_HOOK_DELEGATED,
             crate::hook::HOOK_ID_DOMAIN,
             crate::hook::HOOK_PK_DOMAIN,
             crate::hook::HOOK_CERT_DOMAIN,
@@ -294,6 +295,7 @@ mod tests {
             crate::hook::HOOK_DELETE_DOMAIN,
             crate::hook::HOOK_ATTEST_DOMAIN,
             crate::hook::HOOK_ROOT_SIG_DOMAIN,
+            crate::hook::HOOK_WAKE_DOMAIN,
             crate::hook::HOOK_SEAL_INFO,
         ];
         for (i, a) in labels.iter().enumerate() {

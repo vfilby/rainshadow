@@ -50,7 +50,7 @@ use rainshadow_proto::api::{
 use rainshadow_proto::b64::B64;
 use rainshadow_proto::hook::{
     self, HookCreateRequest, HookCreateResponse, HookDeleteRequest, HookId, HookSigner, HookSubmitRequest,
-    HookSubmitResponse, MAX_HOOK_SEALED, PointerRequest, PointerVerdict,
+    HookSubmitResponse, HookWakeRequest, MAX_HOOK_SEALED, MAX_HOOK_WAKES, PointerRequest, PointerVerdict,
 };
 use rainshadow_proto::ids::{MailboxId, Secret32, ServerNetId};
 use rainshadow_proto::invite::ticket_ok;
@@ -74,11 +74,14 @@ pub const MAX_BODY: usize = MAX_PAYLOAD / 3 * 4 + 4 + 4096;
 pub const SMALL_BODY: usize = 1024;
 /// Body cap for a fetch batch: [`MAX_FETCH_BATCH`] items of under 100 bytes each.
 pub const BATCH_BODY: usize = 64 * 1024;
-/// Body cap for hook management (a pointer: a 1216-byte key, a chain of at most 64
-/// certificates, two signatures, as base64 in JSON).
-pub const HOOK_BODY: usize = 64 * 1024;
+/// Body cap for hook management (a pointer: a 1216-byte key, a chain of at most
+/// [`rainshadow_proto::hook::MAX_HOOK_CERTS`] certificates, three signatures, as base64 in
+/// JSON).
+pub const HOOK_BODY: usize = 256 * 1024;
 /// Body cap for a sealed hook entry: [`MAX_HOOK_SEALED`] as base64 plus JSON framing.
 pub const HOOK_SUBMIT_BODY: usize = MAX_HOOK_SEALED / 3 * 4 + 4 + 1024;
+/// Body cap for a hook's wake registrations: [`MAX_HOOK_WAKES`] caps with their slots.
+pub const HOOK_WAKE_BODY: usize = MAX_HOOK_WAKES * (rainshadow_proto::wake::MAX_CAP_LEN + 384) / 3 * 4 + 4096;
 
 /// The API with its limits and headers telling caches and proxies (a Cloudflare tunnel,
 /// say) not to keep responses.
@@ -171,6 +174,7 @@ fn keyed_routes(state: AppState) -> Router {
         // token. All carry a bearer, so they share the keyed pool.
         .route(api::NET_HOOK_PATH, post(hook_create).put(hook_repoint))
         .route(api::NET_HOOK_DELETE_PATH, post(hook_delete))
+        .route(api::NET_HOOK_WAKE_PATH, put(hook_wake))
         .route(api::HOOK_POINTER_PATH, get(hook_pointer))
         .route(api::HOOK_PATH, post(hook_submit))
         .with_state(state)
@@ -951,6 +955,57 @@ async fn hook_delete(
     if gone { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::BadSignature) }
 }
 
+/// `PUT /v2/n/hook/wake`: the devices to wake for the hook's entries (SPEC §8.9, §8.12),
+/// signed by the current pointer's member key. Replaces what was registered.
+async fn hook_wake(
+    State(state): State<AppState>,
+    Net(net): Net,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<StatusCode> {
+    require_net_key(&state, &headers, net).await?;
+    let req: HookWakeRequest = read_json_capped(body, HOOK_WAKE_BODY).await?;
+    let id = hook_id_of(&req.hook_id)?;
+    let row = with_db(&state, move |db, _, _| db.hook_get(&id)).await?;
+    let Some(row) = row.filter(|r| r.network == *net.as_bytes()) else {
+        return Err(ApiError::NotFound);
+    };
+    let Some((_, regs)) = req.verify(&row.member_pk, row.counter) else {
+        return Err(ApiError::BadSignature);
+    };
+    let bytes = (!regs.is_empty()).then(|| req.regs.0.clone());
+    let ok = with_db(&state, move |db, now, _| db.hook_set_wake(&id, net.as_bytes(), bytes.as_deref(), now)).await?;
+    if ok { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::NotFound) }
+}
+
+/// After a hook entry landed: wake the registered devices through their relays, if the
+/// relay is one this server posts to. The token is the hook's slot in each cap, unmasked
+/// with the hook's wake key; the relay checks and rate-limits it like any sender's.
+fn wake_for_hook(state: &AppState, row: &crate::db::HookRow) {
+    let Some(bytes) = &row.wake_regs else { return };
+    let Ok(regs) = hook::decode_wake_regs(bytes) else { return };
+    let key = rainshadow_proto::wake::SenderKey::from_seed(row.wake_seed);
+    let allowed: Vec<String> = state.inner.cfg.push_relays.iter().map(|r| rainshadow_proto::wake::normalize_relay_url(r)).collect();
+    for r in regs {
+        let relay = rainshadow_proto::wake::normalize_relay_url(&r.relay);
+        if !allowed.contains(&relay) {
+            continue;
+        }
+        let Some(token) = rainshadow_proto::wake::unmask_sender_token(&key, &r.epk, r.slot, &r.sealed) else {
+            continue;
+        };
+        state.inner.waker.wake(
+            relay,
+            rainshadow_proto::wake::WakeRequest {
+                cap: B64(r.cap),
+                sender: r.slot,
+                token: B64(token.to_vec()),
+                preview: None,
+            },
+        );
+    }
+}
+
 /// The hook named in a token-authenticated request, if the bearer is its token. Unknown
 /// hook and wrong token look the same (401), so a token can't be used to enumerate.
 async fn hook_for_token(state: &AppState, headers: &HeaderMap, id: HookId) -> ApiResult<crate::db::HookRow> {
@@ -984,7 +1039,7 @@ async fn hook_submit(
     body: Body,
 ) -> ApiResult<axum::Json<HookSubmitResponse>> {
     let h = bearer_hash(&headers)?;
-    hook_for_token(&state, &headers, id).await?;
+    let row = hook_for_token(&state, &headers, id).await?;
     let req: HookSubmitRequest = read_json_capped(body, HOOK_SUBMIT_BODY).await?;
     if req.payload.0.len() > MAX_HOOK_SEALED {
         return Err(ApiError::TooLarge);
@@ -998,7 +1053,10 @@ async fn hook_submit(
     })
     .await?;
     match out {
-        HookSubmit::Appended { seq } => Ok(axum::Json(HookSubmitResponse { seq })),
+        HookSubmit::Appended { seq } => {
+            wake_for_hook(&state, &row);
+            Ok(axum::Json(HookSubmitResponse { seq }))
+        }
         // Same answer for a missing hook and a wrong token.
         HookSubmit::NotFound | HookSubmit::BadToken => Err(ApiError::Unauthorized),
         HookSubmit::StaleKey => Err(ApiError::StaleKey),

@@ -32,6 +32,10 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 hyper-util = { version = "0.1", features = ["tokio"] }
 tower = { version = "0.5", features = ["limit", "load-shed"] }
 tower-http = { version = "0.7", features = ["timeout", "set-header"] }
+# Wakes for webhook entries go to the push relay (SPEC §8.12): the one outbound request the
+# server makes. TLS through the same aws-lc-rs provider the listener uses.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots-no-provider"] }
+webpki-roots = "1"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

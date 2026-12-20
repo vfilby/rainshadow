@@ -262,6 +262,20 @@ pub struct MyWake {
     /// Published with sender slots (SPEC §8.9). Caps from before are republished.
     #[serde(default)]
     pub sender_bound: bool,
+    /// The slots this cap gave the channel's webhooks (SPEC §8.12): what a member registers
+    /// at the server so it can wake this device for their entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hook_slots: Vec<HookSlot>,
+}
+
+/// A webhook's slot in a wake cap (SPEC §8.12): the issue's ephemeral key, the slot index
+/// and the token masked for the hook's wake key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookSlot {
+    pub hook: [u8; 16],
+    pub epk: [u8; 32],
+    pub slot: u16,
+    pub sealed: [u8; 16],
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -280,6 +294,9 @@ pub struct PeerCap {
     /// wake them through it.
     #[serde(default)]
     pub slot: Option<(u16, B64)>,
+    /// The channel's webhooks' slots in it (SPEC §8.12).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hook_slots: Vec<HookSlot>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -331,6 +348,12 @@ pub struct HookRec {
     /// When the pointer was last checked against the server (ms).
     #[serde(default)]
     pub checked_ms: u64,
+    /// Hash of the wake registrations this device last sent the server for it (SPEC §8.9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_sent: Option<[u8; 32]>,
+    /// When the server first answered that it doesn't know the hook (ms); 0 = it does.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub missing_ms: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -82,6 +82,10 @@ pub const DEFAULT_MAX_KEYED_IN_FLIGHT: usize = 64;
 
 pub struct ServerConfig {
     pub ttl_secs: u64,
+    /// Push relays the server posts webhook wakes to (SPEC §8.12), by base URL. A member
+    /// registers caps naming a relay; only caps naming one of these are woken, so a member
+    /// can't make the server call a host of theirs. Empty: webhook entries wake nobody.
+    pub push_relays: Vec<String>,
     pub network_idle_days: u64,
     /// Allow mailbox IDs in debug-level logs. Off by default (SPEC §6.5).
     pub debug_log_ids: bool,
@@ -97,6 +101,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             ttl_secs: DEFAULT_TTL_SECS,
+            push_relays: Vec::new(),
             network_idle_days: DEFAULT_NETWORK_IDLE_DAYS,
             debug_log_ids: false,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
@@ -116,15 +121,73 @@ pub(crate) struct Inner {
     pub(crate) db: Db,
     pub(crate) cfg: ServerConfig,
     pub(crate) clock: Box<dyn Clock>,
+    pub(crate) waker: Arc<dyn HookWaker>,
+}
+
+/// Where webhook wakes go (SPEC §8.12): the push relay over HTTPS, or a recorder in tests.
+/// Fire and forget: the relay answers 202 whatever happens, and a wake that fails is a
+/// notification missed, not an error anyone can act on.
+pub trait HookWaker: Send + Sync + 'static {
+    fn wake(&self, relay: String, req: rainshadow_proto::wake::WakeRequest);
+}
+
+/// Posts each wake to `{relay}/v1/wake`, like a client does (`rainshadow-core`'s wake sink).
+pub struct HttpWaker {
+    http: reqwest::Client,
+}
+
+impl Default for HttpWaker {
+    fn default() -> Self {
+        // TLS 1.3 only, the post-quantum hybrid key exchange first, Mozilla's roots: the
+        // same client configuration the clients use for their servers.
+        use rustls::crypto::aws_lc_rs::{self as provider, kx_group};
+        let mut p = provider::default_provider();
+        p.kx_groups = vec![kx_group::X25519MLKEM768, kx_group::X25519, kx_group::SECP256R1];
+        let roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(p))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("TLS 1.3 with aws-lc-rs")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Self {
+            http: reqwest::Client::builder()
+                .use_preconfigured_tls(tls)
+                .user_agent(format!("rainshadow-server/{}", rainshadow_version::VERSION))
+                .timeout(Duration::from_secs(20))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("a reqwest client with a preconfigured TLS builds"),
+        }
+    }
+}
+
+impl HookWaker for HttpWaker {
+    fn wake(&self, relay: String, req: rainshadow_proto::wake::WakeRequest) {
+        let http = self.http.clone();
+        tokio::spawn(async move {
+            let url = format!("{}{}", relay, rainshadow_proto::wake::relay_wake_path());
+            if let Err(e) = http.post(&url).json(&req).send().await {
+                tracing::debug!("webhook wake to the relay failed: {e}");
+            }
+        });
+    }
 }
 
 impl AppState {
     pub fn new(db: Db, cfg: ServerConfig, clock: impl Clock) -> Self {
+        Self::with_waker(db, cfg, clock, Arc::new(HttpWaker::default()))
+    }
+
+    /// [`AppState::new`] with a waker of the caller's (tests).
+    pub fn with_waker(db: Db, cfg: ServerConfig, clock: impl Clock, waker: Arc<dyn HookWaker>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 db,
                 cfg,
                 clock: Box::new(clock),
+                waker,
             }),
         }
     }

@@ -56,8 +56,14 @@ pub struct Sealer {
 impl Sealer {
     pub fn new(link: HookLink) -> anyhow::Result<Self> {
         let base = link.server_url();
-        if !link.tls && !rainshadow_proto::invite::is_loopback_authority(&link.authority) {
-            tracing::warn!("the hook link is plain HTTP to {}: payloads travel to the server in the clear", link.authority);
+        if !link.tls
+            && !rainshadow_proto::invite::is_loopback_authority(&link.authority)
+            && std::env::var_os("RAINSHADOW_ALLOW_INSECURE_HTTP").is_none()
+        {
+            bail!(
+                "the hook link is plain HTTP to {}: the token and the payload would travel in the clear (set RAINSHADOW_ALLOW_INSECURE_HTTP=1 for a LAN demo)",
+                link.authority
+            );
         }
         let http = reqwest::Client::builder()
             .user_agent(format!("rainshadow-hook/{}", rainshadow_version::VERSION))
@@ -173,10 +179,22 @@ pub fn body_from_request(content_type: Option<&str>, headers: &[(String, String)
     let kept = headers
         .iter()
         .filter(|(k, _)| KEPT_HEADERS.contains(&k.to_ascii_lowercase().as_str()))
-        .map(|(k, v)| (k.to_ascii_lowercase(), v.chars().take(hook::MAX_HOOK_HEADER_VALUE).collect()))
+        .map(|(k, v)| (k.to_ascii_lowercase(), cut_bytes(v, hook::MAX_HOOK_HEADER_VALUE).to_string()))
         .take(hook::MAX_HOOK_HEADERS)
         .collect();
-    HookBody::new(content_type.unwrap_or("").chars().take(hook::MAX_HOOK_CONTENT_TYPE).collect(), kept, body)
+    HookBody::new(cut_bytes(content_type.unwrap_or(""), hook::MAX_HOOK_CONTENT_TYPE).to_string(), kept, body)
+}
+
+/// At most `max` bytes of `s`, cut at a character boundary (the caps are in bytes).
+fn cut_bytes(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 /// GitHub-style `sha256=<hex>` HMAC of the body with the provider secret, compared in
@@ -249,12 +267,14 @@ pub mod serve {
     use super::{Sealer, body_from_request, hmac_ok};
 
     /// What lets a request in. With a secret, the GitHub-style signature must match; with
-    /// a bearer, the token must. With both, either suffices. With neither, everything is
-    /// taken (the CLI warns).
+    /// a bearer, the token must. With both, either suffices. With neither, only an
+    /// explicitly `open` gate takes anything (the CLI warns when it makes one).
     pub struct Gate {
         pub sealer: Arc<Sealer>,
         pub secret: Option<Vec<u8>>,
         pub bearer: Option<String>,
+        /// Take unauthenticated requests. Never set this by omission.
+        pub open: bool,
     }
 
     /// The app: every POST, at any path, is one webhook.
@@ -300,12 +320,11 @@ pub mod serve {
     fn authorized(g: &Gate, headers: &HeaderMap, body: &[u8]) -> bool {
         use subtle::ConstantTimeEq;
         let by_secret = g.secret.as_ref().is_some_and(|s| {
-            headers
-                .get("x-hub-signature-256")
-                .or_else(|| headers.get("x-gitea-signature"))
-                .or_else(|| headers.get("x-signature-256"))
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|sig| hmac_ok(s, body, sig) || hmac_ok(s, body, &format!("sha256={sig}")))
+            ["x-hub-signature-256", "x-gitea-signature", "x-signature-256"]
+                .iter()
+                .filter_map(|h| headers.get(*h))
+                .filter_map(|v| v.to_str().ok())
+                .any(|sig| hmac_ok(s, body, sig) || hmac_ok(s, body, &format!("sha256={sig}")))
         });
         let by_bearer = g.bearer.as_ref().is_some_and(|b| {
             headers
@@ -314,6 +333,6 @@ pub mod serve {
                 .and_then(|v| v.strip_prefix("Bearer "))
                 .is_some_and(|t| bool::from(t.trim().as_bytes().ct_eq(b.as_bytes())))
         });
-        (g.secret.is_none() && g.bearer.is_none()) || by_secret || by_bearer
+        (g.open && g.secret.is_none() && g.bearer.is_none()) || by_secret || by_bearer
     }
 }

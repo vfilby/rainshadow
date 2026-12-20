@@ -272,6 +272,7 @@ async fn transport_walk(server: &Server) {
         assert!(matches!(t.hook_submit(&token, chain.hook_id(), sealed).await.unwrap(), HookSubmitOutcome::Appended { .. }));
         let (p1, ek1) = pointer(2, 1);
         assert_eq!(t.hook_repoint(&net, &key, p1).await.unwrap(), HookRepointOutcome::Ok);
+        t.hook_wake(&net, &key, hook::HookWakeRequest::sign(&ek1.member, &chain.hook_id(), 1, &[])).await.unwrap();
         t.hook_delete(
             &net,
             &key,

@@ -31,7 +31,7 @@ use super::usability::mentions_nick;
 use super::*;
 use crate::api::NotifyLevel;
 use crate::push::{NetworkPush, NotifyKey, PushRoster, PushSettings, RosterMember};
-use crate::store::{MyWake, NetworkIdS, PeerCap};
+use crate::store::{HookSlot, MyWake, NetworkIdS, PeerCap};
 
 /// Least time between two of my wakes for the same cap (see [`Engine::spawn_wake`]).
 const WAKE_GAP: Duration = Duration::from_millis(250);
@@ -267,6 +267,7 @@ impl Engine {
         let inner = CapInner::new(d.token.clone(), d.env, expires_ms);
         let cap = pw::seal_cap(d.key_id, &d.relay_pk, &inner)?;
         let senders = pw::issue_sender_tokens(&inner, &self.wake_recipients(g)?)?;
+        let hook_slots = self.hook_slots_in(g, &senders);
         let (seed, notify_pk) = match d.tier {
             PreviewTier::Activity => (None, None),
             PreviewTier::Where | PreviewTier::Full => {
@@ -296,6 +297,7 @@ impl Engine {
             notify_seed: seed,
             cap: Some(B64(cap)),
             sender_bound: true,
+            hook_slots,
         });
         w.dirty = false;
         self.dirty = true;
@@ -316,8 +318,34 @@ impl Engine {
             .filter(|l| l.member != me && !w.blocked.contains(&l.member))
             .filter_map(|l| w.sender_keys.iter().find(|(d, _)| d.0 == l.sig).map(|(_, k)| *k))
             .collect();
+        // The channel's webhooks get a slot each (SPEC §8.12): the server wakes me for
+        // their entries with it.
+        if let GroupRef::Channel(net, id) = g
+            && let Some(ch) = self.channel(*net, id)
+        {
+            pks.extend(ch.hooks.iter().map(|h| h.wake_pk));
+        }
         pks.truncate(pw::MAX_SENDERS);
         Ok(pks)
+    }
+
+    /// The slots `senders` gave the webhooks of channel `g` (by the hint, the first bytes
+    /// of each hook's wake key).
+    fn hook_slots_in(&self, g: &GroupRef, senders: &pw::SenderTokens) -> Vec<HookSlot> {
+        let GroupRef::Channel(net, id) = g else { return vec![] };
+        let Some(ch) = self.channel(*net, id) else { return vec![] };
+        ch.hooks
+            .iter()
+            .filter_map(|h| {
+                let i = senders.slots.iter().position(|s| s.hint == h.wake_pk[..8])?;
+                Some(HookSlot {
+                    hook: h.id,
+                    epk: senders.epk,
+                    slot: u16::try_from(i).ok()?,
+                    sealed: senders.slots[i].sealed,
+                })
+            })
+            .collect()
     }
 
     /// Announce my wake sender key in `g` (SPEC §8.9): once, and again when a cap made
@@ -419,6 +447,7 @@ impl Engine {
             return;
         }
         let now = now_ms();
+        let hook_slots = c.senders.as_ref().map(|s| self.hook_slots_in(g, s)).unwrap_or_default();
         let Ok(rec) = self.grec_mut(g) else { return };
         // The latest cap per device (SPEC §3.2): a member's phone and tablet both get woken.
         let device = device.map(|d| B64(d.to_vec()));
@@ -438,6 +467,7 @@ impl Engine {
             }
             rec.wake.peers.push(PeerCap {
                 slot: slot.map(|(i, t)| (i, B64(t.to_vec()))),
+                hook_slots,
                 member: sender,
                 device,
                 cap: B64(cap),

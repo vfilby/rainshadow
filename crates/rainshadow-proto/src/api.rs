@@ -29,6 +29,7 @@
 //! | POST   | `/v2/n/hook`       | net         | network key | [`crate::hook::HookCreateRequest`] → 200 [`crate::hook::HookCreateResponse`] / 403 bad_signature / 409 hook_exists |
 //! | PUT    | `/v2/n/hook`       | net         | network key | [`crate::hook::PointerRequest`] → 204 / 403 bad_signature, chain_fork / 409 stale_pointer (SPEC §8.12) |
 //! | POST   | `/v2/n/hook/delete` | net        | network key | [`crate::hook::HookDeleteRequest`] → 204 / 403 bad_signature |
+//! | PUT    | `/v2/n/hook/wake`  | net         | network key | [`crate::hook::HookWakeRequest`] → 204 / 403 bad_signature (the devices to wake for the hook's entries, SPEC §8.9) |
 //! | GET    | `/v2/hook/pointer` | hook        | hook token  | → 200 [`crate::hook::PointerView`] |
 //! | POST   | `/v2/hook`         | hook        | hook token  | [`crate::hook::HookSubmitRequest`] → 200 [`crate::hook::HookSubmitResponse`] / 409 stale_key / 429 too_many / 507 mailbox_full |
 //!
@@ -366,6 +367,8 @@ pub const FETCH_PATH: &str = "/v2/fetch";
 pub const NET_HOOK_PATH: &str = "/v2/n/hook";
 /// A network member deletes a hook (a POST: DELETE bodies don't travel well).
 pub const NET_HOOK_DELETE_PATH: &str = "/v2/n/hook/delete";
+/// A network member registers the devices to wake for a hook's entries.
+pub const NET_HOOK_WAKE_PATH: &str = "/v2/n/hook/wake";
 /// A sealer reads where a hook delivers (hook token).
 pub const HOOK_POINTER_PATH: &str = "/v2/hook/pointer";
 /// A sealer submits a sealed entry (hook token).
@@ -378,6 +381,7 @@ pub const ID_FREE_PATHS: &[&str] = &[
     FETCH_PATH,
     NET_HOOK_PATH,
     NET_HOOK_DELETE_PATH,
+    NET_HOOK_WAKE_PATH,
     HOOK_POINTER_PATH,
     HOOK_PATH,
     KEY_PATH,

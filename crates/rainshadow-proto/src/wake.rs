@@ -296,6 +296,17 @@ pub fn issue_sender_tokens(inner: &CapInner, recipients: &[[u8; 32]]) -> Result<
     Ok(SenderTokens { epk, slots })
 }
 
+/// The token in slot `slot` of an issue with ephemeral key `epk`, unmasked with `key` (the
+/// slot's holder: a device, or a webhook's wake key held by the server, SPEC §8.12).
+pub fn unmask_sender_token(key: &SenderKey, epk: &[u8; 32], slot: u16, sealed: &[u8; SENDER_TOKEN_LEN]) -> Option<[u8; SENDER_TOKEN_LEN]> {
+    let pk = key.public();
+    let shared = key.0.diffie_hellman(&x25519_dalek::PublicKey::from(*epk));
+    let pad = sender_pad(shared, epk, &pk, slot)?;
+    let mut token = *sealed;
+    token.iter_mut().zip(pad).for_each(|(t, p)| *t ^= p);
+    Some(token)
+}
+
 /// My slot and token in `senders`, if the publisher gave me one.
 pub fn claim_sender_token(key: &SenderKey, senders: &SenderTokens) -> Option<(u16, [u8; SENDER_TOKEN_LEN])> {
     let pk = key.public();

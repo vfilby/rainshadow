@@ -46,6 +46,9 @@ use crate::{ProtoError, Result};
 
 /// HKDF-Expand info (PRK = `E`) for the epoch's hook KEM seed.
 pub const INFO_HOOK_KEM: &[u8] = b"rainshadow/v1/hook-kem";
+/// HKDF-Expand info (PRK = `E`, suffix hook_id) for the delegated key an epoch's members
+/// derive after a removal ([`delegated_seed`]).
+pub const INFO_HOOK_DELEGATED: &[u8] = b"rainshadow/v1/hook-delegated";
 /// Hook ID = SHA-256(HOOK_ID_DOMAIN ‖ root public key)[..16].
 pub const HOOK_ID_DOMAIN: &[u8] = b"rainshadow/v1/hook-id\0";
 /// Hash of a hook public key, as the envelope header and the pointer name it.
@@ -62,6 +65,9 @@ pub const HOOK_DELETE_DOMAIN: &[u8] = b"rainshadow/v1/hook-delete\0";
 pub const HOOK_ATTEST_DOMAIN: &[u8] = b"rainshadow/v1/hook-attest\0";
 /// What the root key signs to override a pointer: domain ‖ postcard([`HookPointer`]).
 pub const HOOK_ROOT_SIG_DOMAIN: &[u8] = b"rainshadow/v1/hook-root-sig\0";
+/// What the member key signs on a wake registration: domain ‖ hook_id ‖ u64be(counter) ‖
+/// postcard(Vec<[`HookWakeReg`]>).
+pub const HOOK_WAKE_DOMAIN: &[u8] = b"rainshadow/v1/hook-wake-sig\0";
 /// HPKE info for hook envelopes.
 pub const HOOK_SEAL_INFO: &[u8] = b"rainshadow/v1/hook-seal";
 
@@ -82,8 +88,9 @@ pub const MAX_HOOK_CONTENT_TYPE: usize = 128;
 pub const MAX_HOOK_PLAINTEXT: usize = BUCKETS[BUCKETS.len() - 1];
 /// Longest sealed hook entry a server stores.
 pub const MAX_HOOK_SEALED: usize = HOOK_HEADER_LEN + ENC_LEN + MAX_HOOK_PLAINTEXT + 16;
-/// Rotations a hook may go through before its creator must make a new one.
-pub const MAX_HOOK_CERTS: usize = 64;
+/// Links a hook's chain may have (a rotation per commit that removed a leaf, plus the
+/// root's resets) before its creator must make a new one.
+pub const MAX_HOOK_CERTS: usize = 1024;
 pub const MAX_HOOK_NAME_LEN: usize = 32;
 /// Sealed hook entries a server takes per hook per minute.
 pub const HOOK_SUBMITS_PER_MINUTE: u64 = 60;
@@ -94,12 +101,15 @@ pub const MAX_HOOK_ENTRIES_PER_MAILBOX: u64 = 512;
 /// that slips through in the removal window can't put the hook out of reach for good.
 pub const MAX_COUNTER_JUMP: u64 = 1024;
 /// A sealer refuses a pointer signed longer ago than this: a server can't keep serving a
-/// pointer from an epoch the channel left (its members have signed a fresher one since).
-pub const MAX_POINTER_AGE_MS: u64 = 24 * 3600 * 1000;
+/// pointer from an epoch the channel left (its members have signed a fresher one since)
+/// for longer than a channel whose members all stayed away this long would lose anyway.
+pub const MAX_POINTER_AGE_MS: u64 = 7 * 24 * 3600 * 1000;
 /// Members re-sign a pointer older than this, so it never reaches [`MAX_POINTER_AGE_MS`].
-pub const POINTER_REFRESH_MS: u64 = 6 * 3600 * 1000;
+pub const POINTER_REFRESH_MS: u64 = 24 * 3600 * 1000;
 /// A pointer signed this far in the future (by the sealer's clock) is refused too.
 pub const POINTER_FUTURE_SLACK_MS: u64 = 24 * 3600 * 1000;
+/// Devices one hook wakes for its entries (SPEC §8.9, §8.12).
+pub const MAX_HOOK_WAKES: usize = 256;
 const SIG_LEN: usize = 64;
 
 // ---------------------------------------------------------------------------------------
@@ -126,6 +136,17 @@ pub fn epoch_hook_seed(epoch_secret: &[u8; 32]) -> Secret32 {
 /// An epoch's hook key pair (members only; the public half goes in the pointer).
 pub fn epoch_hook_keypair(epoch_secret: &[u8; 32]) -> KeyPair {
     KeyPair::from_seed(*epoch_hook_seed(epoch_secret).as_bytes())
+}
+
+/// The delegated key the members of an epoch derive for `hook_id` after a removal (SPEC
+/// §8.12): from `E`, so every member of the new epoch has it and the removed one doesn't,
+/// and two members rotating at once produce the same link.
+pub fn delegated_seed(epoch_secret: &[u8; 32], hook_id: &HookId) -> Secret32 {
+    let prk = Hkdf::<Sha256>::from_prk(epoch_secret).expect("32-byte PRK is valid");
+    let mut out = Secret32([0; 32]);
+    prk.expand_multi_info(&[INFO_HOOK_DELEGATED, hook_id], &mut out.0)
+        .expect("32 bytes is a valid HKDF-SHA256 output length");
+    out
 }
 
 /// How a hook public key is named in envelopes and compared by the server.
@@ -159,7 +180,8 @@ fn verify(key: &[u8; 32], msg: &[u8], sig: &[u8]) -> bool {
 // ---------------------------------------------------------------------------------------
 
 /// One link of a hook's key chain: `key` is certified by the previous key (the root for
-/// `seq` 1), over [`cert_message`].
+/// `seq` 1), or by the root at any seq (the creator retiring whatever came before: a
+/// reclaim), over [`cert_message`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookCert {
     pub seq: u32,
@@ -210,7 +232,8 @@ impl HookChain {
     }
 
     /// The key that signs pointers now, if the chain is well formed: at least one link,
-    /// at most [`MAX_HOOK_CERTS`], seqs 1, 2, …, each signed by the key before it.
+    /// at most [`MAX_HOOK_CERTS`], seqs 1, 2, …, each signed by the key before it or by the
+    /// root.
     pub fn verify(&self) -> Option<[u8; 32]> {
         if self.certs.is_empty() || self.certs.len() > MAX_HOOK_CERTS {
             return None;
@@ -218,12 +241,25 @@ impl HookChain {
         let id = self.hook_id();
         let mut signer = self.root;
         for (i, c) in self.certs.iter().enumerate() {
-            if c.seq as usize != i + 1 || !verify(&signer, &cert_message(&id, c.seq, &c.key), &c.sig) {
+            if c.seq as usize != i + 1 {
+                return None;
+            }
+            let msg = cert_message(&id, c.seq, &c.key);
+            if !verify(&signer, &msg, &c.sig) && (signer == self.root || !verify(&self.root, &msg, &c.sig)) {
                 return None;
             }
             signer = c.key;
         }
         Some(signer)
+    }
+
+    /// Whether the newest link was signed by the root (a reclaim), rather than by the key
+    /// before it.
+    pub fn last_by_root(&self) -> bool {
+        let Some(last) = self.certs.last() else { return false };
+        let id = self.hook_id();
+        let prev = if self.certs.len() >= 2 { self.certs[self.certs.len() - 2].key } else { self.root };
+        prev != self.root && verify(&self.root, &cert_message(&id, last.seq, &last.key), &last.sig)
     }
 
     /// The newest key, without checking the chain (use after [`HookChain::verify`]).
@@ -244,6 +280,19 @@ impl HookChain {
             return None;
         }
         let cert = sign_cert(current, &self.hook_id(), last.seq + 1, public_key(next));
+        let mut chain = self.clone();
+        chain.certs.push(cert.clone());
+        Some((chain, cert))
+    }
+
+    /// Add a link certified by the root: the creator retiring the current key, whoever
+    /// holds it (SPEC §8.12). The chain still extends what everyone has.
+    pub fn rotate_by_root(&self, root: &Secret32, next: &Secret32) -> Option<(HookChain, HookCert)> {
+        let last = self.certs.last()?;
+        if public_key(root) != self.root || self.certs.len() >= MAX_HOOK_CERTS {
+            return None;
+        }
+        let cert = sign_cert(root, &self.hook_id(), last.seq + 1, public_key(next));
         let mut chain = self.clone();
         chain.certs.push(cert.clone());
         Some((chain, cert))
@@ -596,6 +645,84 @@ pub struct HookSubmitResponse {
     pub seq: u64,
 }
 
+/// One device to wake for a hook's entries (SPEC §8.9): its sealed wake cap (opaque to the
+/// server, opened by the relay), the relay the cap names, and the hook's slot in that cap:
+/// the issue's ephemeral key, the slot index, and the token masked for the hook's wake key
+/// (`crate::wake::issue_sender_tokens`). The server unmasks the token with the hook's wake
+/// seed and presents it to the relay like any sender would.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookWakeReg {
+    pub cap: Vec<u8>,
+    pub relay: String,
+    pub epk: [u8; 32],
+    pub slot: u16,
+    pub sealed: [u8; crate::wake::SENDER_TOKEN_LEN],
+}
+
+impl HookWakeReg {
+    pub fn is_valid(&self) -> bool {
+        self.cap.len() > crate::wake::ENC_LEN
+            && self.cap.len() <= crate::wake::MAX_CAP_LEN
+            && !self.relay.is_empty()
+            && self.relay.len() <= crate::wake::MAX_RELAY_URL_LEN
+    }
+}
+
+pub fn encode_wake_regs(regs: &[HookWakeReg]) -> Vec<u8> {
+    postcard::to_stdvec(regs).expect("HookWakeReg encoding is infallible")
+}
+
+pub fn decode_wake_regs(bytes: &[u8]) -> Result<Vec<HookWakeReg>> {
+    let regs: Vec<HookWakeReg> = postcard::from_bytes(bytes).map_err(|e| ProtoError::Encoding(e.to_string()))?;
+    if regs.len() > MAX_HOOK_WAKES || !regs.iter().all(HookWakeReg::is_valid) {
+        return Err(ProtoError::TooLarge);
+    }
+    Ok(regs)
+}
+
+pub fn wake_message(hook_id: &HookId, counter: u64, regs_bytes: &[u8]) -> Vec<u8> {
+    let mut m = Vec::with_capacity(HOOK_WAKE_DOMAIN.len() + HOOK_ID_LEN + 8 + regs_bytes.len());
+    m.extend_from_slice(HOOK_WAKE_DOMAIN);
+    m.extend_from_slice(hook_id);
+    m.extend_from_slice(&counter.to_be_bytes());
+    m.extend_from_slice(regs_bytes);
+    m
+}
+
+/// `PUT /v2/n/hook/wake`: the devices to wake for a hook's entries, signed by the current
+/// pointer's member key (so a member of the channel's current epoch).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookWakeRequest {
+    pub hook_id: B64,
+    /// The stored pointer's counter.
+    pub counter: u64,
+    /// postcard(Vec<[`HookWakeReg`]>); empty for none.
+    pub regs: B64,
+    /// By the member key, over [`wake_message`].
+    pub member_sig: B64,
+}
+
+impl HookWakeRequest {
+    pub fn sign(member: &Secret32, hook_id: &HookId, counter: u64, regs: &[HookWakeReg]) -> Self {
+        let bytes = encode_wake_regs(regs);
+        Self {
+            hook_id: B64(hook_id.to_vec()),
+            counter,
+            member_sig: B64(sign(member, &wake_message(hook_id, counter, &bytes))),
+            regs: B64(bytes),
+        }
+    }
+
+    /// The server's check against the stored pointer's member key and counter.
+    pub fn verify(&self, member_pk: &[u8; 32], counter: u64) -> Option<(HookId, Vec<HookWakeReg>)> {
+        let id: HookId = self.hook_id.0.as_slice().try_into().ok()?;
+        if self.counter != counter || !verify(member_pk, &wake_message(&id, counter, &self.regs.0), &self.member_sig.0) {
+            return None;
+        }
+        Some((id, decode_wake_regs(&self.regs.0).ok()?))
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // envelope
 // ---------------------------------------------------------------------------------------
@@ -776,8 +903,11 @@ pub fn open_hook(key: &KeyPair, sealed: &[u8], attest_pk: &[u8; 32]) -> Result<O
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookAnnounce {
     pub hook_id: HookId,
-    /// Shown as the sender of its entries; at most [`MAX_HOOK_NAME_LEN`] bytes.
+    /// Shown as the sender of its entries; at most [`MAX_HOOK_NAME_LEN`] bytes, no
+    /// whitespace, control or format characters, and not a current member's nick.
     pub name: String,
+    /// Who made it (set by the maker; a member re-announcing copies it).
+    pub created_by: crate::ids::MemberId,
     pub chain: HookChain,
     /// Seed of the chain's newest key.
     pub delegated: Secret32,
@@ -793,11 +923,17 @@ pub struct HookAnnounce {
     pub wake_pk: [u8; 32],
 }
 
+/// A hook name: 1 to [`MAX_HOOK_NAME_LEN`] bytes, no whitespace, control or format
+/// characters.
+pub fn name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_HOOK_NAME_LEN
+        && !name.chars().any(|c| c.is_control() || c.is_whitespace() || crate::names::is_format_char(c))
+}
+
 impl HookAnnounce {
     pub fn is_valid(&self) -> bool {
-        !self.name.is_empty()
-            && self.name.len() <= MAX_HOOK_NAME_LEN
-            && !self.name.chars().any(|c| c.is_control() || c.is_whitespace())
+        name_ok(&self.name)
             && self.chain.hook_id() == self.hook_id
             && self.chain.verify().is_some_and(|k| k == public_key(&self.delegated))
     }
@@ -980,6 +1116,7 @@ mod tests {
         let a = HookAnnounce {
             hook_id: c1.hook_id(),
             name: "github-ci".into(),
+            created_by: crate::ids::MemberId([1; 16]),
             chain: c1.clone(),
             delegated: d1.clone(),
             created_epoch: 3,
@@ -1122,5 +1259,62 @@ mod tests {
         bad.extend_from_slice(&pk2_hash);
         bad.extend(crate::wake::hpke_seal(&k2.public_key(), HOOK_SEAL_INFO, &aad(&id, &pk2_hash), &bad_pt).unwrap());
         assert!(open_hook(&k2, &bad, &public_key(&attest)).is_err());
+    }
+
+    #[test]
+    fn wake_registrations_are_signed_by_the_pointers_member_key() {
+        let (_, _, c1) = chain();
+        let id = c1.hook_id();
+        let ek = crate::epoch::EpochKeys::derive(&[1; 32]);
+        let regs = vec![HookWakeReg { cap: vec![1; crate::wake::ENC_LEN + 40], relay: "https://relay".into(), epk: [2; 32], slot: 3, sealed: [4; 16] }];
+        let r = HookWakeRequest::sign(&ek.member, &id, 5, &regs);
+        assert_eq!(r.verify(&ek.member_pub(), 5), Some((id, regs.clone())));
+        assert!(r.verify(&ek.member_pub(), 6).is_none(), "the counter is covered");
+        assert!(r.verify(&crate::epoch::EpochKeys::derive(&[2; 32]).member_pub(), 5).is_none());
+        let empty = HookWakeRequest::sign(&ek.member, &id, 5, &[]);
+        assert_eq!(empty.verify(&ek.member_pub(), 5).unwrap().1, vec![]);
+        let bad = vec![HookWakeReg { cap: vec![], ..regs[0].clone() }];
+        assert!(decode_wake_regs(&encode_wake_regs(&bad)).is_err());
+        let many: Vec<HookWakeReg> = (0..=MAX_HOOK_WAKES).map(|_| regs[0].clone()).collect();
+        assert!(decode_wake_regs(&encode_wake_regs(&many)).is_err());
+    }
+
+    #[test]
+    fn root_signed_links_extend_the_chain_and_derivation_is_deterministic() {
+        let (root, d1, c1) = chain();
+        let d2 = Secret32::random();
+        let (c2, _) = c1.rotate(&d1, &d2).unwrap();
+        // The root retires d2 with a link of its own: still one chain, longer.
+        let d3 = Secret32::random();
+        let (c3, cert3) = c2.rotate_by_root(&root, &d3).unwrap();
+        assert_eq!(cert3.seq, 3);
+        assert_eq!(c3.verify(), Some(public_key(&d3)));
+        assert!(c3.extends(&c2) && c3.extends(&c1));
+        assert!(c3.last_by_root() && !c2.last_by_root() && !c1.last_by_root());
+        // Someone holding d2 can't continue from c3 (d3 is the newest), nor fork c2 past it
+        // in a way that extends c3.
+        assert!(c3.rotate(&d2, &Secret32::random()).is_none());
+        let (fork, _) = c2.rotate(&d2, &Secret32::random()).unwrap();
+        assert!(!fork.extends(&c3));
+        // A link signed by neither the previous key nor the root fails.
+        let mut bad = c3.clone();
+        bad.certs[2] = sign_cert(&Secret32::random(), &c1.hook_id(), 3, public_key(&d3));
+        assert!(bad.verify().is_none());
+        // Only the root may sign out of turn.
+        assert!(c2.rotate_by_root(&Secret32::random(), &d3).is_none());
+        // Members of a new epoch derive the same delegated key, so two of them rotating at
+        // once make the same link (Ed25519 is deterministic).
+        let e = [7; 32];
+        let id = c1.hook_id();
+        let da = delegated_seed(&e, &id);
+        let db = delegated_seed(&e, &id);
+        assert_eq!(da, db);
+        assert_ne!(da, delegated_seed(&[8; 32], &id));
+        assert_ne!(da, delegated_seed(&e, &[0; 16]));
+        assert_ne!(da.0, epoch_hook_seed(&e).0);
+        let (ra, _) = c1.rotate(&d1, &da).unwrap();
+        let (rb, _) = c1.rotate(&d1, &db).unwrap();
+        assert_eq!(ra, rb);
+        assert!(name_ok("ci") && !name_ok("c i") && !name_ok("") && !name_ok("a\u{200B}b"));
     }
 }

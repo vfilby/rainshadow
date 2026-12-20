@@ -5,15 +5,19 @@
 //! or a network op; any member, in a secret channel) can add or remove one. Making one is
 //! three steps: the server gets the hook's first pointer (`POST /v2/n/hook`), the channel
 //! gets the `Hook` app message with everything members need (the delegated key, the token,
-//! the attestation seed), and the person gets the hook link for their sealer.
+//! the attestation public key), and the person gets the hook link for their sealer.
 //!
 //! From then on the work is keeping the pointer current. Whoever commits in the channel
-//! re-points every hook right after the merge ([`Engine::hooks_after_commit`]), and after a
-//! commit that removed a leaf also rotates the delegated key, since the removed device held
-//! it. Every member checks, on each poll pass, whether its channel moved past what it last
-//! pointed, and asks the server where it points before re-pointing itself
-//! ([`Engine::hook_upkeep`]): the first member online after a committer that crashed between
-//! its commit and its re-point fixes it.
+//! re-points every hook right after the merge ([`Engine::hooks_after_commit`]). A commit
+//! that removed a leaf also retires the delegated key, which the removed device held: every
+//! member of the new epoch derives the next one from the epoch secret
+//! ([`hook::delegated_seed`]) and signs the same link, so no message is needed and two
+//! members doing it at once agree. Every member checks, on each poll pass, whether its
+//! channel moved past what it last pointed, and asks the server where it points before
+//! re-pointing itself ([`Engine::hook_upkeep`]): the first member online after a committer
+//! that crashed between its commit and its re-point fixes it. A pointer that runs *ahead*
+//! of the channel was set by someone holding an old delegated key (an ex-member, SPEC
+//! §8.12): the maker takes the hook back with a root-signed link and pointer.
 //!
 //! Entries arrive in the epoch mailbox like anything else; the envelope's version byte sends
 //! them here ([`Engine::process_hook_entry`]), where the epoch's hook key opens them and the
@@ -22,10 +26,12 @@
 use rainshadow_proto::api::FEATURE_HOOKS;
 use rainshadow_proto::epoch::EpochKeys;
 use rainshadow_proto::hook::{
-    self, HookAnnounce, HookBody, HookChain, HookCreateRequest, HookDeleteRequest, HookPointer, HookRotate, HookSigner,
-    MAX_HOOK_NAME_LEN, POINTER_REFRESH_MS, PointerRequest,
+    self, HookAnnounce, HookBody, HookChain, HookCreateRequest, HookDeleteRequest, HookPointer, HookSigner, HookWakeReg,
+    HookWakeRequest, MAX_HOOK_NAME_LEN, MAX_HOOK_WAKES, POINTER_FUTURE_SLACK_MS, POINTER_REFRESH_MS, PointerRequest,
 };
 use rainshadow_proto::invite::HookLink;
+use rainshadow_proto::wake::WakeLevel;
+use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::api::HookInfo;
@@ -38,23 +44,25 @@ const HOOK_CHECK_MS: u64 = 10 * 60 * 1000;
 const ANNOUNCE_STAGGER_MS: u64 = 2000;
 /// Hooks one channel may have.
 pub const MAX_HOOKS_PER_CHANNEL: usize = 16;
+/// How a hook's lines name their sender: no nick can start like this (`names`), so a hook
+/// can't be read as a person.
+pub const HOOK_NICK_PREFIX: &str = "~";
 
 /// What one re-point came back with.
 enum Put {
     Ok,
     /// The server holds this counter or a later one; `ahead` if later than the channel's
-    /// epoch allows.
+    /// epoch allows, or signed in the far future, or not verifiable against the root.
     Stale { ahead: bool },
     Fork,
     Gone,
 }
 
 fn hook_name_ok(name: &str) -> Result<()> {
-    if name.is_empty() || name.len() > MAX_HOOK_NAME_LEN {
-        return Err(ClientError::Invalid(format!("a hook name is 1 to {MAX_HOOK_NAME_LEN} bytes")));
-    }
-    if name.chars().any(|c| c.is_whitespace() || c.is_control() || names::is_format_char(c)) {
-        return Err(ClientError::Invalid("a hook name has no spaces or control characters".into()));
+    if !hook::name_ok(name) {
+        return Err(ClientError::Invalid(format!(
+            "a hook name is 1 to {MAX_HOOK_NAME_LEN} bytes with no spaces or control characters"
+        )));
     }
     Ok(())
 }
@@ -76,14 +84,26 @@ impl Engine {
             .ok_or(ClientError::NoSuchBuffer)
     }
 
+    fn hook_mut(&mut self, net: NetworkId, id: &ChannelId, hook: &[u8; 16]) -> Option<&mut HookRec> {
+        self.channel_mut(net, id).ok()?.hooks.iter_mut().find(|h| h.id == *hook)
+    }
+
     /// Who may add or remove hooks in `ch` (SPEC §8.12): in a listed channel its creator or
-    /// a network op; in a secret one any member (the sender of an app message is one).
+    /// a network op; in a secret one any member (the sender of an app message is one). The
+    /// server enforces less (any member of the current epoch can delete): this is the
+    /// clients' rule.
     fn hook_allowed(&self, net: NetworkId, ch: &ChannelRec, m: &MemberId) -> bool {
         if ch.closed {
             return true;
         }
         let Ok(n) = self.net(net) else { return false };
         n.ops.contains(m) || self.dir_entry(net, &ch.group.group_id.0).is_some_and(|e| e.created_by == *m)
+    }
+
+    /// A hook may not be named like a current member: its lines would read as theirs.
+    fn hook_name_free(&self, net: NetworkId, name: &str) -> bool {
+        self.net(net)
+            .is_ok_and(|n| !n.nicks.iter().any(|(_, nick)| nick.eq_ignore_ascii_case(name)))
     }
 
     /// The link a sealer needs for `h` (SPEC §8.12). Only the device that made the hook has
@@ -123,6 +143,20 @@ impl Engine {
         Ok((req, counter))
     }
 
+    fn announce_of(h: &HookRec) -> HookAnnounce {
+        HookAnnounce {
+            hook_id: h.id,
+            name: h.name.clone(),
+            created_by: h.created_by,
+            chain: h.chain.clone(),
+            delegated: h.delegated.clone(),
+            created_epoch: h.created_epoch,
+            token: h.token.clone(),
+            attest_pk: h.attest_pk,
+            wake_pk: h.wake_pk,
+        }
+    }
+
     // ----- commands -----
 
     /// `/hook add <name>`: a webhook delivering into this channel. Returns the hook link to
@@ -145,6 +179,9 @@ impl Engine {
             return Err(ClientError::NotPermitted(
                 "only the channel's creator or a network op can add a webhook to a listed channel".into(),
             ));
+        }
+        if !self.hook_name_free(net, name) {
+            return Err(ClientError::Invalid(format!("{name} is a member's nick; pick another name for the hook")));
         }
         let url = self.net(net)?.server_url.clone();
         let info = self.transport_for(&url)?.info().await?;
@@ -172,6 +209,8 @@ impl Engine {
             created_by: me,
             pointed: 0,
             checked_ms: now_ms(),
+            wake_sent: None,
+            missing_ms: 0,
         };
         let (req, _) = self.hook_pointer_for(&g, &h, false)?;
         let t = self.transport_for_net(net)?;
@@ -187,22 +226,17 @@ impl Engine {
             .as_slice()
             .try_into()
             .map_err(|_| ClientError::Invalid("the server answered with a malformed wake key".into()))?;
-        let announce = HookAnnounce {
-            hook_id: h.id,
-            name: h.name.clone(),
-            chain: h.chain.clone(),
-            delegated: h.delegated.clone(),
-            created_epoch,
-            token: h.token.clone(),
-            attest_pk: h.attest_pk,
-            wake_pk: h.wake_pk,
-        };
-        self.send_app(&g, AppBody::Hook(announce)).await?;
         let link = self.hook_link(net, &h)?.expect("the maker has the seed");
-        self.channel_mut(net, &id)?.hooks.push(h);
+        // Kept before the channel is told: if the announcement fails, upkeep retries it.
+        {
+            let ch = self.channel_mut(net, &id)?;
+            ch.hooks.push(h);
+            ch.hooks_announce_ms = now_ms();
+        }
         self.dirty = true;
         self.mark_wake_dirty(&g);
-        self.notice(buffer, "--", format!("webhook {name} added: its entries will show here as {name}"));
+        self.announce_hooks(&g).await?;
+        self.notice(buffer, "--", format!("webhook {name} added: its entries will show here as {HOOK_NICK_PREFIX}{name}"));
         Ok(link)
     }
 
@@ -298,18 +332,18 @@ impl Engine {
         Ok(())
     }
 
-    // ----- keeping pointers current -----
+    // ----- following the epoch -----
 
-    /// After a commit I made in channel `g`: re-point its hooks; if the commit removed a
-    /// leaf, rotate their delegated keys first (the removed device held them); if it added
-    /// one, announce the hooks again for the newcomer.
-    pub(super) async fn hooks_after_commit(&mut self, g: &GroupRef, removed: bool, added: bool) {
+    /// After a commit I made in channel `g` that moved it to the epoch with secret `epoch`:
+    /// if it removed a leaf, retire the delegated keys first (the removed device held
+    /// them); re-point the hooks; if it added a leaf, announce them for the newcomer.
+    pub(super) async fn hooks_after_commit(&mut self, g: &GroupRef, epoch: &Secret32, removed: bool, added: bool) {
         let GroupRef::Channel(net, id) = g else { return };
         if self.channel(*net, id).is_none_or(|c| c.hooks.is_empty()) {
             return;
         }
-        if removed && let Err(e) = self.rotate_hooks(g).await {
-            self.report(Some(g.buffer()), &e);
+        if removed {
+            self.rotate_hooks(g, epoch);
         }
         if let Err(e) = self.repoint_hooks(g).await {
             self.report(Some(g.buffer()), &e);
@@ -319,43 +353,80 @@ impl Engine {
         }
     }
 
-    /// Someone else's commit added a leaf to channel `g`: the newcomer has none of the
-    /// channel's hooks. One member re-announces them; this device after a delay by its rank
-    /// among the members, unless it sees another's announcement first.
-    pub(super) fn hooks_joined(&mut self, g: &GroupRef, group: &MlsGroup) {
+    /// Someone else's commit moved channel `g` to the epoch with secret `epoch`: retire the
+    /// delegated keys if it removed a leaf (every member of the new epoch derives the same
+    /// next key, SPEC §8.12); if it added one, the newcomer has none of the channel's hooks,
+    /// so one member re-announces them: this device after a delay by its rank among the
+    /// members, unless it sees another's announcement first.
+    pub(super) fn hooks_epoch_advanced(&mut self, g: &GroupRef, group: &MlsGroup, epoch: &Secret32, removed: bool, added: bool) {
         let GroupRef::Channel(net, id) = g else { return };
+        if self.channel(*net, id).is_none_or(|c| c.hooks.is_empty()) {
+            return;
+        }
+        if removed {
+            self.rotate_hooks(g, epoch);
+        }
+        if !added {
+            return;
+        }
+        // Only someone who may make hooks here announces them (a newcomer takes a hook from
+        // nobody else, SPEC §8.12), the first such member by rank among those present.
         let Ok(me) = self.my_member(*net) else { return };
+        let Some(ch) = self.channel(*net, id).cloned() else { return };
+        if !self.hook_allowed(*net, &ch, &me) {
+            return;
+        }
         let mut ids = member_ids(group);
         ids.sort();
         ids.dedup();
-        let rank = ids.iter().position(|m| *m == me).unwrap_or(0) as u64;
+        let managers: Vec<MemberId> = ids.into_iter().filter(|m| self.hook_allowed(*net, &ch, m)).collect();
+        let rank = managers.iter().position(|m| *m == me).unwrap_or(0) as u64;
         let Ok(ch) = self.channel_mut(*net, id) else { return };
-        if ch.hooks.is_empty() || ch.hooks_announce_ms != 0 {
-            return;
+        if ch.hooks_announce_ms == 0 {
+            ch.hooks_announce_ms = now_ms() + rank.min(8) * ANNOUNCE_STAGGER_MS;
+            self.dirty = true;
         }
-        ch.hooks_announce_ms = now_ms() + rank.min(8) * ANNOUNCE_STAGGER_MS;
-        self.dirty = true;
     }
 
-    /// Send every hook of `g` as a fresh `Hook` message (for members who joined since).
+    /// Retire every hook's delegated key for the epoch with secret `epoch`: the next key is
+    /// derived from the epoch, the link signed with the current key. A device whose chain
+    /// is behind (it missed an announcement) can't sign the link; the maker then signs it
+    /// with the root, others wait for a re-announcement.
+    fn rotate_hooks(&mut self, g: &GroupRef, epoch: &Secret32) {
+        let GroupRef::Channel(net, id) = g else { return };
+        let hooks = self.channel(*net, id).map(|c| c.hooks.clone()).unwrap_or_default();
+        for h in hooks {
+            let next = hook::delegated_seed(epoch.as_bytes(), &h.id);
+            let rotated = h
+                .chain
+                .rotate(&h.delegated, &next)
+                .or_else(|| h.root.as_ref().and_then(|root| h.chain.rotate_by_root(root, &next)));
+            let Some((chain, _)) = rotated else {
+                self.notice(
+                    &g.buffer(),
+                    "!!",
+                    format!(
+                        "webhook {}: this device couldn't retire its key after a removal (its key chain is behind, or full); the hook's maker can take it back",
+                        h.name
+                    ),
+                );
+                continue;
+            };
+            if let Some(x) = self.hook_mut(*net, id, &h.id) {
+                x.chain = chain;
+                x.delegated = next;
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// Send every hook of `g` as a fresh `Hook` message (for members who joined since, or
+    /// after a reclaim).
     async fn announce_hooks(&mut self, g: &GroupRef) -> Result<()> {
         let GroupRef::Channel(net, id) = g else { return Ok(()) };
         let hooks = self.channel(*net, id).map(|c| c.hooks.clone()).unwrap_or_default();
-        for h in hooks {
-            self.send_app(
-                g,
-                AppBody::Hook(HookAnnounce {
-                    hook_id: h.id,
-                    name: h.name,
-                    chain: h.chain,
-                    delegated: h.delegated,
-                    created_epoch: h.created_epoch,
-                    token: h.token,
-                    attest_pk: h.attest_pk,
-                    wake_pk: h.wake_pk,
-                }),
-            )
-            .await?;
+        for h in &hooks {
+            self.send_app(g, AppBody::Hook(Self::announce_of(h))).await?;
         }
         if let Ok(ch) = self.channel_mut(*net, id) {
             ch.hooks_announce_ms = 0;
@@ -364,71 +435,59 @@ impl Engine {
         Ok(())
     }
 
-    async fn rotate_hooks(&mut self, g: &GroupRef) -> Result<()> {
-        let GroupRef::Channel(net, id) = g else { return Ok(()) };
-        let hooks = self.channel(*net, id).map(|c| c.hooks.clone()).unwrap_or_default();
-        for h in hooks {
-            let next = Secret32::random();
-            let Some((chain, cert)) = h.chain.rotate(&h.delegated, &next) else {
-                self.notice(
-                    &g.buffer(),
-                    "!!",
-                    format!("webhook {}'s key chain is full: remove it and make a new one", h.name),
-                );
-                continue;
-            };
-            self.send_app(
-                g,
-                AppBody::HookKey(HookRotate {
-                    hook_id: h.id,
-                    cert,
-                    delegated: next.clone(),
-                }),
-            )
-            .await?;
-            if let Some(x) = self.channel_mut(*net, id)?.hooks.iter_mut().find(|x| x.id == h.id) {
-                x.chain = chain;
-                x.delegated = next;
-            }
-            self.dirty = true;
-        }
-        Ok(())
-    }
-
     /// Point every hook of `g` at its current epoch (SPEC §8.12).
     pub(super) async fn repoint_hooks(&mut self, g: &GroupRef) -> Result<()> {
         let GroupRef::Channel(net, id) = g else { return Ok(()) };
         let hooks = self.channel(*net, id).map(|c| c.hooks.clone()).unwrap_or_default();
         for h in hooks {
-            match self.put_pointer(g, &h, false).await? {
-                Put::Ok => {}
-                // Stale: someone pointed it at this epoch already, which is fine; or past
-                // it, which nobody in this epoch could have signed: someone with an old
-                // delegated key moved it (SPEC §8.12). The maker takes it back.
-                Put::Stale { ahead } => {
-                    if ahead && h.root.is_some() {
-                        self.notice(&g.buffer(), "!!", format!("webhook {} was moved past this channel's epoch by someone else; taking it back", h.name));
-                        self.reclaim_hook(g, &h).await?;
-                    } else if ahead {
-                        self.notice(
-                            &g.buffer(),
-                            "!!",
-                            format!("webhook {} points past this channel's epoch: someone else (an ex-member?) moved it; only the device that made it can take it back", h.name),
-                        );
-                    }
+            self.point_hook(g, &h).await?;
+        }
+        Ok(())
+    }
+
+    /// Point `h` at `g`'s current epoch and act on the answer.
+    async fn point_hook(&mut self, g: &GroupRef, h: &HookRec) -> Result<()> {
+        let GroupRef::Channel(net, id) = g else { return Ok(()) };
+        // Whether this counter is new to this device: notices about it are said once.
+        let first_time = self.channel(*net, id).and_then(|c| c.hooks.iter().find(|x| x.id == h.id)).is_some_and(|x| {
+            self.load_gref(g).is_ok_and(|grp| grp.epoch().as_u64().saturating_sub(x.created_epoch) != x.pointed)
+        });
+        match self.put_pointer(g, h, false).await? {
+            Put::Ok => {}
+            // Stale: someone pointed it at this epoch already, which is fine; or past it,
+            // which nobody in this epoch could have signed: someone with an old delegated
+            // key moved it (SPEC §8.12). The maker takes it back; others say so, once.
+            Put::Stale { ahead } => {
+                if ahead && h.root.is_some() {
+                    self.notice(&g.buffer(), "!!", format!("webhook {} was moved past this channel's epoch by someone else; taking it back", h.name));
+                    self.reclaim_hook(g, h).await?;
+                } else if ahead && first_time {
+                    self.notice(
+                        &g.buffer(),
+                        "!!",
+                        format!("webhook {} points past this channel's epoch: someone else (an ex-member?) moved it; only the device that made it can take it back", h.name),
+                    );
                 }
-                Put::Fork => {
-                    // My chain is behind the server's (I missed a `HookKey`, or mine lost
-                    // to another's): nothing I can do until the channel tells me the key.
-                    tracing::warn!(target: "rainshadow", "hook {}: my key chain doesn't extend the server's", h.name);
-                }
-                Put::Gone => self.forget_hook(g, &h.id, "it is gone from the server"),
             }
+            // My chain is behind the server's (I missed an announcement): a re-announcement
+            // from a member whose chain extends mine will catch me up; the maker can reset.
+            Put::Fork => {
+                if first_time {
+                    self.notice(
+                        &g.buffer(),
+                        "!!",
+                        format!("webhook {}: this device's key chain is behind the server's; waiting for another member's announcement", h.name),
+                    );
+                }
+            }
+            Put::Gone => self.forget_hook(g, &h.id, "it is gone from the server"),
         }
         Ok(())
     }
 
     /// One `PUT /v2/n/hook` for `h` at `g`'s current epoch; with `reclaim`, root-signed.
+    /// Records the counter it pointed (or found pointed) whatever the answer, so the next
+    /// pass doesn't repeat it.
     async fn put_pointer(&mut self, g: &GroupRef, h: &HookRec, reclaim: bool) -> Result<Put> {
         let GroupRef::Channel(net, id) = g else { return Ok(Put::Ok) };
         let t = self.transport_for_net(*net)?;
@@ -436,17 +495,20 @@ impl Engine {
         let out = match t.hook_repoint(req).await {
             Ok(HookRepointOutcome::Ok) => Put::Ok,
             Ok(HookRepointOutcome::Stale) => {
+                let now = now_ms();
                 let ahead = match t.hook_pointer(&h.token, h.id).await {
-                    Ok(view) => view.verify(&h.id, &h.chain.root).is_none_or(|(p, _)| p.counter > counter),
+                    Ok(view) => view
+                        .verify(&h.id, &h.chain.root)
+                        .is_none_or(|(p, _)| p.counter > counter || p.signed_ms > now + POINTER_FUTURE_SLACK_MS),
                     Err(_) => false,
                 };
                 Put::Stale { ahead }
             }
-            Ok(HookRepointOutcome::Fork) => return Ok(Put::Fork),
+            Ok(HookRepointOutcome::Fork) => Put::Fork,
             Err(TransportError::Server { status: 404, .. }) => return Ok(Put::Gone),
             Err(e) => return Err(e.into()),
         };
-        if let Some(x) = self.channel_mut(*net, id)?.hooks.iter_mut().find(|x| x.id == h.id) {
+        if let Some(x) = self.hook_mut(*net, id, &h.id) {
             x.pointed = counter;
             x.checked_ms = now_ms();
         }
@@ -454,15 +516,19 @@ impl Engine {
         Ok(out)
     }
 
-    /// The maker takes hook `h` back: a fresh chain from the root (the stolen delegated key
-    /// retired), announced to the channel, and a root-signed pointer at this epoch.
+    /// The maker takes hook `h` back: a root-signed link retiring whatever key is current
+    /// (the chain still extends everyone's), announced to the channel, and a root-signed
+    /// pointer at this epoch.
     async fn reclaim_hook(&mut self, g: &GroupRef, h: &HookRec) -> Result<()> {
         let GroupRef::Channel(net, id) = g else { return Ok(()) };
         let Some(root) = &h.root else { return Ok(()) };
-        let delegated = Secret32::random();
-        let chain = HookChain::new(root, &delegated);
-        let fresh = HookRec { chain, delegated, ..h.clone() };
-        if let Some(x) = self.channel_mut(*net, id)?.hooks.iter_mut().find(|x| x.id == h.id) {
+        let next = Secret32::random();
+        let Some((chain, _)) = h.chain.rotate_by_root(root, &next) else {
+            self.notice(&g.buffer(), "!!", format!("webhook {}'s key chain is full: remove it and make a new one", h.name));
+            return Ok(());
+        };
+        let fresh = HookRec { chain, delegated: next, ..h.clone() };
+        if let Some(x) = self.hook_mut(*net, id, &h.id) {
             *x = fresh.clone();
         }
         self.dirty = true;
@@ -481,6 +547,19 @@ impl Engine {
         }
     }
 
+    /// Test hook: reclaim the hook named `name` in `g` as its maker would after a hijack.
+    #[doc(hidden)]
+    pub async fn t_reclaim_hook(&mut self, buffer: &BufferId, name: &str) -> Result<()> {
+        let g = &GroupRef::from_buffer(buffer)?;
+        let GroupRef::Channel(net, id) = g else { return Ok(()) };
+        let h = self
+            .channel(*net, id)
+            .and_then(|c| c.hooks.iter().find(|h| h.name == name))
+            .cloned()
+            .ok_or(ClientError::NoSuchBuffer)?;
+        self.reclaim_hook(g, &h).await
+    }
+
     fn forget_hook(&mut self, g: &GroupRef, hook_id: &[u8; 16], why: &str) {
         let GroupRef::Channel(net, id) = g else { return };
         let Ok(ch) = self.channel_mut(*net, id) else { return };
@@ -491,9 +570,56 @@ impl Engine {
         self.notice(&g.buffer(), "--", format!("webhook {name} removed: {why}"));
     }
 
-    /// After each poll of a network: for each hook whose channel moved since this device
-    /// last pointed it (or every [`HOOK_CHECK_MS`]), ask the server where it points and
-    /// re-point if it is behind. Covers a committer that crashed before re-pointing.
+    /// The server no longer knows hook `h` (or refuses its token): the maker makes it again
+    /// under the same root, token and link; anyone else lets it go.
+    async fn recreate_or_forget(&mut self, g: &GroupRef, h: &HookRec) -> Result<()> {
+        let GroupRef::Channel(net, id) = g else { return Ok(()) };
+        if h.root.is_none() {
+            self.forget_hook(g, &h.id, "the server no longer has it");
+            return Ok(());
+        }
+        let (req, _) = self.hook_pointer_for(g, h, false)?;
+        let t = self.transport_for_net(*net)?;
+        match t
+            .hook_create(HookCreateRequest {
+                pointer: req,
+                token_hash: B64(kdf::key_hash(h.token.as_bytes()).to_vec()),
+            })
+            .await
+        {
+            Ok(resp) => {
+                let wake_pk: [u8; 32] = resp
+                    .wake_pk
+                    .0
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| ClientError::Invalid("the server answered with a malformed wake key".into()))?;
+                if let Some(x) = self.hook_mut(*net, id, &h.id) {
+                    x.wake_pk = wake_pk;
+                    x.missing_ms = 0;
+                    x.wake_sent = None;
+                }
+                self.dirty = true;
+                self.mark_wake_dirty(g);
+                self.notice(&g.buffer(), "--", format!("webhook {} was gone from the server; made it again (same link)", h.name));
+                self.announce_hooks(g).await
+            }
+            // It exists after all (a passing 401 from something in front of the server).
+            Err(TransportError::Server { status: 409, .. }) => {
+                if let Some(x) = self.hook_mut(*net, id, &h.id) {
+                    x.missing_ms = 0;
+                }
+                Ok(())
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// After each poll of a network: hooks whose channel moved since this device last
+    /// pointed them (or every [`HOOK_CHECK_MS`]) are compared with the server's pointer and
+    /// re-pointed if it is behind, refreshed if it is old, taken back if it runs ahead.
+    /// Covers a committer that crashed before re-pointing. Also sends pending
+    /// re-announcements and the wake registrations.
     pub(super) async fn hook_upkeep(&mut self, net: NetworkId) -> Result<()> {
         let n = self.net(net)?;
         if n.network_secret.is_none() || !n.bootstrapped {
@@ -524,68 +650,116 @@ impl Engine {
                     continue;
                 }
                 let t = self.transport_for_net(net)?;
-                let at = match t.hook_pointer(&h.token, h.id).await {
-                    Ok(view) => match view.verify(&h.id, &h.chain.root) {
-                        Some((public, _)) => Some(public),
-                        None => {
-                            self.notice(
-                                &g.buffer(),
-                                "!!",
-                                format!(
-                                    "the server's pointer for webhook {} doesn't verify against its root key: the server may be substituting hook keys",
-                                    h.name
-                                ),
-                            );
-                            None
-                        }
-                    },
-                    // Wrong token or no such hook: it was deleted (by another member, or
-                    // the server lost it).
+                let served = match t.hook_pointer(&h.token, h.id).await {
+                    Ok(view) => view.verify(&h.id, &h.chain.root).map(|(p, _)| p),
+                    // Wrong token or no such hook. Once is a passing thing (a proxy, a
+                    // restart); seen again after a check interval, the hook is gone there.
                     Err(TransportError::Unauthorized) => {
-                        self.forget_hook(&g, &h.id, "it is gone from the server");
+                        let confirmed = h.missing_ms != 0 && now.saturating_sub(h.missing_ms) >= HOOK_CHECK_MS;
+                        if let Some(x) = self.hook_mut(net, &id, &h.id) {
+                            if x.missing_ms == 0 {
+                                x.missing_ms = now;
+                            }
+                            x.checked_ms = now;
+                            x.pointed = counter;
+                        }
+                        self.dirty = true;
+                        if confirmed {
+                            self.recreate_or_forget(&g, &h).await?;
+                        }
                         continue;
                     }
                     Err(e) => return Err(e.into()),
                 };
-                match at {
-                    // Ahead of the channel: nobody in this epoch could have signed that, so
-                    // someone with an old delegated key (an ex-member) moved it (SPEC
-                    // §8.12). The maker takes it back with the root; others can only say so.
-                    Some(p) if p.counter > counter => {
-                        if h.root.is_some() {
-                            self.notice(&g.buffer(), "!!", format!("webhook {} was moved past this channel's epoch by someone else; taking it back", h.name));
-                            self.reclaim_hook(&g, &h).await?;
-                        } else {
-                            self.notice(
-                                &g.buffer(),
-                                "!!",
-                                format!("webhook {} points past this channel's epoch: someone else (an ex-member?) moved it; only the device that made it can take it back", h.name),
-                            );
-                            if let Some(x) = self.channel_mut(net, &id)?.hooks.iter_mut().find(|x| x.id == h.id) {
-                                x.checked_ms = now;
-                            }
-                            self.dirty = true;
-                        }
-                    }
-                    Some(p) if p.counter == counter && now.saturating_sub(p.signed_ms) < POINTER_REFRESH_MS => {
-                        if let Some(x) = self.channel_mut(net, &id)?.hooks.iter_mut().find(|x| x.id == h.id) {
+                if let Some(x) = self.hook_mut(net, &id, &h.id) {
+                    x.missing_ms = 0;
+                }
+                match served {
+                    Some(p) if p.counter == counter && now.saturating_sub(p.signed_ms) < POINTER_REFRESH_MS && p.signed_ms <= now + POINTER_FUTURE_SLACK_MS => {
+                        if let Some(x) = self.hook_mut(net, &id, &h.id) {
                             x.pointed = counter;
                             x.checked_ms = now;
                         }
                         self.dirty = true;
                     }
+                    // Behind, ahead, old, in the future, or not verifiable against the
+                    // root: point it here; `point_hook` tells ahead from behind. Entries
+                    // that landed in the previous epoch's mailbox meanwhile are read for
+                    // another window.
                     _ => {
-                        // Behind (or unverifiable, or signed long enough ago that sealers
-                        // would soon refuse it): point it here. Entries that landed in the
-                        // previous epoch's mailbox meanwhile are read for another window.
                         if let Ok(gr) = self.grec_mut(&g)
                             && gr.prev.is_some()
                         {
                             gr.prev_until_ms = now + PREV_WINDOW_MS;
                         }
-                        self.repoint_hooks(&g).await?;
+                        self.point_hook(&g, &h).await?;
                     }
                 }
+            }
+            self.hook_wake_upkeep(&g).await?;
+        }
+        Ok(())
+    }
+
+    /// Register at the server the devices to wake for each of `g`'s hooks (SPEC §8.9,
+    /// §8.12): every cap published in the channel (mine included) whose level is `All`,
+    /// with the hook's slot in it. Sent when the set changes; signed by the current epoch's
+    /// member key, so the server takes it only while the pointer is this epoch's.
+    async fn hook_wake_upkeep(&mut self, g: &GroupRef) -> Result<()> {
+        let GroupRef::Channel(net, id) = g else { return Ok(()) };
+        let Some(ch) = self.channel(*net, id) else { return Ok(()) };
+        if ch.hooks.is_empty() {
+            return Ok(());
+        }
+        let now = now_ms();
+        let mut per_hook: HashMap<[u8; 16], Vec<HookWakeReg>> = HashMap::new();
+        let mut add = |cap: &[u8], relay: &str, slots: &[crate::store::HookSlot]| {
+            for hs in slots {
+                per_hook.entry(hs.hook).or_default().push(HookWakeReg {
+                    cap: cap.to_vec(),
+                    relay: relay.to_string(),
+                    epk: hs.epk,
+                    slot: hs.slot,
+                    sealed: hs.sealed,
+                });
+            }
+        };
+        for p in &ch.group.wake.peers {
+            if p.level == WakeLevel::All && p.expires_ms > now {
+                add(&p.cap.0, &p.relay, &p.hook_slots);
+            }
+        }
+        if let Some(m) = &ch.group.wake.mine
+            && m.level == WakeLevel::All
+            && m.expires_ms > now
+            && let Some(cap) = &m.cap
+        {
+            add(&cap.0, &m.relay, &m.hook_slots);
+        }
+        let hooks = ch.hooks.clone();
+        for h in hooks {
+            let mut regs = per_hook.remove(&h.id).unwrap_or_default();
+            regs.sort_by(|a, b| a.cap.cmp(&b.cap));
+            regs.truncate(MAX_HOOK_WAKES);
+            let hash: [u8; 32] = Sha256::digest(hook::encode_wake_regs(&regs)).into();
+            if h.wake_sent == Some(hash) {
+                continue;
+            }
+            let (_, counter) = self.hook_pointer_for(g, &h, false)?;
+            let epoch = self.grec(g)?.cur.epoch.clone().ok_or(ClientError::NoSuchBuffer)?;
+            let member = EpochKeys::derive(epoch.as_bytes()).member;
+            let t = self.transport_for_net(*net)?;
+            match t.hook_wake(HookWakeRequest::sign(&member, &h.id, counter, &regs)).await {
+                Ok(()) => {
+                    if let Some(x) = self.hook_mut(*net, id, &h.id) {
+                        x.wake_sent = Some(hash);
+                    }
+                    self.dirty = true;
+                }
+                // The pointer isn't this epoch's yet (someone else moved it, or mine is
+                // on its way): next pass.
+                Err(TransportError::Server { status: 403 | 404, .. }) => {}
+                Err(e) => return Err(e.into()),
             }
         }
         Ok(())
@@ -593,13 +767,14 @@ impl Engine {
 
     // ----- receiving -----
 
-    /// A hook app message in channel `g` from `sender` (a verified, bound member).
+    /// A hook app message in channel `g` from `sender` (a verified, bound member). What each
+    /// kind needs: a hook I don't have, a channel manager (so a newcomer takes hooks only
+    /// from one, which is why only managers re-announce); one I have, any member, its chain
+    /// taken only if it extends mine (a catch-up or the maker's reclaim: forks are ignored);
+    /// a removal, a manager or the hook's maker.
     pub(super) fn apply_hook_body(&mut self, g: &GroupRef, sender: MemberId, body: AppBody) {
         let GroupRef::Channel(net, id) = g else { return };
         let Some(ch) = self.channel(*net, id).cloned() else { return };
-        if !self.hook_allowed(*net, &ch, &sender) {
-            return;
-        }
         let b = g.buffer();
         let nick = self.display_nick(*net, &sender);
         match body {
@@ -608,20 +783,24 @@ impl Engine {
                     return;
                 }
                 if let Some(have) = ch.hooks.iter().find(|h| h.id == a.hook_id) {
-                    // A re-announcement: for a newcomer (someone else did it, so I needn't),
-                    // or by the maker with a fresh chain from the same root (a reclaim).
-                    let reclaim = have.created_by == sender && a.chain.root == have.chain.root && a.chain != have.chain;
+                    // Someone else re-announced: I needn't. A longer chain catches me up.
+                    let adopt = a.chain != have.chain && a.chain.extends(&have.chain);
                     if let Ok(ch) = self.channel_mut(*net, id) {
                         ch.hooks_announce_ms = 0;
-                        if reclaim && let Some(x) = ch.hooks.iter_mut().find(|x| x.id == a.hook_id) {
+                        if adopt && let Some(x) = ch.hooks.iter_mut().find(|x| x.id == a.hook_id) {
                             x.chain = a.chain;
                             x.delegated = a.delegated;
+                            x.wake_pk = a.wake_pk;
                         }
                         self.dirty = true;
                     }
                     return;
                 }
-                if ch.hooks.iter().any(|h| h.name == a.name) || ch.hooks.len() >= MAX_HOOKS_PER_CHANNEL {
+                if !self.hook_allowed(*net, &ch, &sender)
+                    || !self.hook_name_free(*net, &a.name)
+                    || ch.hooks.iter().any(|h| h.name == a.name)
+                    || ch.hooks.len() >= MAX_HOOKS_PER_CHANNEL
+                {
                     return;
                 }
                 let name = a.name.clone();
@@ -637,21 +816,21 @@ impl Engine {
                     attest: None,
                     wake_pk: a.wake_pk,
                     root: None,
-                    created_by: sender,
+                    created_by: a.created_by,
                     pointed: 0,
                     checked_ms: 0,
+                    wake_sent: None,
+                    missing_ms: 0,
                 });
                 self.dirty = true;
                 self.mark_wake_dirty(g);
-                self.notice(&b, "--", format!("{nick} added webhook {name}: its entries will show here as {name}"));
+                self.notice(&b, "--", format!("{nick} added webhook {name}: its entries will show here as {HOOK_NICK_PREFIX}{name}"));
             }
+            // From releases that announced rotations: the certificate is the authorization.
             AppBody::HookKey(r) => {
                 let Some(h) = ch.hooks.iter().find(|h| h.id == r.hook_id) else { return };
-                // The certificate must be the next link, signed by the current key, for the
-                // key whose seed came with it.
                 let Some(chain) = h.chain.push_cert(&r.cert, &r.delegated) else { return };
-                let Ok(ch) = self.channel_mut(*net, id) else { return };
-                if let Some(x) = ch.hooks.iter_mut().find(|x| x.id == r.hook_id) {
+                if let Some(x) = self.hook_mut(*net, id, &r.hook_id) {
                     x.chain = chain;
                     x.delegated = r.delegated;
                 }
@@ -659,6 +838,9 @@ impl Engine {
             }
             AppBody::HookRemove { hook_id } => {
                 let Some(h) = ch.hooks.iter().find(|h| h.id == hook_id) else { return };
+                if h.created_by != sender && !self.hook_allowed(*net, &ch, &sender) {
+                    return;
+                }
                 let name = h.name.clone();
                 let Ok(ch) = self.channel_mut(*net, id) else { return };
                 ch.hooks.retain(|x| x.id != hook_id);
@@ -707,7 +889,7 @@ impl Engine {
             StoredLine {
                 id: Some(msg_id),
                 from: None,
-                nick: h.name.clone(),
+                nick: format!("{HOOK_NICK_PREFIX}{}", h.name),
                 ts_ms: opened.body.ts_ms,
                 kind: Kind::Privmsg,
                 text,
@@ -824,7 +1006,7 @@ fn github(event: &str, v: &serde_json::Value) -> Option<String> {
         ),
         "issues" => format!(
             "{who} {action} issue #{} in {repo}: {} {}",
-            s(v, &["issue", "number"]).map(str::to_string).or_else(|| v.get("issue").and_then(|i| i.get("number")).and_then(|n| n.as_u64()).map(|n| n.to_string())).unwrap_or_default(),
+            v.get("issue").and_then(|i| i.get("number")).and_then(|n| n.as_u64()).unwrap_or(0),
             s(v, &["issue", "title"]).unwrap_or(""),
             s(v, &["issue", "html_url"]).unwrap_or("")
         ),
@@ -924,5 +1106,7 @@ mod tests {
         assert!(hook_name_ok("").is_err());
         assert!(hook_name_ok("with space").is_err());
         assert!(hook_name_ok(&"x".repeat(MAX_HOOK_NAME_LEN + 1)).is_err());
+        // No nick starts with the hook prefix, so a hook line never reads as a member's.
+        assert!(names::validate_nick(&format!("{HOOK_NICK_PREFIX}ci")).is_err());
     }
 }

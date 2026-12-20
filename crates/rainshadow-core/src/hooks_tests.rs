@@ -67,7 +67,7 @@ async fn hook_lines(c: &crate::Client, b: &BufferId, name: &str) -> Vec<String> 
         .await
         .unwrap()
         .into_iter()
-        .filter(|l| l.kind == LineKind::Privmsg && l.nick == name && l.from.is_none())
+        .filter(|l| l.kind == LineKind::Privmsg && l.nick == format!("~{name}") && l.from.is_none())
         .map(|l| l.text)
         .collect()
 }
@@ -216,6 +216,7 @@ async fn only_the_channels_managers_make_hooks_in_listed_channels() {
     {
         let mut e = n.carol.inner.engine.lock().await;
         let g = e.t_chan(n.net, "#builds");
+        let me = e.my_member(n.net).unwrap();
         let root = Secret32::random();
         let d = Secret32::random();
         let chain = hook::HookChain::new(&root, &d);
@@ -224,6 +225,7 @@ async fn only_the_channels_managers_make_hooks_in_listed_channels() {
             AppBody::Hook(hook::HookAnnounce {
                 hook_id: chain.hook_id(),
                 name: "forged".into(),
+                created_by: me,
                 chain,
                 delegated: d,
                 created_epoch: 0,
@@ -279,7 +281,7 @@ async fn the_maker_takes_back_a_hook_an_ex_member_moved() {
     let view = n.t.hook_pointer(&link.token, link.hook_id).await.unwrap();
     let (public, chain) = view.verify(&link.hook_id, &link.root).unwrap();
     assert_eq!(public.counter, 1, "pointed back at the channel's epoch (one commit: the removal)");
-    assert_eq!(chain.certs.len(), 1, "a fresh chain from the root");
+    assert!(chain.last_by_root(), "the root retired the stolen key with a link of its own");
     assert!(matches!(sealer_send(&n.t, &link, "home again").await, HookSubmitOutcome::Appended { .. }));
     poll_all(&[&n.alice]).await;
     assert_eq!(hook_lines(&n.alice, &ch, "ci").await, vec!["home again"]);
@@ -332,4 +334,94 @@ async fn a_stale_pointer_is_fixed_by_whoever_notices() {
     let bch = chan(&n.bob, n.net, "#builds").await;
     assert_eq!(hook_lines(&n.bob, &bch, "ci").await, vec!["fixed"]);
     assert_eq!(hook_lines(&n.alice, &ch, "ci").await, vec!["fixed"]);
+}
+
+/// bob (no manager) commits carol's `/part`: his client retires the delegated key like
+/// everyone else's (derived from the new epoch), re-points, and alice's next re-point is
+/// no fork. Then alice commits another removal right after: the chain still agrees.
+#[tokio::test]
+async fn any_committer_rotates_and_members_agree() {
+    let n = setup().await;
+    let ch = n.alice.create_channel(n.net, "#builds", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.bob.join_channel(n.net, "#builds").await.unwrap();
+    n.carol.join_channel(n.net, "#builds").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let link = HookLink::parse(&n.alice.hook_add(&ch, "ci").await.unwrap()).unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let cch = chan(&n.carol, n.net, "#builds").await;
+    n.carol.part(&cch, None).await.unwrap();
+    // bob polls first and commits the pending self-remove.
+    poll_all(&[&n.bob]).await;
+    poll_all(&[&n.alice, &n.bob]).await;
+    let bch = chan(&n.bob, n.net, "#builds").await;
+    let (a, b) = (n.alice.hooks(&ch).await.unwrap()[0].clone(), n.bob.hooks(&bch).await.unwrap()[0].clone());
+    assert_eq!((a.rotations, b.rotations), (1, 1), "both retired the key once");
+    {
+        let ea = n.alice.inner.engine.lock().await;
+        let eb = n.bob.inner.engine.lock().await;
+        let ha = &ea.channel(n.net, &ea.t_chan(n.net, "#builds").channel_id().unwrap()).unwrap().hooks[0];
+        let hb = &eb.channel(n.net, &eb.t_chan(n.net, "#builds").channel_id().unwrap()).unwrap().hooks[0];
+        assert_eq!(ha.chain, hb.chain, "the same link, derived by each");
+        assert_eq!(ha.delegated, hb.delegated);
+    }
+    // alice now commits a removal of her own (a leaf refresh won't do; add and remove dave).
+    let dave = n.dave().await;
+    let inv = n.alice.create_invite(n.net).await.unwrap();
+    dave.join_network(&inv, "davenick").await.unwrap();
+    poll_all(&[&n.alice, &dave, &n.bob]).await;
+    dave.join_channel(n.net, "#builds").await.unwrap();
+    poll_all(&[&n.alice, &dave, &n.bob]).await;
+    let dch = chan(&dave, n.net, "#builds").await;
+    dave.part(&dch, None).await.unwrap();
+    poll_all(&[&n.alice]).await;
+    poll_all(&[&n.alice, &n.bob, &dave]).await;
+    assert_eq!(n.alice.hooks(&ch).await.unwrap()[0].rotations, 2);
+    assert_eq!(n.bob.hooks(&bch).await.unwrap()[0].rotations, 2);
+    // The sealer still delivers, and both read it.
+    assert!(matches!(sealer_send(&n.t, &link, "two rotations later").await, HookSubmitOutcome::Appended { .. }));
+    poll_all(&[&n.alice, &n.bob]).await;
+    assert_eq!(hook_lines(&n.alice, &ch, "ci").await, vec!["two rotations later"]);
+    assert_eq!(hook_lines(&n.bob, &bch, "ci").await, vec!["two rotations later"]);
+}
+
+/// bob wants notifications for everything: his cap in #builds gives the hook a slot, and a
+/// member registers it, so the server can wake him for hook entries (SPEC §8.9, §8.12).
+#[tokio::test]
+async fn hook_entries_can_wake_members_who_asked() {
+    use crate::push::PushSettings;
+    use rainshadow_proto::wake::{ApnsEnv, KeyPair, PreviewTier, WakeLevel, open_cap};
+    let n = setup().await;
+    let relay = KeyPair::generate();
+    n.bob
+        .set_push(Some(PushSettings {
+            relay_url: "https://relay.test".into(),
+            relay_key_id: 3,
+            relay_public_key: relay.public_key(),
+            apns_token: vec![0x5a; 32],
+            apns_env: ApnsEnv::Sandbox,
+            tier: PreviewTier::Activity,
+            level: WakeLevel::All,
+        }))
+        .await
+        .unwrap();
+    let ch = n.alice.create_channel(n.net, "#builds", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.bob.join_channel(n.net, "#builds").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let link = HookLink::parse(&n.alice.hook_add(&ch, "ci").await.unwrap()).unwrap();
+    // bob learns the hook, republishes his cap with a slot for it; someone registers it.
+    poll_all(&[&n.alice, &n.bob]).await;
+    poll_all(&[&n.alice, &n.bob]).await;
+    let wakes = n.t.hook_wakes(&link.hook_id);
+    assert_eq!(wakes.len(), 1, "one device asked for everything");
+    let inner = open_cap(&relay, &wakes[0].cap.0).expect("bob's cap, sealed to the relay");
+    assert_eq!(inner.apns_token, vec![0x5a; 32]);
+    assert_eq!(wakes[0].token.0, inner.sender_token(wakes[0].sender).to_vec(), "the hook's slot token, unmasked");
+    // alice has no push settings: nothing registered for her. bob quieting the channel
+    // retracts his cap there, and the registration goes with it.
+    n.bob.set_notify(&chan(&n.bob, n.net, "#builds").await, crate::NotifyLevel::Quiet).await.unwrap();
+    poll_all(&[&n.alice, &n.bob]).await;
+    poll_all(&[&n.alice, &n.bob]).await;
+    assert!(n.t.hook_wakes(&link.hook_id).is_empty(), "{:?}", n.t.hook_wakes(&link.hook_id).len());
 }

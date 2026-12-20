@@ -118,7 +118,8 @@ async fn main() -> anyhow::Result<()> {
             if secret.is_none() && bearer.is_none() {
                 tracing::warn!("no --secret and no --bearer: anyone who reaches {listen} can post into the channel");
             }
-            let app = router(Gate { sealer, secret: secret.map(String::into_bytes), bearer });
+            let open = secret.is_none() && bearer.is_none();
+            let app = router(Gate { sealer, secret: secret.map(String::into_bytes), bearer, open });
             let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("listening on {listen}"))?;
             tracing::info!(%listen, "rainshadow-hook serving; point the provider's webhook URL here");
             axum::serve(listener, app).await?;
