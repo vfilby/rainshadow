@@ -251,6 +251,7 @@ Every option can be a command-line flag or an environment variable.
 | `--request-timeout-secs` | `RAINSHADOW_REQUEST_TIMEOUT_SECS` | `60` | Request deadline. |
 | `--max-in-flight` | `RAINSHADOW_MAX_IN_FLIGHT` | `256` | Unauthenticated requests (reads, `/info`, network creation) handled at once; more are refused with 503 right away, so a burst of slow requests stalls only itself. |
 | `--max-keyed-in-flight` | `RAINSHADOW_MAX_KEYED_IN_FLIGHT` | `64` | Requests that carry a network or invite key handled at once. A separate pool, so a flood of anonymous requests can't stall members' writes. |
+| `--push-relays` | `RAINSHADOW_PUSH_RELAYS` | empty | Push relays (base URLs, comma-separated) the server may post [webhook](Webhooks) wakes to. Only caps naming one of these are woken. Empty: webhook entries wake nobody. |
 | `--max-connections` | `RAINSHADOW_MAX_CONNECTIONS` | `1024` | Open connections at once, counting those still in the TLS handshake. Further connections are closed as they arrive. Raise it if you expect more clients than this polling at once. |
 | `--debug-log-ids` | None | Off | Allow mailbox IDs in debug logs. Never use in production. |
 | `ticket --url` | `RAINSHADOW_PUBLIC_URL` | None | The public URL that creation links carry. |

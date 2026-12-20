@@ -490,6 +490,8 @@ Every server object is addressed by a `MailboxId` (32 bytes) and sealed with a `
 |---|---|---|
 | member key | `rainshadow/v4/sign/member` | members of that epoch |
 | join key | `rainshadow/v4/sign/join` | members, and every network member for an open channel (its join slot publishes it, §8.1) |
+| hook key (X-Wing, §8.12) | `rainshadow/v1/hook-kem` | members of that epoch; the server and webhook sealers hold the public half |
+| hook delegated key (Ed25519, §8.12) | `rainshadow/v1/hook-delegated` ‖ hook ID | members of that epoch, after a removal |
 
 The epoch mailbox's inner ID is `SHA-256("rainshadow/v4/mailbox/epoch" ‖ member public key ‖
 join public key)`, so the ID is bound to both keys and the server can check appends against
@@ -618,8 +620,16 @@ Besides those, the server keeps only:
 * **KP store owners** (schema 4): per owner-bound store, the claim-token hash, the last resort,
   whether it was handed out, the one-time claims in the current hour, and when the owner last
   deposited or read the count; deleted `ttl` after that.
+* **webhooks** (schema 5, §8.12): per hook, the network that made it, the hash of its token,
+  its current pointer (the outer ID of the epoch mailbox it delivers to, the hash of the hook
+  public key entries must be sealed to, the member key that set it, its counter and signing
+  time, and the signed pointer as sealers read it), its wake key seed and the wake
+  registrations, and the entries it took in the current minute. Only the current pointer is
+  kept; a re-point overwrites it. Entries a hook appended are marked (`is_hook`), for their
+  own cap. Deleted with the network, or by a member.
 
-No IPs, no request logs (§6.5), no mapping from objects to networks, no member anything.
+No IPs, no request logs (§6.5), no mapping from objects to networks except the webhook rows
+(which name the epoch mailbox a hooked channel is in, §13), no member anything.
 
 ### 6.2 HTTP API (JSON, bytes as base64url without padding)
 
@@ -649,6 +659,16 @@ one is 400 `bad_network` or `bad_id`.
 | POST | `/v2/fetch` | – | – | `FetchBatchRequest{mailboxes:[{id, after, limit?}]}` (1–256 stored IDs) → `FetchBatchResponse{pages:[FetchResponse]}`: one page per mailbox, in order, for a **prefix** of the request. All pages share one 4 MiB payload budget; the server stops after the page that spends it (always answering the first mailbox) and the client asks again for the rest. The poller's normal read: one request per server per pass, with the IDs in the body (§14, L6) |
 | GET | `/v2/mailbox?after=N&limit=M` | id | – | → `FetchResponse{entries:[Entry{seq,payload}], more}` (seq > after, ascending, limit default 100, max 500, at most 4 MiB of payload but always ≥ 1 entry). For single reads |
 | GET | `/v2/slot` | id | – | → 200 `SlotBody` / 404 |
+| POST | `/v2/n/hook` | net | network key | `HookCreateRequest{pointer, token_hash}` → 200 `HookCreateResponse{wake_pk}` / **403** `bad_signature` / **409** `hook_exists` (§8.12) |
+| PUT | `/v2/n/hook` | net | network key | `PointerRequest` → 204 / **403** `bad_signature`, `chain_fork` / **409** `stale_pointer` |
+| POST | `/v2/n/hook/delete` | net | network key | `HookDeleteRequest{hook_id, counter, by, sig}` → 204 / **403** `bad_signature` |
+| PUT | `/v2/n/hook/wake` | net | network key | `HookWakeRequest{hook_id, counter, regs, member_sig}` → 204 / **403** `bad_signature` |
+| GET | `/v2/hook/pointer` | hook | hook token | → 200 `PointerView{public, chain, chain_sig}` |
+| POST | `/v2/hook` | hook | hook token | `HookSubmitRequest{payload}` → 200 `HookSubmitResponse{seq}` / **409** `stale_key` / **429** `too_many` / **507** `mailbox_full` |
+
+`hook` = the 16-byte hook ID in `X-Rainshadow-Hook`. A server with the hook routes lists
+`"hooks"` in `features`; a client offers `/hook add` only there. The hook token is a bearer
+like the network key (§6.3), stored as its hash; unknown hook and wrong token both answer 401.
 
 Releases before 0.2.73 had routes with the IDs as path segments (`/v2/mailbox/{id}` and so
 on). Servers no longer answer them (404), and clients no longer send them. A client reads
@@ -721,8 +741,9 @@ network even while being handled.
 
 ### 6.4 Retention
 
-TTL defaults to 14 days (`--ttl-secs`). Entries expire `ttl` after they are appended, slots
-`ttl` after their last put, and KPs `ttl` after deposit. A sweeper runs every 60 s and also
+TTL defaults to 14 days (`--ttl-secs`). Entries expire `ttl` after they are appended (hook
+entries like the rest), slots `ttl` after their last put, and KPs `ttl` after deposit.
+Webhooks live as long as their network (§6.1). A sweeper runs every 60 s and also
 drops expired tickets, network keys past their grace, expired invite keys and idle networks
 (§6.1). The per-mailbox seq counter must survive until the mailbox has had no entries for
 `ttl`, so cursors never go backwards.
@@ -738,7 +759,12 @@ drops expired tickets, network keys past their grace, expired invite keys and id
   `RAINSHADOW_TLS_CERT`, …). `:memory:` is for tests.
 * Caps: 16 live join-signed entries (external commits) and 16384 live entries per mailbox;
   4 MiB of payload per fetch or fetch batch; 256 mailboxes per batch; 32 one-time KP claims
-  per store per hour.
+  per store per hour; 60 webhook entries per hook per minute and 512 live webhook entries
+  per mailbox, counted apart from members' (§8.12).
+* `--push-relays` (`RAINSHADOW_PUSH_RELAYS`, comma-separated base URLs): the push relays the
+  server posts webhook wakes to (§8.12). Members register caps naming a relay; only these are
+  called, so a member can't make the server call a host of theirs. Empty by default: webhook
+  entries then wake nobody.
 * Request deadline 60 s (408). Two request pools, each shedding load (503) when full:
   `--max-in-flight` (256) for unauthenticated routes (reads, `/info`, `/networks`) and
   `--max-keyed-in-flight` (64) for routes that carry a network or invite key, so a flood of
@@ -1414,7 +1440,10 @@ appended after the network removal it follows, so every validator has seen that 
 * `File(FileShare)`: a shared file (§8.8); appended after v2.
 * `WakeCap(WakeCap)`: any group; wake me for this group, or stop (§8.9). Appended after v2.
 * `EpochSeen(Vec<EpochSeen>)`: network group and open channels only; the epochs the sender is
-  at in the other groups the recipients can check (§8.11). Appended last.
+  at in the other groups the recipients can check (§8.11).
+* Channels only (§8.12): `Hook(HookAnnounce)`, a webhook made here (or announced again for a
+  newcomer, or after the maker took it back); `HookKey(HookRotate)`, a delegated-key link
+  (no longer sent; taken if it extends the chain); `HookRemove{hook_id}`. Appended last.
 * Network-only: `Nick`, `ChannelAnnounce`, `ChannelRetire`, `Op`, `StateSnapshot`,
   `ChannelUpdate`, `ChannelMetaSnapshot` (§8.1a), `FormerMembersSnapshot` (§7.3; appended
   after v3), and for recovery (§3.3) `RecoveryCapable`, `RecoveryBinding`, `RecoveryAuth`,
@@ -1721,6 +1750,122 @@ share.
   at 256, warnings remembered at 64. State lives in `NetworkRec::epoch_gossip` and defaults
   to empty in older data dirs.
 
+### 8.12 Webhooks (`engine/hooks.rs`, `rainshadow_proto::hook`, `rainshadow-hook`)
+
+A **hook** lets something outside the network (CI, an alert manager, a script) post into one
+channel without being a member, and without the server reading what it posts. The server is
+a blind drop: it appends sealed entries into the channel's current epoch mailbox and never
+holds a key that opens them. Design and flows: `docs/design/proposals/hooks/FLOWS.md`.
+
+**Keys.** Every epoch of a channel has a **hook key**, an X-Wing key pair whose seed is
+HKDF-Expand(`E`, `rainshadow/v1/hook-kem`) (§4): every member derives it; nobody else can. A
+hook has a **root key** (Ed25519), made by the hook's maker and kept only on that device; the
+hook ID is `SHA-256("rainshadow/v1/hook-id\0" ‖ root public key)[..16]`. The root certifies
+a **delegated key**, shared with the channel, that signs pointers; the certificates form the
+hook's **chain**. A hook also has a **token** (the bearer sealers present), a server-made
+**wake key** (X25519, §8.9) and an **attestation key** whose seed is in the hook link only.
+
+**Making one** (`/hook add <name>`; the channel's creator or a network op, any member of a
+secret channel; at most 16 per channel; a name is 1–32 bytes without whitespace, control or
+format characters, and not a current nick). The maker checks the server lists `"hooks"`,
+makes the keys, and `POST /v2/n/hook` with the first pointer and the token's hash; the
+server answers with the wake public key. It then sends `Hook{hook_id, name, created_by,
+chain, delegated, created_epoch, token, attest_pk, wake_pk}` in the channel and shows the
+**hook link** `rainshadow://host/hook?v=3&tls=…&id=<hook ID>&r=<root pk>&t=<token>&a=<attest
+seed>`. Whoever holds the link can post into the channel; `/hook link` shows it again only
+on the device that made the hook; `/hook remove` revokes it (the maker signs the deletion
+with the root; the channel's creator or an op with the current epoch's member key).
+
+**The pointer** (`HookPointer{hook_id, counter, hook_pk, member_pk, join_pk, signed_ms}`)
+says where a hook delivers now: the epoch mailbox by its two public keys (the server derives
+the inner ID and checks the member signature the way it checks appends), that epoch's hook
+public key, a counter (epochs since the hook was made) and a signing time. It is signed
+twice, for two audiences: by the epoch **member key**, so the server knows a member of that
+epoch set it, and by the chain's newest **delegated key**, so a sealer, which gets the root
+public key from its link, knows the server didn't substitute a key of its own. The server
+can't judge the chain's legitimacy, only that it extends the stored one; the sealer can't
+judge the member key, since a malicious server can mint a mailbox of its own. A member-set
+pointer is taken when its counter rises by 1 to 1024 over the stored one and its chain
+extends the stored chain, or as a **refresh** (same counter, mailbox and key, later
+`signed_ms`). A pointer the **root** also signed is taken whatever is stored, with any
+chain rooted at the same root. The counter is capped at `i64::MAX`.
+
+**Following the epoch.** Whoever commits in the channel re-points every hook right after the
+merge (§8.4 step 3, with the join info). Every member checks, on each poll pass, whether its
+channel moved past what it last pointed, and every 10 minutes regardless: it reads the
+pointer (`GET /v2/hook/pointer`, with the token) and re-points if the server is behind, or
+if the pointer is older than a day (sealers refuse one older than 7 days, or signed more
+than a day in the future). So a quiet channel keeps a valid pointer with nobody online, and
+the first member online after a committer that crashed between its commit and its re-point
+fixes it, re-opening the previous mailbox's 60 s window (§8.5) to read entries that landed
+there meanwhile.
+
+**Removals.** A removed device held the delegated key. Every member of the new epoch
+derives the next one, HKDF-Expand(`E`, `rainshadow/v1/hook-delegated` ‖ hook ID), and signs
+the link with the current key (Ed25519 is deterministic, so two members rotating at once
+make the same link); the committer then re-points. The removed member has neither the new
+epoch's member key nor its delegated key, and can't move the pointer back (the counter) nor
+point it at a mailbox of its own for a later counter (its chain signature is by a retired
+key). Its one window is between the removal commit and the committer's re-point, where its
+old keys still sign a valid pointer for up to 1024 counters ahead. A pointer that runs
+**ahead** of the channel's epoch is therefore a theft: the maker's client notices (the
+server answers `stale_pointer` to its re-point, and the pointer it reads is ahead) and
+**reclaims** the hook with a link signed by the root, which retires whatever key is current
+while still extending the chain, announces the new chain, and sets a root-signed pointer.
+Other members say so once. A chain holds at most 1024 links.
+
+**Newcomers** don't have the channel's hooks. After a commit that added a leaf, the first
+channel manager present by rank announces the hooks again (a newcomer takes a hook from a
+manager only; a member that already has it takes the chain if it extends its own, which is
+how a device that missed a rotation catches up). A member who may not make hooks can't
+inject one this way.
+
+**Entries.** A sealer reads the pointer, checks the chain against the link's root, the
+`signed_ms`, and (a long-running one) that the chain extends the newest it saw, then seals
+`HookBody{nonce, ts_ms, content_type, headers, body}` (body ≤ 64 KiB, 16 headers) to the
+pointer's hook public key: HPKE as in §8.9, info `rainshadow/v1/hook-seal`, plaintext
+`u32be(len) ‖ postcard(inner)` padded to the seal buckets (§5), with an attestation (the
+attestation key's signature over the hook ID, the key's hash and the body) when the sealer
+has the seed. The entry is `0x02 ‖ hook_id ‖ SHA-256("rainshadow/v1/hook-pk\0" ‖ hook_pk)
+‖ enc ‖ ct`: envelope version 2, whose AAD binds the hook ID and the key. `POST /v2/hook`
+(token, hook ID in `X-Rainshadow-Hook`) appends it into the pointer's mailbox if the key
+hash is the pointer's, else 409 `stale_key` and the sealer rereads the pointer. The server
+takes 60 per hook per minute and keeps at most 512 live hook entries per mailbox, apart
+from members' entries, so a token holder can't fill the mailbox members commit in. A
+replayed entry is answered with its seq, not stored again. Members open version-2 entries
+with the epoch's hook key (the header's key hash must be this epoch's, the hook ID one of
+this channel's) and show them as lines from `~<name>` (no nick starts with `~`), with the
+provider's payload formatted (GitHub events, Grafana and Alertmanager alerts, Slack-style
+`{"text"}`, plain text) and "(unverified)" when there is no valid attestation. An entry
+that doesn't open is ignored without counting toward the join cap (§8.1): any token holder
+could post it. A client from before this release ignores version-2 envelopes but counts
+them toward the join cap, so a channel with a webhook needs every member on this release.
+
+**Wakes** (§8.9). Members give each hook's wake key a sender slot in their caps, like a
+device's. A member registers, per hook, the caps whose level is `All` with the hook's slot
+(`PUT /v2/n/hook/wake`, signed by the current pointer's member key; replaced when the set
+changes). After an entry lands, the server unmasks the hook's slot token in each cap with
+the hook's wake seed and posts a wake (no preview) to the cap's relay, if the relay is on
+`--push-relays`. The relay rate-limits the hook's slot like any sender's.
+
+**Sealers.** `rainshadow-hook send --link <link> --text|--file|--stdin [-H Name=value]`
+seals one payload (a script, a cron job, a GitHub Actions step: the source itself, so
+nothing but the provider ever holds the plaintext). `rainshadow-hook serve --link <link>
+--listen <addr> [--secret <HMAC secret>] [--bearer <token>]` is a plain webhook endpoint for
+providers that can only POST (Grafana, Alertmanager, GitHub without Actions): it checks the
+provider's `X-Hub-Signature-256` or a bearer, keeps a few headers (`X-GitHub-Event` and the
+like), seals and submits. Without `--secret` or `--bearer` it takes anything that reaches it
+and says so. The sealer refuses plain HTTP off loopback unless `RAINSHADOW_ALLOW_INSECURE_HTTP`
+is set.
+
+**Residuals** (also §13). A member removed in the window before the committer's re-point
+can point the hook at a mailbox of its own until the maker reclaims it (it can't read the
+channel; it can divert the hook's entries). An ex-member keeps the token: it can read the
+pointer and post entries, which show as "(unverified)" unless it also has the link. A
+pointer stale across more than one epoch loses the entries sealed to the epochs between.
+The sealer's operator (or the provider itself, for source-sealed hooks) sees payloads; the
+server never does.
+
 ## 9. Client local storage
 
 `--data-dir`, default `~/Library/Application Support/rainshadow` (`dirs::data_dir()/rainshadow`):
@@ -2017,6 +2162,7 @@ opened and unlocked. Nothing is fetched in the background.
 | One wake request per recipient per message: O(N) in big channels | Relay-side fan-out (careful: a fan-out token is a membership list) |
 | Caps are republished on every membership change, so a join or leave in a big channel makes every member with notifications send a `WakeCap` | Batch republishing; caps derived per epoch instead of sent |
 | Notifications only on iOS (APNs) | FCM through the same relay |
+| Webhooks (§8.12): a channel with a hook needs every member on a release that knows them (older clients count hook entries toward the join cap and heal the epoch); a pointer stale across several epochs loses entries; only the hook's maker can reclaim or show the link | A `HooksCapable` announce gating `/hook add` like `MultiDevice`; keeping the last few epochs' hook keys; a root held by every op |
 
 ## 13. What the server learns (POC)
 
@@ -2069,8 +2215,16 @@ opened and unlocked. Nothing is fetched in the background.
   so the server can't tell the two apart; the offer, request and accept in its mailbox are
   sealed like any other. Bindings and permissions are ordinary sealed app messages. The
   server never sees the recovery key, the account key or who recovered.
-* It **never** sees member IDs, nicks, group IDs, epochs, network or channel names, topics,
-  member lists or message content.
+* **Webhooks** (§8.12), for a channel that has one: which epoch mailbox the channel is in
+  now, as an explicit, signed record rather than something inferred from polls (so it
+  survives any future unlinking of polls), and how many commits the channel has had since the
+  hook was made (the pointer's counter). It stores only the current pointer. It sees each
+  entry's arrival time and size bucket, and the caps registered for the hook (opaque, as
+  §13.2), which say how many devices want waking there. It never sees the payload: the
+  sealer encrypts it to the epoch's hook key before it arrives. It never learns the hook's
+  token (a hash), its root, delegated or attestation keys.
+* It **never** sees member IDs, nicks, group IDs, epochs (beyond a hooked channel's commit
+  count), network or channel names, topics, member lists or message content.
 
 ### 13.1 What others on the network learn about secret channels and queries
 

@@ -70,6 +70,10 @@ To see help for one command in the client, enter `/help <command>`.
 | `/unfollow [msgid]` | Stop following a thread. |
 | `/notify [all\|you\|quiet]` | Show or set how loud the current conversation is. |
 | `/notify block <nick>` | On a phone with push notifications, stop that person's devices from waking yours through the current conversation. They aren't told. `/notify unblock <nick>` undoes it. |
+| `/hook add <name>` | Make a webhook that posts into the current channel, and show its link. Give the link to `rainshadow-hook` (see [Webhooks](Webhooks)). The channel's creator or a network op, in a listed channel; any member, in a secret one. |
+| `/hook list` | The channel's webhooks: name, who made it, how often its key was rotated. |
+| `/hook link <name>` | Show a webhook's link again. Only on the device that made it. |
+| `/hook remove <name>` | Revoke a webhook: its link stops working and the channel is told. |
 | `/highlight [list]` | List your highlight words on this network. Alias: `/hl`. |
 | `/highlight add <word>` | Add a word that counts as a mention of you. |
 | `/highlight del <word>` | Remove a highlight word. |

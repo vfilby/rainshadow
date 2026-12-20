@@ -1,8 +1,31 @@
 # Webhooks: sequence flows
 
-*Slug: `hooks`. Status: discussion, 2026-12-18. Nothing here is built; the full proposal (routes,
-wire shapes, policy rows, threat table) follows in `PROPOSAL.md`. This file exists so the moving
-parts can be followed one message at a time.*
+*Slug: `hooks`. Status: built, 2026-12-19 (normative text: SPEC §8.12, §6.2, §13). This file
+shows the moving parts one message at a time; where the build departed from these diagrams,
+the list below says so.*
+
+**Changed while building** (SPEC is current):
+1. **Rotation is derived, not messaged.** After a removal every member of the new epoch
+   derives the next delegated key from the epoch secret and signs the same link (flow 5's
+   `HookKey` message is no longer sent). Two members rotating at once agree; a device that
+   missed nothing needs no announcement.
+2. **A reclaim extends the chain.** The root signs a link of its own (at any seq) instead of
+   replacing the chain, so a long-running sealer's continuity check holds, and the root's
+   pointer overrides the counter and chain rules at the server.
+3. **Pointers carry a signing time.** Sealers refuse one older than 7 days (or a day in the
+   future); members refresh after a day. Counter jumps are bounded (1024 per re-point) and the
+   maker's client reclaims a pointer that runs ahead of the channel.
+4. **Hook entries have their own cap per mailbox** (512 live), apart from members' entries,
+   and 60 per hook per minute.
+5. **The attestation seed stays with the maker**; the channel gets the public key. Only the
+   device that made the hook can show the link.
+6. **Only channel managers re-announce** hooks to newcomers; a member that already has a hook
+   takes a re-announced chain only if it extends its own.
+7. **The hook ID travels in a header** (`X-Rainshadow-Hook`) on the token routes, so the token
+   is checked before any body is read; delete is a `POST`.
+8. **Wakes.** Members give each hook's wake key a cap slot and register caps at the server,
+   which posts wakes to allowlisted relays (`--push-relays`).
+9. Hook lines are shown as `~name`; a hook can't be named like a current nick.
 
 The design in one sentence: the server is a blind drop. Webhook payloads are sealed to a public key
 that belongs to the channel's current MLS epoch, appended into that epoch's mailbox by the server,

@@ -36,7 +36,7 @@ describe("trust copy is keyed to the protocol", () => {
 
   it("was reviewed against this text of SPEC §13", () => {
     const h = hex(sha256(new TextEncoder().encode(section13()))).slice(0, 16);
-    expect(h, "SPEC §13 changed: review src/lib/copy/trust.ts, then update this hash").toBe("3c5d39d4ec545e4d");
+    expect(h, "SPEC §13 changed: review src/lib/copy/trust.ts, then update this hash").toBe("b1d6c49eb15c7e76");
   });
 });
 

@@ -57,6 +57,10 @@ export function serverCanSee(network: string): Claim[] {
       lead: `That ${network} exists`,
       rest: `, and which network a write is for while handling it. It stores the last day ${network} was written to, nothing finer.`,
     },
+    {
+      lead: "For a channel with a webhook: which mailbox that channel uses now",
+      rest: ", how many times its membership has changed since the hook was made, when entries arrive and how many devices want waking for them. Never the payload: it is sealed to the channel before it reaches the server.",
+    },
   ];
 }
 

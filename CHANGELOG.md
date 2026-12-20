@@ -8,6 +8,29 @@ release lists its commits.
 
 ## Unreleased
 
+### Webhooks
+
+Server and clients change together (API v4 stays; the server gains routes and schema 5,
+clients an envelope version). A channel with a webhook needs every member on this release:
+older clients ignore webhook entries but count them toward the join cap (SPEC §8.12).
+
+- `/hook add <name>` in a channel makes a webhook: a link for whatever will post there
+  (`rainshadow-hook send` in a script or a GitHub Actions step, or `rainshadow-hook serve`
+  in front of a provider that can only POST plain webhooks, with `--secret` for
+  GitHub-style signatures). Entries show as lines from `~name`, formatted for GitHub,
+  Grafana and Alertmanager payloads and Slack-style `{"text"}`. `/hook list`, `/hook link`,
+  `/hook remove`. The channel's creator or a network op adds hooks to a listed channel; any
+  member to a secret one.
+- The server never reads a webhook payload: the sealer encrypts it to a key that belongs to
+  the channel's current MLS epoch (every member derives it, SPEC §4), and the server only
+  appends the sealed entry into that epoch's mailbox. A member removed from the channel
+  can't read later entries, and the hook's delegated key is retired after every removal.
+  The hook's maker holds a root key that takes the hook back if someone with an old key
+  moves it. What the server learns about a hooked channel is in SPEC §13.
+- Phones that want every line are woken for webhook entries: the server posts wakes to
+  relays on its `--push-relays` list (`RAINSHADOW_PUSH_RELAYS`); empty by default.
+- New binary `rainshadow-hook`; new server options; schema 5 (migrated in place).
+
 ### Notification bursts, one entry per message
 
 No protocol or server change. The push relay's limits and payload changed; update the relay
