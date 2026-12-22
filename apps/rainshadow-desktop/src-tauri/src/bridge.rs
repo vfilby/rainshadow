@@ -813,8 +813,8 @@ pub async fn set_device_name(state: State<'_, AppState>, name: String) -> R<()> 
 
 /// `/device history [days]`.
 #[tauri::command]
-pub async fn request_history(state: State<'_, AppState>, network: String, days: u64) -> R<()> {
-    state.client().await?.request_history(network_from_str(&network)?, days).await?;
+pub async fn request_history(state: State<'_, AppState>, buffer: BufferRef, days: u64) -> R<()> {
+    state.client().await?.request_history_in(&buf(&buffer)?, days).await?;
     Ok(())
 }
 

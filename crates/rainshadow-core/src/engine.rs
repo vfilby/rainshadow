@@ -582,6 +582,8 @@ pub(crate) struct Engine {
     pub(crate) named_to: HashSet<Vec<u8>>,
     /// History bundles to fetch.
     pub(crate) history_gets: Vec<devsync::HistoryGet>,
+    /// My `/device history` requests not yet answered, this run: where to say how each went.
+    pub(crate) history_waits: Vec<devsync::HistoryWait>,
     /// Read positions and thread marks to tell my other devices, by buffer (SPEC §8.10).
     pub(crate) read_out: HashMap<BufferId, rainshadow_proto::app::ReadMark>,
     pub(crate) thread_out: HashMap<(BufferId, MsgId), rainshadow_proto::app::ThreadSync>,
@@ -706,6 +708,7 @@ impl Engine {
             names_owed: Vec::new(),
             named_to: HashSet::new(),
             history_gets: Vec::new(),
+            history_waits: Vec::new(),
             read_out: HashMap::new(),
             thread_out: HashMap::new(),
             account_in: Vec::new(),

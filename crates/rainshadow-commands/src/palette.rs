@@ -78,7 +78,7 @@ pub const CATALOG: &[CmdInfo] = &[
     c("device list", "/device list", "your devices on this network", Args::None),
     c("device remove", "/device remove <name or fingerprint>", "take a lost or old device off this network (your recovery key if gating is on)", Args::Required),
     c("device name", "/device name <name>", "what your other devices call this one", Args::Required),
-    c("device history", "/device history [days]", "fetch older history from your other device", Args::Optional),
+    c("device history", "/device history [days]", "fetch older history from your other devices", Args::Optional),
     c("recovery setup", "/recovery setup", "make your recovery key: shown once, write it down; it takes your identity back if your devices are lost or stolen", Args::None),
     c("recovery status", "/recovery status", "is recovery set up, and on which networks it protects you", Args::None),
     c("recovery gating", "/recovery gating on|off", "whether removing one of your devices asks for the recovery key", Args::Required),

@@ -636,8 +636,8 @@ struct Composer: View {
             try await Core.shared.run("set_device_name", ["name": .s(a?.string ?? "")])
             state.notice = "Your other devices will call this one \(a?.string ?? "")."
         case "device_history":
-            try await Core.shared.run("request_history", ["network": net, "days": .i(a?.int ?? 30)])
-            state.notice = "Asked your other device for older history."
+            // The core says in this conversation how it goes: asked, no answer yet, what arrived.
+            try await Core.shared.run("request_history", ["network": net, "buffer": buffer.json, "days": .i(a?.int ?? 30)])
 
         case "network_create": homeSheet = .create(link: a?["link"]?.string ?? "")
         case "network_leave", "network_list": if let n = buffer.network { homeSheet = .network(n) }

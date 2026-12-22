@@ -587,8 +587,8 @@ private suspend fun runCommand(text: String, buffer: BufferRef, state: ComposerS
             state.notice = "Your other devices will call this one ${c.string ?: ""}."
         }
         "device_history" -> {
-            Core.run("request_history", args("network" to net, "days" to (c.int ?: 30)))
-            state.notice = "Asked your other device for older history."
+            // The core says in this conversation how it goes: asked, no answer yet, what arrived.
+            Core.run("request_history", args("network" to net, "buffer" to buffer, "days" to (c.int ?: 30)))
         }
         "network_create" -> AppModel.present(Sheet.Create(c.field("link") ?: ""))
         "network_leave", "network_list" -> net?.let { AppModel.present(Sheet.Network(it)) }

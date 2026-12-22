@@ -318,8 +318,12 @@ pub async fn call(st: &State, method: &str, args: &[u8], mut body: Zeroizing<Vec
             ok(())
         }
         "request_history" => {
-            let a = args!(args, { network: String, days: u64 });
-            st.client().await?.request_history(net(&a.network)?, a.days).await?;
+            // `buffer`: where it was typed, so how it goes is said there (newer apps).
+            let a = args!(args, { network: String, days: u64, buffer: Option<BufferRef> });
+            match a.buffer {
+                Some(b) => st.client().await?.request_history_in(&buf(&b)?, a.days).await?,
+                None => st.client().await?.request_history(net(&a.network)?, a.days).await?,
+            }
             ok(())
         }
         "history_transfers" => {

@@ -1728,8 +1728,12 @@ App messages in my devices group (§3.2), appended to `AppBody` (`rainshadow_pro
 * **`DeviceName{name}`**, **`Parted(SyncBuffer)`**: §3.2.
 * **`HistoryRequest{id, since_ms, from}`** / **`HistoryBundle{request, secret, size, sha256}`**:
   a newly linked device, once it is in my devices group, asks the device that linked it for
-  the last **7 days**; `/device history [days]` (1-3650, default 30) asks again for more.
-  Only the device named in `from` answers. It builds a `HistoryBundle` (postcard: per
+  the last **7 days** (`from` names it, else the first other device in the group);
+  `/device history [days]` (1-3650, default 30) asks again for more, with `from` empty so any
+  of my other devices may answer: one that is closed or gone can't leave it unanswered.
+  A device answers if `from` is empty or names it. Seeing a `HistoryBundle` for a request it
+  hasn't answered yet, a device drops it (another of my devices answered first); the asker
+  fetches only the first bundle per request. The answering device builds a `HistoryBundle` (postcard: per
   `SyncBuffer`, its chat lines since `since_ms`, with sender, time, text, reply, edits,
   reactions and file shares, never notices; then, after all of those, per channel its
   webhook entries (§8.12) with the hook's name, time and text, so an older client that stops
@@ -1749,6 +1753,11 @@ App messages in my devices group (§3.2), appended to `AppBody` (`rainshadow_pro
   network's upload is done and ask before it is closed or the app quits while one is still
   owed; otherwise the new device waits for a bundle that never comes. A sent or failed answer
   is also a notice in the network buffer.
+  The asking device says how a `/device history` goes in notices in the buffer it was typed
+  in (`Client::request_history_in`; the network buffer for `request_history`): which devices
+  it asked; after 2 minutes without a bundle, once, that none has answered yet; then how many
+  messages arrived and from which device, or that nothing it didn't have did, or why the
+  bundle couldn't be fetched. Each buffer that got lines also says how many arrived there.
 
 ### 8.11 Epoch gossip (`engine/gossip.rs`)
 

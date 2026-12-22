@@ -26,6 +26,8 @@ const HISTORY_ANSWER_TRIES: u32 = 3;
 const HISTORY_EXPECTED_MS: u64 = 10 * 60 * 1000;
 /// Finished transfers kept for [`Engine::history_transfers`].
 const HISTORY_KEEP: usize = 64;
+/// Say "no answer yet" in the buffer a `/device history` was asked from after this long.
+pub(crate) const HISTORY_NUDGE_MS: u64 = 2 * 60 * 1000;
 
 /// A history request from one of my other devices, to answer at the end of the pass.
 pub(crate) struct HistoryAsk {
@@ -45,6 +47,26 @@ pub(crate) struct HistoryGet {
     pub secret: Secret32,
     pub size: u64,
     pub sha256: [u8; 32],
+    /// The device that sent it (its signature key on `net`).
+    pub from: Vec<u8>,
+}
+
+/// One of my `/device history` requests, waiting for any of my other devices to answer.
+pub(crate) struct HistoryWait {
+    pub id: [u8; 16],
+    /// Where it was asked: how it goes is said there.
+    pub buffer: BufferId,
+    pub at_ms: u64,
+    /// "No answer yet" has been said.
+    pub nudged: bool,
+}
+
+/// "your other device laptop", "your other devices (laptop, phone)".
+fn one_of(names: &[String]) -> String {
+    match names {
+        [one] => format!("your other device {one}"),
+        _ => format!("your other devices ({})", names.join(", ")),
+    }
 }
 
 impl Engine {
@@ -240,10 +262,20 @@ impl Engine {
             }
         }
         for g in std::mem::take(&mut self.history_gets) {
-            if let Err(e) = self.fetch_history(g.net, g.request, g.secret, g.size, g.sha256).await {
-                self.report(Some(BufferId::Network(g.net)), &e);
+            let (net, request) = (g.net, g.request);
+            let name = self.device_name_of(net, &g.from);
+            if let Err(e) = self.fetch_history(g).await {
+                match self.take_history_wait(request) {
+                    Some(w) => self.notice(
+                        &w.buffer,
+                        "--",
+                        format!("couldn't fetch the history {name} sent ({e}); /device history asks again"),
+                    ),
+                    None => self.report(Some(BufferId::Network(net)), &e),
+                }
             }
         }
+        self.nudge_history_waits();
         let nets: Vec<NetworkId> = self.state.networks.iter().map(|n| n.id.into()).collect();
         for net in nets {
             self.maybe_request_history(net).await;
@@ -337,14 +369,14 @@ impl Engine {
             return;
         }
         let from = n.linked_by;
-        match self.send_history_request(net, since, from).await {
-            Ok(true) => {
+        match self.send_history_request(net, since, Some(from)).await {
+            Ok(Some(_)) => {
                 if let Ok(n) = self.net_mut(net) {
                     n.history_wanted = None;
                     self.dirty = true;
                 }
             }
-            Ok(false) => {}
+            Ok(None) => {}
             Err(e) => self.report(Some(BufferId::Network(net)), &e),
         }
     }
@@ -360,49 +392,96 @@ impl Engine {
         }
     }
 
-    /// Returns false if no other device is in the devices group yet.
-    async fn send_history_request(&mut self, net: NetworkId, since_ms: u64, from: Option<Fingerprint>) -> Result<bool> {
+    /// Ask my devices group for history since `since_ms`. `one`: only that device answers
+    /// (the one named if it's still here, else the first); `None`: any of them may, and the
+    /// first bundle wins. Returns the request ID and the keys of the devices asked, or None
+    /// if no other device is in the devices group yet.
+    async fn send_history_request(
+        &mut self,
+        net: NetworkId,
+        since_ms: u64,
+        one: Option<Option<Fingerprint>>,
+    ) -> Result<Option<([u8; 16], Vec<Vec<u8>>)>> {
         let g = GroupRef::Devices(net);
-        let Ok(grp) = self.load_gref(&g) else { return Ok(false) };
+        let Ok(grp) = self.load_gref(&g) else { return Ok(None) };
         let me = self.net(net)?.sig_pub.0.clone();
-        let others: Vec<Fingerprint> = grp
+        let mut others: Vec<Vec<u8>> = grp
             .members()
             .filter(|m| m.signature_key != me)
-            .map(|m| kdf::fingerprint(&m.signature_key))
+            .map(|m| m.signature_key.clone())
             .collect();
         if others.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
-        // One device answers: the one asked for if it's here, else the first.
-        let from = from.filter(|f| others.contains(f)).or_else(|| others.first().copied());
+        let from = one.and_then(|want| {
+            let fps: Vec<Fingerprint> = others.iter().map(|k| kdf::fingerprint(k)).collect();
+            want.filter(|f| fps.contains(f)).or_else(|| fps.first().copied())
+        });
+        if let Some(f) = from {
+            others.retain(|k| kdf::fingerprint(k) == f);
+        }
         let mut id = [0u8; 16];
         id.copy_from_slice(&MemberId::random().0);
         self.send_app(&g, AppBody::HistoryRequest { id, since_ms, from }).await?;
         let n = self.net_mut(net)?;
         n.history_requests.push(id);
         self.dirty = true;
-        Ok(true)
+        Ok(Some((id, others)))
     }
 
-    /// `/device history <days>`: ask one of my other devices for more history.
+    /// `/device history <days>`: ask my other devices for more history.
     pub async fn request_history(&mut self, net: NetworkId, days: u64) -> Result<()> {
+        self.request_history_in(&BufferId::Network(net), days).await
+    }
+
+    /// `/device history <days>` typed in buffer `b`: ask every other device of mine on its
+    /// network (whichever is open answers first; the rest stand down when they see its
+    /// answer), and say in `b` how it goes: asked, no answer yet, what arrived.
+    pub async fn request_history_in(&mut self, b: &BufferId, days: u64) -> Result<()> {
+        let Some(net) = b.network() else {
+            return Err(ClientError::Invalid("/device history needs a network; switch to one of its buffers".into()));
+        };
         if days == 0 || days > HISTORY_MAX_DAYS {
             return Err(ClientError::Invalid(format!("days must be 1 to {HISTORY_MAX_DAYS}")));
         }
         self.require_online_net(net, "/device history")?;
         let since = now_ms().saturating_sub(days * 24 * 3600 * 1000);
-        let from = self.net(net)?.linked_by;
-        if !self.send_history_request(net, since, from).await? {
+        let Some((id, asked)) = self.send_history_request(net, since, None).await? else {
             return Err(ClientError::Invalid(
                 "none of your other devices is on this network yet (link one with /device link)".into(),
             ));
-        }
+        };
+        self.history_waits.push(HistoryWait { id, buffer: b.clone(), at_ms: now_ms(), nudged: false });
+        let names: Vec<String> = asked.iter().map(|k| self.device_name_of(net, k)).collect();
+        let days_s = if days == 1 { "day".to_string() } else { format!("{days} days") };
         self.notice(
-            &BufferId::Network(net),
+            b,
             "--",
-            format!("asked your other device for the last {days} days of history"),
+            format!("asked {} for the last {days_s} of history; waiting for an answer", one_of(&names)),
         );
         Ok(())
+    }
+
+    /// Say "no answer yet" once for requests nobody has answered for a while.
+    fn nudge_history_waits(&mut self) {
+        let now = now_ms();
+        let due: Vec<BufferId> = self
+            .history_waits
+            .iter_mut()
+            .filter(|w| !w.nudged && now.saturating_sub(w.at_ms) > HISTORY_NUDGE_MS)
+            .map(|w| {
+                w.nudged = true;
+                w.buffer.clone()
+            })
+            .collect();
+        for b in due {
+            self.notice(
+                &b,
+                "--",
+                "no answer to the history request yet: one of your other devices sends it when it's next open and online"
+                    .to_string(),
+            );
+        }
     }
 
     /// Build the bundle a sibling asked for: chat lines since `since`, in every buffer of
@@ -488,16 +567,16 @@ impl Engine {
         self.send_devices(net, body).await
     }
 
-    async fn fetch_history(
-        &mut self,
-        net: NetworkId,
-        request: [u8; 16],
-        secret: Secret32,
-        size: u64,
-        sha: [u8; 32],
-    ) -> Result<()> {
+    /// The wait for `request`, if it was a `/device history` of mine.
+    fn take_history_wait(&mut self, request: [u8; 16]) -> Option<HistoryWait> {
+        let i = self.history_waits.iter().position(|w| w.id == request)?;
+        Some(self.history_waits.remove(i))
+    }
+
+    async fn fetch_history(&mut self, g: HistoryGet) -> Result<()> {
+        let HistoryGet { net, request, secret, size, sha256: sha, from } = g;
         if size > pf::MAX_FILE_SIZE {
-            return Ok(());
+            return Err(ClientError::Invalid("history from your other device is too large".into()));
         }
         let t = self.transport_for_net(net)?;
         let mut bytes = Vec::with_capacity(size as usize);
@@ -530,16 +609,31 @@ impl Engine {
                 None => per_buffer.push((b, Vec::new(), hooks)),
             }
         }
+        let name = self.device_name_of(net, &from);
+        let messages = |n: usize| if n == 1 { "1 earlier message".to_string() } else { format!("{n} earlier messages") };
         let mut count = 0;
+        let mut landed: Vec<BufferId> = Vec::new();
         for (b, lines, hooks) in per_buffer {
-            count += self.import_history(net, &b, lines, hooks);
+            let n = self.import_history(net, &b, lines, hooks);
+            if n > 0 {
+                count += n;
+                self.notice(&b, "--", format!("{} arrived from {name}", messages(n)));
+                landed.push(b);
+            }
         }
-        if count > 0 {
-            self.notice(
-                &BufferId::Network(net),
-                "--",
-                format!("{count} earlier messages arrived from your other device"),
-            );
+        // Where it was asked from: what happened overall, unless that buffer said so already.
+        let wait = self.take_history_wait(request).map(|w| w.buffer);
+        let summary = wait.or_else(|| (count > 0).then_some(BufferId::Network(net)));
+        if let Some(b) = summary
+            && !(landed.len() == 1 && landed[0] == b)
+        {
+            let text = if count == 0 {
+                format!("{name} sent its history: nothing you didn't already have")
+            } else {
+                let n = landed.len();
+                format!("{} arrived from {name}, in {n} buffer{}", messages(count), if n == 1 { "" } else { "s" })
+            };
+            self.notice(&b, "--", text);
         }
         Ok(())
     }

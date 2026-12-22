@@ -226,7 +226,7 @@ pub const EFFECTS: &[Effect] = &[
     ),
     e(
         "device history",
-        "Asks one of your other devices on {network} for the history it has from the last few days, sealed for your devices only, and merges it into this device's.",
+        "Asks your other devices on {network} for the history they have from the last few days; whichever is open answers first, sealed for your devices only, and it is merged into this device's. Notices here say how it goes.",
         "Only your devices.",
         None,
         "A message in your devices' group mailbox, then a burst of sealed chunks the other device uploads and this one downloads, like a shared file.",

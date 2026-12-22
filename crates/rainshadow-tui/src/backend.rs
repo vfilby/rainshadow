@@ -187,7 +187,7 @@ pub trait Backend: Send + Sync {
     }
     async fn forget_recovery_key(&self) {}
     async fn skip_recovery(&self) {}
-    async fn request_history(&self, _network: NetworkId, _days: u64) -> Result<()> {
+    async fn request_history(&self, _buffer: &BufferId, _days: u64) -> Result<()> {
         Err(no_devices())
     }
 }
@@ -492,7 +492,7 @@ impl Backend for Client {
     async fn skip_recovery(&self) {
         Client::skip_recovery(self).await
     }
-    async fn request_history(&self, network: NetworkId, days: u64) -> Result<()> {
-        Client::request_history(self, network, days).await
+    async fn request_history(&self, buffer: &BufferId, days: u64) -> Result<()> {
+        Client::request_history_in(self, buffer, days).await
     }
 }

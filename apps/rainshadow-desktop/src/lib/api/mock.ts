@@ -1339,7 +1339,7 @@ export class MockBackend implements Backend {
     this.deviceName = name.trim();
   }
 
-  async requestHistory(_network: string, _days: number): Promise<void> {
+  async requestHistory(_buffer: BufferRef, _days: number): Promise<void> {
     throw err("invalid", "invalid input: none of your other devices is on this network yet (link one with /device link)");
   }
 

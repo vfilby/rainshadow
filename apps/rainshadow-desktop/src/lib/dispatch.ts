@@ -288,7 +288,9 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       app.info(`this device is now called ${cmd.args} on your other devices`);
       return;
     case "device_history":
-      await be.requestHistory(needNet(t), cmd.args);
+      // The core says in this buffer how it goes: asked, no answer yet, what arrived.
+      needNet(t);
+      await be.requestHistory(t.buffer, cmd.args);
       return;
     case "network_kick": {
       const net = needNet(t);

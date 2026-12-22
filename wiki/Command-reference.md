@@ -115,7 +115,7 @@ To see help for one command in the client, enter `/help <command>`.
 | `/device list` | List your devices on this network. Alias: `/devices`. |
 | `/device name <name>` | Name this device, 1 to 40 characters. Only your devices see the name. |
 | `/device remove <name or fingerprint> [--key <recovery key>]` | Remove one of your devices from every network you're on. A fingerprint needs 8 or more hexadecimal characters. With recovery gating on, the key is needed. |
-| `/device history [days]` | Fetch older history from your other device, 30 days by default, up to 3650. |
+| `/device history [days]` | Fetch older history from whichever of your other devices answers first, 30 days by default, up to 3650. |
 
 ## Recovery key
 

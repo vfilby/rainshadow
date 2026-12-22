@@ -1058,3 +1058,67 @@ async fn dev_info_lists_one_row_per_device() {
     assert_ne!(mine[0].fingerprint, mine[1].fingerprint);
     assert!(mine.iter().all(|m| m.me && m.nick == "alicenick"));
 }
+
+/// Notices (not chat lines) in `b` on `c`.
+async fn notices(c: &crate::Client, b: &BufferId) -> Vec<String> {
+    c.history(b, 200).await.unwrap().into_iter().filter(|l| l.kind == LineKind::Notice).map(|l| l.text).collect()
+}
+
+/// `/device history` asks every other device of mine, so one that's closed (or gone) can't
+/// leave it unanswered; the first answer wins and the rest stand down. Every step is said
+/// in the buffer it was typed in: asked, what arrived (or that nothing new did), and that
+/// nobody has answered yet.
+#[tokio::test]
+async fn device_history_asks_every_device_and_says_how_it_goes() {
+    let n = setup().await;
+    let general = n.alice.create_channel(n.net, "#general", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    let tablet_dir = tempfile::tempdir().unwrap();
+    let tablet = client(&n.t, tablet_dir.path()).await;
+    link_device(&n, &n.alice, &tablet).await;
+    let all = [&n.alice, &phone, &tablet, &n.bob, &n.carol];
+    settle(&all).await;
+    // Something only the laptop has: three weeks old, before the phone's first week.
+    {
+        let mut e = n.alice.inner.engine.lock().await;
+        let old = now_ms() - 21 * 24 * 3600 * 1000;
+        let bob = e.t_member(n.net, "bobnick");
+        e.apply_body(&GroupRef::from_buffer(&general).unwrap(), bob, MsgId::random(), old, AppBody::Privmsg { text: "ancient".into(), reply_to: None }, false);
+    }
+
+    // The tablet is closed: only the phone and the laptop poll.
+    phone.request_history_in(&general, 30).await.unwrap();
+    let said = notices(&phone, &general).await;
+    assert!(said.iter().any(|t| t.starts_with("asked your other devices (") && t.ends_with("waiting for an answer")), "{said:?}");
+    settle(&[&n.alice, &phone]).await;
+    assert!(texts(&phone, &general).await.contains(&"ancient".to_string()));
+    let said = notices(&phone, &general).await;
+    assert_eq!(said.iter().filter(|t| t.starts_with("1 earlier message arrived from ")).count(), 1, "{said:?}");
+
+    // The tablet opens, sees the request and the laptop's answer, and doesn't send its own.
+    settle(&[&tablet]).await;
+    assert!(tablet.inner.engine.lock().await.history_asks.is_empty());
+    let sent = notices(&tablet, &BufferId::Network(n.net)).await;
+    assert!(!sent.iter().any(|t| t.contains("the history it asked for")), "{sent:?}");
+    settle(&[&n.alice, &phone]).await;
+    let said = notices(&phone, &general).await;
+    assert_eq!(said.iter().filter(|t| t.contains("arrived from") || t.contains("sent its history")).count(), 1, "{said:?}");
+
+    // Asked again: nothing new, and it says so.
+    phone.request_history_in(&general, 30).await.unwrap();
+    settle(&[&n.alice, &phone]).await;
+    let said = notices(&phone, &general).await;
+    assert!(said.iter().any(|t| t.ends_with("sent its history: nothing you didn't already have")), "{said:?}");
+
+    // Nobody else open: after a while, it says no answer yet (once).
+    phone.request_history_in(&general, 30).await.unwrap();
+    for w in phone.inner.engine.lock().await.history_waits.iter_mut() {
+        w.at_ms -= devsync::HISTORY_NUDGE_MS + 1;
+    }
+    phone.poll_once().await.unwrap();
+    phone.poll_once().await.unwrap();
+    let said = notices(&phone, &general).await;
+    assert_eq!(said.iter().filter(|t| t.starts_with("no answer to the history request yet")).count(), 1, "{said:?}");
+}

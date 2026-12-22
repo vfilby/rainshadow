@@ -3452,8 +3452,11 @@ impl App {
                 self.info(&format!("this device is now called {} on your other devices", one_line(&name)));
             }
             Command::DeviceHistory(days) => {
+                // How it goes is said in this buffer (the network's from the status buffer).
                 let net = self.need_net()?;
-                be.request_history(net, days as u64).await?;
+                let here = self.current_id();
+                let b = if here.network() == Some(net) { here } else { BufferId::Network(net) };
+                be.request_history(&b, days as u64).await?;
             }
             Command::NetworkRevoke(id) => {
                 let net = self.need_net()?;

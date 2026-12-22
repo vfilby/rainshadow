@@ -169,7 +169,7 @@ export interface Backend {
   /** Stop suggesting a recovery key on this device (`recovery_suggested`, `suggested`). */
   skipRecovery(): Promise<void>;
   /** Ask another of my devices for `days` of history; it arrives as `history_changed`. */
-  requestHistory(network: string, days: number): Promise<void>;
+  requestHistory(buffer: BufferRef, days: number): Promise<void>;
   /** History owed to, or sent to, my other devices from this one (this run); `history_transfer`
    *  events keep it current. The device link sheet and quitting warn while any is still going out. */
   historyTransfers(): Promise<HistoryTransferDto[]>;

@@ -107,7 +107,7 @@ export class TauriBackend implements Backend {
   recoverNetwork = (link: string, recoveryKey: string | null, nick: string) => invoke<void>("recover_network", { link, recoveryKey, nick });
   forgetRecoveryKey = () => invoke<void>("forget_recovery_key");
   setDeviceName = (name: string) => invoke<void>("set_device_name", { name });
-  requestHistory = (network: string, days: number) => invoke<void>("request_history", { network, days });
+  requestHistory = (buffer: BufferRef, days: number) => invoke<void>("request_history", { buffer, days });
   historyTransfers = () => invoke<HistoryTransferDto[]>("history_transfers");
   quit = () => invoke<void>("quit");
   leaveNetwork = (network: string, recoveryKey: string | null = null) => invoke<void>("leave_network", { network, recoveryKey });

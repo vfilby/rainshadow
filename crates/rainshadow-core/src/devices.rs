@@ -862,7 +862,26 @@ impl Engine {
             AppBody::HistoryBundle { request, secret, size, sha256 } => {
                 let _ = ts_ms;
                 if self.net(net).is_ok_and(|n| n.history_requests.contains(&request)) {
-                    self.history_gets.push(super::devsync::HistoryGet { net, request, secret, size, sha256 });
+                    // A request to all my devices is answered by each that gets to it; the
+                    // first bundle wins.
+                    if let Ok(n) = self.net_mut(net) {
+                        n.history_requests.retain(|r| *r != request);
+                        self.dirty = true;
+                    }
+                    let from = sender_key.to_vec();
+                    self.history_gets.push(super::devsync::HistoryGet { net, request, secret, size, sha256, from });
+                }
+                // Another of my devices answered a request I was about to: stand down.
+                let mut answered: Vec<Vec<u8>> = Vec::new();
+                self.history_asks.retain(|a| {
+                    let other = a.net == net && a.id == request;
+                    if other {
+                        answered.push(a.asker.clone());
+                    }
+                    !other
+                });
+                for asker in answered {
+                    self.set_history_transfer(net, &asker, HistoryTransferState::Done, None);
                 }
             }
             // Account-wide devices (account.rs): who the sender is across networks, and

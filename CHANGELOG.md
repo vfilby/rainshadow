@@ -8,6 +8,17 @@ release lists its commits.
 
 ## Unreleased
 
+### `/device history` asks every device and says how it goes
+
+`/device history` used to ask one of your other devices, the one that linked this one or else
+the first in the list, so if that one was closed or gone, nothing happened and nothing said
+so. It now asks all of them: whichever is open answers first, and the others stand down when
+they see that answer. How it goes shows as small notices in the conversation you typed it
+in: which devices were asked, a note if none has answered after 2 minutes, then how many
+messages arrived and from which device (or that nothing new did), and each conversation that
+got messages says how many. The desktop, the TUI, iOS and Android all pass the conversation
+along; an older app still gets the notices in the network buffer.
+
 ### Webhook entries come with history from your other device
 
 History one of your devices sends another (a newly linked device, a channel your other device

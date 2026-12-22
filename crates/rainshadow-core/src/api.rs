@@ -1331,9 +1331,16 @@ impl Client {
         with_engine_net!(self, |e| e.set_device_name(name).await)
     }
 
-    /// `/device history <days>`: ask one of my other devices for more history.
+    /// `/device history <days>`: ask my other devices for more history. How it goes is said
+    /// in the network buffer.
     pub async fn request_history(&self, network: NetworkId, days: u64) -> Result<()> {
         with_engine_net!(self, |e| e.request_history(network, days).await)
+    }
+
+    /// `/device history <days>` typed in `buffer`: as [`Self::request_history`] for its
+    /// network, with how it goes (asked, no answer yet, what arrived) said in `buffer`.
+    pub async fn request_history_in(&self, buffer: &BufferId, days: u64) -> Result<()> {
+        with_engine_net!(self, |e| e.request_history_in(buffer, days).await)
     }
 
     /// `/network kick <nick> [reason]` (SPEC §7.5): remove a member from the whole network.

@@ -99,8 +99,12 @@ To fetch older history from one of your other devices, enter:
 /device history [days]
 ```
 
-The default is 30 days, and you can ask for up to 3650. The other device must be online to
-answer. Lines you already have are skipped.
+The default is 30 days, and you can ask for up to 3650. All your other devices are asked,
+and whichever is open and online answers first. Lines you already have are skipped.
+
+Notices in the conversation where you entered the command show how the request is going:
+which devices were asked, a note if none has answered after 2 minutes, and then how many
+messages arrived and from which device, or that nothing new did.
 
 ## Name your devices
 

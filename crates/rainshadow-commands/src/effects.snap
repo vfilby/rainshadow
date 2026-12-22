@@ -107,7 +107,7 @@
   what the server sees: A request in the link's mailbox, then this device polling the network's mailboxes like any member's.
   undo: can't be undone: Your old devices are off the network for good; link them again as new devices if you still have them.
 /device history
-  what happens: Asks one of your other devices on this network for the history it has from the last few days, sealed for your devices only, and merges it into this device's.
+  what happens: Asks your other devices on this network for the history they have from the last few days; whichever is open answers first, sealed for your devices only, and it is merged into this device's. Notices here say how it goes.
   who sees what: Only your devices.
   what the server sees: A message in your devices' group mailbox, then a burst of sealed chunks the other device uploads and this one downloads, like a shared file.
   undo: only on this device; undo: Nothing to undo: the merged lines stay in this device's history.
