@@ -8,6 +8,14 @@ release lists its commits.
 
 ## Unreleased
 
+### Webhook entries come with history from your other device
+
+History one of your devices sends another (a newly linked device, a channel your other device
+brought this one into, `/device history`) now includes webhook entries. Before, it left them
+out, so a channel only a hook posts to, like a CI channel, stayed empty on the device that
+asked. Both devices need this release: the one that answers sends the entries, the one that
+asks keeps them. Once both have it, `/device history 7` on the empty device fetches them.
+
 ### Desktop: font and text size
 
 Settings → appearance on the desktop lets you pick the message font (System, Serif,

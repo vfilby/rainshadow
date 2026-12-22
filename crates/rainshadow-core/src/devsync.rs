@@ -5,9 +5,11 @@
 //! its own history). So a position travels as "read up to message X" (with X's timestamp
 //! for a device that doesn't have X), and the newest one wins.
 
-use rainshadow_proto::app::{HistoryBundle, HistoryLine, ReadMark, SyncBuffer, ThreadSync};
+use rainshadow_proto::app::{HistoryBundle, HistoryLine, HookHistoryLine, ReadMark, SyncBuffer, ThreadSync};
 use rainshadow_proto::files as pf;
+use rainshadow_proto::hook;
 
+use super::hooks::HOOK_NICK_PREFIX;
 use super::*;
 use crate::engine::local::ThreadMark;
 use crate::store::buffer_key;
@@ -432,8 +434,21 @@ impl Engine {
                     })
                 })
                 .collect();
+            // Webhook entries (SPEC §8.12) have no member sender: the hook's name is theirs.
+            let hooks: Vec<HookHistoryLine> = self.hist[&b]
+                .lines
+                .iter()
+                .filter(|l| l.ts_ms >= since && l.kind == Kind::Privmsg && l.state == StoredState::Sent && l.from.is_none())
+                .filter_map(|l| {
+                    let hook = l.nick.strip_prefix(HOOK_NICK_PREFIX).filter(|h| hook::name_ok(h))?;
+                    Some(HookHistoryLine { id: l.id?, hook: hook.to_string(), ts_ms: l.ts_ms, text: l.text.clone() })
+                })
+                .collect();
             if !lines.is_empty() {
-                out.buffers.push((sb, lines));
+                out.buffers.push((sb.clone(), lines));
+            }
+            if !hooks.is_empty() {
+                out.hooks.push((sb, hooks));
             }
         }
         // Too big for one transfer: drop the oldest lines until it fits.
@@ -442,7 +457,12 @@ impl Engine {
                 let cut = lines.len().div_ceil(10);
                 lines.drain(..cut);
             }
+            for (_, lines) in out.hooks.iter_mut() {
+                let cut = lines.len().div_ceil(10);
+                lines.drain(..cut);
+            }
             out.buffers.retain(|(_, l)| !l.is_empty());
+            out.hooks.retain(|(_, l)| !l.is_empty());
         }
         Ok(out)
     }
@@ -496,11 +516,23 @@ impl Engine {
             n.history_requests.retain(|r| *r != request);
             self.dirty = true;
         }
-        let mut count = 0;
+        let mut per_buffer: Vec<(BufferId, Vec<HistoryLine>, Vec<HookHistoryLine>)> = Vec::new();
         for (sb, lines) in bundle.buffers {
             if let Some(b) = Self::buffer_of(net, &sb) {
-                count += self.import_history(net, &b, lines);
+                per_buffer.push((b, lines, Vec::new()));
             }
+        }
+        for (sb, hooks) in bundle.hooks {
+            // Only channels have hooks.
+            let Some(b @ BufferId::Channel { .. }) = Self::buffer_of(net, &sb) else { continue };
+            match per_buffer.iter_mut().find(|(x, _, _)| *x == b) {
+                Some((_, _, h)) => h.extend(hooks),
+                None => per_buffer.push((b, Vec::new(), hooks)),
+            }
+        }
+        let mut count = 0;
+        for (b, lines, hooks) in per_buffer {
+            count += self.import_history(net, &b, lines, hooks);
         }
         if count > 0 {
             self.notice(
@@ -516,7 +548,13 @@ impl Engine {
     /// and thread marks keep pointing at the same lines; a buffer that had nothing counts
     /// everything that arrived as read (it was read on the other device, or will be marked
     /// so by its next read mark).
-    fn import_history(&mut self, net: NetworkId, b: &BufferId, lines: Vec<HistoryLine>) -> usize {
+    fn import_history(
+        &mut self,
+        net: NetworkId,
+        b: &BufferId,
+        lines: Vec<HistoryLine>,
+        hooks: Vec<HookHistoryLine>,
+    ) -> usize {
         let me = self.my_member(net).ok();
         self.ensure_hist(b);
         let h = &self.hist[b];
@@ -542,6 +580,27 @@ impl Engine {
                 sent_ms: None,
             })
             .collect();
+        new.extend(
+            hooks
+                .into_iter()
+                .filter(|l| !have.contains(&l.id) && l.text.len() <= names::MAX_TEXT_LEN && hook::name_ok(&l.hook))
+                .map(|l| StoredLine {
+                    id: Some(l.id),
+                    from: None,
+                    nick: format!("{HOOK_NICK_PREFIX}{}", l.hook),
+                    ts_ms: l.ts_ms,
+                    kind: Kind::Privmsg,
+                    text: l.text,
+                    reply_to: None,
+                    edited: false,
+                    reactions: vec![],
+                    mine: false,
+                    state: StoredState::Sent,
+                    file: None,
+                    change: None,
+                    sent_ms: None,
+                }),
+        );
         if new.is_empty() {
             return 0;
         }

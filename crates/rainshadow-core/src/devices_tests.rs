@@ -5,7 +5,7 @@ use super::*;
 
 /// Poll everyone, skipping the sweep and cascade delays (they're there to stop devices
 /// all committing at once, which these tests don't care about).
-async fn settle(cs: &[&crate::Client]) {
+pub(super) async fn settle(cs: &[&crate::Client]) {
     for _ in 0..6 {
         for c in cs {
             {
@@ -30,7 +30,7 @@ async fn unread(c: &crate::Client, b: &BufferId) -> usize {
     c.buffers().await.into_iter().find(|i| &i.id == b).map(|i| i.unread).unwrap_or(usize::MAX)
 }
 
-async fn link_device(n: &Net, owner: &crate::Client, new: &crate::Client) {
+pub(super) async fn link_device(n: &Net, owner: &crate::Client, new: &crate::Client) {
     let link = owner.create_device_link(n.net).await.unwrap();
     new.add_device(&link).await.unwrap();
     confirm_link(owner, new).await;

@@ -239,6 +239,24 @@ pub struct ThreadSync {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryBundle {
     pub buffers: Vec<(SyncBuffer, Vec<HistoryLine>)>,
+    /// Webhook entries (SPEC §8.12), which have no member sender. After `buffers` so an
+    /// older client, which stops reading there, still takes the rest.
+    pub hooks: Vec<(SyncBuffer, Vec<HookHistoryLine>)>,
+}
+
+/// What a bundle from a client before hook history decodes as.
+#[derive(Deserialize)]
+struct HistoryBundleV1 {
+    buffers: Vec<(SyncBuffer, Vec<HistoryLine>)>,
+}
+
+/// A webhook entry as a channel shows it: the hook's name stands for the sender.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookHistoryLine {
+    pub id: MsgId,
+    pub hook: String,
+    pub ts_ms: u64,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,7 +278,14 @@ impl HistoryBundle {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        postcard::from_bytes(bytes).map_err(|e| ProtoError::Encoding(e.to_string()))
+        postcard::from_bytes(bytes)
+            .or_else(|_| {
+                postcard::from_bytes::<HistoryBundleV1>(bytes).map(|b| Self {
+                    buffers: b.buffers,
+                    hooks: Vec::new(),
+                })
+            })
+            .map_err(|e| ProtoError::Encoding(e.to_string()))
     }
 }
 
@@ -377,6 +402,41 @@ impl AppMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hook lines ride after `buffers`: a bundle from an older client still decodes, and an
+    /// older client reads a new bundle's member lines and ignores the rest.
+    #[test]
+    fn history_bundles_cross_versions() {
+        #[derive(Serialize)]
+        struct V1<'a> {
+            buffers: &'a Vec<(SyncBuffer, Vec<HistoryLine>)>,
+        }
+        let line = HistoryLine {
+            id: MsgId::random(),
+            from: MemberId::random(),
+            ts_ms: 5,
+            action: false,
+            text: "hi".into(),
+            reply_to: None,
+            edited: false,
+            reactions: vec![],
+            file: None,
+        };
+        let b = HistoryBundle {
+            buffers: vec![(SyncBuffer::Channel(vec![1; 16]), vec![line])],
+            hooks: vec![(
+                SyncBuffer::Channel(vec![1; 16]),
+                vec![HookHistoryLine { id: MsgId::random(), hook: "ci".into(), ts_ms: 6, text: "build passed".into() }],
+            )],
+        };
+        assert_eq!(HistoryBundle::decode(&b.encode()).unwrap(), b);
+        let old = postcard::to_stdvec(&V1 { buffers: &b.buffers }).unwrap();
+        let got = HistoryBundle::decode(&old).unwrap();
+        assert_eq!(got.buffers, b.buffers);
+        assert!(got.hooks.is_empty());
+        let as_old: HistoryBundleV1 = postcard::from_bytes(&b.encode()).unwrap();
+        assert_eq!(as_old.buffers, b.buffers);
+    }
 
     /// Appending variants must not move the old ones: a v2 `StateSnapshot`/`Topic` still
     /// decodes to the same index, and old decoders fail cleanly on the new ones.

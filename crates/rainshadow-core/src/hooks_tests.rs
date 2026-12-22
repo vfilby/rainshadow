@@ -136,6 +136,26 @@ async fn a_hook_delivers_to_every_member_and_follows_the_epoch() {
     assert!(!has(ch_rec.hooks[0].root.as_ref().unwrap().as_bytes()));
 }
 
+/// History a device gets from my other one (SPEC §8.10) includes webhook entries: in a
+/// channel only a hook posts to, that's all there is to see.
+#[tokio::test]
+async fn hook_entries_come_with_history_from_my_other_device() {
+    use super::devices_tests::{link_device, settle};
+    let n = setup().await;
+    let ch = n.alice.create_channel(n.net, "#builds", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let link = HookLink::parse(&n.alice.hook_add(&ch, "ci").await.unwrap()).unwrap();
+    poll_all(&[&n.alice]).await;
+    assert!(matches!(sealer_send(&n.t, &link, "build 1 passed").await, HookSubmitOutcome::Appended { .. }));
+    poll_all(&[&n.alice]).await;
+    assert_eq!(hook_lines(&n.alice, &ch, "ci").await, vec!["build 1 passed"]);
+
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    settle(&[&n.alice, &phone, &n.bob, &n.carol]).await;
+    assert_eq!(hook_lines(&phone, &ch, "ci").await, vec!["build 1 passed"]);
+}
+
 #[tokio::test]
 async fn a_removal_rotates_the_delegated_key_and_locks_the_ex_member_out() {
     let n = setup().await;

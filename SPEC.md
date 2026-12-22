@@ -1731,7 +1731,10 @@ App messages in my devices group (§3.2), appended to `AppBody` (`rainshadow_pro
   the last **7 days**; `/device history [days]` (1-3650, default 30) asks again for more.
   Only the device named in `from` answers. It builds a `HistoryBundle` (postcard: per
   `SyncBuffer`, its chat lines since `since_ms`, with sender, time, text, reply, edits,
-  reactions and file shares, never notices), trims the oldest lines until it fits in 64 MB,
+  reactions and file shares, never notices; then, after all of those, per channel its
+  webhook entries (§8.12) with the hook's name, time and text, so an older client that stops
+  reading after the member lines still decodes the bundle, and a bundle from one decodes
+  with no webhook entries), trims the oldest lines until it fits in 64 MB,
   and stores it exactly like a shared file's chunks (§8.8) under a fresh `secret`, then posts
   the message. The asker downloads only answers to its own outstanding requests, checks the
   size and SHA-256, and merges the lines into each buffer by time, skipping ones it has. Its
