@@ -1443,7 +1443,8 @@ appended after the network removal it follows, so every validator has seen that 
   at in the other groups the recipients can check (§8.11).
 * Channels only (§8.12): `Hook(HookAnnounce)`, a webhook made here (or announced again for a
   newcomer, or after the maker took it back); `HookKey(HookRotate)`, a delegated-key link
-  (no longer sent; taken if it extends the chain); `HookRemove{hook_id}`. Appended last.
+  (no longer sent; taken if it extends the chain); `HookRemove{hook_id}`; `HookAsk{hook_id}`,
+  the sender gets entries for a hook it doesn't have (appended after `HookRemove`). Appended last.
 * Network-only: `Nick`, `ChannelAnnounce`, `ChannelRetire`, `Op`, `StateSnapshot`,
   `ChannelUpdate`, `ChannelMetaSnapshot` (§8.1a), `FormerMembersSnapshot` (§7.3; appended
   after v3), and for recovery (§3.3) `RecoveryCapable`, `RecoveryBinding`, `RecoveryAuth`,
@@ -1876,6 +1877,15 @@ channel manager present by rank announces the hooks again (a newcomer takes a ho
 manager only; a member that already has it takes the chain if it extends its own, which is
 how a device that missed a rotation catches up). A member who may not make hooks can't
 inject one this way.
+
+**Missed announcements.** A member can be in the channel without a hook: its release
+predated webhooks when the `Hook` message came, so it skipped it. When an entry sealed to
+the current epoch's hook key names a hook it doesn't have, it says so once in the channel
+(a notice), and sends `HookAsk{hook_id}` there, again every 10 minutes while such entries
+keep coming. A member who has that hook schedules the same staggered re-announcement as
+after an add (only if it may make hooks here; the first announcement clears the others').
+Entries that arrived before the hook did are not kept; history from my other devices
+(§8.10) brings them if one of them had the hook.
 
 **Entries.** A sealer reads the pointer, checks the chain against the link's root, the
 `signed_ms`, and (a long-running one) that the chain extends the newest it saw, then seals

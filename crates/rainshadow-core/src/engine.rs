@@ -582,6 +582,9 @@ pub(crate) struct Engine {
     pub(crate) named_to: HashSet<Vec<u8>>,
     /// History bundles to fetch.
     pub(crate) history_gets: Vec<devsync::HistoryGet>,
+    /// Hooks whose entries reach a channel of mine that doesn't have them (it missed the
+    /// announcement), this run: when I last asked the channel for them (0: not yet).
+    pub(crate) hook_unknown: HashMap<(NetworkId, ChannelId, rainshadow_proto::hook::HookId), u64>,
     /// My `/device history` requests not yet answered, this run: where to say how each went.
     pub(crate) history_waits: Vec<devsync::HistoryWait>,
     /// Read positions and thread marks to tell my other devices, by buffer (SPEC §8.10).
@@ -709,6 +712,7 @@ impl Engine {
             named_to: HashSet::new(),
             history_gets: Vec::new(),
             history_waits: Vec::new(),
+            hook_unknown: HashMap::new(),
             read_out: HashMap::new(),
             thread_out: HashMap::new(),
             account_in: Vec::new(),
@@ -2705,7 +2709,7 @@ impl Engine {
                 let c = local::change(ChangeKind::Leaving, Some(sender), &nick, None, reason, None);
                 self.seam(&b, "<--", format!("{nick} has left {where_}{r}"), c);
             }
-            body @ (AppBody::Hook(_) | AppBody::HookKey(_) | AppBody::HookRemove { .. }) => {
+            body @ (AppBody::Hook(_) | AppBody::HookKey(_) | AppBody::HookRemove { .. } | AppBody::HookAsk { .. }) => {
                 if let GroupRef::Channel(..) = g {
                     self.apply_hook_body(g, sender, body);
                 }
@@ -3213,6 +3217,11 @@ impl Engine {
         }
         if self.net(net).is_ok()
             && let Err(e) = self.hook_upkeep(net).await
+        {
+            self.report(nb.clone(), &e);
+        }
+        if self.net(net).is_ok()
+            && let Err(e) = self.hook_ask_upkeep(net).await
         {
             self.report(nb, &e);
         }

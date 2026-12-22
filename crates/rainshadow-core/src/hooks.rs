@@ -42,6 +42,8 @@ use crate::transport::HookRepointOutcome;
 const HOOK_CHECK_MS: u64 = 10 * 60 * 1000;
 /// Delay per rank before re-announcing hooks to a newcomer, so one member does it.
 const ANNOUNCE_STAGGER_MS: u64 = 2000;
+/// How often a channel is asked again for a hook whose entries reach it unknown.
+pub(crate) const HOOK_ASK_MS: u64 = 10 * 60 * 1000;
 /// Hooks one channel may have.
 pub const MAX_HOOKS_PER_CHANNEL: usize = 16;
 /// How a hook's lines name their sender: no nick can start like this (`names`), so a hook
@@ -369,6 +371,13 @@ impl Engine {
         if !added {
             return;
         }
+        self.schedule_announce(g, group);
+    }
+
+    /// Re-announce `g`'s hooks after a delay by my rank among those who may make hooks
+    /// here, unless another's announcement comes first (it clears the schedule).
+    fn schedule_announce(&mut self, g: &GroupRef, group: &MlsGroup) {
+        let GroupRef::Channel(net, id) = g else { return };
         // Only someone who may make hooks here announces them (a newcomer takes a hook from
         // nobody else, SPEC §8.12), the first such member by rank among those present.
         let Ok(me) = self.my_member(*net) else { return };
@@ -804,6 +813,7 @@ impl Engine {
                     return;
                 }
                 let name = a.name.clone();
+                self.hook_unknown.remove(&(*net, *id, a.hook_id));
                 let Ok(ch) = self.channel_mut(*net, id) else { return };
                 ch.hooks.push(HookRec {
                     id: a.hook_id,
@@ -848,8 +858,40 @@ impl Engine {
                 self.mark_wake_dirty(g);
                 self.notice(&b, "--", format!("{nick} removed webhook {name}"));
             }
+            // A member missed a hook's announcement: if I have it, re-announce (staggered,
+            // and only if I may make hooks here; the first announcement clears the rest).
+            AppBody::HookAsk { hook_id } => {
+                if !ch.hooks.iter().any(|h| h.id == hook_id) {
+                    return;
+                }
+                if let Ok(group) = self.load_gref(g) {
+                    self.schedule_announce(g, &group);
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Ask each channel that gets entries from a hook it doesn't have to announce it again
+    /// (`AppBody::HookAsk`), at most once per [`HOOK_ASK_MS`] per hook.
+    pub(super) async fn hook_ask_upkeep(&mut self, net: NetworkId) -> Result<()> {
+        let now = now_ms();
+        let due: Vec<(ChannelId, hook::HookId)> = self
+            .hook_unknown
+            .iter()
+            .filter(|((n, _, _), at)| *n == net && now.saturating_sub(**at) >= HOOK_ASK_MS)
+            .map(|((_, c, h), _)| (*c, *h))
+            .collect();
+        for (c, hook_id) in due {
+            let g = GroupRef::Channel(net, c);
+            if self.channel(net, &c).is_none() {
+                self.hook_unknown.remove(&(net, c, hook_id));
+                continue;
+            }
+            self.hook_unknown.insert((net, c, hook_id), now);
+            self.send_app(&g, AppBody::HookAsk { hook_id }).await?;
+        }
+        Ok(())
     }
 
     /// An entry whose envelope version says it is a hook entry (SPEC §8.12): open it with
@@ -861,13 +903,6 @@ impl Engine {
         let Some(header) = hook::hook_header(&e.sealed) else {
             return Outcome::Invalid("malformed hook entry".into());
         };
-        let Some(h) = self
-            .channel(*net, id)
-            .and_then(|c| c.hooks.iter().find(|h| h.id == header.hook_id))
-            .cloned()
-        else {
-            return Outcome::Invalid("entry for a hook this channel doesn't have".into());
-        };
         let Some(epoch) = mb.epoch.as_ref() else {
             return Outcome::Invalid("hook entry in a mailbox without an epoch".into());
         };
@@ -875,6 +910,24 @@ impl Engine {
         if header.pk_hash != hook::hook_pk_hash(&kp.public_key()) {
             return Outcome::Invalid("hook entry sealed to another epoch's key".into());
         }
+        let Some(h) = self
+            .channel(*net, id)
+            .and_then(|c| c.hooks.iter().find(|h| h.id == header.hook_id))
+            .cloned()
+        else {
+            // Sealed to this epoch's hook key, so someone pointed a hook here that I don't
+            // have: I missed its announcement. Ask the channel for it (hook_ask_upkeep).
+            if let std::collections::hash_map::Entry::Vacant(v) = self.hook_unknown.entry((*net, *id, header.hook_id)) {
+                v.insert(0);
+                self.notice(
+                    &g.buffer(),
+                    "--",
+                    "entries from a webhook this device doesn't know are arriving here; asking the channel to tell it about the hook"
+                        .to_string(),
+                );
+            }
+            return Outcome::Invalid("entry for a hook this channel doesn't have".into());
+        };
         let opened = match hook::open_hook(&kp, &e.sealed, &h.attest_pk) {
             Ok(o) => o,
             Err(err) => return Outcome::Invalid(format!("hook entry: {err}")),

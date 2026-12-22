@@ -187,6 +187,10 @@ pub enum AppBody {
     HookKey(crate::hook::HookRotate),
     /// Channels only: the hook is gone (its creator or an op deleted it at the server).
     HookRemove { hook_id: crate::hook::HookId },
+    /// Channels only: the sender got entries for this hook but doesn't have it (it missed
+    /// the `Hook` message, e.g. on a release that predates webhooks). Anyone who may make a
+    /// hook here and has it re-announces, staggered as after an add. Older clients skip it.
+    HookAsk { hook_id: crate::hook::HookId },
 }
 
 /// Entries in one [`AppBody::EpochSeen`].

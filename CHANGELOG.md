@@ -8,6 +8,15 @@ release lists its commits.
 
 ## Unreleased
 
+### A device that missed a webhook asks for it
+
+A device that was on a release from before webhooks when a hook was added to a channel
+skipped the announcement, and from then on dropped every entry from that hook without a
+word. Now, when entries arrive from a hook it doesn't know, it says so in the channel and
+asks there; the channel's creator or an op who is online announces the hook again, and
+entries show from then on. What was dropped before that comes back with `/device history`
+from one of your devices that had the hook. Members that answer need this release.
+
 ### `/device history` asks every device and says how it goes
 
 `/device history` used to ask one of your other devices, the one that linked this one or else

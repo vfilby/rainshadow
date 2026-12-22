@@ -136,6 +136,43 @@ async fn a_hook_delivers_to_every_member_and_follows_the_epoch() {
     assert!(!has(ch_rec.hooks[0].root.as_ref().unwrap().as_bytes()));
 }
 
+/// A member that missed a hook's announcement (its release predated webhooks, so it skipped
+/// the `Hook` message) says so when entries arrive, asks the channel, and gets the hook from
+/// someone who may make hooks there: later entries show.
+#[tokio::test]
+async fn a_member_that_missed_a_hook_asks_for_it() {
+    let n = setup().await;
+    let ch = n.alice.create_channel(n.net, "#builds", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    n.bob.join_channel(n.net, "#builds").await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let link = HookLink::parse(&n.alice.hook_add(&ch, "ci").await.unwrap()).unwrap();
+    poll_all(&[&n.alice, &n.bob]).await;
+    let bch = chan(&n.bob, n.net, "#builds").await;
+    // What an older release leaves: the channel without the hook.
+    {
+        let mut e = n.bob.inner.engine.lock().await;
+        let g = e.t_chan(n.net, "#builds");
+        let id = g.channel_id().unwrap();
+        e.net_mut(n.net).unwrap().channels.iter_mut().find(|c| cid(c) == id).unwrap().hooks.clear();
+    }
+    assert!(n.bob.hooks(&bch).await.unwrap().is_empty());
+
+    assert!(matches!(sealer_send(&n.t, &link, "build 1 passed").await, HookSubmitOutcome::Appended { .. }));
+    poll_all(&[&n.bob]).await;
+    let said: Vec<String> = n.bob.history(&bch, 50).await.unwrap().into_iter().filter(|l| l.kind == LineKind::Notice).map(|l| l.text).collect();
+    assert!(said.iter().any(|t| t.starts_with("entries from a webhook this device doesn't know")), "{said:?}");
+    for _ in 0..4 {
+        poll_all(&[&n.alice, &n.bob]).await;
+    }
+    assert_eq!(n.bob.hooks(&bch).await.unwrap().len(), 1, "alice re-announced the hook");
+    assert!(n.bob.inner.engine.lock().await.hook_unknown.is_empty());
+
+    assert!(matches!(sealer_send(&n.t, &link, "build 2 passed").await, HookSubmitOutcome::Appended { .. }));
+    poll_all(&[&n.alice, &n.bob]).await;
+    assert_eq!(hook_lines(&n.bob, &bch, "ci").await, vec!["build 2 passed"]);
+}
+
 /// History a device gets from my other one (SPEC §8.10) includes webhook entries: in a
 /// channel only a hook posts to, that's all there is to see.
 #[tokio::test]
