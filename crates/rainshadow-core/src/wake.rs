@@ -441,7 +441,12 @@ impl Engine {
         ts_ms: u64,
         c: WakeCap,
     ) {
-        if self.my_member(g.net()).is_ok_and(|me| me == sender) || !c.is_valid() {
+        // My other device's cap is kept too, for webhooks: a hook's wake registration is one
+        // set per hook, so each of my devices must list all of mine that asked, or the last
+        // to register drops the rest (SPEC §8.12). My own messages never wake them:
+        // fan_out_wakes skips my member.
+        let mine = self.my_member(g.net()).is_ok_and(|me| me == sender);
+        if (mine && device.is_none()) || !c.is_valid() {
             return;
         }
         let now = now_ms();
@@ -458,7 +463,8 @@ impl Engine {
                 (Some(s), Some(seed)) => pw::claim_sender_token(&SenderKey::from_seed(seed.0), s),
                 _ => None,
             };
-            if slot.is_none() && ts_ms >= rec.wake.sender_said_ms {
+            // My devices give each other no slot (apply_wake_sender): nothing to say again.
+            if slot.is_none() && !mine && ts_ms >= rec.wake.sender_said_ms {
                 // Made after I last said my key, without me: they joined since (or blocked
                 // me). Say it again; a cap made before that needs nothing new from me.
                 rec.wake.sender_unheard = true;

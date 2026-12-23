@@ -481,3 +481,40 @@ async fn hook_entries_can_wake_members_who_asked() {
     poll_all(&[&n.alice, &n.bob]).await;
     assert!(n.t.hook_wakes(&link.hook_id).is_empty(), "{:?}", n.t.hook_wakes(&link.hook_id).len());
 }
+
+/// alice has a desktop and a phone, both asking for everything in #builds. The hook's wake
+/// registration is one set, so each of her devices must list both: one that listed only
+/// itself dropped the other whenever it registered last.
+#[tokio::test]
+async fn hook_entries_wake_every_device_of_mine_that_asked() {
+    use super::devices_tests::{link_device, settle};
+    use crate::push::PushSettings;
+    use rainshadow_proto::wake::{ApnsEnv, KeyPair, PreviewTier, WakeLevel, open_cap};
+    let n = setup().await;
+    let relay = KeyPair::generate();
+    let push = |token: u8| PushSettings {
+        relay_url: "https://relay.test".into(),
+        relay_key_id: 3,
+        relay_public_key: relay.public_key(),
+        address: rainshadow_proto::wake::PushAddress::apns(vec![token; 32], ApnsEnv::Sandbox),
+        tier: PreviewTier::Activity,
+        level: WakeLevel::All,
+    };
+    let ch = n.alice.create_channel(n.net, "#builds", false).await.unwrap();
+    poll_all(&[&n.alice, &n.bob, &n.carol]).await;
+    let link = HookLink::parse(&n.alice.hook_add(&ch, "ci").await.unwrap()).unwrap();
+    let phone = n.dave().await;
+    link_device(&n, &n.alice, &phone).await;
+    settle(&[&n.alice, &phone, &n.bob, &n.carol]).await;
+    n.alice.set_push(Some(push(0x11))).await.unwrap();
+    phone.set_push(Some(push(0x22))).await.unwrap();
+    settle(&[&n.alice, &phone]).await;
+    let mut tokens: Vec<Vec<u8>> = n
+        .t
+        .hook_wakes(&link.hook_id)
+        .iter()
+        .map(|w| open_cap(&relay, &w.cap.0).expect("a cap sealed to the relay").address.key().to_vec())
+        .collect();
+    tokens.sort();
+    assert_eq!(tokens, vec![vec![0x11; 32], vec![0x22; 32]], "both of alice's devices are woken");
+}

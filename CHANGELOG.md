@@ -8,6 +8,14 @@ release lists its commits.
 
 ## Unreleased
 
+### Webhook entries wake all of your devices
+
+With notifications set to everything in a channel with a webhook, only one of your devices
+was woken for its entries: each device told the server to wake itself and other people but
+not your other devices, and the server keeps one list per hook, so the device that told it
+last won. Each device now lists all of yours that asked. Every one of your devices needs this
+release.
+
 ### A device that missed a webhook asks for it
 
 A device that was on a release from before webhooks when a hook was added to a channel

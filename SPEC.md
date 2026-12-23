@@ -1911,7 +1911,10 @@ them toward the join cap, so a channel with a webhook needs every member on this
 **Wakes** (§8.9). Members give each hook's wake key a sender slot in their caps, like a
 device's. A member registers, per hook, the caps whose level is `All` with the hook's slot
 (`PUT /v2/n/hook/wake`, signed by the current pointer's member key; replaced when the set
-changes). After an entry lands, the server unmasks the hook's slot token in each cap with
+changes). The set is the caps of every device in the channel, its own member's other
+devices included: each registration replaces the last, so a device that left out its
+siblings (releases before this one) dropped them. A device keeps its siblings' caps only for
+this; its own messages wake none of them. After an entry lands, the server unmasks the hook's slot token in each cap with
 the hook's wake seed and posts a wake (no preview) to the cap's relay, if the relay is on
 `--push-relays`. The relay rate-limits the hook's slot like any sender's.
 
