@@ -102,6 +102,17 @@ describe("dispatch", () => {
     expect(app.current!.lines.find((l) => l.id === theirs.id)!.reactions).toEqual([]);
   });
 
+  it("/network invite <note> hands the note to the dialog, which mints the link", async () => {
+    const { be, app, here } = await boot();
+    const net = app.networks[0]!.id;
+    const before = (await be.invites(net)).length;
+    expect(await submit(app, "/network invite jeeves the butler", here())).toBeNull();
+    expect(app.dialog).toMatchObject({ kind: "invite", network: net, nick: "jeeves the butler" });
+    expect(app.dialog!.value).not.toBe("list");
+    // dispatch mints nothing itself: a link minted here would never be shown
+    expect(await be.invites(net)).toHaveLength(before);
+  });
+
   it("commands with a GUI equivalent open dialogs", async () => {
     const { app, here } = await boot();
     await submit(app, "/network invite", here());

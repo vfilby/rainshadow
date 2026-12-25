@@ -604,12 +604,10 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
       app.open({ kind: "privacy", network: t.buffer.kind === "status" ? app.networks[0]?.id : t.buffer.network, value });
       return;
     }
-    case "network_invite_note": {
-      const net = needNet(t);
-      await be.createInviteWithNote(net, cmd.args);
-      app.open({ kind: "invite", network: net, value: "list" });
+    case "network_invite_note":
+      // The dialog mints it, so the link lands on its Copy step instead of being thrown away.
+      app.open({ kind: "invite", network: needNet(t), nick: cmd.args });
       return;
-    }
     case "why": {
       const b = needChat(t);
       const id = await resolve(app, b, cmd.args);

@@ -290,6 +290,24 @@ test.describe("invite (REDESIGN §7)", () => {
     await expect(row).toContainText("used: someone was admitted");
   });
 
+  test("/network invite <note> lands on the link, not the invites list", async ({ page }) => {
+    await shell(page);
+    await jpod(page);
+    await page.getByTestId("composer").fill("/network invite jeeves");
+    await page.getByTestId("composer").press("Enter");
+    const dlg = page.getByTestId("invite-dialog");
+    await expect(dlg).toContainText("Invite jeeves to jpod");
+    await expect(page.getByTestId("invites-list")).toHaveCount(0);
+    const link = await page.getByTestId("invite-link").inputValue();
+    expect(link).toMatch(/^rainshadow:\/\/127\.0\.0\.1:7878\/join\?v=3&/);
+    await page.getByTestId("copy-invite").click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
+    // exactly one invite was made, and it carries the note
+    await page.getByTestId("see-invites").click();
+    await expect(page.getByTestId("invite-row")).toHaveCount(1);
+    await expect(page.getByTestId("invite-row")).toContainText("jeeves");
+  });
+
   test("cancel mints nothing; unused invites can be revoked", async ({ page }) => {
     await shell(page);
     await page.keyboard.press("ControlOrMeta+i");

@@ -28,7 +28,7 @@
 {#if app.dialog && d}
   {#key d}
     {#if d.kind === "invite" && d.network}
-      <InviteDialog network={d.network} initial={d.value === "list" ? "list" : "who"} />
+      <InviteDialog network={d.network} initial={d.value === "list" ? "list" : "who"} mintFor={d.nick} />
     {:else if d.kind === "new_channel" && d.network}
       <NewChannelDialog network={d.network} initial={d.value ?? ""} />
     {:else if d.kind === "directory" && d.network}

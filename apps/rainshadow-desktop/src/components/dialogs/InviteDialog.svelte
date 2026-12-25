@@ -21,13 +21,15 @@
 
   type Invite = InviteDto & { note?: string | null };
 
-  let { network, initial = "who" }: { network: string; initial?: "who" | "list" } = $props();
+  // mintFor: /network invite <note> skips step 1 and mints straight away for that note.
+  let { network, initial = "who", mintFor }: { network: string; initial?: "who" | "list"; mintFor?: string } = $props();
   const app = useApp();
   const net = $derived(app.net(network));
 
   // svelte-ignore state_referenced_locally
   let step = $state<"who" | "send" | "list">(initial);
-  let note = $state("");
+  // svelte-ignore state_referenced_locally
+  let note = $state(mintFor ?? "");
   let link = $state<string | null>(null);
   let madeMs = $state(0);
   let mine = $state<Invite | null>(null);
@@ -56,7 +58,8 @@
   }
 
   onMount(() => {
-    void refreshInvites();
+    if (note.trim()) void mint();
+    else void refreshInvites();
   });
 
   async function mint(e?: SubmitEvent) {

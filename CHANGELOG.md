@@ -29,6 +29,12 @@ The gateway decrypts and stores everything in the bot's channels. Run it where y
 those messages, not on the host of your rainshadow server, which is built to see none of
 them. The wiki page "Bots" covers setup, both kinds of bot program, and that choice.
 
+### `/network invite <name>` shows the link
+
+In the desktop app, `/network invite jeeves` made an invite, threw its link away, and
+showed the invites list, leaving an unused invite you couldn't send. It now opens the invite
+dialog on the Copy step with the new link, like Invite someone… does.
+
 ### Webhook entries wake all of your devices
 
 With notifications set to everything in a channel with a webhook, only one of your devices
