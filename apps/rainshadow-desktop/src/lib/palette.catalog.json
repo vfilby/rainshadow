@@ -272,7 +272,7 @@
   {
     "name": "device history",
     "usage": "/device history [days]",
-    "what": "fetch older history from your other device",
+    "what": "fetch older history from your other devices",
     "args": "optional"
   },
   {

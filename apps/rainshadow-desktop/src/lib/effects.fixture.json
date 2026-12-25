@@ -1247,11 +1247,11 @@
     {
       "empty": {
         "name": "device history",
-        "preview": "Asks one of your other devices on this network for the history it has from the last few days, sealed for your devices only, and merges it into this device's.",
+        "preview": "Asks your other devices on this network for the history they have from the last few days; whichever is open answers first, sealed for your devices only, and it is merged into this device's. Notices here say how it goes.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Asks one of your other devices on this network for the history it has from the last few days, sealed for your devices only, and merges it into this device's."
+            "text": "Asks your other devices on this network for the history they have from the last few days; whichever is open answers first, sealed for your devices only, and it is merged into this device's. Notices here say how it goes."
           },
           {
             "label": "who sees what",
@@ -1270,11 +1270,11 @@
       },
       "sample": {
         "name": "device history",
-        "preview": "Asks one of your other devices on jpod for the history it has from the last few days, sealed for your devices only, and merges it into this device's.",
+        "preview": "Asks your other devices on jpod for the history they have from the last few days; whichever is open answers first, sealed for your devices only, and it is merged into this device's. Notices here say how it goes.",
         "rows": [
           {
             "label": "what happens",
-            "text": "Asks one of your other devices on jpod for the history it has from the last few days, sealed for your devices only, and merges it into this device's."
+            "text": "Asks your other devices on jpod for the history they have from the last few days; whichever is open answers first, sealed for your devices only, and it is merged into this device's. Notices here say how it goes."
           },
           {
             "label": "who sees what",
@@ -1292,7 +1292,7 @@
         "undo": "local"
       },
       "template": {
-        "effect": "Asks one of your other devices on {network} for the history it has from the last few days, sealed for your devices only, and merges it into this device's.",
+        "effect": "Asks your other devices on {network} for the history they have from the last few days; whichever is open answers first, sealed for your devices only, and it is merged into this device's. Notices here say how it goes.",
         "name": "device history",
         "person": null,
         "seen_by": "Only your devices.",
