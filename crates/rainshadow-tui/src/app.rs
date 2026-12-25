@@ -3617,9 +3617,21 @@ impl App {
             Command::Whois(nick) => {
                 let net = self.need_net()?;
                 let m = be.whois(net, &nick).await?;
-                self.info(&format!("{}{}{}", m.nick, if m.op { " (op)" } else { "" }, if m.is_me { " (you)" } else { "" }));
+                self.info(&format!(
+                    "{}{}{}{}",
+                    m.nick,
+                    if m.op { " (op)" } else { "" },
+                    if m.bot.is_some() { " (bot)" } else { "" },
+                    if m.is_me { " (you)" } else { "" }
+                ));
                 self.info(&format!("  member      {}", m.id.to_hex()));
                 self.info(&format!("  fingerprint {}", m.fingerprint.grouped()));
+                if let Some(about) = &m.bot {
+                    if !about.is_empty() {
+                        self.info(&format!("  bot         {}", one_line(about)));
+                    }
+                    self.info("  whoever runs this bot can read every channel it is in");
+                }
             }
             Command::Query(nick) => {
                 let net = self.need_net()?;

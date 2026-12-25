@@ -1936,6 +1936,77 @@ pointer stale across more than one epoch loses the entries sealed to the epochs 
 The sealer's operator (or the provider itself, for source-sealed hooks) sees payloads; the
 server never does.
 
+### 8.13 Bots (`rainshadow-bot`, `AppBody::Bot`)
+
+A bot is an ordinary member: its own identity and leaf, joined on an invite link, added to
+channels with `/invite` (secret channels) or by joining (listed ones). No protocol object is
+new except the mark. What makes it a bot is how it runs: `rainshadow-bot run` keeps a client
+online without a UI and serves a local HTTP API to a separate **bot program**, which decides
+what the bot says and never handles keys or MLS. Webhooks (§8.12) are write-only and keep
+content from everyone but the sealer; a bot reads and answers, so its gateway holds the
+plaintext of every channel it is in.
+
+**The mark.** A client opened with `ClientConfig::bot = Some(about)` sends `AppBody::Bot
+{about}` (appended variant; older clients skip it) in each network group: at bootstrap, on
+the next pass after an upgrade, and again after each newcomer's `Nick` (the newcomer can't
+read what was said before its Welcome), like `MultiDevice` (§3.2). `about` is at most
+`MAX_BOT_ABOUT` (200) bytes, stripped of control and format characters. Receivers keep
+`(member, about)` per network (`bots`), show `Member::bot`, append " (bot)" to the member's
+join notices in channels, and say once in the network buffer: "*nick* is a bot: whoever runs
+it can read every channel it is in". The mark is a claim: a bot that doesn't send it looks
+like a person, and a person's client could send it. It tells honest members what they're
+talking to; it is not a control.
+
+**The gateway** (`crates/rainshadow-bot`). `rainshadow-bot join <invite link> --nick <nick>`
+makes the identity and waits for the Welcome (the op who made the link must be online, §7.2).
+`rainshadow-bot run` opens the client (data dir encrypted under `--passcode-file` /
+`--passcode-cmd`, or plaintext with `--no-encrypt`, §9.1) and serves, behind one bearer token
+of at least 32 characters (`--token-file`, `RAINSHADOW_BOT_TOKEN`), on `--listen` (default
+`127.0.0.1:7880`):
+
+| Route | Body | Does |
+|---|---|---|
+| `GET /v1/me` | | version, networks, scope |
+| `GET /v1/buffers` | | buffers in scope (`BufferDto`) |
+| `GET /v1/events[?since=N]` | | server-sent events `{id, event: EventDto}`; `since` or `Last-Event-ID` replays from a ring of the last 1024; `{lagged: true}` when some were lost |
+| `POST /v1/resolve` | `{network?, name}` | `#name` → `BufferRef` |
+| `POST /v1/history` | `{buffer, before?, limit?}` | `HistoryPageDto`, at most 500 lines |
+| `POST /v1/thread` | `{buffer, root}` | the thread's lines |
+| `POST /v1/members` | `{buffer}` | `MemberDto`s |
+| `POST /v1/send` | `{buffer, text, reply_to?, action?}` | `{id}` |
+| `POST /v1/edit`, `/v1/react`, `/v1/topic` | | as the commands |
+| `POST /v1/join` | `{network?, name}` | join a listed channel |
+| `POST /v1/part`, `/v1/query` | | leave; open a direct message |
+| `GET /healthz` | | `ok`, no token |
+
+Buffers, lines and errors are the GUI DTOs (`rainshadow-dto`), so a bot program echoes an
+event's `line.buffer` back. `network` may be left out while the bot is on one network.
+Events forwarded are lines, line updates and removals, buffer opens, closes and renames,
+topics, membership changes, network joins and leaves, connectivity and errors; unread
+counts, devices, recovery, notifications and key comparisons are the gateway's own
+housekeeping and stay in.
+
+**Scope.** `--channel <name>` (repeatable) limits the API to those channels: `#name`
+matches the listed channel and any secret channel of that name, `#name~tag` one channel.
+With a list, network and status buffers are out too. `--no-queries` leaves direct messages
+out; `--read-only` refuses every write route (403 `read_only`). Out-of-scope buffers answer
+403 `out_of_scope`, their events are dropped before numbering, and `join` refuses an
+out-of-scope name before joining. The scope limits what the API hands out, not what the
+gateway decrypts and stores: it is a member of every channel it was added to.
+
+**Forward mode.** With `--forward <url> --forward-secret <s>` the gateway POSTs each event
+(the same JSON) to the URL, in order, except the bot's own lines, with
+`X-Rainshadow-Timestamp: <unix seconds>` and `X-Rainshadow-Signature: sha256=<hex
+HMAC-SHA256(s, "<ts>.<body>")>`. A `2xx` answer to a message whose body is `{"text": …,
+"thread"?: bool, "action"?: bool}` is posted in the same buffer (in the message's thread with
+`thread`). Server errors and timeouts are retried three times; a `4xx` is not.
+
+**Where it runs.** The gateway's host, and whoever controls it, can read every message in
+the bot's channels and holds their history on disk. Running it on the same host as
+`rainshadow-server` puts that plaintext beside the one component that is designed never to
+see it (§13), so a compromise of that host exposes those channels' content and not only
+metadata. Run it where the members would keep their own messages.
+
 ## 9. Client local storage
 
 `--data-dir`, default `~/Library/Application Support/rainshadow` (`dirs::data_dir()/rainshadow`):
@@ -2234,6 +2305,7 @@ opened and unlocked. Nothing is fetched in the background.
 | Android notifications through UnifiedPush only; the relay and core take FCM addresses but the Android app has no FCM path | `firebase-messaging` behind a build flag: FCM where Play services exist, UnifiedPush elsewhere |
 | The push relay trusts DNS once per Web Push (a rebinding window of one request to a private host) | Pin the resolved address for the connection; or require `--webpush-hosts` |
 | Webhooks (§8.12): a channel with a hook needs every member on a release that knows them (older clients count hook entries toward the join cap and heal the epoch); a pointer stale across several epochs loses entries; only the hook's maker can reclaim or show the link | A `HooksCapable` announce gating `/hook add` like `MultiDevice`; keeping the last few epochs' hook keys; a root held by every op |
+| Bots (§8.13): the bot mark is the bot's own claim; the gateway's scope limits its API, not what it decrypts; one token gives the whole API | A bot role in the credential, granted by an op and checked like op status; channels that refuse bots; per-route tokens |
 
 ## 13. What the server learns (POC)
 
@@ -2294,6 +2366,10 @@ opened and unlocked. Nothing is fetched in the background.
   §13.2), which say how many devices want waking there. It never sees the payload: the
   sealer encrypts it to the epoch's hook key before it arrives. It never learns the hook's
   token (a hash), its root, delegated or attestation keys.
+* **Bots** (§8.13): nothing new on the wire; a bot is a member and its gateway a client. It
+  polls around the clock from one place, so its traffic stands out from people's, who come
+  and go. If the gateway runs on the server's host, whoever runs that host has the gateway's
+  data dir and memory: the plaintext of every channel the bot is in.
 * It **never** sees member IDs, nicks, group IDs, epochs (beyond a hooked channel's commit
   count), network or channel names, topics, member lists or message content.
 

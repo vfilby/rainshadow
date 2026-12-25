@@ -1,0 +1,53 @@
+# rainshadow-bot (the bot gateway) with Docker Compose. See the wiki page "Bots".
+#
+#   openssl rand -hex 32 > docker/bot-token          # the bot API's bearer token
+#   openssl rand -base64 24 > docker/bot-passcode    # encrypts the bot's data dir
+#   docker compose -f docker/bot.compose.yaml run --rm bot join '<invite link>' --nick orcabot
+#   docker compose -f docker/bot.compose.yaml up -d
+#
+# The gateway decrypts every message in every channel the bot is in, and keeps that history
+# in its volume. Run it where you'd keep the messages themselves: not on the host that runs
+# rainshadow-server, whose whole point is that it never sees them. Your bot program talks to
+# http://127.0.0.1:7880 (or http://bot:7880 from another service in this file).
+
+name: rainshadow-bot
+
+services:
+  bot:
+    image: ${RAINSHADOW_BOT_IMAGE:-ghcr.io/vfilby/rainshadow-bot}:${RAINSHADOW_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: docker/bot.Dockerfile
+    restart: unless-stopped
+    environment:
+      RAINSHADOW_BOT_TOKEN_FILE: /run/secrets/bot_token
+      RAINSHADOW_BOT_PASSCODE_FILE: /run/secrets/bot_passcode
+      # Shown to members next to the bot mark: what the bot does, and who runs it.
+      RAINSHADOW_BOT_ABOUT: ${RAINSHADOW_BOT_ABOUT:-}
+      # Forward mode: POST every event to your bot program instead of it reading the stream.
+      RAINSHADOW_BOT_FORWARD_URL: ${RAINSHADOW_BOT_FORWARD_URL:-}
+      RAINSHADOW_BOT_FORWARD_SECRET: ${RAINSHADOW_BOT_FORWARD_SECRET:-}
+      RUST_LOG: ${RUST_LOG:-info}
+    secrets:
+      - bot_token
+      - bot_passcode
+    volumes:
+      - data:/data
+    ports:
+      - "127.0.0.1:${RAINSHADOW_BOT_HOST_PORT:-7880}:7880"
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 256m
+    stop_grace_period: 10s
+
+secrets:
+  bot_token:
+    file: ${RAINSHADOW_BOT_TOKEN_FILE:-./bot-token}
+  bot_passcode:
+    file: ${RAINSHADOW_BOT_PASSCODE_FILE:-./bot-passcode}
+
+volumes:
+  data:

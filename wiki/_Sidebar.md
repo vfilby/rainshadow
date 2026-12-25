@@ -11,6 +11,7 @@
 - [Recovery key](Recovery-key)
 - [Notifications](Notifications)
 - [Webhooks](Webhooks)
+- [Bots](Bots)
 - [Protect your data](Protect-your-data)
 - [Verify identities](Verify-identities)
 

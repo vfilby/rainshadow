@@ -505,6 +505,12 @@ pub struct NetworkRec {
     /// I announced `MultiDevice` here.
     #[serde(default)]
     pub md_announced: bool,
+    /// Members that said they are bots, with their description (SPEC §8.13).
+    #[serde(default)]
+    pub bots: Vec<(MemberId, String)>,
+    /// I announced `Bot` here (bots only; reset when someone joins).
+    #[serde(default)]
+    pub bot_announced: bool,
     /// My KeyPackage stores hold only KeyPackages that can join a channel with the
     /// invite-only lock (SPEC §8.1a). False in state from before the lock: those stores are
     /// emptied and refilled once.

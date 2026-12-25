@@ -152,18 +152,37 @@ docker compose -f docker/push.compose.yaml run --rm push key list   # …whose p
 * For development without Apple: `docker run --rm -p 127.0.0.1:7979:7979 -v push-data:/data
   ghcr.io/vfilby/rainshadow-push` logs pushes instead of sending them.
 
+## Bot gateway
+
+`ghcr.io/vfilby/rainshadow-bot` (`docker/bot.Dockerfile`) runs a bot: an always-on member
+that your own program drives over a local HTTP API (SPEC §8.13, wiki page "Bots"). Same
+shape as the other images, with a health check (`rainshadow-bot health`). Its state is the
+bot's data dir in `/data/bot`, encrypted with the passcode in the `bot_passcode` secret.
+
+```sh
+openssl rand -hex 32 > docker/bot-token
+openssl rand -base64 24 > docker/bot-passcode
+docker compose -f docker/bot.compose.yaml run --rm bot join '<invite link>' --nick orcabot
+docker compose -f docker/bot.compose.yaml up -d
+```
+
+The gateway decrypts every message in the bot's channels and keeps their history in its
+volume. Running it on the same host as `rainshadow-server` puts that content next to a
+server that is meant to see none of it; prefer a machine you'd keep the messages on.
+
 ## Building and publishing
 
 ```sh
 docker build -f docker/Dockerfile -t rainshadow-server .        # local, this machine's arch
 docker build -f docker/push.Dockerfile -t rainshadow-push .     # the push relay
+docker build -f docker/bot.Dockerfile -t rainshadow-bot .       # the bot gateway
 docker compose -f docker/compose.yaml up -d --build             # build and run from source
 scripts/publish-image.sh 0.1.0                                  # release: amd64 + arm64, pushed
 ```
 
-`publish-image.sh` rebuilds both images from a release tag (not your checkout) and needs
+`publish-image.sh` rebuilds the images from a release tag (not your checkout) and needs
 `docker login ghcr.io` once. CI (`.github/workflows/images.yml`) runs the server-side
-tests (`docker/test.Dockerfile`) and builds both images on every push to main, which is a
+tests (`docker/test.Dockerfile`) and builds the images on every push to main, which is a
 release: tags `X.Y.Z` (scripts/version.sh), `X.Y`, `latest`, `main` and `sha-…`, pushed to
 GHCR with the workflow's own token. Each architecture builds natively on its own runner
 (amd64 and arm64, no emulation) and the two are joined into one multi-arch index per image.

@@ -325,6 +325,9 @@ pub struct MemberDto {
     pub is_me: bool,
     /// Whether I compared their fingerprint with them, on this Mac (`mark_compared`).
     pub compared: ComparedDto,
+    /// They said they are a bot (SPEC §8.13), with this description (may be empty);
+    /// `null` for people. Whoever runs a bot can read every channel it is in.
+    pub bot: Option<String>,
 }
 
 impl From<&Member> for MemberDto {
@@ -336,6 +339,7 @@ impl From<&Member> for MemberDto {
             fingerprint: m.fingerprint.grouped(),
             is_me: m.is_me,
             compared: m.compared.into(),
+            bot: m.bot.as_deref().map(clean),
         }
     }
 }

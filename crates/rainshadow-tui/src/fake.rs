@@ -257,6 +257,7 @@ fn member(seed: u64, nick: &str, op: bool, me: bool) -> Member {
         devices: vec![Fingerprint(bytes(seed + 77))],
         is_me: me,
         compared: Default::default(),
+        bot: None,
     }
 }
 

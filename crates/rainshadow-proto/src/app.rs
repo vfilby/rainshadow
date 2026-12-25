@@ -191,7 +191,18 @@ pub enum AppBody {
     /// the `Hook` message, e.g. on a release that predates webhooks). Anyone who may make a
     /// hook here and has it re-announces, staggered as after an add. Older clients skip it.
     HookAsk { hook_id: crate::hook::HookId },
+
+    // ---- bots (SPEC §8.13) ----
+    /// Network group: the sender is a bot, an always-on member run by a gateway
+    /// (`rainshadow-bot`). `about`: what it does, as its operator put it (at most
+    /// [`MAX_BOT_ABOUT`] bytes, may be empty). Said once per network and again after each
+    /// newcomer joins. A claim, not a proof: a client that doesn't send it looks human.
+    /// Older clients skip it.
+    Bot { about: String },
 }
+
+/// Longest [`AppBody::Bot`] `about`, in bytes.
+pub const MAX_BOT_ABOUT: usize = 200;
 
 /// Entries in one [`AppBody::EpochSeen`].
 pub const MAX_EPOCH_CLAIMS: usize = 64;
@@ -484,8 +495,12 @@ mod tests {
         assert_eq!(rc.encode()[idx_at], 27, "recovery messages come after former members");
         let ra = AppMessage::new(AppBody::RecoveryAccount { public_key: vec![1; 8], proof: None, gating: Some(true) });
         let b = ra.encode();
-        assert_eq!(b[idx_at], 31, "appended last");
+        assert_eq!(b[idx_at], 31);
         assert_eq!(AppMessage::decode(&b).unwrap(), ra);
+        let bot = AppMessage::new(AppBody::Bot { about: "CI results".into() });
+        let b = bot.encode();
+        assert_eq!(b[idx_at], 38, "appended last");
+        assert_eq!(AppMessage::decode(&b).unwrap(), bot);
     }
 
     #[test]

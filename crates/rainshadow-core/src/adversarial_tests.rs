@@ -1648,3 +1648,6 @@ mod gossip_tests;
 
 #[path = "hooks_tests.rs"]
 mod hooks_tests;
+
+#[path = "bots_tests.rs"]
+mod bots_tests;

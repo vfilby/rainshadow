@@ -108,6 +108,7 @@
           <span class="l1">
             <span class="op" title={m.op ? "op" : undefined}>{m.op ? "@" : ""}</span>
             <span class="nick" class:me={m.is_me} style:color={nickColorVar(m.nick)}>{m.nick}</span>
+            {#if m.bot !== null}<span class="bot" title="whoever runs this bot can read every channel it is in" data-testid="nick-bot">bot</span>{/if}
             {#if app.settings.dev_mode}<span class="dfp" title={m.fingerprint} data-testid="nick-fp">{m.fingerprint.replace(/\s+/g, "").slice(0, 8)}</span>{/if}
             <span class="state" class:yes={cmp === "yes"} class:changed={cmp === "changed"}>
               {#if m.is_me}you{:else if cmp === "yes"}<Icon name="check" size={12} />{comparedCopy.mark}{:else if cmp === "changed"}key changed{:else}{comparedCopy.never}{/if}
@@ -119,6 +120,11 @@
           <div class="pop" role="group" aria-label="About {m.nick}">
             <div class="label">fingerprint</div>
             <div class="fp">{m.fingerprint}</div>
+            {#if m.bot !== null}
+              <div class="label">bot</div>
+              {#if m.bot}<p class="small">{m.bot}</p>{/if}
+              <p class="small muted">Whoever runs this bot can read every channel it is in.</p>
+            {/if}
             {#if !m.is_me && buffer.kind !== "status"}
               {#if cmp === "changed"}
                 <p class="warn">{comparedCopy.changed(m.nick)}</p>
@@ -220,6 +226,14 @@
   }
   .nick.me {
     font-weight: 700;
+  }
+  .bot {
+    margin-left: 6px;
+    padding: 0 4px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
   }
   .dfp {
     margin-left: 6px;

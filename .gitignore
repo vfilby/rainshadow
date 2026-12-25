@@ -2,6 +2,9 @@ target
 .demo/
 .claude/
 docker/.env
+# The bot gateway's API token and data-dir passcode (docker/bot.compose.yaml). Never commit them.
+docker/bot-token
+docker/bot-passcode
 .DS_Store
 # The push relay's APNs auth key (docker/README.md puts it at docker/apns.p8). Never commit it.
 *.p8

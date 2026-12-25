@@ -8,6 +8,27 @@ release lists its commits.
 
 ## Unreleased
 
+### Bots
+
+`rainshadow-bot` runs a bot: a member with its own identity that a program of yours drives
+instead of a person. It joins a network on an invite link (`rainshadow-bot join`), you add
+it to channels with `/invite`, and `rainshadow-bot run` keeps it online and serves a small
+HTTP API on `127.0.0.1:7880`: an event stream, and routes to post, reply, react, read
+history, and join or leave channels. A bot program that is a single web handler can have
+each event POSTed to it instead, signed with HMAC-SHA256, and answer with what to post.
+`--channel`, `--no-queries` and `--read-only` narrow what the API hands out. The gateway is
+in the Linux tarballs and the image `ghcr.io/vfilby/rainshadow-bot`
+(`docker/bot.compose.yaml`).
+
+Members see a bot marked as one: `(bot)` in `/whois` and in channel join notices, **bot** in
+the nick list (terminal) and member list (desktop), and a note in the network buffer, the
+first time, that whoever runs it can read every channel it is in. The mark is the bot's own
+claim. Clients from before this release show a bot as an ordinary member.
+
+The gateway decrypts and stores everything in the bot's channels. Run it where you'd keep
+those messages, not on the host of your rainshadow server, which is built to see none of
+them. The wiki page "Bots" covers setup, both kinds of bot program, and that choice.
+
 ### Webhook entries wake all of your devices
 
 With notifications set to everything in a channel with a webhook, only one of your devices

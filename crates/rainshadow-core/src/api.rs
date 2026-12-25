@@ -67,6 +67,9 @@ pub struct ClientConfig {
     /// rollback counter got (SPEC §9.1, #28). `None`: a whole-dir rollback or a planted
     /// plaintext dir isn't caught. Apps pass the Keychain or a [`crate::atrest::FileAnchor`].
     pub at_rest_anchor: Option<Arc<dyn crate::atrest::AtRestAnchor>>,
+    /// This client is a bot (SPEC §8.13): it says so on every network it is on, with this
+    /// description (may be empty), and members see it marked as one. `None` for people.
+    pub bot: Option<String>,
 }
 
 impl ClientConfig {
@@ -88,6 +91,7 @@ impl ClientConfig {
             wake_jitter: Duration::from_secs(3),
             wake_sink: None,
             at_rest_anchor: None,
+            bot: None,
         }
     }
 }
@@ -250,6 +254,9 @@ pub struct Member {
     pub is_me: bool,
     /// C18: my local compared mark for them (never for me).
     pub compared: Compared,
+    /// SPEC §8.13: they said they are a bot, with this description (may be empty). Whoever
+    /// runs a bot's gateway can read every channel it is in. `None`: no such claim.
+    pub bot: Option<String>,
 }
 
 /// One of my devices on a network (SPEC §3.2).

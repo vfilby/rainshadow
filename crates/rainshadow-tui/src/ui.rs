@@ -835,10 +835,13 @@ fn draw_nicklist(f: &mut Frame, app: &App, area: Rect) {
             Compared::KeyChanged { .. } => (" new key!", Style::default().fg(theme::danger()).add_modifier(Modifier::BOLD)),
             Compared::Never => ("", Style::default()),
         };
-        let room = inner_w.saturating_sub(1 + mark.width());
+        // SPEC §8.13: a bot's gateway reads the channel; say which members are bots.
+        let bot = if m.bot.is_some() { " bot" } else { "" };
+        let room = inner_w.saturating_sub(1 + mark.width() + bot.width());
         lines.push(Line::from(vec![
             Span::styled(prefix, Style::default().fg(theme::sage()).add_modifier(Modifier::BOLD)),
             Span::styled(format::truncate(&nick, room.max(4)), st),
+            Span::styled(bot, Style::default().fg(theme::muted())),
             Span::styled(mark, mark_st),
         ]));
     }

@@ -434,7 +434,7 @@ export class MockBackend implements Backend {
   // ----- world building -----
 
   private member(nick: string, op: boolean, isMe: boolean): MemberDto {
-    return { id: `m-${nick}-${hex(6)}`, nick, op, fingerprint: fp(), is_me: isMe, compared: { state: "never" } };
+    return { id: `m-${nick}-${hex(6)}`, nick, op, fingerprint: fp(), is_me: isMe, compared: { state: "never" }, bot: null };
   }
 
   private addNet(name: string, nick: string, op: boolean, others: MemberDto[]): Net {

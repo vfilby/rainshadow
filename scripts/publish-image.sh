@@ -4,10 +4,11 @@
 #   docker login ghcr.io          # once
 #   scripts/publish-image.sh 0.2.0
 #
-# Images: rainshadow-server (docker/Dockerfile) and rainshadow-push (docker/push.Dockerfile,
-# skipped for tags from before it existed). Each gets NAME:X.Y.Z, NAME:X.Y and NAME:latest.
+# Images: rainshadow-server (docker/Dockerfile), rainshadow-push (docker/push.Dockerfile) and
+# rainshadow-bot (docker/bot.Dockerfile); the last two are skipped for tags from before they
+# existed. Each gets NAME:X.Y.Z, NAME:X.Y and NAME:latest.
 # Builds from the tag's tree (a clean worktree), never from whatever is checked out.
-# REGISTRY defaults to GHCR (ghcr.io); IMAGES="server" (or "push") builds just one.
+# REGISTRY defaults to GHCR (ghcr.io); IMAGES="server" (or "push", "bot") builds just one.
 set -euo pipefail
 
 VERSION="${1:-}"
@@ -18,7 +19,7 @@ fi
 MINOR="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
 TAG="v$VERSION"
 REGISTRY="${REGISTRY:-ghcr.io/vfilby}"
-IMAGES="${IMAGES:-server push}"
+IMAGES="${IMAGES:-server push bot}"
 PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -40,6 +41,7 @@ for which in $IMAGES; do
   case "$which" in
     server) dockerfile=docker/Dockerfile; image="$REGISTRY/rainshadow-server" ;;
     push) dockerfile=docker/push.Dockerfile; image="$REGISTRY/rainshadow-push" ;;
+    bot) dockerfile=docker/bot.Dockerfile; image="$REGISTRY/rainshadow-bot" ;;
     *) echo "publish-image: unknown image $which" >&2; exit 2 ;;
   esac
   if [[ ! -f "$SRC/$dockerfile" ]]; then

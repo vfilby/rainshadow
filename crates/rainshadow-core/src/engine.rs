@@ -2338,7 +2338,8 @@ impl Engine {
                 _ => (ChangeKind::Joined, None),
             };
             let c = local::change(kind, Some(*m), &nick, by, None, Some(count));
-            self.seam(&b, "-->", format!("{nick} has joined {where_}"), c);
+            let bot = self.bot_suffix(net, m);
+            self.seam(&b, "-->", format!("{nick}{bot} has joined {where_}"), c);
         }
         let on_network: HashSet<MemberId> = match g {
             GroupRef::Network(_) => HashSet::new(),
@@ -2753,10 +2754,11 @@ impl Engine {
                     // this client knows about several devices (SPEC §3.2), on the next pass,
                     // so the joiner can link a device of its own.
                     if let Ok(n) = self.net_mut(net)
-                        && (n.md_announced || n.rc_announced)
+                        && (n.md_announced || n.rc_announced || n.bot_announced)
                     {
                         n.md_announced = false;
                         n.rc_announced = false;
+                        n.bot_announced = false;
                         self.dirty = true;
                     }
                 } else if had && old != new {
@@ -2941,6 +2943,22 @@ impl Engine {
                 if !n.multi_device.contains(&sender) {
                     n.multi_device.push(sender);
                 }
+            }
+            AppBody::Bot { about } => {
+                if about.len() > rainshadow_proto::app::MAX_BOT_ABOUT {
+                    return;
+                }
+                let about = names::strip_unsafe(&about);
+                let n = self.net_mut(net).unwrap();
+                let new = !n.bots.iter().any(|(m, _)| *m == sender);
+                n.bots.retain(|(m, _)| *m != sender);
+                n.bots.push((sender, about));
+                self.dirty = true;
+                if new && sender != me {
+                    let nick = self.display_nick(net, &sender);
+                    self.notice(&b, "--", format!("{nick} is a bot: whoever runs it can read every channel it is in"));
+                }
+                self.members_changed_all(net);
             }
             body @ (AppBody::RecoveryCapable
             | AppBody::RecoveryBinding(_)
@@ -3286,6 +3304,7 @@ impl Engine {
                 );
             }
             self.announce_multi_device(net).await?;
+            self.announce_bot(net).await?;
             self.announce_recovery_capable(net).await?;
             self.deposit_device_kps(net, KP_TARGET, true).await?;
             {
@@ -3320,6 +3339,7 @@ impl Engine {
             // Upgraded from before devices existed.
             self.announce_multi_device(net).await?;
         }
+        self.announce_bot(net).await?;
         self.recovery_pass(net).await?;
         self.migrate_kp_stores(net)?;
         let n = self.net(net)?;
@@ -3691,6 +3711,8 @@ impl Engine {
             devices: None,
             multi_device: vec![],
             md_announced: false,
+            bots: vec![],
+            bot_announced: false,
             kps_lock_capable: true,
             device_names: vec![],
             linked_device: j.device.is_some(),
@@ -4232,6 +4254,8 @@ impl Engine {
             devices: None,
             multi_device: vec![],
             md_announced: false,
+            bots: vec![],
+            bot_announced: false,
             kps_lock_capable: true,
             device_names: vec![],
             linked_device: false,
@@ -5482,7 +5506,40 @@ impl Engine {
         } else {
             self.compared_state(net, &id, &fingerprint, &self.claimed_nick(net, &id))
         };
-        Some(Member { id, op: n.ops.contains(&id), nick, fingerprint, devices, is_me, compared })
+        let bot = n.bots.iter().find(|(m, _)| *m == id).map(|(_, a)| a.clone());
+        Some(Member { id, op: n.ops.contains(&id), nick, fingerprint, devices, is_me, compared, bot })
+    }
+
+    /// SPEC §8.13: a bot says so on each network, and again after each newcomer joins (it
+    /// can't read what was said before its Welcome).
+    async fn announce_bot(&mut self, net: NetworkId) -> Result<()> {
+        let Some(about) = self.cfg.bot.clone() else { return Ok(()) };
+        let n = self.net(net)?;
+        if n.bot_announced || n.network_secret.is_none() {
+            return Ok(());
+        }
+        let about: String = names::strip_unsafe(&about);
+        let mut cut = about.len().min(rainshadow_proto::app::MAX_BOT_ABOUT);
+        while !about.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let about = about[..cut].to_string();
+        self.send_app(&GroupRef::Network(net), AppBody::Bot { about: about.clone() }).await?;
+        let me = self.my_member(net)?;
+        let n = self.net_mut(net)?;
+        n.bots.retain(|(m, _)| *m != me);
+        n.bots.push((me, about));
+        n.bot_announced = true;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// " (bot)" after a member's nick in join notices, if they said they are one.
+    fn bot_suffix(&self, net: NetworkId, m: &MemberId) -> &'static str {
+        match self.net(net) {
+            Ok(n) if n.bots.iter().any(|(b, _)| b == m) => " (bot)",
+            _ => "",
+        }
     }
 
     pub fn names(&self, buffer: &BufferId) -> Result<Vec<Member>> {

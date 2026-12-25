@@ -12,6 +12,7 @@ members = [
     "crates/rainshadow-ffi",
     "crates/rainshadow-version",
     "crates/rainshadow-hook",
+    "crates/rainshadow-bot",
     "apps/rainshadow-desktop/src-tauri",
 ]
 

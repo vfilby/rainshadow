@@ -92,11 +92,15 @@
 <div class="card" role="dialog" aria-label="{m.nick} on {net?.name}" style:top="{pos.top}px" style:left="{pos.left}px" bind:this={el} data-testid="nick-card">
   <div class="who">
     <b style:color={nickColorVar(m.nick)}>{m.nick}</b>
-    <span class="muted">on {net?.name} · {m.is_me ? "you" : m.op ? "op" : "member"}</span>
+    <span class="muted">on {net?.name} · {m.is_me ? "you" : m.op ? "op" : "member"}{m.bot !== null ? " · bot" : ""}</span>
   </div>
   <dl>
     <dt>fingerprint</dt>
     <dd class="mono">{m.fingerprint}</dd>
+    {#if m.bot !== null}
+      <dt>bot</dt>
+      <dd data-testid="nick-card-bot">{m.bot ? `${m.bot}. ` : ""}Whoever runs it can read every channel it is in.</dd>
+    {/if}
     {#if !m.is_me}
       <dt>compared</dt>
       <dd class:yes={cmp === "yes"} class:changed={cmp === "changed"} data-testid="nick-card-compared">

@@ -9,6 +9,8 @@ Webhook entries show in the channel as lines from `~name`, where `name` is what 
 the hook. GitHub events, Grafana and Alertmanager alerts, Slack-style `{"text": …}` bodies
 and plain text are formatted; anything else shows its size and type.
 
+A webhook only posts. To read the channel and answer, run a [bot](Bots).
+
 ## Make a webhook
 
 In the channel, in the desktop app or the terminal client:

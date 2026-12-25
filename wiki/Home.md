@@ -27,6 +27,8 @@ Download the macOS, Windows, Linux, and Android apps from the
 - [Multiple devices](Multiple-devices): use one identity on your computer and phone.
 - [Recovery key](Recovery-key): take your identity back if a device is lost or stolen.
 - [Notifications](Notifications): choose what wakes you and what it shows.
+- [Webhooks](Webhooks): let CI, alerts, and scripts post into a channel.
+- [Bots](Bots): run a member that a program drives, to read and answer in channels.
 - [Protect your data](Protect-your-data): passcodes, Touch ID, and encryption on your device.
 - [Verify identities](Verify-identities): make sure people are who they say they are.
 

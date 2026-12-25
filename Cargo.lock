@@ -5151,6 +5151,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
+name = "rainshadow-bot"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "futures",
+ "hex",
+ "hmac 0.12.1",
+ "http-body-util",
+ "rainshadow-core",
+ "rainshadow-dto",
+ "rainshadow-version",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
 name = "rainshadow-commands"
 version = "0.2.0"
 dependencies = [
@@ -5241,7 +5267,9 @@ dependencies = [
  "base64 0.23.1",
  "hex",
  "hmac 0.12.1",
+ "rainshadow-bot",
  "rainshadow-core",
+ "rainshadow-dto",
  "rainshadow-hook",
  "rainshadow-proto",
  "rainshadow-push",
@@ -5252,6 +5280,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

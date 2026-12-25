@@ -386,6 +386,12 @@ device. See [Notifications](Notifications).
   limit of its own; a public server should still get one at the proxy or tunnel.
 - The container image runs as an unprivileged user on a read-only file system with no
   capabilities.
+- Don't run the [bot gateway](Bots) on the server's host unless you accept what it means: the
+  gateway is a member, holds the keys to the bot's channels, and stores their decrypted
+  history. Whoever controls that host then has the content of those channels, not only the
+  server's metadata. The bot's mark (`(bot)` in `/whois` and join notices) is the bot's own
+  claim, and its gateway polls around the clock, which also makes it stand out to the
+  server.
 
 ## Known limitations
 

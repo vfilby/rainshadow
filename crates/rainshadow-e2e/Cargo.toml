@@ -15,6 +15,9 @@ rainshadow-proto.workspace = true
 rainshadow-server = { path = "../rainshadow-server" }
 rainshadow-push = { path = "../rainshadow-push" }
 rainshadow-hook = { path = "../rainshadow-hook" }
+rainshadow-bot = { path = "../rainshadow-bot" }
+rainshadow-dto.workspace = true
+zeroize = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 hmac = "0.12"
 sha2 = "0.10"

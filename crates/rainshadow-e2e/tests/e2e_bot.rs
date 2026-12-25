@@ -1,0 +1,318 @@
+//! The bot gateway end to end (SPEC §8.13): a real `rainshadow-server` over HTTP, a person
+//! (alice) and a bot, whose gateway serves its API over real HTTP.
+//!
+//! Checks that the bot is marked as one, that a bot program reads a message from the event
+//! stream and answers in its thread, that the scope keeps a channel outside it out of
+//! events, history and buffers, that the token and read-only mode are enforced, and that
+//! forward mode signs each event and posts the answer.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::http::HeaderMap;
+use rainshadow_bot::{Forward, Gateway, Scope};
+use rainshadow_core::{BufferId, ChatLine, Client, ClientConfig, LineKind, NetworkId};
+use rainshadow_server::{AppState, Clock, Db, ServerConfig, SystemClock};
+use serde_json::{Value, json};
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef-orca";
+const FWD_SECRET: &[u8] = b"forward-secret";
+
+async fn start_server(dir: &Path) -> String {
+    let db = Db::open(dir.join("rainshadow.db").to_str().unwrap()).unwrap();
+    let ticket = rainshadow_server::mint_ticket(&db, SystemClock.now()).unwrap();
+    let state = AppState::new(db, ServerConfig::default(), SystemClock);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let link = rainshadow_proto::invite::CreateLink::new(&url, &ticket).unwrap().to_url();
+    tokio::spawn(async move { axum::serve(listener, rainshadow_server::router(state)).await.unwrap() });
+    link
+}
+
+async fn client(dir: &Path, bot: Option<&str>) -> Client {
+    let mut cfg = ClientConfig::new(dir.to_path_buf());
+    cfg.poll_interval = Duration::from_millis(100);
+    cfg.push_relays = vec![];
+    cfg.bot = bot.map(Into::into);
+    Client::open(cfg).await.unwrap()
+}
+
+async fn poll(cs: &[&Client]) {
+    for _ in 0..3 {
+        for c in cs {
+            c.poll_once().await.unwrap();
+        }
+    }
+}
+
+/// alice's lines in `b` once `pred` holds for one of them (polling alice; the bot runs on
+/// its own poller).
+async fn wait_line(alice: &Client, b: &BufferId, pred: impl Fn(&ChatLine) -> bool) -> ChatLine {
+    for _ in 0..100 {
+        alice.poll_once().await.unwrap();
+        if let Some(l) = alice.history(b, 200).await.unwrap().into_iter().find(|l| pred(l)) {
+            return l;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no such line in {b:?}: {:?}", alice.history(b, 200).await.unwrap());
+}
+
+struct Setup {
+    _dirs: Vec<tempfile::TempDir>,
+    alice: Client,
+    bot: Arc<Client>,
+    net: NetworkId,
+    ci: BufferId,
+}
+
+/// alice makes network "jpod" and listed channel #ci; the bot joins the network and is
+/// invited to secret channels #inner and #outside.
+async fn setup() -> Setup {
+    let dirs: Vec<tempfile::TempDir> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let create = start_server(dirs[0].path()).await;
+    let alice = client(dirs[1].path(), None).await;
+    let bot = Arc::new(client(dirs[2].path(), Some("answers !ping")).await);
+    let net = alice.create_network(&create, "jpod", "alicenick").await.unwrap();
+    let inv = alice.create_invite(net).await.unwrap();
+    bot.join_network(&inv, "orcabot").await.unwrap();
+    poll(&[&alice, &bot]).await;
+    let ci = alice.create_channel(net, "#ci", false).await.unwrap();
+    let inner = alice.create_channel(net, "#inner", true).await.unwrap();
+    let outside = alice.create_channel(net, "#outside", true).await.unwrap();
+    alice.invite(&inner, "orcabot").await.unwrap();
+    alice.invite(&outside, "orcabot").await.unwrap();
+    poll(&[&alice, &bot]).await;
+    Setup { _dirs: dirs, alice, bot, net, ci }
+}
+
+async fn serve(gw: Arc<Gateway>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, rainshadow_bot::router(gw, TOKEN.into())).await.unwrap() });
+    url
+}
+
+/// The event stream's JSON objects, as they arrive.
+async fn events(http: &reqwest::Client, url: &str) -> tokio::sync::mpsc::UnboundedReceiver<Value> {
+    let mut resp = http.get(format!("{url}/v1/events")).bearer_auth(TOKEN).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut buf = String::new();
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(i) = buf.find('\n') {
+                let line = buf[..i].to_string();
+                buf.drain(..=i);
+                if let Some(d) = line.strip_prefix("data:") {
+                    let _ = tx.send(serde_json::from_str(d.trim()).unwrap());
+                }
+            }
+        }
+    });
+    rx
+}
+
+/// The next `line` event whose text is `text`.
+async fn next_line(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>, text: &str, seen: &mut Vec<Value>) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let ev = tokio::time::timeout_at(deadline, rx.recv()).await.expect("event in time").unwrap();
+        seen.push(ev.clone());
+        if ev["event"]["type"] == "line" && ev["event"]["line"]["text"] == text {
+            return ev["event"]["line"].clone();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bot_program_reads_and_answers_through_the_gateway() {
+    let s = setup().await;
+    // alice sees a bot.
+    assert_eq!(s.alice.whois(s.net, "orcabot").await.unwrap().bot.as_deref(), Some("answers !ping"));
+
+    let scope = Scope { channels: Some(vec!["#ci".into(), "#inner".into()]), ..Default::default() };
+    let gw = Gateway::new(s.bot.clone(), scope).await;
+    gw.spawn_pump();
+    s.bot.start();
+    let url = serve(gw).await;
+    let http = reqwest::Client::new();
+
+    // The token guards everything but /healthz.
+    assert_eq!(http.get(format!("{url}/healthz")).send().await.unwrap().status().as_u16(), 200);
+    assert_eq!(http.get(format!("{url}/v1/me")).send().await.unwrap().status().as_u16(), 401);
+    let r = http.get(format!("{url}/v1/me")).bearer_auth("wrong").send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 401);
+    let me: Value = http.get(format!("{url}/v1/me")).bearer_auth(TOKEN).send().await.unwrap().json().await.unwrap();
+    assert_eq!(me["networks"][0]["name"], "jpod");
+
+    // Only channels in scope are listed; #outside isn't.
+    let bufs: Value = http.get(format!("{url}/v1/buffers")).bearer_auth(TOKEN).send().await.unwrap().json().await.unwrap();
+    let titles: Vec<&str> = bufs.as_array().unwrap().iter().map(|b| b["title"].as_str().unwrap()).collect();
+    assert!(titles.iter().any(|t| t.starts_with("#inner~")), "{titles:?}");
+    assert!(!titles.iter().any(|t| t.starts_with("#outside")), "{titles:?}");
+    let outside = bufs.as_array().unwrap().iter().find(|b| b["title"].as_str().unwrap().starts_with("#outside"));
+    assert!(outside.is_none());
+
+    // Joining a listed channel in scope works; one out of scope is refused before joining.
+    let ci: Value = http
+        .post(format!("{url}/v1/join"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"name": "#ci"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ci["kind"], "channel");
+    let r = http.post(format!("{url}/v1/join")).bearer_auth(TOKEN).json(&json!({"name": "#other"})).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 403);
+    wait_line(&s.alice, &s.ci, |l| l.text.starts_with("orcabot (bot) has joined #ci")).await;
+
+    // alice says !ping; the bot program sees it on the stream and answers in its thread.
+    let mut rx = events(&http, &url).await;
+    let mut seen = Vec::new();
+    s.alice.send(&s.ci, "!ping", None).await.unwrap();
+    let ping = next_line(&mut rx, "!ping", &mut seen).await;
+    assert_eq!(ping["nick"], "alicenick");
+    assert_eq!(ping["mine"], false);
+    let r: Value = http
+        .post(format!("{url}/v1/send"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"buffer": ping["buffer"], "text": "pong", "reply_to": ping["id"]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r["id"].as_str().unwrap().len(), 64);
+    let pong = wait_line(&s.alice, &s.ci, |l| l.text == "pong").await;
+    assert_eq!(pong.nick, "orcabot");
+    assert_eq!(pong.reply_to.map(|m| m.to_hex()).as_deref(), ping["id"].as_str());
+
+    // History reads back both.
+    let page: Value = http
+        .post(format!("{url}/v1/history"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"buffer": ping["buffer"], "limit": 10}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let texts: Vec<&str> = page["lines"].as_array().unwrap().iter().map(|l| l["text"].as_str().unwrap()).collect();
+    assert!(texts.contains(&"!ping") && texts.contains(&"pong"), "{texts:?}");
+
+    // A message in #outside never reaches the stream, and its history is refused.
+    let a_outside = s.alice.resolve_channel(s.net, "#outside").await.unwrap();
+    s.alice.send(&a_outside, "kelp forest coordinates", None).await.unwrap();
+    s.alice.send(&s.ci, "after", None).await.unwrap();
+    next_line(&mut rx, "after", &mut seen).await;
+    assert!(
+        !seen.iter().any(|e| e.to_string().contains("kelp forest")),
+        "out-of-scope message leaked: {seen:?}"
+    );
+    let b_outside = s.bot.resolve_channel(s.net, "#outside").await.unwrap();
+    // The gateway did read it: the scope limits the API, not what the bot decrypts.
+    let bot_saw = s.bot.history(&b_outside, 50).await.unwrap();
+    assert!(bot_saw.iter().any(|l| l.text == "kelp forest coordinates"), "{bot_saw:?}");
+    let r = http
+        .post(format!("{url}/v1/history"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"buffer": rainshadow_dto::BufferRef::from(&b_outside)}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 403);
+    // Event IDs count up, so a reconnecting program can resume.
+    let ids: Vec<u64> = seen.iter().filter_map(|e| e["id"].as_u64()).collect();
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+
+    s.bot.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_only_gateways_refuse_to_send() {
+    let s = setup().await;
+    let gw = Gateway::new(s.bot.clone(), Scope { read_only: true, ..Default::default() }).await;
+    gw.spawn_pump();
+    let url = serve(gw).await;
+    let http = reqwest::Client::new();
+    let inner = s.bot.resolve_channel(s.net, "#inner").await.unwrap();
+    let r = http
+        .post(format!("{url}/v1/send"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"buffer": rainshadow_dto::BufferRef::from(&inner), "text": "hi"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 403);
+    let err: Value = r.json().await.unwrap();
+    assert_eq!(err["kind"], "read_only");
+    // Reading still works.
+    let r = http
+        .post(format!("{url}/v1/members"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"buffer": rainshadow_dto::BufferRef::from(&inner)}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let ms: Value = r.json().await.unwrap();
+    assert!(ms.as_array().unwrap().iter().any(|m| m["nick"] == "orcabot" && m["bot"] == "answers !ping"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forward_mode_signs_events_and_posts_the_answer() {
+    let s = setup().await;
+    s.bot.join_channel(s.net, "#ci").await.unwrap();
+    poll(&[&s.alice, &s.bot]).await;
+
+    // The bot program: checks the signature, answers !ping in its thread.
+    let got: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let g = got.clone();
+    let app = axum::Router::new().route(
+        "/hook",
+        axum::routing::post(move |headers: HeaderMap, body: Bytes| {
+            let g = g.clone();
+            async move {
+                let ts: u64 = headers["x-rainshadow-timestamp"].to_str().unwrap().parse().unwrap();
+                let sig = headers["x-rainshadow-signature"].to_str().unwrap();
+                if sig != rainshadow_bot::sign(FWD_SECRET, ts, &body) {
+                    return (axum::http::StatusCode::UNAUTHORIZED, String::new());
+                }
+                let v: Value = serde_json::from_slice(&body).unwrap();
+                g.lock().unwrap().push(v.clone());
+                if v["event"]["type"] == "line" && v["event"]["line"]["text"] == "!ping" {
+                    return (axum::http::StatusCode::OK, json!({"text": "pong", "thread": true}).to_string());
+                }
+                (axum::http::StatusCode::NO_CONTENT, String::new())
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook = format!("http://{}/hook", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let gw = Gateway::new(s.bot.clone(), Scope::default()).await;
+    gw.spawn_pump();
+    rainshadow_bot::forward(gw, Forward { url: hook, secret: zeroize::Zeroizing::new(FWD_SECRET.to_vec()) });
+    s.bot.start();
+
+    let ping = s.alice.send(&s.ci, "!ping", None).await.unwrap();
+    let pong = wait_line(&s.alice, &s.ci, |l| l.text == "pong").await;
+    assert_eq!(pong.reply_to, Some(ping));
+    assert_eq!(pong.kind, LineKind::Privmsg);
+    // The bot's own answer isn't forwarded back to it.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let got = got.lock().unwrap().clone();
+    assert!(got.iter().any(|v| v["event"]["line"]["text"] == "!ping"));
+    assert!(!got.iter().any(|v| v["event"]["type"] == "line" && v["event"]["line"]["text"] == "pong"), "{got:?}");
+    s.bot.shutdown().await.unwrap();
+}

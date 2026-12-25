@@ -2,7 +2,7 @@
 # production): its version is scripts/version.sh (MAJOR.MINOR from VERSION, PATCH = commits
 # since VERSION changed), and the GitHub release vX.Y.Z at that commit (shared with
 # desktop.yml and android.yml through scripts/github-release.sh) gets
-#   rainshadow-X.Y.Z-linux-x86_64.tar.gz    rainshadow + rainshadow-server + rainshadow-hook + LICENSE
+#   rainshadow-X.Y.Z-linux-x86_64.tar.gz    rainshadow + rainshadow-server + rainshadow-hook + rainshadow-bot + LICENSE
 #   rainshadow-X.Y.Z-linux-aarch64.tar.gz   the same for 64-bit Arm
 #   SHA256SUMS-linux
 # The binaries are static (musl), so they run on any distribution with no dependencies.
@@ -78,7 +78,7 @@ jobs:
       # rustup installs the toolchain pinned in rust-toolchain.toml if the image's differs;
       # --locked builds exactly what Cargo.lock says. CARGO_PROFILE_RELEASE_STRIP strips at
       # link time, so the image needs no binutils.
-      - name: Build rainshadow, rainshadow-server and rainshadow-hook (static, musl)
+      - name: Build rainshadow, rainshadow-server, rainshadow-hook and rainshadow-bot (static, musl)
         run: |
           image="$(sed -n 's/^ARG RUST_IMAGE=//p' docker/Dockerfile)"
           [ -n "$image" ] || { echo "::error::no RUST_IMAGE in docker/Dockerfile"; exit 1; }
@@ -88,8 +88,8 @@ jobs:
             -e CARGO_PROFILE_RELEASE_STRIP=symbols \
             "$image" sh -euc '
               apk add --no-cache musl-dev gcc g++ make cmake perl
-              cargo build --release --locked -p rainshadow-tui -p rainshadow-server -p rainshadow-hook
-              for bin in rainshadow rainshadow-server rainshadow-hook; do
+              cargo build --release --locked -p rainshadow-tui -p rainshadow-server -p rainshadow-hook -p rainshadow-bot
+              for bin in rainshadow rainshadow-server rainshadow-hook rainshadow-bot; do
                 if ldd "target/release/$bin" 2>/dev/null | grep -q "=>"; then
                   echo "::error::$bin is dynamically linked"; ldd "target/release/$bin"; exit 1
                 fi
@@ -97,6 +97,7 @@ jobs:
               install -D -m 0755 target/release/rainshadow /src/stage/rainshadow
               install -D -m 0755 target/release/rainshadow-server /src/stage/rainshadow-server
               install -D -m 0755 target/release/rainshadow-hook /src/stage/rainshadow-hook
+              install -D -m 0755 target/release/rainshadow-bot /src/stage/rainshadow-bot
               install -D -m 0644 LICENSE /src/stage/LICENSE
             '
 
@@ -106,7 +107,7 @@ jobs:
           VERSION: ${{ steps.v.outputs.version }}
         run: |
           fail() { echo "::error::$*"; exit 1; }
-          for bin in rainshadow rainshadow-server rainshadow-hook; do
+          for bin in rainshadow rainshadow-server rainshadow-hook rainshadow-bot; do
             info="$(file -b "stage/$bin")"
             echo "$bin: $info"
             grep -q "static" <<<"$info" || fail "$bin isn't statically linked"
@@ -116,7 +117,7 @@ jobs:
             grep -qF "$VERSION" <<<"$out" || fail "$bin --version doesn't say $VERSION"
           done
           mkdir -p out
-          tar -czf "out/$NAME.tar.gz" --owner=0 --group=0 --numeric-owner -C stage rainshadow rainshadow-server rainshadow-hook LICENSE
+          tar -czf "out/$NAME.tar.gz" --owner=0 --group=0 --numeric-owner -C stage rainshadow rainshadow-server rainshadow-hook rainshadow-bot LICENSE
           tar -tzvf "out/$NAME.tar.gz"
 
       # Handed to `release`, which makes the one checksum file for both architectures.
@@ -179,13 +180,13 @@ jobs:
             echo "### Linux"
             echo
             echo "\`rainshadow-$VERSION-linux-x86_64.tar.gz\` and \`rainshadow-$VERSION-linux-aarch64.tar.gz\` hold the"
-            echo "terminal client \`rainshadow\`, the relay \`rainshadow-server\` and the webhook sealer \`rainshadow-hook\` for x86_64 and 64-bit Arm Linux."
+            echo "terminal client \`rainshadow\`, the relay \`rainshadow-server\`, the webhook sealer \`rainshadow-hook\` and the bot gateway \`rainshadow-bot\` for x86_64 and 64-bit Arm Linux."
             echo "The binaries are statically linked and run on any distribution; nothing else needs to be installed."
             echo "Check the download against \`SHA256SUMS-linux\`, then unpack it and put the binaries on your PATH:"
             echo
             echo "\`\`\`sh"
             echo "tar xzf rainshadow-$VERSION-linux-\$(uname -m).tar.gz"
-            echo "install -m 755 rainshadow rainshadow-server rainshadow-hook ~/.local/bin   # or /usr/local/bin"
+            echo "install -m 755 rainshadow rainshadow-server rainshadow-hook rainshadow-bot ~/.local/bin   # or /usr/local/bin"
             echo "\`\`\`"
             echo
             echo "The client keeps its data in \`~/.local/share/rainshadow\` (\`\$XDG_DATA_HOME/rainshadow\` if set)."

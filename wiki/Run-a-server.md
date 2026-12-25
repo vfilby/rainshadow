@@ -16,6 +16,10 @@ themselves.
 The server still sees which IP addresses poll which addresses, and when. Run it where only the
 people you invite can reach it. For details, see [Security deep dive](Security-deep-dive#the-server).
 
+**Important:** The [bot gateway](Bots) is not part of the server, and it can read every message
+in the bot's channels. Running it on the server's host puts that content next to a server that
+is meant to see none of it. See [Choose where to run the gateway](Bots#choose-where-to-run-the-gateway).
+
 ## Before you begin
 
 - A Linux or macOS host with Docker and Docker Compose, for the recommended setup.

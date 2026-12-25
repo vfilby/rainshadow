@@ -3,6 +3,12 @@
 This page defines the terms used in rainshadow's documentation and apps. It's for anyone
 who meets an unfamiliar word in the user manual or the security pages.
 
+### bot
+
+A member run by a program instead of a person, through the bot gateway `rainshadow-bot`.
+Members see it marked as a bot. Whoever runs the gateway can read every channel the bot is
+in. See [Bots](Bots).
+
 ### buffer
 
 A window in a client: the status buffer, a network, a channel, or a direct message. The

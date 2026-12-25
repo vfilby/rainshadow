@@ -111,7 +111,12 @@ fingerprint: string, is_me: boolean,
 /**
  * Whether I compared their fingerprint with them, on this Mac (`mark_compared`).
  */
-compared: ComparedDto, };
+compared: ComparedDto, 
+/**
+ * They said they are a bot (SPEC §8.13), with this description (may be empty);
+ * `null` for people. Whoever runs a bot can read every channel it is in.
+ */
+bot: string | null, };
 
 export type ComparedMarkDto = { network: string, member: string, 
 /**
