@@ -39,7 +39,7 @@ p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "pem", "ecdh"] }
 # Web Push content encryption (RFC 8291 / RFC 8188): HKDF-SHA256 and AES-128-GCM.
 hkdf.workspace = true
 sha2.workspace = true
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 # FCM: the service account's RS256 assertion, on the provider rustls already links.
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 base64.workspace = true
