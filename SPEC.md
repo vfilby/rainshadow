@@ -1444,7 +1444,10 @@ appended after the network removal it follows, so every validator has seen that 
 * Channels only (§8.12): `Hook(HookAnnounce)`, a webhook made here (or announced again for a
   newcomer, or after the maker took it back); `HookKey(HookRotate)`, a delegated-key link
   (no longer sent; taken if it extends the chain); `HookRemove{hook_id}`; `HookAsk{hook_id}`,
-  the sender gets entries for a hook it doesn't have (appended after `HookRemove`). Appended last.
+  the sender gets entries for a hook it doesn't have (appended after `HookRemove`).
+* `Bot{about}`: network group; the sender is a bot (§8.13).
+* `Activity{text, thread}`: channels and queries, from bots only; what the bot is doing
+  right now, never stored (§8.13). Appended last.
 * Network-only: `Nick`, `ChannelAnnounce`, `ChannelRetire`, `Op`, `StateSnapshot`,
   `ChannelUpdate`, `ChannelMetaSnapshot` (§8.1a), `FormerMembersSnapshot` (§7.3; appended
   after v3), and for recovery (§3.3) `RecoveryCapable`, `RecoveryBinding`, `RecoveryAuth`,
@@ -1455,7 +1458,7 @@ channels and queries only if the sender's leaf is bound (§3.1). Message ID per 
 
 **Length caps** (bytes; longer remote messages are dropped on receipt, own ones refused):
 text / edit 4096, topic 390, part reason 390 (dropped if longer), reaction 32, 32 distinct
-reactions per message. Network names from a snapshot are stripped of control and
+reactions per message, bot activity line 64. Network names from a snapshot are stripped of control and
 bidi/format characters and truncated to 64 bytes.
 
 **Threads:** the reply graph within one buffer; `reply_count` counts transitive replies.
@@ -1974,6 +1977,7 @@ of at least 32 characters (`--token-file`, `RAINSHADOW_BOT_TOKEN`), on `--listen
 | `POST /v1/thread` | `{buffer, root}` | the thread's lines |
 | `POST /v1/members` | `{buffer}` | `MemberDto`s |
 | `POST /v1/send` | `{buffer, text, reply_to?, action?}` | `{id}` |
+| `POST /v1/status` | `{buffer, text: string\|null, thread?}` | the bot's activity line (below): `{ok: true}`; 429 `rate_limited` |
 | `POST /v1/edit`, `/v1/react`, `/v1/topic` | | as the commands |
 | `POST /v1/join` | `{network?, name}` | join a listed channel |
 | `POST /v1/part`, `/v1/query` | | leave; open a direct message |
@@ -1984,7 +1988,8 @@ event's `line.buffer` back. `network` may be left out while the bot is on one ne
 Events forwarded are lines, line updates and removals, buffer opens, closes and renames,
 topics, membership changes, network joins and leaves, connectivity and errors; unread
 counts, devices, recovery, notifications and key comparisons are the gateway's own
-housekeeping and stay in.
+housekeeping and stay in, and so do other bots' activity lines (two bots answering each
+other's "thinking…" would loop).
 
 **Scope.** `--channel <name>` (repeatable) limits the API to those channels: `#name`
 matches the listed channel and any secret channel of that name, `#name~tag` one channel.
@@ -1999,7 +2004,46 @@ gateway decrypts and stores: it is a member of every channel it was added to.
 `X-Rainshadow-Timestamp: <unix seconds>` and `X-Rainshadow-Signature: sha256=<hex
 HMAC-SHA256(s, "<ts>.<body>")>`. A `2xx` answer to a message whose body is `{"text": …,
 "thread"?: bool, "action"?: bool}` is posted in the same buffer (in the message's thread with
-`thread`). Server errors and timeouts are retried three times; a `4xx` is not.
+`thread`). Server errors and timeouts are retried three times; a `4xx` is not. With
+`--forward-status`, the gateway sets the bot's activity line to "thinking…" in the message's
+buffer while the URL works on someone else's message (repeated every 15 s), and clears it if
+no answer is posted (an answer clears it by itself).
+
+**Activity line.** A bot can say what it is doing right now, so the people waiting on it
+see "*orcabot* is thinking…" or "*orcabot*: searching email…" in place of silence. It is
+`AppBody::Activity{text, thread}` (appended; older clients can't decode it and skip it), sent
+in a channel or query by `Client::set_activity`, which refuses unless the client is a bot
+(`ClientConfig::bot`). `text: None` clears it, `Some("")` is a plain "thinking…", otherwise
+at most `MAX_ACTIVITY_LEN` (64) bytes, stripped of control and format characters; `thread` is
+the thread root it is working in, if any (UIs show it in that thread's panel). It is one
+sealed app message per update, sent at once or dropped: it never goes through the outbox, is
+not echoed, stored, searched, synced to my other devices or counted as sent, and never
+triggers wakes (§8.9: wakes are for `Privmsg`, `Action` and `File` only).
+
+Receivers take it only in channels and queries, only from a member in the network's `bots`
+set (the mark above), never from another device of mine, and only if its `ts_ms` is within
+30 s of their own clock (an old one met while catching up is stale). They keep, in memory
+only, the latest per (buffer, member) and emit `Event::Activity` on a change. It lapses 30 s
+after the last update (the bot repeats it every 10 to 20 s while busy), and for good 2
+minutes after it was first set, refreshed or not, until the bot clears it or says something;
+it clears at once when that member sends a `Privmsg`, `Action` or `File` there, sends a
+clear, or leaves the group (or the network). Clears are events too, so UIs keep no timers.
+The desktop has a setting to hide them.
+
+This is not presence (TEAM-REDESIGN rule 7: no presence, no read receipts). Presence and
+receipts are signals *about people*, derived from what their clients see them do, sent
+without them saying anything. An activity line is said explicitly by a bot about its own
+work: people's clients never send it, receivers drop it from anyone not marked a bot, and
+nothing about reading or typing ever produces one. A person's client that claims the bot
+mark could send it (§12), the same as it could post a message saying "thinking…".
+
+The gateway's `POST /v1/status` sets it under the same token, scope and `--read-only` rules
+as `/v1/send` (network and status buffers: 400 `invalid`; over 64 bytes: 400). Per buffer at
+most one line goes out per 3 s, a burst coalescing to the latest (sent when the gap is
+over), and ten per minute; past that it answers 429 `rate_limited`. A clear always goes
+through at once and drops a held-back line, and so does the bot's own message (`/v1/send`
+or a forwarded answer), so a line never sticks because of the limit or comes back after
+the answer.
 
 **Where it runs.** The gateway's host, and whoever controls it, can read every message in
 the bot's channels and holds their history on disk. Running it on the same host as
@@ -2305,7 +2349,7 @@ opened and unlocked. Nothing is fetched in the background.
 | Android notifications through UnifiedPush only; the relay and core take FCM addresses but the Android app has no FCM path | `firebase-messaging` behind a build flag: FCM where Play services exist, UnifiedPush elsewhere |
 | The push relay trusts DNS once per Web Push (a rebinding window of one request to a private host) | Pin the resolved address for the connection; or require `--webpush-hosts` |
 | Webhooks (§8.12): a channel with a hook needs every member on a release that knows them (older clients count hook entries toward the join cap and heal the epoch); a pointer stale across several epochs loses entries; only the hook's maker can reclaim or show the link | A `HooksCapable` announce gating `/hook add` like `MultiDevice`; keeping the last few epochs' hook keys; a root held by every op |
-| Bots (§8.13): the bot mark is the bot's own claim; the gateway's scope limits its API, not what it decrypts; one token gives the whole API | A bot role in the credential, granted by an op and checked like op status; channels that refuse bots; per-route tokens |
+| Bots (§8.13): the bot mark is the bot's own claim (and with it, who may send activity lines); the gateway's scope limits its API, not what it decrypts; one token gives the whole API | A bot role in the credential, granted by an op and checked like op status; channels that refuse bots; per-route tokens |
 
 ## 13. What the server learns (POC)
 
@@ -2369,7 +2413,14 @@ opened and unlocked. Nothing is fetched in the background.
 * **Bots** (§8.13): nothing new on the wire; a bot is a member and its gateway a client. It
   polls around the clock from one place, so its traffic stands out from people's, who come
   and go. If the gateway runs on the server's host, whoever runs that host has the gateway's
-  data dir and memory: the plaintext of every channel the bot is in.
+  data dir and memory: the plaintext of every channel the bot is in. A bot's **activity
+  line** is one sealed append per update (at most one per 3 s and ten a minute per buffer,
+  plus clears) in the group's epoch mailbox, a chat line's size bucket: the server can't tell
+  it from a short message, but sees appends from the bot's client while it works, which hint
+  that it is busy in that group. The server keeps the sealed entry for the mailbox's
+  retention like any other (clients keep nothing), and it never wakes anyone, so the push
+  relay sees nothing of it.
+  Members of the group see when the bot is working: that is what it is for.
 * It **never** sees member IDs, nicks, group IDs, epochs (beyond a hooked channel's commit
   count), network or channel names, topics, member lists or message content.
 
