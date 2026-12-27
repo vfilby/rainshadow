@@ -764,7 +764,7 @@ export class MockBackend implements Backend {
     const thread = text.trim().endsWith("?") ? mine.id : null;
     // It says it's on it, as a bot does (SPEC §8.13); its answer clears that.
     const activity = (t: string | null) =>
-      this.emit({ type: "activity", activity: { buffer, member: bot.id, nick: bot.nick, text: t, thread, expires_ms: t === null ? 0 : Date.now() + 30_000 } });
+      this.emit({ type: "activity", activity: { buffer, member: bot.id, nick: bot.nick, text: t, thread, expires_ms: t === null ? 0 : Date.now() + 120_000 } });
     if (buffer.kind !== "network") activity(thread ? "looking it up" : "");
     setTimeout(() => {
       if (!this.bufs.has(bufferKey(buffer))) return;

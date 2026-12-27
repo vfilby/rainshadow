@@ -733,8 +733,9 @@ struct StatusReq {
 }
 
 /// The bot's activity line in a channel or DM (SPEC §8.13). Best effort: sent now or a
-/// moment later (bursts coalesce), never queued; members' clients let it lapse after 30 s,
-/// so repeat it every 10-20 s while working. The bot's next message clears it.
+/// moment later (bursts coalesce), never queued; members' clients let it lapse 2 min after
+/// the last update (30 s before 0.2.166), so repeat it at least every 20 s while working.
+/// The bot's next message clears it.
 async fn status(State(gw): State<Arc<Gateway>>, Json(r): Json<StatusReq>) -> ApiResult<serde_json::Value> {
     gw.writable()?;
     let b = gw.buffer(&r.buffer).await?;
@@ -853,7 +854,8 @@ pub struct Forward {
     pub status: bool,
 }
 
-/// How often forward mode repeats "thinking…" while the bot program is busy.
+/// How often forward mode repeats "thinking…" while the bot program is busy: inside the
+/// 30 s lapse of clients before 0.2.166 (current ones keep it 2 min).
 const FORWARD_STATUS_EVERY: Duration = Duration::from_secs(15);
 
 /// What the bot program may answer a forwarded message with.

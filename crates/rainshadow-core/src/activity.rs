@@ -7,8 +7,8 @@
 //! woken for, and an update that can't go out now is dropped, not queued.
 //!
 //! A line lapses [`ACTIVITY_TTL_MS`] after the last update (the bot repeats it while it
-//! works) and for good [`ACTIVITY_CAP_MS`] after it was first set, so a stuck bot can't
-//! keep it up; it clears at once when the bot says something there, clears it, or leaves.
+//! works, and each refresh or new text keeps it another TTL); it clears at once when the
+//! bot says something there, clears it, or leaves.
 
 use super::*;
 use crate::api::BotActivity;
@@ -17,22 +17,16 @@ use crate::api::BotActivity;
 /// being offline, or a clock far off).
 pub(crate) const ACTIVITY_SKEW_MS: u64 = 30_000;
 /// A line lapses this long after its last update.
-pub(crate) const ACTIVITY_TTL_MS: u64 = 30_000;
-/// ... and this long after it was first set, refreshed or not, until the bot clears it or
-/// says something.
-pub(crate) const ACTIVITY_CAP_MS: u64 = 120_000;
+pub(crate) const ACTIVITY_TTL_MS: u64 = 120_000;
 
 /// One bot's line in one buffer.
 #[derive(Clone, Debug)]
 pub(crate) struct ActivityState {
     pub text: String,
     pub thread: Option<MsgId>,
-    /// When it was first set (since the last clear).
+    /// When it was first set (since the last clear), to list lines in order.
     pub first_ms: u64,
     pub expires_ms: u64,
-    /// False once it hit [`ACTIVITY_CAP_MS`]: refreshes keep the entry (so the cap holds)
-    /// but show nothing.
-    pub shown: bool,
 }
 
 impl Engine {
@@ -114,7 +108,7 @@ impl Engine {
         let changed = match self.activity.get_mut(&key) {
             Some(a) => {
                 a.expires_ms = expires_ms;
-                let changed = a.shown && (a.text != text || a.thread != thread);
+                let changed = a.text != text || a.thread != thread;
                 a.text = text.clone();
                 a.thread = thread;
                 changed
@@ -122,7 +116,7 @@ impl Engine {
             None => {
                 self.activity.insert(
                     key,
-                    ActivityState { text: text.clone(), thread, first_ms: now, expires_ms, shown: true },
+                    ActivityState { text: text.clone(), thread, first_ms: now, expires_ms },
                 );
                 true
             }
@@ -142,9 +136,7 @@ impl Engine {
 
     /// Drop `member`'s line in `b`, saying so if it was showing.
     pub(crate) fn clear_activity(&mut self, b: &BufferId, member: MemberId) {
-        if let Some(a) = self.activity.remove(&(b.clone(), member))
-            && a.shown
-        {
+        if self.activity.remove(&(b.clone(), member)).is_some() {
             self.emit_activity_cleared(b.clone(), member);
         }
     }
@@ -169,7 +161,7 @@ impl Engine {
         }
     }
 
-    /// Once per poll pass: lapse lines that weren't refreshed, and hide ones past the cap.
+    /// Once per poll pass: lapse lines that weren't refreshed.
     pub(crate) fn sweep_activity(&mut self) {
         if self.activity.is_empty() {
             return;
@@ -178,8 +170,7 @@ impl Engine {
         let mut cleared = Vec::new();
         self.activity.retain(|(b, m), a| {
             let expired = a.expires_ms <= now;
-            if a.shown && (expired || now >= a.first_ms + ACTIVITY_CAP_MS) {
-                a.shown = false;
+            if expired {
                 cleared.push((b.clone(), *m));
             }
             !expired
@@ -203,7 +194,7 @@ impl Engine {
         let mut out: Vec<(u64, BotActivity)> = self
             .activity
             .iter()
-            .filter(|((buf, _), a)| buf == b && a.shown && a.expires_ms > now && now < a.first_ms + ACTIVITY_CAP_MS)
+            .filter(|((buf, _), a)| buf == b && a.expires_ms > now)
             .map(|((buf, m), a)| {
                 let nick = match buf.network() {
                     Some(net) => self.display_nick(net, m),

@@ -2031,9 +2031,10 @@ client that couldn't decode it then): the line itself is the claim, and I add th
 `bots` (with an empty `about` until its next `Bot`) and say so in the network buffer, as for
 an announcement. Bots never re-announce on a timer or at start: a scheduled append would
 mark the device as a bot to the server. They keep, in memory
-only, the latest per (buffer, member) and emit `Event::Activity` on a change. It lapses 30 s
-after the last update (the bot repeats it every 10 to 20 s while busy), and for good 2
-minutes after it was first set, refreshed or not, until the bot clears it or says something;
+only, the latest per (buffer, member) and emit `Event::Activity` on a change. It lapses 2
+minutes after the last update, a refresh or a new text alike, with no cap from when it was
+first set (the bot repeats it while busy, at least every 20 s to cover clients before
+0.2.166, which let it lapse after 30 s and hid it 2 minutes after it was first set);
 it clears at once when that member sends a `Privmsg`, `Action` or `File` there, sends a
 clear, or leaves the group (or the network). Clears are events too, so UIs keep no timers.
 The desktop has a setting to hide them.
