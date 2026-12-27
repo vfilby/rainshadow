@@ -1977,7 +1977,7 @@ of at least 32 characters (`--token-file`, `RAINSHADOW_BOT_TOKEN`), on `--listen
 | `POST /v1/thread` | `{buffer, root}` | the thread's lines |
 | `POST /v1/members` | `{buffer}` | `MemberDto`s |
 | `POST /v1/send` | `{buffer, text, reply_to?, action?}` | `{id}` |
-| `POST /v1/status` | `{buffer, text: string\|null, thread?}` | the bot's activity line (below): `{ok: true}`; 429 `rate_limited` |
+| `POST /v1/status` | `{buffer, text: string\|null, thread?}` | the bot's activity line (below): `{}`; 429 `rate_limited` |
 | `POST /v1/edit`, `/v1/react`, `/v1/topic` | | as the commands |
 | `POST /v1/join` | `{network?, name}` | join a listed channel |
 | `POST /v1/part`, `/v1/query` | | leave; open a direct message |

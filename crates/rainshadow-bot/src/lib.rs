@@ -732,15 +732,10 @@ struct StatusReq {
     thread: Option<String>,
 }
 
-#[derive(Serialize)]
-struct OkResp {
-    ok: bool,
-}
-
 /// The bot's activity line in a channel or DM (SPEC §8.13). Best effort: sent now or a
 /// moment later (bursts coalesce), never queued; members' clients let it lapse after 30 s,
 /// so repeat it every 10-20 s while working. The bot's next message clears it.
-async fn status(State(gw): State<Arc<Gateway>>, Json(r): Json<StatusReq>) -> ApiResult<OkResp> {
+async fn status(State(gw): State<Arc<Gateway>>, Json(r): Json<StatusReq>) -> ApiResult<serde_json::Value> {
     gw.writable()?;
     let b = gw.buffer(&r.buffer).await?;
     if !matches!(b, BufferId::Channel { .. } | BufferId::Query { .. }) {
@@ -754,7 +749,7 @@ async fn status(State(gw): State<Arc<Gateway>>, Json(r): Json<StatusReq>) -> Api
     }
     let thread = r.thread.as_deref().map(msgid_from_str).transpose()?;
     gw.set_status(&b, r.text, thread).await?;
-    Ok(Json(OkResp { ok: true }))
+    Ok(Json(serde_json::json!({})))
 }
 
 #[derive(Deserialize)]

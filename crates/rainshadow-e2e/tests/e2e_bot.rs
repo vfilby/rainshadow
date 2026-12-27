@@ -356,7 +356,7 @@ async fn status_shows_the_bot_working_until_it_answers() {
 
     // Thinking, in alice's thread.
     let (code, body) = post(&http, &url, "/v1/status", json!({"buffer": ci, "text": "", "thread": root.to_hex()})).await;
-    assert_eq!((code, body), (200, json!({"ok": true})));
+    assert_eq!((code, body), (200, json!({})));
     let seen = wait_activity(&s.alice, |a| a.text.is_some()).await;
     let a = seen.last().unwrap();
     assert_eq!((a.buffer.clone(), a.nick.as_str(), a.text.as_deref(), a.thread), (s.ci.clone(), "orcabot", Some(""), Some(root)));
@@ -403,14 +403,19 @@ async fn status_follows_the_scope_and_other_bots_activity_stays_out_of_events() 
     let http = reqwest::Client::new();
     let inner = rainshadow_dto::BufferRef::from(&s.bot.resolve_channel(s.net, "#inner").await.unwrap());
     let outside = rainshadow_dto::BufferRef::from(&s.bot.resolve_channel(s.net, "#outside").await.unwrap());
-    let (code, body) = post(&http, &url, "/v1/status", json!({"buffer": inner, "text": ""})).await;
-    assert_eq!((code, body["kind"].as_str()), (403, Some("read_only")));
+    // The same answers /v1/send gives, a clear included.
+    for (route, body) in [("/v1/status", json!({"buffer": inner, "text": ""})), ("/v1/status", json!({"buffer": inner, "text": null})), ("/v1/send", json!({"buffer": inner, "text": "hi"}))] {
+        let (code, b) = post(&http, &url, route, body).await;
+        assert_eq!((code, b["kind"].as_str()), (403, Some("read_only")), "{route}");
+    }
     let gw = Gateway::new(s.bot.clone(), Scope { channels: Some(vec!["#inner".into()]), ..Default::default() }).await;
     gw.spawn_pump();
     s.bot.start();
     let url = serve(gw).await;
-    let (code, body) = post(&http, &url, "/v1/status", json!({"buffer": outside, "text": ""})).await;
-    assert_eq!((code, body["kind"].as_str()), (403, Some("out_of_scope")));
+    for (route, body) in [("/v1/status", json!({"buffer": outside, "text": ""})), ("/v1/status", json!({"buffer": outside, "text": null})), ("/v1/send", json!({"buffer": outside, "text": "hi"}))] {
+        let (code, b) = post(&http, &url, route, body).await;
+        assert_eq!((code, b["kind"].as_str()), (403, Some("out_of_scope")), "{route}");
+    }
 
     // Another bot in #inner says it's thinking: this gateway's stream doesn't pass it on.
     let dir = tempfile::tempdir().unwrap();

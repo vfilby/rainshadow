@@ -243,7 +243,7 @@ curl -H "Authorization: Bearer $(cat bot-token)" -H "Content-Type: application/j
 - `text`: what to show, at most 64 bytes. `""` shows "thinking…"; `null` clears it.
 - `thread` (optional): a message ID. The line shows in that thread.
 
-The answer is `{"ok": true}`. Errors are the usual `{"kind": …, "message": …}`.
+The answer is `{}`. Errors are the usual `{"kind": …, "message": …}`.
 
 The line lapses 30 seconds after the last update, so repeat it every 10 to 20 seconds while
 the bot works. It clears itself when the bot posts in that buffer, and it never stays up
