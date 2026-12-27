@@ -85,6 +85,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -160,16 +163,30 @@ private fun Messages(buffer: BufferRef, lines: List<ChatLine>, modifier: Modifie
     val newest = lines.lastOrNull()
     // Newest at the bottom (reversed list). A reader at the bottom stays there as lines
     // arrive; my own sends jump there even when scrolled up.
+    // Bots at work (SPEC §8.13): under the message they answer, else at the bottom.
+    val activity = AppModel.activityPlacement(buffer, lines.mapNotNullTo(HashSet()) { it.id })
+    val tail = activity.bottom.size
     LaunchedEffect(newest?.key) {
-        if (newest != null && (state.firstVisibleItemIndex <= 1 || newest.mine)) state.animateScrollToItem(0)
+        if (newest != null && (state.firstVisibleItemIndex <= 1 + tail || newest.mine)) state.animateScrollToItem(0)
+    }
+    // A bottom activity row coming or going keeps a reader at the bottom there.
+    LaunchedEffect(tail) {
+        if (state.firstVisibleItemIndex <= 1) state.scrollToItem(0)
     }
     val reversed = lines.asReversed()
     LazyColumn(modifier.fillMaxWidth(), state = state, reverseLayout = true) {
+        // reversed: the first items are the bottom of the list
+        for ((text, root) in activity.bottom.asReversed()) {
+            item(key = "activity ${root ?: ""}") {
+                ActivityLine(text, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            }
+        }
         itemsIndexed(reversed, key = { _, l -> l.key }) { i, l ->
             val prev = reversed.getOrNull(i + 1) // the one above it
             Column {
                 if (prev == null || Fmt.dayOf(prev.instant) != Fmt.dayOf(l.instant)) DaySeparator(l)
-                MessageRow(l, continued = continues(prev, l), inThread = false, composer = composer)
+                MessageRow(l, continued = continues(prev, l), inThread = false, composer = composer,
+                    activity = l.id?.let { activity.inline[it.lowercase()] })
             }
         }
         item(key = "top") {
@@ -213,7 +230,7 @@ val quickEmoji = listOf("👍", "🌊", "😂", "👀", "❤️")
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-fun MessageRow(line: ChatLine, continued: Boolean, inThread: Boolean, composer: ComposerState) {
+fun MessageRow(line: ChatLine, continued: Boolean, inThread: Boolean, composer: ComposerState, activity: String? = null) {
     if (line.kind == "notice" || line.change != null) {
         Text(
             line.text, color = T.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
@@ -279,6 +296,10 @@ fun MessageRow(line: ChatLine, continued: Boolean, inThread: Boolean, composer: 
                         Text("${line.replyCount} repl${if (line.replyCount == 1) "y" else "ies"}", color = T.link, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     }
                 }
+                // Bots answering this line: tapping it opens the thread.
+                if (!inThread && activity != null) {
+                    ActivityLine(activity, Modifier.clickable { AppModel.present(Sheet.Thread(line.buffer, line)) }.padding(vertical = 2.dp))
+                }
                 LineState(line)
             }
         }
@@ -304,6 +325,15 @@ fun MessageRow(line: ChatLine, continued: Boolean, inThread: Boolean, composer: 
             }
         }
     }
+}
+
+/** A bot's activity line (SPEC §8.13): dim, one line, plain text, announced politely. */
+@Composable
+fun ActivityLine(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text, color = T.muted, fontSize = 12.sp, fontStyle = FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("activity"),
+    )
 }
 
 @Composable
@@ -398,14 +428,6 @@ fun Composer(buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
         if (isLink) Text("That's a rainshadow link. Sending it here would share it with everyone in this conversation.", color = T.danger, fontSize = 12.sp)
         state.error?.let { Text(it, color = T.danger, fontSize = 12.sp) }
         state.notice?.let { Text(it, color = T.muted, fontSize = 12.sp) }
-        // Bots at work ("orcabot: searching email…"): in the thread sheet only the ones in
-        // that thread; in the channel all of them, those in a thread marked so.
-        for (a in AppModel.activityLines(buffer, threadRoot?.let { it.id ?: "" })) {
-            Text(
-                a, color = T.muted, fontSize = 12.sp, fontStyle = FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 4.dp).testTag("activity"),
-            )
-        }
         Row(verticalAlignment = Alignment.Bottom) {
             if (threadRoot == null && state.editing == null && buffer.isChat) {
                 Box {

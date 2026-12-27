@@ -67,16 +67,41 @@ object AppModel {
      *  Memory only; the core sends a clear when one lapses, so no timers here. */
     val activities = mutableStateMapOf<String, ActivityDTO>()
 
-    /** The activity lines for a buffer's composer: [threadRoot] null is the main view (all
-     *  of them, those in a thread marked so), else only those in that thread. */
-    fun activityLines(buffer: BufferRef, threadRoot: String?): List<String> =
-        activities.values.filter { it.buffer.key == buffer.key }.sortedBy { it.nick }.mapNotNull { a ->
+    private fun activitiesIn(buffer: BufferRef): List<ActivityDTO> =
+        activities.values.filter { it.buffer.key == buffer.key }.sortedBy { it.nick }
+
+    /** Where a message list showing the messages [shown] (by id) puts its bots at work. */
+    class ActivityPlacement(
+        /** Under the message being answered, by its id (lowercased). */
+        val inline: Map<String, String>,
+        /** At the end of the list: the ones answering no message first, then one per thread
+         *  whose message isn't shown, marked so ([thread] is that root). */
+        val bottom: List<Pair<String, String?>>,
+    )
+
+    fun activityPlacement(buffer: BufferRef, shown: Set<String>): ActivityPlacement {
+        val ids = shown.mapTo(HashSet()) { it.lowercase() }
+        val inline = linkedMapOf<String, MutableList<String>>()
+        val loose = mutableListOf<String>()
+        val missing = linkedMapOf<String, MutableList<String>>()
+        for (a in activitiesIn(buffer)) {
+            val root = a.thread?.lowercase()
             when {
-                threadRoot != null -> a.label.takeIf { a.thread.equals(threadRoot, ignoreCase = true) }
-                a.thread != null -> "${a.label} (in a thread)"
-                else -> a.label
+                root == null -> loose += a.label
+                root in ids -> inline.getOrPut(root) { mutableListOf() } += a.label
+                else -> missing.getOrPut(root) { mutableListOf() } += a.label
             }
         }
+        val bottom = buildList<Pair<String, String?>> {
+            if (loose.isNotEmpty()) add(loose.joinToString(" · ") to null)
+            for ((root, labels) in missing) add("${labels.joinToString(" · ")} (in a thread)" to root)
+        }
+        return ActivityPlacement(inline.mapValues { it.value.joinToString(" · ") }, bottom)
+    }
+
+    /** What the bottom of thread [root] shows: the bots working in it. */
+    fun threadActivity(buffer: BufferRef, root: String): List<String> =
+        activitiesIn(buffer).filter { it.thread.equals(root, ignoreCase = true) }.map { it.label }
 
     private fun dropActivities(bufferKey: String) {
         activities.keys.filter { it.startsWith("$bufferKey ") }.forEach { activities.remove(it) }

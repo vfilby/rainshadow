@@ -105,6 +105,12 @@ fun ThreadSheet(buffer: BufferRef, root: ChatLine) {
                     Divider()
                 }
             }
+            // Bots at work in this thread (SPEC §8.13), at the bottom.
+            root.id?.let { id ->
+                AppModel.threadActivity(buffer, id).forEachIndexed { i, a ->
+                    item(key = "activity $i") { ActivityLine(a, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+                }
+            }
         }
         Composer(buffer, composer, threadRoot = root)
     }
