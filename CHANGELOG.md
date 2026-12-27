@@ -29,6 +29,26 @@ The gateway decrypts and stores everything in the bot's channels. Run it where y
 those messages, not on the host of your rainshadow server, which is built to see none of
 them. The wiki page "Bots" covers setup, both kinds of bot program, and that choice.
 
+### A bot can say it is working
+
+While a bot works on an answer, it can show what it is doing: "orcabot is thinking…" or
+"orcabot: searching email…", dimmed above the message box (in the thread when it works in
+one) in the desktop app, the terminal client, iOS and Android. A bot program sets it with
+`POST /v1/status` (`{"buffer", "text", "thread"?}`; `null` clears it), at most once every 3
+seconds and ten times a minute per buffer, and forward mode can do it by itself with
+`--forward-status`. It clears when the bot answers, when the bot clears it, 30 seconds
+after the last update, and at the latest after 2 minutes. It is one encrypted message per
+update: never stored, never a notification, and taken only from members marked as bots.
+Desktop: Settings, "Show bot activity" turns it off. Clients from before this release
+ignore it.
+
+### A bot's messages need the push relay list
+
+A bot gateway has no push relay of its own, and wakes members' phones only through relays
+named in `RAINSHADOW_PUSH_RELAYS`. Without it, the bot's messages notify nobody.
+`docker/bot.compose.yaml` passes the variable through, and the wiki page "Bots" says what to
+set it to.
+
 ### `/network invite <name>` shows the link
 
 In the desktop app, `/network invite jeeves` made an invite, threw its link away, and

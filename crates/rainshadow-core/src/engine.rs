@@ -600,6 +600,8 @@ pub(crate) struct Engine {
     pub(crate) recovery_cache: Option<(RecoverySeed, u64)>,
     /// The push rosters last announced with `Event::PushKeysChanged` (SPEC §8.9), this run.
     pub(crate) push_rosters_seen: Option<Vec<crate::push::PushRoster>>,
+    /// Bots' activity lines (SPEC §8.13), by buffer and bot. Memory only.
+    pub(crate) activity: HashMap<(BufferId, MemberId), activity::ActivityState>,
     /// Test hook (adversarial tests): skip the StateSnapshot after the next network add.
     #[cfg(test)]
     pub(crate) t_skip_snapshot: bool,
@@ -717,6 +719,7 @@ impl Engine {
             thread_out: HashMap::new(),
             account_in: Vec::new(),
             offered: HashMap::new(),
+            activity: HashMap::new(),
             #[cfg(test)]
             t_skip_snapshot: false,
             #[cfg(test)]
@@ -2303,6 +2306,7 @@ impl Engine {
         }
         // SPEC §8.9: ex-members hold my old cap and joiners never saw it.
         self.mark_wake_dirty(g);
+        self.clear_activity_of_leavers(g, &left);
         let net = g.net();
         if let GroupRef::Network(_) = g {
             // A new member that never sends its `Nick` is a leaf from an unfinished join
@@ -2555,11 +2559,18 @@ impl Engine {
             (_, AppBody::WakeCap(c)) => self.apply_wake_cap(g, sender.member, Some(&sender.sig), msg.ts_ms, c),
             (_, AppBody::WakeSender { pk }) => self.apply_wake_sender(g, sender, pk),
             (_, AppBody::EpochSeen(claims)) => self.hear_epochs(g, sender.member, claims),
+            // Never stored or shown as a line (SPEC §8.13).
+            (_, AppBody::Activity { text, thread }) => self.apply_activity(g, sender.member, msg.ts_ms, text, thread),
             (_, body) => {
                 let id = kdf::msg_id(gid, &sender.member, bytes);
                 // From another of my devices: mine too (SPEC §3.2).
                 let mine = self.my_member(net).is_ok_and(|me| me == sender.member);
+                // A bot that says something is done with what it was doing there.
+                let says = matches!(body, AppBody::Privmsg { .. } | AppBody::Action { .. } | AppBody::File(_));
                 self.apply_body(g, sender.member, id, msg.ts_ms, body, mine);
+                if says {
+                    self.clear_activity(&g.buffer(), sender.member);
+                }
             }
         }
     }
@@ -3158,6 +3169,7 @@ impl Engine {
         self.apply_pending_parts().await;
         self.device_sync_upkeep().await;
         self.push_upkeep().await;
+        self.sweep_activity();
         self.prefetch.clear();
         self.prev_errors = std::mem::take(&mut self.cur_errors);
         self.save_or_report();
@@ -5673,6 +5685,8 @@ mod joinheal;
 mod hooks;
 #[path = "gossip.rs"]
 mod gossip;
+#[path = "activity.rs"]
+pub(crate) mod activity;
 
 #[cfg(test)]
 impl Engine {

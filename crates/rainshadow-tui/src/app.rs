@@ -289,6 +289,8 @@ pub struct App {
     pub opener: Opener,
     /// Where files are saved when no path is given (`None`: `~/Downloads`, else here).
     pub save_dir: Option<PathBuf>,
+    /// Bots' activity lines (SPEC §8.13), oldest first; the core sends a clear for each.
+    pub activity: Vec<rainshadow_core::BotActivity>,
 }
 
 /// Opens a file with the OS's default app; must not block.
@@ -712,6 +714,7 @@ impl App {
             saved: Arc::default(),
             opener: Arc::new(os_open),
             save_dir: None,
+            activity: Vec::new(),
         };
         app.reload().await;
         // Already offline at launch? Banner from the first frame, not the first event.
@@ -1255,6 +1258,28 @@ impl App {
 
     /// The one-line receipt while the input is a `/command`: its signature, and what it
     /// does, who sees it and what the server sees when the catalog says.
+    /// What the bots here say they are doing, for the hint row: "orcabot is thinking…" or
+    /// "orcabot: searching email…". In the open thread's pane only that thread's; in the
+    /// channel, the rest (thread ones say so).
+    pub fn activity_line(&self) -> Option<String> {
+        let here = self.current_id();
+        let open = self.thread.as_ref().filter(|t| t.buffer == here && self.thread_focused()).map(|t| t.root);
+        let parts: Vec<String> = self
+            .activity
+            .iter()
+            .filter(|a| a.buffer == here && (open.is_none() || a.thread == open))
+            .map(|a| {
+                let nick = one_line(&a.nick);
+                let what = match a.text.as_deref() {
+                    Some("") | None => format!("{nick} is thinking…"),
+                    Some(t) => format!("{nick}: {}…", one_line(t).trim_end_matches(['…', '.'])),
+                };
+                if a.thread.is_some() && open.is_none() { format!("{what} (in a thread)") } else { what }
+            })
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
     pub fn receipt(&self) -> Option<String> {
         let rest = self.input.strip_prefix('/')?;
         if rest.starts_with('/') {
@@ -1431,7 +1456,21 @@ impl App {
                     }
                 }
             }
-            Event::BufferClosed(id) => self.close_view(&id),
+            Event::BufferClosed(id) => {
+                self.activity.retain(|a| a.buffer != id);
+                self.close_view(&id)
+            }
+            Event::Activity(a) => {
+                let at = self.activity.iter().position(|x| x.buffer == a.buffer && x.member == a.member);
+                match (at, a.text.is_some()) {
+                    (Some(i), true) => self.activity[i] = a,
+                    (None, true) => self.activity.push(a),
+                    (Some(i), false) => {
+                        self.activity.remove(i);
+                    }
+                    (None, false) => {}
+                }
+            }
             Event::BufferRenamed { from, to } => {
                 self.dev_dirty = true;
                 self.rename_view(&from, to)

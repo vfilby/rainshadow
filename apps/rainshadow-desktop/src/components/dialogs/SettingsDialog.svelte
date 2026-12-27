@@ -187,6 +187,10 @@
       <input type="checkbox" checked={app.settings.threads_inline} onchange={(e) => app.updateSettings({ threads_inline: e.currentTarget.checked })} data-testid="set-threads-inline" />
       Also show thread replies in the channel
     </label>
+    <label class="check">
+      <input type="checkbox" checked={app.settings.show_bot_activity} onchange={(e) => app.updateSettings({ show_bot_activity: e.currentTarget.checked })} data-testid="set-bot-activity" />
+      Show bot activity ("orcabot is thinking…")
+    </label>
   </section>
 
   <section>

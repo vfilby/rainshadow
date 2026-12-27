@@ -94,6 +94,10 @@ enum Cmd {
         /// Sign forwarded events with this secret (needed with --forward).
         #[arg(long, env = "RAINSHADOW_BOT_FORWARD_SECRET", hide_env_values = true)]
         forward_secret: Option<String>,
+        /// With --forward: show the bot "thinking…" in the buffer while the URL works on a
+        /// message, until it answers.
+        #[arg(long, env = "RAINSHADOW_BOT_FORWARD_STATUS", value_parser = clap::builder::FalseyValueParser::new())]
+        forward_status: bool,
     },
     /// Check that the bot API at --listen answers, for container health checks. Exits 0 if
     /// `/healthz` says ok. Doesn't open the data dir.
@@ -228,7 +232,8 @@ async fn join(client: &Client, link: &str, nick: &str, timeout: u64) -> anyhow::
 }
 
 async fn run(args: &Args, client: Arc<Client>) -> anyhow::Result<()> {
-    let Cmd::Run { listen, token, token_file, channels, no_queries, read_only, join, forward, forward_secret } = &args.cmd
+    let Cmd::Run { listen, token, token_file, channels, no_queries, read_only, join, forward, forward_secret, forward_status } =
+        &args.cmd
     else {
         unreachable!()
     };
@@ -273,7 +278,8 @@ async fn run(args: &Args, client: Arc<Client>) -> anyhow::Result<()> {
             .as_ref()
             .filter(|s| !s.is_empty())
             .context("--forward needs --forward-secret (or RAINSHADOW_BOT_FORWARD_SECRET)")?;
-        rainshadow_bot::forward(gw.clone(), Forward { url: url.clone(), secret: Zeroizing::new(secret.as_bytes().to_vec()) });
+        let secret = Zeroizing::new(secret.as_bytes().to_vec());
+        rainshadow_bot::forward(gw.clone(), Forward { url: url.clone(), secret, status: *forward_status });
         tracing::info!("forwarding events to {url}");
     }
 

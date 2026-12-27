@@ -199,6 +199,14 @@ pub enum AppBody {
     /// newcomer joins. A claim, not a proof: a client that doesn't send it looks human.
     /// Older clients skip it.
     Bot { about: String },
+    /// Channels and queries, from a bot only: what it is doing right now ("thinking…",
+    /// "searching email…"), shown beside the composer until it says something, clears it,
+    /// or stops refreshing it (SPEC §8.13). `text`: `None` clears it, `Some("")` is a
+    /// plain "thinking…", otherwise at most [`crate::names::MAX_ACTIVITY_LEN`] bytes.
+    /// `thread`: the thread root it is working in, if any. Never stored, never wakes
+    /// anyone; receivers ignore it from members who haven't said they are bots, and once
+    /// it is old. Older clients skip it.
+    Activity { text: Option<String>, thread: Option<MsgId> },
 }
 
 /// Longest [`AppBody::Bot`] `about`, in bytes.
@@ -499,8 +507,34 @@ mod tests {
         assert_eq!(AppMessage::decode(&b).unwrap(), ra);
         let bot = AppMessage::new(AppBody::Bot { about: "CI results".into() });
         let b = bot.encode();
-        assert_eq!(b[idx_at], 38, "appended last");
+        assert_eq!(b[idx_at], 38);
         assert_eq!(AppMessage::decode(&b).unwrap(), bot);
+        let act = AppMessage::new(AppBody::Activity { text: Some("searching email".into()), thread: Some(MsgId::random()) });
+        let b = act.encode();
+        assert_eq!(b[idx_at], 39, "appended last");
+        assert_eq!(AppMessage::decode(&b).unwrap(), act);
+    }
+
+    /// A client from before `Activity` can't decode it and skips the message (the engine
+    /// drops whatever fails to decode), rather than misreading it as another body.
+    #[test]
+    fn activity_is_unknown_to_older_clients() {
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        enum OldBody {
+            Privmsg { text: String, reply_to: Option<MsgId> },
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct OldMessage {
+            nonce: [u8; 16],
+            ts_ms: u64,
+            body: OldBody,
+        }
+        let act = AppMessage::new(AppBody::Activity { text: None, thread: None });
+        assert!(postcard::from_bytes::<OldMessage>(&act.encode()).is_err());
+        let hi = AppMessage::new(AppBody::Privmsg { text: "hi".into(), reply_to: None });
+        assert!(postcard::from_bytes::<OldMessage>(&hi.encode()).is_ok());
     }
 
     #[test]

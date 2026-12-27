@@ -299,6 +299,30 @@ data class BiometricAccount(val account: String)
 @Serializable
 data class PushSettingsDTO(val enabled: Boolean, val relayUrl: String? = null, val transport: String? = null, val tier: String = "activity", val level: String = "direct")
 
+/**
+ * What a bot says it is doing right now (`ActivityDto`, SPEC §8.13), shown dimmed above the
+ * composer. [text] null: cleared; "": a plain "thinking…". [thread]: the thread root (64 hex)
+ * it is working in. Never stored; the core sends a clear when it lapses.
+ */
+@Serializable
+data class ActivityDTO(
+    val buffer: BufferRef,
+    val member: String,
+    val nick: String,
+    val text: String? = null,
+    val thread: String? = null,
+    val expiresMs: Long = 0,
+) {
+    val cleared get() = text == null
+
+    /** "orcabot is thinking…" / "orcabot: searching email…". */
+    val label: String
+        get() {
+            val t = text.orEmpty().trim().trimEnd('…', '.').trimEnd()
+            return if (t.isEmpty()) "$nick is thinking…" else "$nick: $t…"
+        }
+}
+
 /** Core events (`EventDto`, tagged by `type`). Unknown types are [Other]. */
 sealed interface CoreEvent {
     data class Line(val line: ChatLine) : CoreEvent
@@ -326,6 +350,8 @@ sealed interface CoreEvent {
     data object PushKeysChanged : CoreEvent
     /** Someone was admitted on my invite: [nick] is what they asked for, [shownAs] how the roster shows them now (short hex until their nick arrives); fingerprints grouped. */
     data class InviteAdmitted(val network: String, val nick: String, val shownAs: String, val fingerprint: String, val myFingerprint: String) : CoreEvent
+    /** A bot's activity line was set, changed or cleared ([ActivityDTO.cleared]). */
+    data class Activity(val activity: ActivityDTO) : CoreEvent
     data object Resync : CoreEvent
     data object Other : CoreEvent
 
@@ -361,6 +387,7 @@ sealed interface CoreEvent {
                 "recovery_suggested" -> RecoverySuggested
                 "push_keys_changed" -> PushKeysChanged
                 "invite_admitted" -> InviteAdmitted(str("network"), str("nick"), str("shown_as"), str("fingerprint"), str("my_fingerprint"))
+                "activity" -> Activity(get("activity", ActivityDTO.serializer()))
                 "resync", "history_changed" -> Resync
                 else -> Other
             }

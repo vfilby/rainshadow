@@ -88,6 +88,25 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("nicklist")).toHaveCount(0);
   });
 
+  test("a bot at work shows in the hints row until it answers, and the setting hides it", async ({ page }) => {
+    await open(page, "/?fresh&botdelay=1500");
+    await send(page, "status report");
+    const act = page.getByTestId("bot-activity");
+    await expect(act).toHaveText(/^\S+ is thinking…$/);
+    await expect(lines(page).filter({ hasText: "status report" })).toHaveCount(1);
+    await expect(act).toHaveCount(0, { timeout: 5000 });
+    // Settings › Show bot activity off: nothing shows.
+    await page.getByTestId("open-settings").click();
+    await page.getByTestId("set-bot-activity").uncheck();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("settings-dialog")).toBeHidden();
+    await send(page, "another report");
+    await expect(lines(page).filter({ hasText: "another report" })).toHaveCount(1);
+    // (the bot is still at work for a second; a retrying expect would just wait it out)
+    await page.waitForTimeout(300);
+    expect(await act.count()).toBe(0);
+  });
+
   test("reply via hover action, react, and toggle the reaction off", async ({ page }) => {
     await open(page);
     const target = lines(page).filter({ hasText: "mailboxes rotate every epoch" });

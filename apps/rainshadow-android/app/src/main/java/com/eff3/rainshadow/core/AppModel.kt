@@ -63,6 +63,25 @@ object AppModel {
     /** Bumped on any thread-relevant line event, so an open thread re-queries. */
     var threadVersion by mutableIntStateOf(0)
         private set
+    /** Bots' activity lines, the latest per (buffer, member), keyed "<buffer key> <member>".
+     *  Memory only; the core sends a clear when one lapses, so no timers here. */
+    val activities = mutableStateMapOf<String, ActivityDTO>()
+
+    /** The activity lines for a buffer's composer: [threadRoot] null is the main view (all
+     *  of them, those in a thread marked so), else only those in that thread. */
+    fun activityLines(buffer: BufferRef, threadRoot: String?): List<String> =
+        activities.values.filter { it.buffer.key == buffer.key }.sortedBy { it.nick }.mapNotNull { a ->
+            when {
+                threadRoot != null -> a.label.takeIf { a.thread.equals(threadRoot, ignoreCase = true) }
+                a.thread != null -> "${a.label} (in a thread)"
+                else -> a.label
+            }
+        }
+
+    private fun dropActivities(bufferKey: String) {
+        activities.keys.filter { it.startsWith("$bufferKey ") }.forEach { activities.remove(it) }
+    }
+
     /** A transient notice ("You were removed from #x", background errors). */
     var toast by mutableStateOf<String?>(null)
     /** The buffer on screen, so its lines are marked read as they arrive. */
@@ -252,6 +271,7 @@ object AppModel {
         lines.clear()
         older.clear()
         offline.clear()
+        activities.clear()
         pendingJoins = emptyList()
         toast = null
         visibleBuffer = null
@@ -658,10 +678,12 @@ object AppModel {
             is CoreEvent.BufferClosed -> {
                 buffers.remove(ev.buffer.key)
                 lines.remove(ev.buffer.key)
+                dropActivities(ev.buffer.key)
                 if (visibleBuffer == ev.buffer) visibleBuffer = null
             }
             is CoreEvent.BufferRenamed -> {
                 buffers.remove(ev.from.key)
+                dropActivities(ev.from.key)
                 buffers[ev.to.id.key] = ev.to
             }
             is CoreEvent.Topic -> buffers[ev.buffer.key]?.let { buffers[ev.buffer.key] = it.copy(topic = ev.topic) }
@@ -676,7 +698,7 @@ object AppModel {
             }
             is CoreEvent.NetworkLeft -> {
                 networks = networks.filter { it.id != ev.network }
-                buffers.entries.filter { it.value.id.network == ev.network }.map { it.key }.forEach { buffers.remove(it); lines.remove(it) }
+                buffers.entries.filter { it.value.id.network == ev.network }.map { it.key }.forEach { buffers.remove(it); lines.remove(it); dropActivities(it) }
             }
             is CoreEvent.DirectoryChanged -> directoryVersion[ev.network] = (directoryVersion[ev.network] ?: 0) + 1
             // Into the buffer it's for when that one is loaded (the network buffer, as on the
@@ -710,7 +732,12 @@ object AppModel {
             }
             // SPEC §3.3: the home screen offers the recovery sheet once nothing else is up.
             CoreEvent.RecoverySuggested -> if (sheets.isEmpty()) present(Sheet.Recovery)
-            CoreEvent.Resync -> scope.launch { reloadAll() }
+            is CoreEvent.Activity -> {
+                val a = ev.activity
+                val k = "${a.buffer.key} ${a.member}"
+                if (a.cleared) activities.remove(k) else activities[k] = a
+            }
+            CoreEvent.Resync -> { activities.clear(); scope.launch { reloadAll() } }
             CoreEvent.Other -> {}
         }
     }

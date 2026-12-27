@@ -873,6 +873,27 @@ pub enum Event {
     /// the person out loud, then [`Client::mark_compared`]. A notice with the same
     /// fingerprints also goes to the network buffer, so it can be found again later.
     InviteAdmitted(InviteAdmittedInfo),
+    /// SPEC §8.13: a bot's activity line in a channel or query was set, changed or cleared
+    /// (`text: None`). Show the latest per (`buffer`, `member`) beside the composer, or in
+    /// the thread's panel when `thread` is set; [`Client::activity`] has the current ones.
+    /// Kept in memory only; a clear arrives when it expires, too.
+    Activity(BotActivity),
+}
+
+/// What a bot says it is doing right now in a buffer (SPEC §8.13).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotActivity {
+    pub buffer: BufferId,
+    pub member: MemberId,
+    /// As shown now.
+    pub nick: String,
+    /// `None`: cleared. `Some("")`: a plain "thinking…". Otherwise its own words, at most
+    /// [`rainshadow_proto::names::MAX_ACTIVITY_LEN`] bytes, unsafe characters stripped.
+    pub text: Option<String>,
+    /// The thread root it is working in, if any.
+    pub thread: Option<MsgId>,
+    /// When it lapses unless the bot refreshes it (ms since the epoch); 0 on a clear.
+    pub expires_ms: u64,
 }
 
 /// Who just came in on my invite link, and what to read out to them.
@@ -1516,6 +1537,25 @@ impl Client {
         reply_to: Option<MsgId>,
     ) -> Result<MsgId> {
         with_engine!(self, |e| e.send(buffer, text, reply_to, true).await)
+    }
+
+    /// SPEC §8.13, bots only: say what this bot is doing in a channel or query (`None`
+    /// clears it, `Some("")` is a plain "thinking…"), optionally inside a thread. One sealed
+    /// message, sent now or not at all: it isn't queued, stored, echoed or woken for, and a
+    /// server that is down just drops it (`Ok(false)`). Receivers let it lapse after 30 s,
+    /// so a bot that is still busy says it again every 10-20 s; its next message clears it.
+    pub async fn set_activity(
+        &self,
+        buffer: &BufferId,
+        text: Option<&str>,
+        thread: Option<MsgId>,
+    ) -> Result<bool> {
+        with_engine!(self, |e| e.set_activity(buffer, text, thread).await)
+    }
+
+    /// The bots' activity lines in a buffer now (SPEC §8.13), oldest first.
+    pub async fn activity(&self, buffer: &BufferId) -> Vec<BotActivity> {
+        self.inner.engine.lock().await.activities(buffer)
     }
 
     // ----- files (SPEC §8.8) -----

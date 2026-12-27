@@ -116,6 +116,7 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   who_can_read_visible: false,
   network_colours: {},
   check_updates: true,
+  show_bot_activity: true,
 };
 
 const SETTINGS_KEY = "rainshadow.mock.settings.v1";
@@ -760,9 +761,15 @@ export class MockBackend implements Backend {
     const bot = buffer.kind === "query" ? bots.find((m) => m.id === buffer.peer) : bots[seq % bots.length];
     if (!bot) return;
     const reply = BOT_LINES[seq % BOT_LINES.length]!;
+    const thread = text.trim().endsWith("?") ? mine.id : null;
+    // It says it's on it, as a bot does (SPEC §8.13); its answer clears that.
+    const activity = (t: string | null) =>
+      this.emit({ type: "activity", activity: { buffer, member: bot.id, nick: bot.nick, text: t, thread, expires_ms: t === null ? 0 : Date.now() + 30_000 } });
+    if (buffer.kind !== "network") activity(thread ? "looking it up" : "");
     setTimeout(() => {
       if (!this.bufs.has(bufferKey(buffer))) return;
-      this.push(buffer, bot, bot.nick, "privmsg", reply, text.trim().endsWith("?") ? mine.id : null);
+      this.push(buffer, bot, bot.nick, "privmsg", reply, thread);
+      if (buffer.kind !== "network") activity(null);
     }, this.botDelay);
   }
   private loadSettings(): SettingsDto {

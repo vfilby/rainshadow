@@ -78,6 +78,8 @@
   const net = $derived(buffer.kind === "status" ? null : buffer.network);
   const offline = $derived(app.networkOffline(net));
   const where = $derived(app.view(bufferKey(buffer))?.dto.title ?? "");
+  /** Bots at work here (SPEC §8.13): "orcabot is thinking…", in its thread if it said one. */
+  const activity = $derived(app.activityFor(buffer, threadRoot));
   const density = $derived(app.densityOf(bufferKey(buffer)));
   const slash = $derived(text.startsWith("/") && !text.startsWith("//") && !editing);
   /** Select mode in this composer's buffer (main composer only). */
@@ -680,6 +682,9 @@
     {/if}
     <!-- Only what's worth saying right now: offline, or a transient hint. Keys live in ⌘/. -->
     <div class="hints" id="composer-hints-{uid}" data-testid="composer-hints">
+      {#if activity.length}
+        <span class="activity" aria-live="polite" data-testid="bot-activity">{activity.join(" · ")}</span>
+      {/if}
       {#if offline && main}
         <span class="offline"><Icon name="rain" size={12} /> offline · sends when the server is back</span>
       {:else if hint}
@@ -794,6 +799,14 @@
   }
   .hints kbd {
     font-size: 10.5px;
+  }
+  .activity {
+    font-style: italic;
+    opacity: 0.85;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .offline {
     display: inline-flex;

@@ -246,6 +246,25 @@ struct ThreadSummary: Codable, Hashable {
     let following: Bool
 }
 
+/// What a bot says it is doing right now (`ActivityDto`, SPEC §8.13). `text` nil: cleared;
+/// "": a plain "thinking…". `thread`: the root (64 hex) it is working in. Never stored.
+struct ActivityDTO: Codable, Hashable {
+    let buffer: BufferRef
+    /// base64url.
+    let member: String
+    let nick: String
+    let text: String?
+    let thread: String?
+    let expiresMs: Int
+
+    /// "orcabot is thinking…" / "orcabot: searching email…".
+    var label: String {
+        guard var t = text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return "\(nick) is thinking…" }
+        if t.hasSuffix("…") || t.hasSuffix(".") { t.removeLast() }
+        return "\(nick): \(t)…"
+    }
+}
+
 struct MessagePathDTO: Codable, Hashable {
     let id: String
     let buffer: BufferRef
@@ -399,6 +418,7 @@ enum CoreEvent: Decodable {
     case connectivity(serverUrl: String, online: Bool, queued: Int)
     case serverUpdated(ServerDTO)
     case threadUpdated(ThreadSummary)
+    case activity(ActivityDTO)
     case comparedKeyChanged(network: String, nick: String)
     case pushKeysChanged
     case historyTransfer(HistoryTransferDTO)
@@ -413,7 +433,7 @@ enum CoreEvent: Decodable {
 
     private enum K: String, CodingKey {
         case type, line, buffer, from, to, topic, by, network, text, serverUrl, online, queued, id, thread, nick, transfer, server
-        case request, code, shownAs, fingerprint, myFingerprint
+        case request, code, shownAs, fingerprint, myFingerprint, activity
     }
 
     init(from decoder: Decoder) throws {
@@ -445,6 +465,7 @@ enum CoreEvent: Decodable {
                                  queued: try c.decode(Int.self, forKey: .queued))
         case "server_updated": self = .serverUpdated(try c.decode(ServerDTO.self, forKey: .server))
         case "thread_updated": self = .threadUpdated(try c.decode(ThreadSummary.self, forKey: .thread))
+        case "activity": self = .activity(try c.decode(ActivityDTO.self, forKey: .activity))
         case "compared_key_changed":
             self = .comparedKeyChanged(network: try c.decode(String.self, forKey: .network), nick: try c.decode(String.self, forKey: .nick))
         case "push_keys_changed": self = .pushKeysChanged

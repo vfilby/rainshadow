@@ -21,6 +21,8 @@ pub use rainshadow_proto::ids::{Fingerprint, MemberId, MsgId};
 /// For UIs: drop control and invisible formatting characters (bidi overrides,
 /// zero-width characters) from remote strings before display.
 pub use rainshadow_proto::names::{is_format_char, strip_unsafe};
+/// Longest bot activity line ([`Client::set_activity`]), in bytes.
+pub use rainshadow_proto::names::MAX_ACTIVITY_LEN;
 /// Closed-channel tags and display names (SPEC §8.2a), for UIs and test backends.
 pub use rainshadow_proto::chantag;
 /// Shared-file helpers for UIs: `human_size`, `sniff_image`/`sniff_audio`/`sniff_pdf`,

@@ -648,3 +648,29 @@ async fn a_forged_preview_shows_the_generic_text() {
     assert!(saw, "a roster change is announced like a key change");
     assert!(bob.push_rosters().await.iter().all(|r| r.members.iter().any(|m| m.nick == "scarlet2")));
 }
+
+/// SPEC §8.13: a bot's activity line wakes nobody; its answer does.
+#[tokio::test]
+async fn a_bots_activity_never_wakes() {
+    let mut w = World::new();
+    let alice = w.client().await;
+    let mut cfg = w.cfg(&[RELAY]);
+    cfg.bot = Some("answers questions".into());
+    let orca = Client::open(cfg).await.unwrap();
+    let net = network(&w, &[(&alice, "tahlequah"), (&orca, "orcabot")]).await;
+    alice.create_channel(net, "#general", false).await.unwrap();
+    orca.join_channel(net, "#general").await.unwrap();
+    poll(&[&alice, &orca]).await;
+    alice.set_push(Some(w.settings(2, PreviewTier::Full, WakeLevel::All))).await.unwrap();
+    poll(&[&alice, &orca]).await;
+    w.wakes().await;
+
+    let at_orca = orca.resolve_channel(net, "#general").await.unwrap();
+    assert!(orca.set_activity(&at_orca, Some("thinking"), None).await.unwrap());
+    assert!(orca.set_activity(&at_orca, None, None).await.unwrap());
+    assert!(w.wakes().await.is_empty(), "an activity line wakes nobody");
+    poll(&[&alice, &orca]).await;
+    assert!(w.wakes().await.is_empty());
+    orca.send(&at_orca, "answer", None).await.unwrap();
+    assert_eq!(w.wakes().await.len(), 1, "the answer does");
+}
