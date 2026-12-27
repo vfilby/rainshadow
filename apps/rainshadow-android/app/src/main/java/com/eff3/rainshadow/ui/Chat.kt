@@ -398,6 +398,14 @@ fun Composer(buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
         if (isLink) Text("That's a rainshadow link. Sending it here would share it with everyone in this conversation.", color = T.danger, fontSize = 12.sp)
         state.error?.let { Text(it, color = T.danger, fontSize = 12.sp) }
         state.notice?.let { Text(it, color = T.muted, fontSize = 12.sp) }
+        // Bots at work ("orcabot: searching email…"): in the thread sheet only the ones in
+        // that thread; in the channel all of them, those in a thread marked so.
+        for (a in AppModel.activityLines(buffer, threadRoot?.let { it.id ?: "" })) {
+            Text(
+                a, color = T.muted, fontSize = 12.sp, fontStyle = FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 4.dp).testTag("activity"),
+            )
+        }
         Row(verticalAlignment = Alignment.Bottom) {
             if (threadRoot == null && state.editing == null && buffer.isChat) {
                 Box {
