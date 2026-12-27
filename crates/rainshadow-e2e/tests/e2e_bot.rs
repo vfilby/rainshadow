@@ -13,7 +13,7 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::http::HeaderMap;
 use rainshadow_bot::{Forward, Gateway, Scope};
-use rainshadow_core::{BufferId, ChatLine, Client, ClientConfig, LineKind, NetworkId};
+use rainshadow_core::{BotActivity, BufferId, ChatLine, Client, ClientConfig, Event, LineKind, NetworkId};
 use rainshadow_server::{AppState, Clock, Db, ServerConfig, SystemClock};
 use serde_json::{Value, json};
 
@@ -302,7 +302,7 @@ async fn forward_mode_signs_events_and_posts_the_answer() {
 
     let gw = Gateway::new(s.bot.clone(), Scope::default()).await;
     gw.spawn_pump();
-    rainshadow_bot::forward(gw, Forward { url: hook, secret: zeroize::Zeroizing::new(FWD_SECRET.to_vec()) });
+    rainshadow_bot::forward(gw, Forward { url: hook, secret: zeroize::Zeroizing::new(FWD_SECRET.to_vec()), status: false });
     s.bot.start();
 
     let ping = s.alice.send(&s.ci, "!ping", None).await.unwrap();
@@ -314,5 +314,173 @@ async fn forward_mode_signs_events_and_posts_the_answer() {
     let got = got.lock().unwrap().clone();
     assert!(got.iter().any(|v| v["event"]["line"]["text"] == "!ping"));
     assert!(!got.iter().any(|v| v["event"]["type"] == "line" && v["event"]["line"]["text"] == "pong"), "{got:?}");
+    s.bot.shutdown().await.unwrap();
+}
+
+/// alice's activity events until one matches `pred` (polling alice).
+async fn wait_activity(alice: &Client, pred: impl Fn(&BotActivity) -> bool) -> Vec<BotActivity> {
+    let mut seen = Vec::new();
+    for _ in 0..100 {
+        for e in alice.poll_once().await.unwrap() {
+            if let Event::Activity(a) = e {
+                let hit = pred(&a);
+                seen.push(a);
+                if hit {
+                    return seen;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no such activity: {seen:?}");
+}
+
+async fn post(http: &reqwest::Client, url: &str, route: &str, body: Value) -> (u16, Value) {
+    let r = http.post(format!("{url}{route}")).bearer_auth(TOKEN).json(&body).send().await.unwrap();
+    let code = r.status().as_u16();
+    (code, r.json().await.unwrap_or(Value::Null))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_shows_the_bot_working_until_it_answers() {
+    let s = setup().await;
+    s.bot.join_channel(s.net, "#ci").await.unwrap();
+    poll(&[&s.alice, &s.bot]).await;
+    let gw = Gateway::new(s.bot.clone(), Scope::default()).await;
+    gw.spawn_pump();
+    s.bot.start();
+    let url = serve(gw).await;
+    let http = reqwest::Client::new();
+    let ci = rainshadow_dto::BufferRef::from(&s.bot.resolve_channel(s.net, "#ci").await.unwrap());
+    let root = s.alice.send(&s.ci, "orcabot: build status?", None).await.unwrap();
+
+    // Thinking, in alice's thread.
+    let (code, body) = post(&http, &url, "/v1/status", json!({"buffer": ci, "text": "", "thread": root.to_hex()})).await;
+    assert_eq!((code, body), (200, json!({"ok": true})));
+    let seen = wait_activity(&s.alice, |a| a.text.is_some()).await;
+    let a = seen.last().unwrap();
+    assert_eq!((a.buffer.clone(), a.nick.as_str(), a.text.as_deref(), a.thread), (s.ci.clone(), "orcabot", Some(""), Some(root)));
+
+    // A burst: answered at once, coalesced, and the latest goes out after the gap.
+    for t in ["reading logs", "checking CI", "searching email"] {
+        let (code, _) = post(&http, &url, "/v1/status", json!({"buffer": ci, "text": t})).await;
+        assert_eq!(code, 200);
+    }
+    let seen = wait_activity(&s.alice, |a| a.text.as_deref() == Some("searching email")).await;
+    assert!(!seen.iter().any(|a| a.text.as_deref() == Some("checking CI")), "coalesced: {seen:?}");
+
+    // The answer clears it, for alice, without a clear from the program.
+    let (code, _) = post(&http, &url, "/v1/send", json!({"buffer": ci, "text": "green", "reply_to": root.to_hex()})).await;
+    assert_eq!(code, 200);
+    wait_activity(&s.alice, |a| a.text.is_none()).await;
+    assert!(s.alice.activity(&s.ci).await.is_empty());
+    // Nothing of it reached history.
+    let lines = s.alice.history(&s.ci, 100).await.unwrap();
+    assert!(!lines.iter().any(|l| l.text.contains("searching")), "{lines:?}");
+
+    // Errors: the existing shape.
+    let net = json!({"kind": "network", "network": rainshadow_dto::network_to_str(&s.net)});
+    let (code, body) = post(&http, &url, "/v1/status", json!({"buffer": net, "text": ""})).await;
+    assert_eq!((code, body["kind"].as_str()), (400, Some("invalid")));
+    let (code, body) = post(&http, &url, "/v1/status", json!({"buffer": ci, "text": "x".repeat(65)})).await;
+    assert_eq!((code, body["kind"].as_str()), (400, Some("invalid")));
+    let (code, _) = post(&http, &url, "/v1/status", json!({"buffer": ci, "text": "", "thread": "abc"})).await;
+    assert_eq!(code, 400);
+    let r = http.post(format!("{url}/v1/status")).json(&json!({"buffer": ci, "text": ""})).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 401);
+    // A clear always goes through.
+    let (code, _) = post(&http, &url, "/v1/status", json!({"buffer": ci, "text": null})).await;
+    assert_eq!(code, 200);
+    s.bot.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_follows_the_scope_and_other_bots_activity_stays_out_of_events() {
+    let s = setup().await;
+    // A read-only gateway refuses it; one scoped to #inner refuses #outside.
+    let gw = Gateway::new(s.bot.clone(), Scope { read_only: true, ..Default::default() }).await;
+    let url = serve(gw).await;
+    let http = reqwest::Client::new();
+    let inner = rainshadow_dto::BufferRef::from(&s.bot.resolve_channel(s.net, "#inner").await.unwrap());
+    let outside = rainshadow_dto::BufferRef::from(&s.bot.resolve_channel(s.net, "#outside").await.unwrap());
+    let (code, body) = post(&http, &url, "/v1/status", json!({"buffer": inner, "text": ""})).await;
+    assert_eq!((code, body["kind"].as_str()), (403, Some("read_only")));
+    let gw = Gateway::new(s.bot.clone(), Scope { channels: Some(vec!["#inner".into()]), ..Default::default() }).await;
+    gw.spawn_pump();
+    s.bot.start();
+    let url = serve(gw).await;
+    let (code, body) = post(&http, &url, "/v1/status", json!({"buffer": outside, "text": ""})).await;
+    assert_eq!((code, body["kind"].as_str()), (403, Some("out_of_scope")));
+
+    // Another bot in #inner says it's thinking: this gateway's stream doesn't pass it on.
+    let dir = tempfile::tempdir().unwrap();
+    let kelp = client(dir.path(), Some("other bot")).await;
+    let inv = s.alice.create_invite(s.net).await.unwrap();
+    kelp.join_network(&inv, "kelpbot").await.unwrap();
+    poll(&[&s.alice, &kelp]).await;
+    let a_inner = s.alice.resolve_channel(s.net, "#inner").await.unwrap();
+    s.alice.invite(&a_inner, "kelpbot").await.unwrap();
+    poll(&[&s.alice, &kelp]).await;
+    let mut rx = events(&http, &url).await;
+    let k_inner = kelp.resolve_channel(s.net, "#inner").await.unwrap();
+    poll(&[&kelp]).await;
+    assert!(kelp.set_activity(&k_inner, Some("kelp thinking"), None).await.unwrap());
+    wait_activity(&s.alice, |a| a.text.as_deref() == Some("kelp thinking")).await;
+    // The bot's client got it too (it is a member); the API leaves it out.
+    let mut saw = false;
+    for _ in 0..60 {
+        if s.bot.activity(&s.bot.resolve_channel(s.net, "#inner").await.unwrap()).await.iter().any(|a| a.nick == "kelpbot") {
+            saw = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(saw, "the bot's client heard kelpbot");
+    s.alice.send(&a_inner, "after", None).await.unwrap();
+    let mut seen = Vec::new();
+    next_line(&mut rx, "after", &mut seen).await;
+    assert!(!seen.iter().any(|e| e["event"]["type"] == "activity"), "{seen:?}");
+    s.bot.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forward_status_thinks_while_the_program_works() {
+    let s = setup().await;
+    s.bot.join_channel(s.net, "#ci").await.unwrap();
+    poll(&[&s.alice, &s.bot]).await;
+    // A slow program: answers "!slow", says nothing to "!quiet".
+    let app = axum::Router::new().route(
+        "/hook",
+        axum::routing::post(move |body: Bytes| async move {
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            let text = v["event"]["line"]["text"].as_str().unwrap_or("").to_string();
+            if text.starts_with('!') {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+            }
+            if text == "!slow" {
+                return (axum::http::StatusCode::OK, json!({"text": "done"}).to_string());
+            }
+            (axum::http::StatusCode::NO_CONTENT, String::new())
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook = format!("http://{}/hook", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let gw = Gateway::new(s.bot.clone(), Scope::default()).await;
+    gw.spawn_pump();
+    rainshadow_bot::forward(gw, Forward { url: hook, secret: zeroize::Zeroizing::new(FWD_SECRET.to_vec()), status: true });
+    s.bot.start();
+
+    s.alice.send(&s.ci, "!slow", None).await.unwrap();
+    let seen = wait_activity(&s.alice, |a| a.text.is_some()).await;
+    assert_eq!(seen.last().unwrap().text.as_deref(), Some(""));
+    // The answer clears it (wait_line polls the clear away with the line).
+    wait_line(&s.alice, &s.ci, |l| l.text == "done").await;
+    assert!(s.alice.activity(&s.ci).await.is_empty());
+
+    // No answer: the gateway clears it itself.
+    s.alice.send(&s.ci, "!quiet", None).await.unwrap();
+    wait_activity(&s.alice, |a| a.text.is_some()).await;
+    wait_activity(&s.alice, |a| a.text.is_none()).await;
     s.bot.shutdown().await.unwrap();
 }

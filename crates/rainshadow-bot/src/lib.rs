@@ -10,6 +10,8 @@
 //! * [`router`] is the API, behind one bearer token.
 //! * [`forward`] POSTs each event to a URL instead, signed with HMAC-SHA256, and posts the
 //!   reply it gets back, for bot programs that are a single web handler.
+//! * `POST /v1/status` sets the bot's activity line ("thinking…"), through a
+//!   [`StatusLimiter`] that coalesces bursts.
 //!
 //! The gateway decrypts everything in every channel the bot is in. The scope limits what
 //! the API hands out; it doesn't limit what the gateway (or whoever controls its host)
@@ -42,6 +44,12 @@ use tokio::sync::broadcast;
 pub const RING: usize = 1024;
 /// Most lines one history request returns.
 pub const MAX_PAGE: usize = 500;
+/// At most one activity line goes out per buffer this often; later ones in between are
+/// coalesced (the latest wins) and sent when the gap is over.
+pub const STATUS_GAP: Duration = Duration::from_secs(3);
+/// ... and at most this many per buffer per minute; past that `/v1/status` answers 429.
+/// Clears don't count.
+pub const STATUS_PER_MINUTE: usize = 10;
 
 // ---------------------------------------------------------------------------------------
 // Scope
@@ -103,6 +111,7 @@ pub struct Gateway {
     ring: Mutex<VecDeque<Arc<Outgoing>>>,
     next_id: AtomicU64,
     live: broadcast::Sender<Arc<Outgoing>>,
+    status: StatusLimiter,
 }
 
 impl Gateway {
@@ -115,6 +124,7 @@ impl Gateway {
             ring: Mutex::new(VecDeque::with_capacity(RING)),
             next_id: AtomicU64::new(1),
             live,
+            status: StatusLimiter::default(),
         });
         gw.refresh_titles().await;
         gw
@@ -211,6 +221,9 @@ impl Gateway {
             Event::BufferRenamed { to, .. } => Some(&to.id),
             Event::Error { buffer, .. } => Some(buffer.as_ref().unwrap_or(&BufferId::Status)),
             Event::NetworkJoined(_) | Event::NetworkLeft(_) | Event::Connectivity { .. } => None,
+            // Other bots' activity lines: not something for a bot to act on (two bots
+            // answering each other's "thinking…" would loop).
+            Event::Activity(_) => return,
             // Unread counts, devices, recovery, notifications, key comparisons: the bot's own
             // housekeeping, not something to act on.
             _ => return,
@@ -278,6 +291,142 @@ impl Gateway {
         }
         Ok(())
     }
+
+    /// Set (or clear, `text: None`) the bot's activity line in `b`, through the limiter:
+    /// sent now, coalesced and sent when [`STATUS_GAP`] is over, or refused.
+    pub async fn set_status(
+        self: &Arc<Self>,
+        b: &BufferId,
+        text: Option<String>,
+        thread: Option<MsgId>,
+    ) -> Result<(), ApiError> {
+        let u = StatusUpdate { text, thread };
+        match self.status.admit(b, u.clone(), tokio::time::Instant::now()) {
+            Admit::Now => {
+                self.client.set_activity(b, u.text.as_deref(), u.thread).await?;
+            }
+            Admit::Later(due) => {
+                let (gw, b) = (self.clone(), b.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep_until(due).await;
+                    if let Some(u) = gw.status.take_due(&b, tokio::time::Instant::now())
+                        && let Err(e) = gw.client.set_activity(&b, u.text.as_deref(), u.thread).await
+                    {
+                        tracing::warn!("couldn't send the bot's activity line: {e}");
+                    }
+                });
+            }
+            Admit::Coalesced | Admit::Skip => {}
+            Admit::Limited => {
+                return Err(ApiError::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "rate_limited",
+                    format!("at most {STATUS_PER_MINUTE} activity lines a minute per buffer"),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One activity line as `/v1/status` was given it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StatusUpdate {
+    text: Option<String>,
+    thread: Option<MsgId>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Admit {
+    /// Send it now.
+    Now,
+    /// Held back: send what's pending at this instant ([`StatusLimiter::take_due`]).
+    Later(tokio::time::Instant),
+    /// Replaced the one already held back.
+    Coalesced,
+    /// A clear with nothing showing: nothing to send.
+    Skip,
+    Limited,
+}
+
+#[derive(Default)]
+struct StatusSlot {
+    /// When lines went out, within the last minute.
+    sent: VecDeque<tokio::time::Instant>,
+    pending: Option<StatusUpdate>,
+    /// A task will send `pending`.
+    armed: bool,
+    /// The last thing sent was a clear: another one says nothing new.
+    quiet: bool,
+}
+
+/// Per buffer: at most one activity line per [`STATUS_GAP`] (bursts coalesce, the latest
+/// wins) and [`STATUS_PER_MINUTE`] a minute. A clear always goes at once and drops a
+/// held-back line, so an indicator never sticks because of the limit.
+#[derive(Default)]
+pub struct StatusLimiter {
+    slots: Mutex<HashMap<BufferId, StatusSlot>>,
+}
+
+impl StatusLimiter {
+    fn admit(&self, b: &BufferId, u: StatusUpdate, now: tokio::time::Instant) -> Admit {
+        let mut slots = self.slots.lock().unwrap();
+        let s = slots.entry(b.clone()).or_default();
+        while s.sent.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60)) {
+            s.sent.pop_front();
+        }
+        if u.text.is_none() {
+            let had = s.pending.take().is_some();
+            if s.quiet && !had {
+                return Admit::Skip;
+            }
+            s.quiet = true;
+            return Admit::Now;
+        }
+        if s.pending.is_some() {
+            s.pending = Some(u);
+            return Admit::Coalesced;
+        }
+        if s.sent.len() >= STATUS_PER_MINUTE {
+            return Admit::Limited;
+        }
+        s.quiet = false;
+        match s.sent.back() {
+            Some(last) if now < *last + STATUS_GAP => {
+                let due = *last + STATUS_GAP;
+                s.pending = Some(u);
+                s.armed = true;
+                Admit::Later(due)
+            }
+            _ => {
+                s.sent.push_back(now);
+                Admit::Now
+            }
+        }
+    }
+
+    /// What's held back for `b`, now that its turn came (counted as sent).
+    fn take_due(&self, b: &BufferId, now: tokio::time::Instant) -> Option<StatusUpdate> {
+        let mut slots = self.slots.lock().unwrap();
+        let s = slots.get_mut(b)?;
+        s.armed = false;
+        let u = s.pending.take()?;
+        s.sent.push_back(now);
+        Some(u)
+    }
+
+    /// The bot said something in `b`: that clears its line for everyone, so a held-back
+    /// one mustn't bring it back.
+    fn spoke(&self, b: &BufferId) {
+        if let Some(s) = self.slots.lock().unwrap().get_mut(b) {
+            s.pending = None;
+            s.quiet = true;
+        }
+    }
+}
+
+fn is_conversation(b: &BufferId) -> bool {
+    matches!(b, BufferId::Channel { .. } | BufferId::Query { .. })
 }
 
 /// Someone else's message (not a notice, not mine): where a reply to it goes.
@@ -354,6 +503,7 @@ pub fn router(gw: Arc<Gateway>, token: String) -> Router {
         .route("/v1/thread", post(thread))
         .route("/v1/members", post(members))
         .route("/v1/send", post(send))
+        .route("/v1/status", post(status))
         .route("/v1/edit", post(edit))
         .route("/v1/react", post(react))
         .route("/v1/topic", post(topic))
@@ -569,7 +719,42 @@ async fn send(State(gw): State<Arc<Gateway>>, Json(r): Json<SendReq>) -> ApiResu
     } else {
         gw.client.send(&b, &r.text, reply_to).await?
     };
+    gw.status.spoke(&b);
     Ok(Json(IdResp { id: id.to_hex() }))
+}
+
+#[derive(Deserialize)]
+struct StatusReq {
+    buffer: BufferRef,
+    /// `null` clears it; `""` is a plain "thinking…".
+    text: Option<String>,
+    /// A thread root (64 hex): the line shows in that thread.
+    thread: Option<String>,
+}
+
+#[derive(Serialize)]
+struct OkResp {
+    ok: bool,
+}
+
+/// The bot's activity line in a channel or DM (SPEC §8.13). Best effort: sent now or a
+/// moment later (bursts coalesce), never queued; members' clients let it lapse after 30 s,
+/// so repeat it every 10-20 s while working. The bot's next message clears it.
+async fn status(State(gw): State<Arc<Gateway>>, Json(r): Json<StatusReq>) -> ApiResult<OkResp> {
+    gw.writable()?;
+    let b = gw.buffer(&r.buffer).await?;
+    if !matches!(b, BufferId::Channel { .. } | BufferId::Query { .. }) {
+        return Err(ApiError::invalid("an activity line goes in a channel or a DM"));
+    }
+    if r.text.as_ref().is_some_and(|t| t.len() > rainshadow_core::MAX_ACTIVITY_LEN) {
+        return Err(ApiError::invalid(format!(
+            "text too long (max {} bytes)",
+            rainshadow_core::MAX_ACTIVITY_LEN
+        )));
+    }
+    let thread = r.thread.as_deref().map(msgid_from_str).transpose()?;
+    gw.set_status(&b, r.text, thread).await?;
+    Ok(Json(OkResp { ok: true }))
 }
 
 #[derive(Deserialize)]
@@ -668,7 +853,13 @@ pub struct Forward {
     /// Signs each body: `X-Rainshadow-Signature: sha256=<hex HMAC-SHA256(secret, "<ts>.<body>")>`
     /// with `<ts>` the `X-Rainshadow-Timestamp` header (Unix seconds).
     pub secret: zeroize::Zeroizing<Vec<u8>>,
+    /// While the bot program works on someone's message, the buffer shows the bot
+    /// "thinking…" (refreshed until it answers; cleared if it doesn't).
+    pub status: bool,
 }
+
+/// How often forward mode repeats "thinking…" while the bot program is busy.
+const FORWARD_STATUS_EVERY: Duration = Duration::from_secs(15);
 
 /// What the bot program may answer a forwarded message with.
 #[derive(Deserialize)]
@@ -715,21 +906,56 @@ pub fn forward(gw: Arc<Gateway>, fwd: Forward) -> tokio::task::JoinHandle<()> {
                 continue;
             }
             let body = serde_json::to_vec(&*o).unwrap_or_default();
-            let Some(reply) = post_with_retry(&http, &fwd, &body).await else { continue };
-            let (Some((buffer, id)), Ok(r)) = (&o.reply_to, serde_json::from_slice::<ForwardReply>(&reply)) else {
-                continue;
+            // "thinking…" where a reply would go, while the program is on it.
+            let status_in = match &o.reply_to {
+                Some((b, _)) if fwd.status && !gw.scope.read_only && is_conversation(b) => Some(b.clone()),
+                _ => None,
             };
-            if r.text.is_empty() || gw.scope.read_only {
-                continue;
-            }
-            let reply_to = r.thread.then_some(*id);
-            let sent = if r.action {
-                gw.client.send_action(buffer, &r.text, reply_to).await
-            } else {
-                gw.client.send(buffer, &r.text, reply_to).await
+            let reply = match &status_in {
+                None => post_with_retry(&http, &fwd, &body).await,
+                Some(b) => {
+                    let post = post_with_retry(&http, &fwd, &body);
+                    tokio::pin!(post);
+                    let mut tick = tokio::time::interval(FORWARD_STATUS_EVERY);
+                    loop {
+                        tokio::select! {
+                            r = &mut post => break r,
+                            _ = tick.tick() => {
+                                if let Err(e) = gw.set_status(b, Some(String::new()), None).await {
+                                    tracing::debug!("forward status: {}", e.body.message);
+                                }
+                            }
+                        }
+                    }
+                }
             };
-            if let Err(e) = sent {
-                tracing::warn!("couldn't post the bot program's reply: {e}");
+            let answered = match (&o.reply_to, reply.as_deref().map(serde_json::from_slice::<ForwardReply>)) {
+                (Some((buffer, id)), Some(Ok(r))) if !r.text.is_empty() && !gw.scope.read_only => {
+                    let reply_to = r.thread.then_some(*id);
+                    let sent = if r.action {
+                        gw.client.send_action(buffer, &r.text, reply_to).await
+                    } else {
+                        gw.client.send(buffer, &r.text, reply_to).await
+                    };
+                    match sent {
+                        Ok(_) => {
+                            gw.status.spoke(buffer);
+                            true
+                        }
+                        Err(e) => {
+                            tracing::warn!("couldn't post the bot program's reply: {e}");
+                            false
+                        }
+                    }
+                }
+                _ => false,
+            };
+            // Its answer cleared the line for everyone; without one, clear it here.
+            if let Some(b) = &status_in
+                && !answered
+                && let Err(e) = gw.set_status(b, None, None).await
+            {
+                tracing::debug!("forward status: {}", e.body.message);
             }
         }
     })
@@ -778,6 +1004,54 @@ mod tests {
         assert!(!s.channel_ok("#ops"), "a tag pins one channel");
         assert!(!s.channel_ok("#ops~other"));
         assert!(Scope::default().channel_ok("#anything"));
+    }
+
+    fn up(text: Option<&str>) -> StatusUpdate {
+        StatusUpdate { text: text.map(Into::into), thread: None }
+    }
+
+    #[test]
+    fn status_coalesces_bursts_and_limits_a_minute() {
+        let l = StatusLimiter::default();
+        let b = BufferId::Status;
+        let t0 = tokio::time::Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        assert_eq!(l.admit(&b, up(Some("a")), at(0)), Admit::Now);
+        // Within the gap: held back until it's over; later ones replace it.
+        assert_eq!(l.admit(&b, up(Some("b")), at(100)), Admit::Later(at(3000)));
+        assert_eq!(l.admit(&b, up(Some("c")), at(200)), Admit::Coalesced);
+        assert_eq!(l.take_due(&b, at(3000)), Some(up(Some("c"))));
+        assert_eq!(l.take_due(&b, at(3001)), None, "taken once");
+        // Ten a minute, then 429.
+        let mut t = 3000;
+        for _ in 0..8 {
+            t += 3000;
+            assert_eq!(l.admit(&b, up(Some("d")), at(t)), Admit::Now);
+        }
+        assert_eq!(l.admit(&b, up(Some("e")), at(t + 3000)), Admit::Limited);
+        // A clear always goes, and a second clear has nothing to clear.
+        assert_eq!(l.admit(&b, up(None), at(t + 3000)), Admit::Now);
+        assert_eq!(l.admit(&b, up(None), at(t + 3100)), Admit::Skip);
+        // A minute after the first ones, there's room again.
+        assert_eq!(l.admit(&b, up(Some("f")), at(60_000 + 3000)), Admit::Now);
+        // Other buffers have their own.
+        assert_eq!(l.admit(&BufferId::Network(NetworkId([1; 16])), up(Some("g")), at(t)), Admit::Now);
+    }
+
+    #[test]
+    fn a_clear_or_a_message_drops_a_held_back_line() {
+        let l = StatusLimiter::default();
+        let b = BufferId::Status;
+        let t0 = tokio::time::Instant::now();
+        assert_eq!(l.admit(&b, up(Some("a")), t0), Admit::Now);
+        assert!(matches!(l.admit(&b, up(Some("b")), t0 + Duration::from_millis(10)), Admit::Later(_)));
+        assert_eq!(l.admit(&b, up(None), t0 + Duration::from_millis(20)), Admit::Now);
+        assert_eq!(l.take_due(&b, t0 + STATUS_GAP), None);
+        assert_eq!(l.admit(&b, up(Some("c")), t0 + STATUS_GAP), Admit::Now);
+        assert!(matches!(l.admit(&b, up(Some("d")), t0 + STATUS_GAP + Duration::from_millis(10)), Admit::Later(_)));
+        l.spoke(&b);
+        assert_eq!(l.take_due(&b, t0 + STATUS_GAP * 2), None);
+        assert_eq!(l.admit(&b, up(None), t0 + STATUS_GAP * 2), Admit::Skip, "the message cleared it");
     }
 
     #[test]
