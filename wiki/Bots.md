@@ -122,6 +122,7 @@ to post in the same place. The full list of routes and fields is in
 | `GET /v1/events` | A stream of events (server-sent events). Add `?since=<id>` to replay what you missed. |
 | `GET /v1/buffers` | The channels and direct messages the bot is in. |
 | `POST /v1/send` | Post a message: `{"buffer": …, "text": "…", "reply_to": "<message id>"}`. |
+| `POST /v1/status` | Show what the bot is doing: `{"buffer": …, "text": "searching email"}`. See [Show that the bot is working](#show-that-the-bot-is-working). |
 | `POST /v1/history` | Earlier messages in a buffer. |
 | `POST /v1/members` | Who is in a buffer. |
 | `POST /v1/join`, `POST /v1/part` | Join a listed channel, leave one. |
@@ -224,6 +225,42 @@ HTTPServer(("127.0.0.1", 8090), Bot).serve_forever()
 
 The gateway sends events one at a time, in order, and retries a failed POST three times. A
 `4xx` answer isn't retried.
+
+### Show that the bot is working
+
+An answer that takes a while (a language model, a search) looks like silence. Tell the
+people waiting what the bot is doing, and their apps show it dimmed above the message box:
+"orcabot is thinking…", or "orcabot: searching email…".
+
+```sh
+curl -H "Authorization: Bearer $(cat bot-token)" -H "Content-Type: application/json" \
+  -d '{"buffer": {"kind": "channel", "network": "…", "id": "…"}, "text": "searching email"}' \
+  http://127.0.0.1:7880/v1/status
+```
+
+- `buffer`: the same object `/v1/send` takes (a message's `buffer`). Channels and direct
+  messages only.
+- `text`: what to show, at most 64 bytes. `""` shows "thinking…"; `null` clears it.
+- `thread` (optional): a message ID. The line shows in that thread.
+
+The answer is `{"ok": true}`. Errors are the usual `{"kind": …, "message": …}`.
+
+The line lapses 30 seconds after the last update, so repeat it every 10 to 20 seconds while
+the bot works. It clears itself when the bot posts in that buffer, and it never stays up
+longer than 2 minutes without a new message or a clear. Updates are limited per buffer: one
+goes out every 3 seconds at most (if you send faster, the latest one wins and goes out a
+moment later) and ten a minute; past that the gateway answers `429` with kind
+`rate_limited`. A clear (`"text": null`) is always accepted.
+
+Nothing about it is stored, and it never notifies anyone. Members' apps take it only from a
+member marked as a bot. Members who don't want to see it can turn it off (desktop: Settings,
+"Show bot activity").
+
+In forward mode, `--forward-status` (or `RAINSHADOW_BOT_FORWARD_STATUS=true`) does this for
+you: the bot shows "thinking…" while your handler works on a message, and the line clears
+when the answer is posted, or when your handler answers without one.
+
+Other bots' activity lines don't reach `/v1/events`.
 
 ## Limit what your bot program sees
 
