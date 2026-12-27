@@ -33,9 +33,10 @@ them. The wiki page "Bots" covers setup, both kinds of bot program, and that cho
 
 While a bot works on an answer, it can show what it is doing: "orcabot is thinking…" or
 "orcabot: searching email…", dimmed. In the desktop app, iOS and Android it sits under the
-message it is answering (click or tap it to open that thread), at the bottom of the thread
-when that is open, and at the bottom of the conversation when it answers no message or that
-message isn't loaded; the terminal client shows it above the input. A bot program sets it with
+newest shown message of the thread it is answering, so a reply inside a thread gets it rather
+than the thread's first message (click or tap it to open that thread), at the bottom of the
+thread when that is open, and at the bottom of the conversation when it answers no message or
+no message of that thread is shown; the terminal client shows it above the input. A bot program sets it with
 `POST /v1/status` (`{"buffer", "text", "thread"?}`; `null` clears it), at most once every 3
 seconds and ten times a minute per buffer, and forward mode can do it by itself with
 `--forward-status`. It clears when the bot answers, when the bot clears it, or 2 minutes

@@ -761,7 +761,9 @@ export class MockBackend implements Backend {
     const bot = buffer.kind === "query" ? bots.find((m) => m.id === buffer.peer) : bots[seq % bots.length];
     if (!bot) return;
     const reply = BOT_LINES[seq % BOT_LINES.length]!;
-    const thread = text.trim().endsWith("?") ? mine.id : null;
+    // the thread root it works in (SPEC §8.13): the question's own id, or its thread's root
+    const ls = this.lines.get(bufferKey(buffer)) ?? [];
+    const thread = text.trim().endsWith("?") ? (mine.reply_to ? this.rootOf(ls, mine.reply_to) : mine.id) : null;
     // It says it's on it, as a bot does (SPEC §8.13); its answer clears that.
     const activity = (t: string | null) =>
       this.emit({ type: "activity", activity: { buffer, member: bot.id, nick: bot.nick, text: t, thread, expires_ms: t === null ? 0 : Date.now() + 120_000 } });

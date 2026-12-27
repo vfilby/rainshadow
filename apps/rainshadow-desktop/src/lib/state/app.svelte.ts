@@ -19,7 +19,7 @@ import type {
   HistoryTransferDto,
 } from "../api";
 import { bufferKey, DEFAULT_SETTINGS, sameBuffer } from "../api";
-import { applyActivity, dropBuffer, placeActivity, threadActivity, type ActivityMap, type ActivityPlacement } from "../activity";
+import { applyActivity, dropBuffer, placeActivity, threadActivity, type ActivityMap, type ActivityPlacement, type ShownLine } from "../activity";
 import { isNewer } from "../version";
 import { applySettings, zoomStep } from "./settings";
 import { CATCHUP, ShellState } from "./shell.svelte";
@@ -1251,7 +1251,7 @@ export class AppState {
 
   /** Where the message list of `buffer`, showing the messages `shown`, puts its bots at work;
    *  nothing with "Show bot activity" off. */
-  activityIn(buffer: BufferRef, shown: ReadonlySet<string>): ActivityPlacement {
+  activityIn(buffer: BufferRef, shown: Iterable<ShownLine>): ActivityPlacement {
     if (this.settings.show_bot_activity === false) return { inline: new Map(), bottom: [] };
     return placeActivity(this.activity, buffer, shown);
   }

@@ -121,8 +121,9 @@ struct ChatView: View {
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity).padding(16)
                     }
-                    // Bots at work (SPEC §8.13): under the message they answer, else at the bottom.
-                    let activity = model.activityPlacement(buffer, shown: Set(lines.compactMap(\.id)))
+                    // Bots at work (SPEC §8.13): under the newest shown message of their thread
+                    // (replies live in the thread sheet, so that is its root here), else at the bottom.
+                    let activity = model.activityPlacement(buffer, shown: lines)
                     ForEach(Array(lines.enumerated()), id: \.element.key) { i, l in
                         let prev = i > 0 ? lines[i - 1] : nil
                         if prev == nil || !Calendar.current.isDate(prev!.date, inSameDayAs: l.date) {
