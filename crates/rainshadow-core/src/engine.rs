@@ -2959,17 +2959,7 @@ impl Engine {
                 if about.len() > rainshadow_proto::app::MAX_BOT_ABOUT {
                     return;
                 }
-                let about = names::strip_unsafe(&about);
-                let n = self.net_mut(net).unwrap();
-                let new = !n.bots.iter().any(|(m, _)| *m == sender);
-                n.bots.retain(|(m, _)| *m != sender);
-                n.bots.push((sender, about));
-                self.dirty = true;
-                if new && sender != me {
-                    let nick = self.display_nick(net, &sender);
-                    self.notice(&b, "--", format!("{nick} is a bot: whoever runs it can read every channel it is in"));
-                }
-                self.members_changed_all(net);
+                self.learn_bot(net, sender, Some(names::strip_unsafe(&about)));
             }
             body @ (AppBody::RecoveryCapable
             | AppBody::RecoveryBinding(_)
@@ -5523,7 +5513,9 @@ impl Engine {
     }
 
     /// SPEC §8.13: a bot says so on each network, and again after each newcomer joins (it
-    /// can't read what was said before its Welcome).
+    /// can't read what was said before its Welcome). Never on a timer: a scheduled append
+    /// would mark the bot to the server. Members who missed it learn from its activity
+    /// lines ([`Engine::learn_bot`]).
     async fn announce_bot(&mut self, net: NetworkId) -> Result<()> {
         let Some(about) = self.cfg.bot.clone() else { return Ok(()) };
         let n = self.net(net)?;
@@ -5544,6 +5536,30 @@ impl Engine {
         n.bot_announced = true;
         self.dirty = true;
         Ok(())
+    }
+
+    /// `sender` says it is a bot (SPEC §8.13): its `Bot` announcement (`about`), or, when I
+    /// missed that, any activity line of its (`about` None: keeps what I know, else ""). A
+    /// self-claim either way; members are told once, in the network buffer.
+    pub(crate) fn learn_bot(&mut self, net: NetworkId, sender: MemberId, about: Option<String>) {
+        let Ok(me) = self.my_member(net) else { return };
+        let Ok(n) = self.net_mut(net) else { return };
+        let known = n.bots.iter().any(|(m, _)| *m == sender);
+        if known && about.is_none() {
+            return;
+        }
+        n.bots.retain(|(m, _)| *m != sender);
+        n.bots.push((sender, about.unwrap_or_default()));
+        self.dirty = true;
+        if !known && sender != me {
+            let nick = self.display_nick(net, &sender);
+            self.notice(
+                &BufferId::Network(net),
+                "--",
+                format!("{nick} is a bot: whoever runs it can read every channel it is in"),
+            );
+        }
+        self.members_changed_all(net);
     }
 
     /// " (bot)" after a member's nick in join notices, if they said they are one.

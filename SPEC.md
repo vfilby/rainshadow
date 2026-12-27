@@ -2023,9 +2023,14 @@ sealed app message per update, sent at once or dropped: it never goes through th
 not echoed, stored, searched, synced to my other devices or counted as sent, and never
 triggers wakes (§8.9: wakes are for `Privmsg`, `Action` and `File` only).
 
-Receivers take it only in channels and queries, only from a member in the network's `bots`
-set (the mark above), never from another device of mine, and only if its `ts_ms` is within
-30 s of their own clock (an old one met while catching up is stale). They keep, in memory
+Receivers take it only in channels and queries, never from another device of mine, only if
+its `ts_ms` is within 30 s of their own clock (an old one met while catching up is stale)
+and within the length limit. Only bots send it, so a valid one from a member not in the
+network's `bots` set means I missed that member's `Bot` (offline past the TTL, or on a
+client that couldn't decode it then): the line itself is the claim, and I add the member to
+`bots` (with an empty `about` until its next `Bot`) and say so in the network buffer, as for
+an announcement. Bots never re-announce on a timer or at start: a scheduled append would
+mark the device as a bot to the server. They keep, in memory
 only, the latest per (buffer, member) and emit `Event::Activity` on a change. It lapses 30 s
 after the last update (the bot repeats it every 10 to 20 s while busy), and for good 2
 minutes after it was first set, refreshed or not, until the bot clears it or says something;
@@ -2036,9 +2041,10 @@ The desktop has a setting to hide them.
 This is not presence (TEAM-REDESIGN rule 7: no presence, no read receipts). Presence and
 receipts are signals *about people*, derived from what their clients see them do, sent
 without them saying anything. An activity line is said explicitly by a bot about its own
-work: people's clients never send it, receivers drop it from anyone not marked a bot, and
-nothing about reading or typing ever produces one. A person's client that claims the bot
-mark could send it (§12), the same as it could post a message saying "thinking…".
+work: people's clients never send it, and nothing about reading or typing ever produces one.
+A modified client that sends one marks its member a bot for everyone, with the same notice
+as a `Bot` announcement (the mark was always a self-claim, §12), the same as it could post a
+message saying "thinking…".
 
 The gateway's `POST /v1/status` sets it under the same token, scope and `--read-only` rules
 as `/v1/send` (network and status buffers: 400 `invalid`; over 64 bytes: 400). Per buffer at
