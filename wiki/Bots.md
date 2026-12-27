@@ -293,6 +293,20 @@ The container runs as UID 65532, so it must be able to read both files (`chmod 0
 `RAINSHADOW_BOT_FORWARD_SECRET`. A bot program in another service of the same compose
 project reaches the API at `http://bot:7880`.
 
+### Let the bot's messages notify people
+
+Members' phones get a notification only when the sender's client posts a wake-up to their
+push relay. A client sends those only to relays on its allowlist, and the gateway has no
+relay of its own, so set the allowlist or the bot's messages notify nobody:
+
+```sh
+export RAINSHADOW_PUSH_RELAYS=https://push.example.org
+```
+
+Use the relay the network's members use (ask whoever runs it), as `https://host[:port]`
+with no path; separate several with commas. In `docker/bot.compose.yaml` the variable is
+passed through to the container. See [Run a push relay](Run-a-push-relay).
+
 ## Remove a bot
 
 1. Remove it from channels with `/kick orcabot`, or from the whole network with

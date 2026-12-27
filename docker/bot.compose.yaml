@@ -29,6 +29,10 @@ services:
       RAINSHADOW_BOT_FORWARD_SECRET: ${RAINSHADOW_BOT_FORWARD_SECRET:-}
       # With forward mode: show the bot "thinking…" while your program works on a message.
       RAINSHADOW_BOT_FORWARD_STATUS: ${RAINSHADOW_BOT_FORWARD_STATUS:-}
+      # Push relays the bot may post wake-ups to (comma-separated base URLs, e.g. the
+      # network's relay, https://push.example.org). Unset, its messages wake nobody's phone:
+      # a bot has no relay of its own and only wakes members through relays listed here.
+      RAINSHADOW_PUSH_RELAYS: ${RAINSHADOW_PUSH_RELAYS:-}
       RUST_LOG: ${RUST_LOG:-info}
     secrets:
       - bot_token
