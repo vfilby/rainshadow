@@ -191,6 +191,12 @@ struct ThreadView: View {
                             Divider()
                         }
                     }
+                    // Bots at work in this thread (SPEC §8.13), at the bottom.
+                    if let id = root.id {
+                        ForEach(model.threadActivity(buffer, root: id), id: \.self) { t in
+                            ActivityLine(text: t).padding(.horizontal, 16).padding(.vertical, 4)
+                        }
+                    }
                 }
             }
             .defaultScrollAnchor(.bottom)

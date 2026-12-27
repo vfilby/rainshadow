@@ -121,13 +121,20 @@ struct ChatView: View {
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity).padding(16)
                     }
+                    // Bots at work (SPEC §8.13): under the message they answer, else at the bottom.
+                    let activity = model.activityPlacement(buffer, shown: Set(lines.compactMap(\.id)))
                     ForEach(Array(lines.enumerated()), id: \.element.key) { i, l in
                         let prev = i > 0 ? lines[i - 1] : nil
                         if prev == nil || !Calendar.current.isDate(prev!.date, inSameDayAs: l.date) {
                             DaySeparator(date: l.date)
                         }
-                        MessageRow(line: l, continued: continues(prev, l), actions: actions)
+                        MessageRow(line: l, continued: continues(prev, l), actions: actions,
+                                   activity: l.id.flatMap { activity.inline[$0.lowercased()] })
                             .id(l.key)
+                    }
+                    ForEach(activity.bottom, id: \.text) { a in
+                        ActivityLine(text: a.text)
+                            .padding(.leading, 16).padding(.vertical, 4)
                     }
                     Color.clear.frame(height: 4).id("bottom")
                 }
@@ -170,6 +177,17 @@ struct ChatView: View {
     }
 }
 
+/// A bot's activity line (SPEC §8.13): dim, one line, plain text.
+struct ActivityLine: View {
+    let text: String
+
+    var body: some View {
+        Text(verbatim: text).font(.caption).italic().foregroundStyle(Theme.muted).lineLimit(1)
+            .accessibilityIdentifier("activity")
+            .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
 struct DaySeparator: View {
     let date: Date
     var body: some View {
@@ -203,6 +221,8 @@ struct MessageRow: View {
     var continued = false
     var inThread = false
     let actions: MessageActions
+    /// Bots answering this line (SPEC §8.13): "orcabot is thinking…"; opens its thread.
+    var activity: String? = nil
 
     var body: some View {
         if line.kind == .notice || line.change != nil {
@@ -255,6 +275,10 @@ struct MessageRow: View {
                             .font(.caption.weight(.medium)).foregroundStyle(Theme.link)
                     }
                     .buttonStyle(.plain)
+                }
+                if !inThread, let a = activity {
+                    Button { actions.openThread(line) } label: { ActivityLine(text: a) }
+                        .buttonStyle(.plain)
                 }
                 stateView
             }
@@ -434,11 +458,6 @@ struct Composer: View {
             }
             if let n = state.notice {
                 Text(n).font(.caption).foregroundStyle(Theme.muted).textSelection(.enabled)
-            }
-            // Bots at work (SPEC §8.13): dimmed, one line each, gone when the core clears it.
-            ForEach(model.activityLines(buffer, thread: threadRoot?.id), id: \.self) { t in
-                Text(t).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
-                    .accessibilityIdentifier("activity")
             }
             HStack(alignment: .bottom, spacing: 8) {
                 if threadRoot == nil && state.editing == nil && buffer.isChat {
