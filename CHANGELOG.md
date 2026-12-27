@@ -38,8 +38,8 @@ when that is open, and at the bottom of the conversation when it answers no mess
 message isn't loaded; the terminal client shows it above the input. A bot program sets it with
 `POST /v1/status` (`{"buffer", "text", "thread"?}`; `null` clears it), at most once every 3
 seconds and ten times a minute per buffer, and forward mode can do it by itself with
-`--forward-status`. It clears when the bot answers, when the bot clears it, 30 seconds
-after the last update, and at the latest after 2 minutes. It is one encrypted message per
+`--forward-status`. It clears when the bot answers, when the bot clears it, or 2 minutes
+after the last update; each refresh keeps it up, however long the bot works. It is one encrypted message per
 update: never stored, never a notification. A client that missed a bot's announcement
 (offline too long, or too old at the time) learns that the member is a bot from its first
 activity line and says so once, so no bot ever re-announces itself on a schedule.

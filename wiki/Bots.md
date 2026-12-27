@@ -245,9 +245,10 @@ curl -H "Authorization: Bearer $(cat bot-token)" -H "Content-Type: application/j
 
 The answer is `{}`. Errors are the usual `{"kind": …, "message": …}`.
 
-The line lapses 30 seconds after the last update, so repeat it every 10 to 20 seconds while
-the bot works. It clears itself when the bot posts in that buffer, and it never stays up
-longer than 2 minutes without a new message or a clear. Updates are limited per buffer: one
+The line lapses 2 minutes after the last update; each refresh or new text keeps it up another
+2 minutes, however long the bot works. Apps before 0.2.166 let it lapse after 30 seconds, so
+repeat it at least every 20 seconds while the bot works. It clears itself when the bot posts
+in that buffer. Updates are limited per buffer: one
 goes out every 3 seconds at most (if you send faster, the latest one wins and goes out a
 moment later) and ten a minute; past that the gateway answers `429` with kind
 `rate_limited`. A clear (`"text": null`) is always accepted.

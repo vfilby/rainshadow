@@ -1229,7 +1229,7 @@ impl FakeBackend {
                     nick: who.nick.clone(),
                     text: text.map(Into::into),
                     thread: threaded.then_some(parent),
-                    expires_ms: if text.is_some() { crate::app::now_ms() + 30_000 } else { 0 },
+                    expires_ms: if text.is_some() { crate::app::now_ms() + 120_000 } else { 0 },
                 })
             };
             this.emit(activity(Some(if threaded { "looking it up" } else { "" })));

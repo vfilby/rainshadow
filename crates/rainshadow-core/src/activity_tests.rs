@@ -177,10 +177,14 @@ async fn a_person_sending_one_is_marked_a_bot_for_all_to_see() {
 }
 
 #[tokio::test]
-async fn it_lapses_unless_refreshed_and_the_cap_holds() {
+async fn it_lapses_two_minutes_after_the_last_update() {
     let (n, orca, general, at_orca) = with_bot().await;
     orca.set_activity(&at_orca, Some("thinking"), None).await.unwrap();
-    assert_eq!(poll_activity(&n.bob, &[&orca]).await.len(), 1);
+    let seen = poll_activity(&n.bob, &[&orca]).await;
+    assert_eq!(seen.len(), 1);
+    let left = seen[0].expires_ms - now_ms();
+    assert!(left > activity::ACTIVITY_TTL_MS - 10_000 && left <= activity::ACTIVITY_TTL_MS, "{left}");
+    assert_eq!(activity::ACTIVITY_TTL_MS, 120_000);
 
     // Not refreshed: lapses at the next pass after the TTL.
     let key = (general.clone(), n.alice.inner.engine.lock().await.t_member(n.net, "orcabot"));
@@ -188,22 +192,37 @@ async fn it_lapses_unless_refreshed_and_the_cap_holds() {
     let seen = poll_activity(&n.bob, &[]).await;
     assert_eq!(seen.iter().map(|a| a.text.clone()).collect::<Vec<_>>(), vec![None]);
     assert!(n.bob.inner.engine.lock().await.activity.is_empty(), "the entry goes with it");
-
-    // Refreshed for longer than the cap: hidden, and refreshes don't bring it back.
-    orca.set_activity(&at_orca, Some("still thinking"), None).await.unwrap();
-    assert_eq!(poll_activity(&n.bob, &[&orca]).await.len(), 1);
-    n.bob.inner.engine.lock().await.activity.get_mut(&key).unwrap().first_ms =
-        now_ms() - activity::ACTIVITY_CAP_MS - 1;
-    let seen = poll_activity(&n.bob, &[]).await;
-    assert_eq!(seen.iter().map(|a| a.text.clone()).collect::<Vec<_>>(), vec![None]);
-    orca.set_activity(&at_orca, Some("still thinking!"), None).await.unwrap();
-    assert!(poll_activity(&n.bob, &[&orca]).await.is_empty());
     assert!(n.bob.activity(&general).await.is_empty());
-    // Until it says something: then the next one shows again.
-    orca.send(&at_orca, "done", None).await.unwrap();
-    poll_activity(&n.bob, &[&orca]).await;
-    orca.set_activity(&at_orca, Some("next question"), None).await.unwrap();
+}
+
+#[tokio::test]
+async fn refreshed_it_stays_past_two_minutes_and_a_new_text_extends_it() {
+    let (n, orca, general, at_orca) = with_bot().await;
+    orca.set_activity(&at_orca, Some("thinking"), None).await.unwrap();
     assert_eq!(poll_activity(&n.bob, &[&orca]).await.len(), 1);
+    let key = (general.clone(), n.alice.inner.engine.lock().await.t_member(n.net, "orcabot"));
+    let expires = || async { n.bob.inner.engine.lock().await.activity[&key].expires_ms };
+
+    // First shown three minutes ago, about to lapse: a refresh keeps it, no cap.
+    {
+        let mut e = n.bob.inner.engine.lock().await;
+        let a = e.activity.get_mut(&key).unwrap();
+        a.first_ms = now_ms() - 3 * 60_000;
+        a.expires_ms = now_ms() + 1_000;
+    }
+    orca.set_activity(&at_orca, Some("thinking"), None).await.unwrap();
+    assert!(poll_activity(&n.bob, &[&orca]).await.is_empty(), "same text: no event, no clear");
+    assert!(expires().await > now_ms() + activity::ACTIVITY_TTL_MS - 10_000);
+    assert_eq!(n.bob.activity(&general).await.len(), 1);
+
+    // A new text extends it the same way, and is shown.
+    n.bob.inner.engine.lock().await.activity.get_mut(&key).unwrap().expires_ms = now_ms() + 1_000;
+    orca.set_activity(&at_orca, Some("searching email"), None).await.unwrap();
+    let seen = poll_activity(&n.bob, &[&orca]).await;
+    assert_eq!(seen.iter().map(|a| a.text.as_deref()).collect::<Vec<_>>(), vec![Some("searching email")]);
+    assert!(expires().await > now_ms() + activity::ACTIVITY_TTL_MS - 10_000);
+    let shown = n.bob.activity(&general).await;
+    assert_eq!(shown.iter().map(|a| a.text.as_deref()).collect::<Vec<_>>(), vec![Some("searching email")]);
 }
 
 #[tokio::test]
