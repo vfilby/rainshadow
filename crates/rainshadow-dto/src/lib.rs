@@ -1300,6 +1300,39 @@ pub enum EventDto {
         my_fingerprint: String,
         note: Option<String>,
     },
+    /// A bot's activity line in a buffer was set, changed or cleared (`text: null`). Keep
+    /// the latest per (`buffer`, `member`); drop it on a clear.
+    Activity { activity: ActivityDto },
+}
+
+/// What a bot says it is doing right now (SPEC §8.13): "<nick> is thinking…" when `text`
+/// is empty, "<nick>: <text>" otherwise. Shown dimmed beside the composer, or in the
+/// thread panel when `thread` is set. Never stored; it lapses by itself (a clear arrives).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ActivityDto {
+    pub buffer: BufferRef,
+    /// base64url.
+    pub member: String,
+    pub nick: String,
+    /// `None`: cleared. `""`: a plain "thinking…".
+    pub text: Option<String>,
+    /// The thread root (64 hex) it is working in, if any.
+    pub thread: Option<String>,
+    /// When it lapses unless refreshed (ms since the epoch); 0 on a clear.
+    pub expires_ms: u64,
+}
+
+impl From<&rainshadow_core::BotActivity> for ActivityDto {
+    fn from(a: &rainshadow_core::BotActivity) -> Self {
+        ActivityDto {
+            buffer: (&a.buffer).into(),
+            member: a.member.to_b64(),
+            nick: clean(&a.nick),
+            text: a.text.as_deref().map(clean),
+            thread: a.thread.map(|t| t.to_hex()),
+            expires_ms: a.expires_ms,
+        }
+    }
 }
 
 /// A device waiting on one of my device links for its confirmation code.
@@ -1388,6 +1421,7 @@ impl From<&Event> for EventDto {
                 my_fingerprint: a.my_fingerprint.grouped(),
                 note: a.note.as_deref().map(clean),
             },
+            Event::Activity(a) => EventDto::Activity { activity: a.into() },
         }
     }
 }
