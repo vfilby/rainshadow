@@ -88,23 +88,49 @@ test.describe("rainshadow desktop", () => {
     await expect(page.getByTestId("nicklist")).toHaveCount(0);
   });
 
-  test("a bot at work shows in the hints row until it answers, and the setting hides it", async ({ page }) => {
+  test("a bot at work shows at the bottom of the list until it answers, and the setting hides it", async ({ page }) => {
     await open(page, "/?fresh&botdelay=1500");
     await send(page, "status report");
-    const act = page.getByTestId("bot-activity");
+    const act = page.getByTestId("messages").getByTestId("activity-bottom");
     await expect(act).toHaveText(/^\S+ is thinking…$/);
+    await expect(act).toHaveAttribute("aria-live", "polite");
     await expect(lines(page).filter({ hasText: "status report" })).toHaveCount(1);
+    // not in the composer any more
+    await expect(page.getByTestId("composer-hints")).not.toContainText("thinking");
     await expect(act).toHaveCount(0, { timeout: 5000 });
     // Settings › Show bot activity off: nothing shows.
     await page.getByTestId("open-settings").click();
     await page.getByTestId("set-bot-activity").uncheck();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("settings-dialog")).toBeHidden();
-    await send(page, "another report");
-    await expect(lines(page).filter({ hasText: "another report" })).toHaveCount(1);
+    await send(page, "another report?");
+    await expect(lines(page).filter({ hasText: "another report?" })).toHaveCount(1);
     // (the bot is still at work for a second; a retrying expect would just wait it out)
     await page.waitForTimeout(300);
     expect(await act.count()).toBe(0);
+    expect(await page.getByTestId("activity-inline").count()).toBe(0);
+  });
+
+  test("a bot answering in a thread shows under the message, opens it, and sits at the thread's bottom", async ({ page }) => {
+    await open(page, "/?fresh&botdelay=2500");
+    await send(page, "who has the tide table?");
+    const mine = lines(page).filter({ hasText: "who has the tide table?" });
+    const inline = mine.getByTestId("activity-inline");
+    await expect(inline).toHaveText(/^\S+: looking it up…$/);
+    await expect(inline).toHaveAttribute("aria-live", "polite");
+    await expect(page.getByTestId("messages").getByTestId("activity-bottom")).toHaveCount(0);
+    await inline.click();
+    const panel = page.getByTestId("thread-panel");
+    await expect(panel).toBeVisible();
+    await expect(panel.getByTestId("thread-activity")).toHaveText(/^\S+: looking it up…$/);
+    // neither composer carries it
+    await expect(page.getByTestId("composer-hints").first()).not.toContainText("looking it up");
+    await expect(panel.getByTestId("composer-hints")).not.toContainText("looking it up");
+    // the answer clears both
+    await expect(panel.getByTestId("line")).toHaveCount(1, { timeout: 5000 });
+    await expect(panel.getByTestId("thread-activity")).toHaveCount(0);
+    await expect(inline).toHaveCount(0);
+    await expect(mine.getByTestId("thread-link")).toHaveText(/1 reply/);
   });
 
   test("reply via hover action, react, and toggle the reaction off", async ({ page }) => {

@@ -46,9 +46,13 @@
     );
   });
 
+  /** Bots at work in this thread (SPEC §8.13), at the bottom of its replies. */
+  const activity = $derived(app.activityInThread(thread.buffer, thread.root));
+
   let list: HTMLDivElement | undefined = $state();
   $effect(() => {
     void replies.length;
+    void activity.length;
     void tick().then(() => {
       if (list) list.scrollTop = list.scrollHeight;
     });
@@ -109,6 +113,9 @@
           {/if}
         {/each}
       </div>
+      {#if activity.length}
+        <p class="activity" aria-live="polite" data-testid="thread-activity">{activity.join(" · ")}</p>
+      {/if}
     {/if}
   </div>
   <Composer
@@ -239,5 +246,17 @@
   }
   .pad {
     padding: 12px 0;
+  }
+  .activity {
+    min-height: 24px;
+    margin: 8px 0 0;
+    font-size: 12px;
+    font-style: italic;
+    line-height: 24px;
+    color: var(--fg-muted);
+    opacity: 0.85;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>

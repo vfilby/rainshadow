@@ -35,6 +35,7 @@
     selected = false,
     tabindex = -1,
     hint = null,
+    activity = null,
     command = null,
     onjump,
     onopenthread,
@@ -54,6 +55,8 @@
     tabindex?: number;
     /** Thread hint sentence under a root ("3 replies · ruffles, granny · last 18:51"). */
     hint?: { count: string; rest: string; fresh: string | null } | null;
+    /** Bots answering this line (SPEC §8.13): "orcabot is thinking…"; opens its thread. */
+    activity?: string | null;
     /** A select-mode key aimed at this line. */
     command?: LineCommand | null;
     onjump?: (id: string) => void;
@@ -319,7 +322,7 @@
     </div>
   {/if}
 
-  {#if line.reactions.length > 0 || hint}
+  {#if line.reactions.length > 0 || hint || activity}
     <div class="below">
       {#each line.reactions as r (r.emoji)}
         {@const minePressed = !!myNick && r.nicks.includes(myNick)}
@@ -340,6 +343,11 @@
         <button class="thread-link" class:fresh={!!hint.fresh} data-testid="thread-link" onclick={() => onopenthread ? onopenthread(line, "mouse") : app.openThread(buffer, line.id!)}>
           <span class="rule" aria-hidden="true"></span>
           <span class="th-count">{hint.count}</span>{#if hint.rest}<span class="rest">&nbsp;· {hint.rest}</span>{/if}{#if hint.fresh}<span class="new" data-testid="thread-new">&nbsp;· {hint.fresh}</span>{/if}
+        </button>
+      {/if}
+      {#if activity && line.id}
+        <button class="activity-link" aria-live="polite" title="Open the thread" data-testid="activity-inline" onclick={() => onopenthread ? onopenthread(line, "mouse") : app.openThread(buffer, line.id!)}>
+          {#if !hint}<span class="rule" aria-hidden="true"></span>{/if}{activity}
         </button>
       {/if}
     </div>
@@ -700,6 +708,32 @@
   }
   .thread-link:hover .th-count {
     text-decoration: underline;
+  }
+  .activity-link {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    min-height: 24px;
+    padding: 0 6px 0 0;
+    border: 0;
+    border-radius: var(--radius-sm, 5px);
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 12px;
+    font-style: italic;
+    opacity: 0.85;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .activity-link .rule {
+    flex: none;
+    width: 14px;
+    margin-right: 8px;
+    border-top: 1px solid var(--border-strong);
+  }
+  .activity-link:hover {
+    color: var(--fg);
   }
 
   /* line actions with words (calm P1, audit A4) */

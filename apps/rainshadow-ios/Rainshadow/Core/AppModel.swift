@@ -568,12 +568,39 @@ final class AppModel {
 
     func line(_ b: BufferRef, id: String) -> ChatLine? { lines[b.id]?.first { $0.id == id } }
 
-    /// The activity lines to show beside a composer: in a thread, that thread's; in the
-    /// buffer itself, all of them, the ones working in a thread marked so.
-    func activityLines(_ b: BufferRef, thread root: String?) -> [String] {
-        let all = (activity[b.id] ?? [:]).values.sorted { ($0.nick, $0.member) < ($1.nick, $1.member) }
-        if let root { return all.filter { $0.thread?.lowercased() == root.lowercased() }.map(\.label) }
-        return all.map { $0.thread == nil ? $0.label : $0.label + " (in a thread)" }
+    /// Bots at work in a buffer, sorted by nick.
+    private func activityIn(_ b: BufferRef) -> [ActivityDTO] {
+        (activity[b.id] ?? [:]).values.sorted { ($0.nick, $0.member) < ($1.nick, $1.member) }
+    }
+
+    /// Where a message list showing the messages `shown` (by id) puts its bots at work:
+    /// `inline` under the message being answered (by its id, lowercased); `bottom` at the end
+    /// of the list, the ones answering no message first, then one per thread whose message
+    /// isn't shown, marked so (`thread` is that root).
+    func activityPlacement(_ b: BufferRef, shown: Set<String>) -> (inline: [String: String], bottom: [(text: String, thread: String?)]) {
+        let shown = Set(shown.map { $0.lowercased() })
+        var inline: [String: [String]] = [:]
+        var loose: [String] = []
+        var missing: [(root: String, labels: [String])] = []
+        for a in activityIn(b) {
+            guard let root = a.thread?.lowercased() else { loose.append(a.label); continue }
+            if shown.contains(root) {
+                inline[root, default: []].append(a.label)
+            } else if let i = missing.firstIndex(where: { $0.root == root }) {
+                missing[i].labels.append(a.label)
+            } else {
+                missing.append((root, [a.label]))
+            }
+        }
+        var bottom: [(text: String, thread: String?)] = []
+        if !loose.isEmpty { bottom.append((loose.joined(separator: " · "), nil)) }
+        for m in missing { bottom.append((m.labels.joined(separator: " · ") + " (in a thread)", m.root)) }
+        return (inline.mapValues { $0.joined(separator: " · ") }, bottom)
+    }
+
+    /// What the bottom of thread `root` shows: the bots working in it.
+    func threadActivity(_ b: BufferRef, root: String) -> [String] {
+        activityIn(b).filter { $0.thread?.lowercased() == root.lowercased() }.map(\.label)
     }
 
     // ----- events -----

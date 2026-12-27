@@ -82,6 +82,12 @@
   const unreadAfter = (l: UiLine) => fresh.has(l._k);
   /** The faint wash under the unread line fades a few seconds after the buffer is read. */
   let washed = $state(true);
+  /** Bots at work (SPEC §8.13): under the message they answer, else at the bottom. */
+  const shownIds = $derived(new Set(rows.flatMap((r) => (r.type === "line" && r.line.id ? [r.line.id] : []))));
+  const activity = $derived(app.activityIn(view.dto.id, shownIds));
+  /** An activity row coming or going at the bottom keeps a reader there at the bottom. */
+  const activitySig = $derived([...activity.inline].join("\n") + "\n" + activity.bottom.map((b) => b.text).join("\n"));
+
   $effect(() => {
     if (!view.dividerKey || !app.windowFocused) return;
     const t = setTimeout(() => (washed = false), 4000);
@@ -181,6 +187,13 @@
       }
       lastCount = count;
       lastFirst = first;
+    });
+  });
+
+  $effect(() => {
+    void activitySig;
+    void tick().then(() => {
+      if (scroller && lastKey === key && atBottom) scroller.scrollTop = scroller.scrollHeight;
     });
   });
 
@@ -527,6 +540,7 @@
             selected={selKey === l._k}
             tabindex={stopKey === l._k ? 0 : -1}
             hint={hintFor(l)}
+            activity={l.id ? (activity.inline.get(l.id) ?? null) : null}
             command={cmd?.k === l._k ? cmd.c : null}
             onjump={jump}
             onopenthread={openThread}
@@ -553,6 +567,16 @@
         {/if}
       </div>
     {/if}
+    {#each activity.bottom as a (a.thread ?? "")}
+      <div class="activity-row" aria-live="polite" data-testid="activity-bottom">
+        {#if a.thread}
+          {@const root = a.thread}
+          <button class="activity-link" title="Open the thread" onclick={() => void app.openThread(view.dto.id, root)}>{a.text}</button>
+        {:else}
+          <span>{a.text}</span>
+        {/if}
+      </div>
+    {/each}
     <div class="tail"></div>
   </div>
 </div>
@@ -952,6 +976,39 @@
   .origin b {
     color: var(--fg);
     font-weight: 600;
+  }
+  /* bots at work answering no shown message (SPEC §8.13): dim, one line, like weather */
+  .activity-row {
+    display: flex;
+    align-items: center;
+    min-height: 24px;
+    margin: 6px 0 0;
+    padding-left: var(--gutter);
+    font-size: 12px;
+    font-style: italic;
+    color: var(--fg-muted);
+    opacity: 0.85;
+  }
+  .log .activity-row {
+    padding-left: 16px;
+  }
+  .activity-row > * {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .activity-link {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .activity-link:hover {
+    color: var(--fg);
+    text-decoration: underline;
   }
   .tail {
     height: 8px;

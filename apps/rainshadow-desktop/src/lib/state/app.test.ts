@@ -52,21 +52,31 @@ describe("AppState", () => {
     const general = app.current!.dto.id;
     await be.send(general, "anyone?", null);
     await tick();
-    const lines = app.activityFor(general);
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/: looking it up… \(in a thread\)$/);
     const root = [...app.current!.lines].reverse().find((l) => l.text === "anyone?")!.id!;
-    expect(app.activityFor(general, root)[0]).toMatch(/: looking it up…$/);
+    // its message is shown: under it; not shown: at the bottom, marked; and in its thread
+    const shown = app.activityIn(general, new Set([root]));
+    expect(shown.inline.get(root)).toMatch(/: looking it up…$/);
+    expect(shown.bottom).toEqual([]);
+    const missing = app.activityIn(general, new Set());
+    expect(missing.inline.size).toBe(0);
+    expect(missing.bottom).toHaveLength(1);
+    expect(missing.bottom[0]!.text).toMatch(/: looking it up… \(in a thread\)$/);
+    expect(missing.bottom[0]!.thread).toBe(root);
+    expect(app.activityInThread(general, root)[0]).toMatch(/: looking it up…$/);
+    // Settings › Show bot activity off: nowhere.
     await app.updateSettings({ show_bot_activity: false });
-    expect(app.activityFor(general)).toEqual([]);
+    expect(app.activityIn(general, new Set([root]))).toEqual({ inline: new Map(), bottom: [] });
+    expect(app.activityIn(general, new Set())).toEqual({ inline: new Map(), bottom: [] });
+    expect(app.activityInThread(general, root)).toEqual([]);
     await app.updateSettings({ show_bot_activity: true });
     await tick(60);
-    expect(app.activityFor(general), "the answer cleared it").toEqual([]);
+    expect(app.activityInThread(general, root), "the answer cleared it").toEqual([]);
+    expect(app.activityIn(general, new Set([root])).inline.size).toBe(0);
     // A closed buffer takes its lines with it.
     app.onEvent({ type: "activity", activity: { buffer: general, member: "m-x", nick: "x", text: "", thread: null, expires_ms: 1 } });
-    expect(app.activityFor(general)).toEqual(["x is thinking…"]);
+    expect(app.activityIn(general, new Set()).bottom).toEqual([{ text: "x is thinking…", thread: null }]);
     app.onEvent({ type: "buffer_closed", buffer: general });
-    expect(app.activityFor(general)).toEqual([]);
+    expect(app.activityIn(general, new Set()).bottom).toEqual([]);
   });
 
   it("switching marks read and sets the new-messages divider", async () => {
