@@ -55,7 +55,7 @@ describe("AppState", () => {
     const lines = app.activityFor(general);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/: looking it up… \(in a thread\)$/);
-    const root = app.current!.lines.findLast((l) => l.text === "anyone?")!.id!;
+    const root = [...app.current!.lines].reverse().find((l) => l.text === "anyone?")!.id!;
     expect(app.activityFor(general, root)[0]).toMatch(/: looking it up…$/);
     await app.updateSettings({ show_bot_activity: false });
     expect(app.activityFor(general)).toEqual([]);
