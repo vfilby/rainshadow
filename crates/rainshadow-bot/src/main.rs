@@ -96,7 +96,7 @@ enum Cmd {
         forward_secret: Option<String>,
         /// With --forward: show the bot "thinking…" in the buffer while the URL works on a
         /// message, until it answers.
-        #[arg(long, env = "RAINSHADOW_BOT_FORWARD_STATUS")]
+        #[arg(long, env = "RAINSHADOW_BOT_FORWARD_STATUS", value_parser = clap::builder::FalseyValueParser::new())]
         forward_status: bool,
     },
     /// Check that the bot API at --listen answers, for container health checks. Exits 0 if

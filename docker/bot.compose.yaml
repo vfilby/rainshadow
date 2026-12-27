@@ -28,7 +28,7 @@ services:
       RAINSHADOW_BOT_FORWARD_URL: ${RAINSHADOW_BOT_FORWARD_URL:-}
       RAINSHADOW_BOT_FORWARD_SECRET: ${RAINSHADOW_BOT_FORWARD_SECRET:-}
       # With forward mode: show the bot "thinking…" while your program works on a message.
-      RAINSHADOW_BOT_FORWARD_STATUS: ${RAINSHADOW_BOT_FORWARD_STATUS:-false}
+      RAINSHADOW_BOT_FORWARD_STATUS: ${RAINSHADOW_BOT_FORWARD_STATUS:-}
       RUST_LOG: ${RUST_LOG:-info}
     secrets:
       - bot_token
