@@ -1651,3 +1651,6 @@ mod hooks_tests;
 
 #[path = "bots_tests.rs"]
 mod bots_tests;
+
+#[path = "activity_tests.rs"]
+mod activity_tests;

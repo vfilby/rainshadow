@@ -342,6 +342,12 @@ impl Engine {
     /// Encrypt and append an already-built app message to its group's current epoch
     /// mailbox (syncing the group first).
     pub(crate) async fn send_msg(&mut self, g: &GroupRef, msg: &AppMessage) -> Result<MsgId> {
+        self.append_msg(g, msg, true).await
+    }
+
+    /// [`Engine::send_msg`]; `track: false` for an ephemeral body (a bot's activity, SPEC
+    /// §8.13): no delivery tracking and no wakes.
+    pub(crate) async fn append_msg(&mut self, g: &GroupRef, msg: &AppMessage, track: bool) -> Result<MsgId> {
         self.sync_group(g).await?;
         let net = g.net();
         let t = self.transport_for_net(net)?;
@@ -358,8 +364,10 @@ impl Engine {
             AppendOutcome::Appended { seq, .. } => {
                 self.grec_mut(g)?.cur.my_seqs.insert(seq);
                 self.dirty = true;
-                self.note_sent(g, id);
-                self.fan_out_wakes(g, &msg.body);
+                if track {
+                    self.note_sent(g, id);
+                    self.fan_out_wakes(g, &msg.body);
+                }
                 Ok(id)
             }
             AppendOutcome::CommitConflict { .. } => {
