@@ -1201,7 +1201,6 @@ impl FakeBackend {
     fn spawn_bot_reply(&self, buffer: BufferId, net: NetworkId, text: String, parent: MsgId) {
         let this = self.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(900)).await;
             let reply = {
                 let st = this.lock();
                 let Ok(n) = st.net(net) else { return };
@@ -1222,6 +1221,19 @@ impl FakeBackend {
             };
             let (who, msg) = reply;
             let threaded = text.ends_with('?');
+            // It says it's working on it, as a bot does (SPEC §8.13), and the answer clears it.
+            let activity = |text: Option<&str>| {
+                Event::Activity(rainshadow_core::BotActivity {
+                    buffer: buffer.clone(),
+                    member: who.id,
+                    nick: who.nick.clone(),
+                    text: text.map(Into::into),
+                    thread: threaded.then_some(parent),
+                    expires_ms: if text.is_some() { crate::app::now_ms() + 30_000 } else { 0 },
+                })
+            };
+            this.emit(activity(Some(if threaded { "looking it up" } else { "" })));
+            tokio::time::sleep(Duration::from_millis(900)).await;
             let (line, ups, info) = {
                 let mut st = this.lock();
                 let (line, ups) = st.message(&buffer, &who, LineKind::Privmsg, msg, threaded.then_some(parent));
@@ -1229,6 +1241,7 @@ impl FakeBackend {
                 (line, ups, info)
             };
             this.emit(Event::Line(line.clone()));
+            this.emit(activity(None));
             this.thread_event(&line);
             for u in ups {
                 this.emit(Event::LineUpdated(u));

@@ -197,8 +197,12 @@ pub fn hint_line(app: &App, width: usize) -> Option<Line<'static>> {
         }
         return Some(Line::from(format::truncate_spans(spans, width)));
     }
-    let text = app.receipt()?;
-    Some(Line::from(format::truncate_spans(vec![Span::styled(format!(" {text}"), dim)], width)))
+    if let Some(text) = app.receipt() {
+        return Some(Line::from(format::truncate_spans(vec![Span::styled(format!(" {text}"), dim)], width)));
+    }
+    // A bot at work: dim, no dot, like the receipt.
+    let text = app.activity_line()?;
+    Some(Line::from(format::truncate_spans(vec![Span::styled(format!(" {text}"), dim.add_modifier(Modifier::ITALIC))], width)))
 }
 
 fn draw_title(f: &mut Frame, app: &App, area: Rect, split: bool) {
@@ -1255,6 +1259,48 @@ mod tests {
             let want = if width == 120 { "[sealed → blackberry +you] [2 users ▸]" } else { "2 blackberry] [2 users ▸]" };
             assert!(bar.ends_with(want), "{width}: {bar}");
         }
+    }
+
+    /// A bot's activity line sits in the hint row above the input until the core clears it;
+    /// a thread one says so in the channel and shows plainly in that thread's pane.
+    #[tokio::test]
+    async fn a_bots_activity_shows_above_the_input() {
+        let (mut app, mut term, _rx, _f) = setup().await;
+        app.switch_to(pos(&app, "#general"));
+        let s = render(&mut app, &mut term).await;
+        assert!(!find(&s, "thinking"), "{}", s.join("\n"));
+        let general = app.current_id();
+        let who = app.nicklist.iter().find(|m| !m.is_me).unwrap().clone();
+        let act = |text: Option<&str>, thread| {
+            rainshadow_core::Event::Activity(rainshadow_core::BotActivity {
+                buffer: general.clone(),
+                member: who.id,
+                nick: "orcabot".into(),
+                text: text.map(Into::into),
+                thread,
+                expires_ms: 0,
+            })
+        };
+        app.on_event(act(Some(""), None));
+        let s = render(&mut app, &mut term).await;
+        assert_eq!(row_of(&s, "orcabot is thinking…"), Some(28), "{}", s.join("\n"));
+        app.on_event(act(Some("searching email…"), None));
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, " orcabot: searching email…"), "{}", s.join("\n"));
+        assert!(!find(&s, "……"));
+        // Elsewhere it isn't shown.
+        app.switch_to(0);
+        let s = render(&mut app, &mut term).await;
+        assert!(!find(&s, "searching email"), "{}", s.join("\n"));
+        app.switch_to(pos(&app, "#general"));
+        // A clear takes it away.
+        app.on_event(act(None, None));
+        let s = render(&mut app, &mut term).await;
+        assert!(!find(&s, "orcabot"), "{}", s.join("\n"));
+        // In a thread: the channel says where.
+        let root = MsgId([9; 32]);
+        app.on_event(act(Some("reading the thread"), Some(root)));
+        assert_eq!(app.activity_line().as_deref(), Some("orcabot: reading the thread… (in a thread)"));
     }
 
     #[tokio::test]
