@@ -133,6 +133,39 @@ test.describe("rainshadow desktop", () => {
     await expect(mine.getByTestId("thread-link")).toHaveText(/1 reply/);
   });
 
+  test("a reply in a thread gets the line under it, not under the thread's first message", async ({ page }) => {
+    await open(page, "/?fresh&botdelay=2500");
+    // replies shown in the list, so the newest message of the thread is one
+    await page.getByTestId("open-settings").click();
+    await page.getByTestId("set-threads-inline").check();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("settings-dialog")).toBeHidden();
+    await send(page, "who has the tide table?");
+    // (replies inline quote their parent, so the root is the first line with its text)
+    const root = lines(page).filter({ hasText: "who has the tide table?" }).first();
+    await expect(root.getByTestId("activity-inline")).toHaveText(/^\S+: looking it up…$/);
+    // the answer lands in the thread; reply there with another question
+    await expect(root.getByTestId("activity-inline")).toHaveCount(0, { timeout: 5000 });
+    await root.hover();
+    await root.getByTestId("act-reply").click();
+    const panel = page.getByTestId("thread-panel");
+    await expect(panel).toBeVisible();
+    await page.getByTestId("thread-composer").fill("and tomorrow?");
+    await page.getByTestId("thread-composer").press("Enter");
+    const reply = lines(page).filter({ hasText: "and tomorrow?" });
+    const inline = reply.getByTestId("activity-inline");
+    await expect(inline).toHaveText(/^\S+: looking it up…$/);
+    await expect(root.getByTestId("activity-inline")).toHaveCount(0);
+    await expect(page.getByTestId("messages").getByTestId("activity-bottom")).toHaveCount(0);
+    await expect(panel.getByTestId("thread-activity")).toHaveText(/^\S+: looking it up…$/);
+    // clicking it opens the thread by its root
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await inline.click();
+    await expect(panel.getByTestId("thread-root")).toContainText("who has the tide table?");
+    await expect(inline).toHaveCount(0, { timeout: 5000 });
+  });
+
   test("reply via hover action, react, and toggle the reaction off", async ({ page }) => {
     await open(page);
     const target = lines(page).filter({ hasText: "mailboxes rotate every epoch" });

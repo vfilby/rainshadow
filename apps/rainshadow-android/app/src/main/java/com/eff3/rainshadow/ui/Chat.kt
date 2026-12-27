@@ -163,8 +163,9 @@ private fun Messages(buffer: BufferRef, lines: List<ChatLine>, modifier: Modifie
     val newest = lines.lastOrNull()
     // Newest at the bottom (reversed list). A reader at the bottom stays there as lines
     // arrive; my own sends jump there even when scrolled up.
-    // Bots at work (SPEC §8.13): under the message they answer, else at the bottom.
-    val activity = AppModel.activityPlacement(buffer, lines.mapNotNullTo(HashSet()) { it.id })
+    // Bots at work (SPEC §8.13): under the newest shown message of their thread (replies live
+    // in the thread sheet, so that is its root here), else at the bottom.
+    val activity = AppModel.activityPlacement(buffer, lines)
     val tail = activity.bottom.size
     LaunchedEffect(newest?.key) {
         if (newest != null && (state.firstVisibleItemIndex <= 1 + tail || newest.mine)) state.animateScrollToItem(0)

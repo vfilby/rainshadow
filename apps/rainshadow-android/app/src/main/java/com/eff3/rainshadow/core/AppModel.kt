@@ -70,17 +70,29 @@ object AppModel {
     private fun activitiesIn(buffer: BufferRef): List<ActivityDTO> =
         activities.values.filter { it.buffer.key == buffer.key }.sortedBy { it.nick }
 
-    /** Where a message list showing the messages [shown] (by id) puts its bots at work. */
+    /** Where a message list showing [shown] (oldest first) puts its bots at work. */
     class ActivityPlacement(
-        /** Under the message being answered, by its id (lowercased). */
+        /** Under the newest shown message of the thread being answered, the root or a reply in
+         *  it, by its id (lowercased). */
         val inline: Map<String, String>,
         /** At the end of the list: the ones answering no message first, then one per thread
-         *  whose message isn't shown, marked so ([thread] is that root). */
+         *  none of whose messages is shown, marked so ([thread] is that root). */
         val bottom: List<Pair<String, String?>>,
     )
 
-    fun activityPlacement(buffer: BufferRef, shown: Set<String>): ActivityPlacement {
-        val ids = shown.mapTo(HashSet()) { it.lowercase() }
+    fun activityPlacement(buffer: BufferRef, shown: List<ChatLine>): ActivityPlacement {
+        val parent = HashMap<String, String>()
+        for (l in lines[buffer.key].orEmpty()) {
+            val id = l.id ?: continue
+            parent[id.lowercase()] = l.replyTo?.lowercase() ?: continue
+        }
+        val anchor = HashMap<String, String>()
+        for (l in shown) {
+            val id = l.id?.lowercase() ?: continue
+            var root = id
+            for (i in 0 until 64) root = parent[root] ?: break
+            anchor[root] = id
+        }
         val inline = linkedMapOf<String, MutableList<String>>()
         val loose = mutableListOf<String>()
         val missing = linkedMapOf<String, MutableList<String>>()
@@ -88,7 +100,7 @@ object AppModel {
             val root = a.thread?.lowercase()
             when {
                 root == null -> loose += a.label
-                root in ids -> inline.getOrPut(root) { mutableListOf() } += a.label
+                root in anchor -> inline.getOrPut(anchor.getValue(root)) { mutableListOf() } += a.label
                 else -> missing.getOrPut(root) { mutableListOf() } += a.label
             }
         }

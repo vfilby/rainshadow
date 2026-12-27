@@ -1,6 +1,6 @@
 // Bots' activity lines (SPEC §8.13): "orcabot is thinking…" / "orcabot: searching email…",
-// shown dimmed with the message being answered: under it in the message list, at the bottom
-// of its thread, at the bottom of the list when there's none. Memory only; the core sends a clear for each
+// shown dimmed with the thread being answered: under its newest shown message in the message
+// list, at the bottom of its thread, at the bottom of the list when there's none. Memory only; the core sends a clear for each
 // line when it lapses, so nothing here keeps time.
 
 import type { ActivityDto, BufferRef } from "./api";
@@ -49,22 +49,33 @@ export function threadActivity(map: ActivityMap, buffer: BufferRef, root: string
 
 /** Where the message list shows its bots at work. */
 export type ActivityPlacement = {
-  /** Under the message being answered, by its id ("a · b" when several). */
+  /** Under the newest shown message of the thread being answered, by that message's id
+   *  ("a · b" when several). */
   inline: Map<string, string>;
   /** At the bottom of the list: the ones answering no message (`thread: null`), then one row
-   *  per thread whose message isn't shown, marked so; clicking one opens that thread. */
+   *  per thread none of whose messages is shown, marked so; clicking one opens that thread. */
   bottom: { text: string; thread: string | null }[];
 };
 
-/** Place `buffer`'s lines in a message list showing the messages `shown` (by id). */
-export function placeActivity(map: ActivityMap, buffer: BufferRef, shown: ReadonlySet<string>): ActivityPlacement {
+/** A message the list shows: its id and the root of its thread (its own id for a root). */
+export type ShownLine = { id: string; root: string };
+
+/** Place `buffer`'s lines in a message list showing `shown`, oldest first: a thread's line goes
+ *  under the newest shown message of that thread (the root, or a reply in it). */
+export function placeActivity(map: ActivityMap, buffer: BufferRef, shown: Iterable<ShownLine>): ActivityPlacement {
+  const anchor = new Map<string, string>();
+  for (const s of shown) anchor.set(s.root, s.id);
   const inline = new Map<string, string[]>();
   const loose: string[] = [];
   const missing = new Map<string, string[]>();
   for (const a of inBuffer(map, buffer)) {
-    const into = a.thread === null ? null : shown.has(a.thread) ? inline : missing;
-    if (into === null) loose.push(activityLabel(a));
-    else into.set(a.thread!, [...(into.get(a.thread!) ?? []), activityLabel(a)]);
+    if (a.thread === null) {
+      loose.push(activityLabel(a));
+      continue;
+    }
+    const at = anchor.get(a.thread);
+    const [into, k] = at === undefined ? [missing, a.thread] : [inline, at];
+    into.set(k, [...(into.get(k) ?? []), activityLabel(a)]);
   }
   const bottom: ActivityPlacement["bottom"] = [];
   if (loose.length) bottom.push({ text: loose.join(" · "), thread: null });

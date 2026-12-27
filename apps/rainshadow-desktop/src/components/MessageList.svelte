@@ -82,9 +82,17 @@
   const unreadAfter = (l: UiLine) => fresh.has(l._k);
   /** The faint wash under the unread line fades a few seconds after the buffer is read. */
   let washed = $state(true);
-  /** Bots at work (SPEC §8.13): under the message they answer, else at the bottom. */
-  const shownIds = $derived(new Set(rows.flatMap((r) => (r.type === "line" && r.line.id ? [r.line.id] : []))));
-  const activity = $derived(app.activityIn(view.dto.id, shownIds));
+  /** The root of a line's thread, from the loaded lines (as threadRoot, without its map). */
+  function rootOf(l: UiLine & { id: string }): string {
+    let cur = l.id;
+    for (let p: string | null | undefined = l.reply_to, i = 0; p && i < 64; p = byId.get(p)?.reply_to, i++) cur = p;
+    return cur;
+  }
+  /** Bots at work (SPEC §8.13): under the newest shown message of their thread, else at the bottom. */
+  const shown = $derived(
+    rows.flatMap((r) => (r.type === "line" && r.line.id ? [{ id: r.line.id, root: rootOf(r.line as UiLine & { id: string }) }] : [])),
+  );
+  const activity = $derived(app.activityIn(view.dto.id, shown));
   /** An activity row coming or going at the bottom keeps a reader there at the bottom. */
   const activitySig = $derived([...activity.inline].join("\n") + "\n" + activity.bottom.map((b) => b.text).join("\n"));
 

@@ -573,19 +573,27 @@ final class AppModel {
         (activity[b.id] ?? [:]).values.sorted { ($0.nick, $0.member) < ($1.nick, $1.member) }
     }
 
-    /// Where a message list showing the messages `shown` (by id) puts its bots at work:
-    /// `inline` under the message being answered (by its id, lowercased); `bottom` at the end
-    /// of the list, the ones answering no message first, then one per thread whose message
-    /// isn't shown, marked so (`thread` is that root).
-    func activityPlacement(_ b: BufferRef, shown: Set<String>) -> (inline: [String: String], bottom: [(text: String, thread: String?)]) {
-        let shown = Set(shown.map { $0.lowercased() })
+    /// Where a message list showing `shown` (oldest first) puts its bots at work: `inline`
+    /// under the newest shown message of the thread being answered, the root or a reply in it
+    /// (by its id, lowercased); `bottom` at the end of the list, the ones answering no message
+    /// first, then one per thread none of whose messages is shown, marked so (`thread` is that root).
+    func activityPlacement(_ b: BufferRef, shown: [ChatLine]) -> (inline: [String: String], bottom: [(text: String, thread: String?)]) {
+        var parent: [String: String] = [:]
+        for l in lines[b.id] ?? [] { if let id = l.id?.lowercased(), let p = l.replyTo { parent[id] = p.lowercased() } }
+        var anchor: [String: String] = [:]
+        for l in shown {
+            guard let id = l.id?.lowercased() else { continue }
+            var root = id
+            for _ in 0..<64 { guard let p = parent[root] else { break }; root = p }
+            anchor[root] = id
+        }
         var inline: [String: [String]] = [:]
         var loose: [String] = []
         var missing: [(root: String, labels: [String])] = []
         for a in activityIn(b) {
             guard let root = a.thread?.lowercased() else { loose.append(a.label); continue }
-            if shown.contains(root) {
-                inline[root, default: []].append(a.label)
+            if let at = anchor[root] {
+                inline[at, default: []].append(a.label)
             } else if let i = missing.firstIndex(where: { $0.root == root }) {
                 missing[i].labels.append(a.label)
             } else {
