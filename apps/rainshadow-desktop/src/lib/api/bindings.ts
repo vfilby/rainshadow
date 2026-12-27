@@ -302,6 +302,24 @@ last_reply_ms: number,
  */
 new_replies: number, following: boolean, };
 
+export type ActivityDto = { buffer: BufferRef, 
+/**
+ * base64url.
+ */
+member: string, nick: string, 
+/**
+ * `None`: cleared. `""`: a plain "thinking…".
+ */
+text: string | null, 
+/**
+ * The thread root (64 hex) it is working in, if any.
+ */
+thread: string | null, 
+/**
+ * When it lapses unless refreshed (ms since the epoch); 0 on a clear.
+ */
+expires_ms: number, };
+
 export type MessagePathDto = { id: string, buffer: BufferRef, mine: boolean, state: LineStateDto, 
 /**
  * Set only when `state` is `failed`.
@@ -578,7 +596,7 @@ queued: number,
  */
 next_retry_ms: number | null, };
 
-export type EventDto = { "type": "line", line: ChatLineDto, } | { "type": "line_updated", line: ChatLineDto, } | { "type": "buffer_opened", buffer: BufferDto, } | { "type": "buffer_closed", buffer: BufferRef, } | { "type": "buffer_renamed", from: BufferRef, to: BufferDto, } | { "type": "topic", buffer: BufferRef, topic: string, by: string | null, } | { "type": "members_changed", buffer: BufferRef, } | { "type": "network_joined", network: NetworkDto, } | { "type": "directory_changed", network: string, } | { "type": "status", buffer: BufferRef, text: string, } | { "type": "error", buffer: BufferRef | null, text: string, } | { "type": "buffer_updated", buffer: BufferDto, } | { "type": "network_updated", network: NetworkDto, } | { "type": "network_left", network: string, } | { "type": "server_status", url: string, reachable: boolean, last_ok_ms: number | null, } | { "type": "connectivity", server_url: string, online: boolean, since_ms: number, queued: number, } | { "type": "server_updated", server: ServerDto, } | { "type": "line_removed", buffer: BufferRef, id: string, } | { "type": "seam_updated", line: ChatLineDto, } | { "type": "thread_updated", thread: ThreadSummaryDto, } | { "type": "compared_key_changed", network: string, member: string, nick: string, compared_ms: number, } | { "type": "push_keys_changed" } | { "type": "resync" } | { "type": "history_changed", buffer: BufferRef, } | { "type": "history_transfer", transfer: HistoryTransferDto, } | { "type": "device_link_request", request: DeviceLinkRequestDto, } | { "type": "device_link_code", code: string, inviter_fingerprint: string, } | { "type": "recovery_suggested" } | { "type": "invite_admitted", network: string, member: string, nick: string, shown_as: string, fingerprint: string, my_fingerprint: string, note: string | null, };
+export type EventDto = { "type": "line", line: ChatLineDto, } | { "type": "line_updated", line: ChatLineDto, } | { "type": "buffer_opened", buffer: BufferDto, } | { "type": "buffer_closed", buffer: BufferRef, } | { "type": "buffer_renamed", from: BufferRef, to: BufferDto, } | { "type": "topic", buffer: BufferRef, topic: string, by: string | null, } | { "type": "members_changed", buffer: BufferRef, } | { "type": "network_joined", network: NetworkDto, } | { "type": "directory_changed", network: string, } | { "type": "status", buffer: BufferRef, text: string, } | { "type": "error", buffer: BufferRef | null, text: string, } | { "type": "buffer_updated", buffer: BufferDto, } | { "type": "network_updated", network: NetworkDto, } | { "type": "network_left", network: string, } | { "type": "server_status", url: string, reachable: boolean, last_ok_ms: number | null, } | { "type": "connectivity", server_url: string, online: boolean, since_ms: number, queued: number, } | { "type": "server_updated", server: ServerDto, } | { "type": "line_removed", buffer: BufferRef, id: string, } | { "type": "seam_updated", line: ChatLineDto, } | { "type": "thread_updated", thread: ThreadSummaryDto, } | { "type": "compared_key_changed", network: string, member: string, nick: string, compared_ms: number, } | { "type": "push_keys_changed" } | { "type": "resync" } | { "type": "history_changed", buffer: BufferRef, } | { "type": "history_transfer", transfer: HistoryTransferDto, } | { "type": "device_link_request", request: DeviceLinkRequestDto, } | { "type": "device_link_code", code: string, inviter_fingerprint: string, } | { "type": "recovery_suggested" } | { "type": "invite_admitted", network: string, member: string, nick: string, shown_as: string, fingerprint: string, my_fingerprint: string, note: string | null, } | { "type": "activity", activity: ActivityDto, };
 
 export type ErrorDto = { 
 /**
@@ -774,6 +792,11 @@ network_colours: { [key in string]: number },
  * only request rainshadow makes that isn't to your servers.
  */
 check_updates: boolean, 
+/**
+ * Show what bots say they are doing ("orcabot is thinking…") above the composer
+ * (SPEC §8.13). Off: their activity lines are ignored here.
+ */
+show_bot_activity: boolean, 
 /**
  * Core data dir chosen in the app (None = the default shared with the TUI).
  * `RAINSHADOW_DATA_DIR` overrides it.

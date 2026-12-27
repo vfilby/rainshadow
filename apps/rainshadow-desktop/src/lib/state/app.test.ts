@@ -47,6 +47,28 @@ describe("AppState", () => {
     expect(app.mentionsOf(q)).toBeGreaterThan(0);
   });
 
+  it("shows a bot at work until it answers, unless the setting is off", async () => {
+    const { be, app } = await boot({ botDelayMs: 30 });
+    const general = app.current!.dto.id;
+    await be.send(general, "anyone?", null);
+    await tick();
+    const lines = app.activityFor(general);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/: looking it up… \(in a thread\)$/);
+    const root = app.current!.lines.findLast((l) => l.text === "anyone?")!.id!;
+    expect(app.activityFor(general, root)[0]).toMatch(/: looking it up…$/);
+    await app.updateSettings({ show_bot_activity: false });
+    expect(app.activityFor(general)).toEqual([]);
+    await app.updateSettings({ show_bot_activity: true });
+    await tick(60);
+    expect(app.activityFor(general), "the answer cleared it").toEqual([]);
+    // A closed buffer takes its lines with it.
+    app.onEvent({ type: "activity", activity: { buffer: general, member: "m-x", nick: "x", text: "", thread: null, expires_ms: 1 } });
+    expect(app.activityFor(general)).toEqual(["x is thinking…"]);
+    app.onEvent({ type: "buffer_closed", buffer: general });
+    expect(app.activityFor(general)).toEqual([]);
+  });
+
   it("switching marks read and sets the new-messages divider", async () => {
     const { app } = await boot();
     const k = key(app, "blackberry");

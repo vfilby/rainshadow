@@ -125,6 +125,9 @@ pub struct SettingsDto {
     /// Look for a newer release on GitHub at launch and every few hours (update.rs). The
     /// only request rainshadow makes that isn't to your servers.
     pub check_updates: bool,
+    /// Show what bots say they are doing ("orcabot is thinking…") above the composer
+    /// (SPEC §8.13). Off: their activity lines are ignored here.
+    pub show_bot_activity: bool,
     /// Core data dir chosen in the app (None = the default shared with the TUI).
     /// `RAINSHADOW_DATA_DIR` overrides it.
     #[ts(optional)]
@@ -167,6 +170,7 @@ impl Default for SettingsDto {
             who_can_read_visible: false,
             network_colours: BTreeMap::new(),
             check_updates: true,
+            show_bot_activity: true,
             data_dir: None,
         }
     }

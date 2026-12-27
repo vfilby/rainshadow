@@ -19,6 +19,7 @@ import type {
   HistoryTransferDto,
 } from "../api";
 import { bufferKey, DEFAULT_SETTINGS, sameBuffer } from "../api";
+import { activityLines, applyActivity, dropBuffer, type ActivityMap } from "../activity";
 import { isNewer } from "../version";
 import { applySettings, zoomStep } from "./settings";
 import { CATCHUP, ShellState } from "./shell.svelte";
@@ -1236,9 +1237,23 @@ export class AppState {
   /** Thread summaries (C15) by `<bufferKey>|<root>`: repliers, last reply, new replies, following. */
   threadInfo = $state<Record<string, ThreadSummaryDto>>({});
 
+  /** Bots' activity lines (SPEC §8.13) by `<bufferKey>|<member>`. Memory only. */
+  activity = $state<ActivityMap>({});
+
   private onConversationEvent(e: EventDto): void {
     if (e.type === "thread_updated") this.threadInfo[`${bufferKey(e.thread.buffer)}|${e.thread.root}`] = e.thread;
     else if (e.type === "seam_updated") this.updateLine(keyed({ ...e.line }));
+    else if (e.type === "activity") applyActivity(this.activity, e.activity);
+    else if (e.type === "buffer_closed") dropBuffer(this.activity, e.buffer);
+    // Events were lost: a clear may be among them.
+    else if (e.type === "resync") this.activity = {};
+  }
+
+  /** What the composer in `buffer` (or its thread `root`) shows of bots at work; nothing
+   *  with "Show bot activity" off. */
+  activityFor(buffer: BufferRef, root: string | null = null): string[] {
+    if (this.settings.show_bot_activity === false) return [];
+    return activityLines(this.activity, buffer, root);
   }
 
   /** A buffer's thread summaries (the message list loads them when it opens). */

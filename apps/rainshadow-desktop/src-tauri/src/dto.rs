@@ -222,6 +222,7 @@ pub fn bindings() -> String {
         BufferCatchUpDto::decl(&cfg),
         CatchUpDto::decl(&cfg),
         ThreadSummaryDto::decl(&cfg),
+        ActivityDto::decl(&cfg),
         MessagePathDto::decl(&cfg),
         UndoKindDto::decl(&cfg),
         EffectRowDto::decl(&cfg),
@@ -612,6 +613,16 @@ mod tests {
         });
         let EventDto::Topic { topic, by, .. } = ev else { panic!() };
         assert_eq!((topic.as_str(), by.as_deref()), ("topic", Some("ab")));
+        let ev = EventDto::from(&Event::Activity(rainshadow_core::BotActivity {
+            buffer: chan(),
+            member: MemberId([4; 16]),
+            nick: "orca\u{202e}bot".into(),
+            text: Some("search\u{2066}ing".into()),
+            thread: None,
+            expires_ms: 9,
+        }));
+        let EventDto::Activity { activity } = ev else { panic!() };
+        assert_eq!((activity.nick.as_str(), activity.text.as_deref()), ("orcabot", Some("searching")));
         let mut n = net();
         n.name = "j\u{202e}pod".into();
         assert_eq!(NetworkDto::from(&n).name, "jpod");
@@ -671,6 +682,17 @@ mod tests {
                     compared_ms: 4,
                 },
                 "compared_key_changed",
+            ),
+            (
+                Event::Activity(rainshadow_core::BotActivity {
+                    buffer: chan(),
+                    member: MemberId([4; 16]),
+                    nick: "orca\u{202e}bot".into(),
+                    text: Some("searching\u{200b} email".into()),
+                    thread: Some(MsgId([7; 32])),
+                    expires_ms: 9,
+                }),
+                "activity",
             ),
         ];
         for (ev, want) in cases {
