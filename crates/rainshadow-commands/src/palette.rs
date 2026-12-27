@@ -50,6 +50,7 @@ pub const CATALOG: &[CmdInfo] = &[
     c("part", "/part [reason]", "leave this channel", Args::Optional),
     c("close", "/close", "close this DM, or leave this channel", Args::None),
     c("nick", "/nick <nick>", "change your nick on this network", Args::Required),
+    c("avatar", "/avatar <path> | clear", "your picture beside your nick", Args::Required),
     c("reply", "/reply <msgid> <text>", "reply in a thread", Args::Required),
     c("thread", "/thread <msgid>", "open a thread", Args::Required),
     c("edit", "/edit <msgid> <text>", "edit your own message", Args::Required),

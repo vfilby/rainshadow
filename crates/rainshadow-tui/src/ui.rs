@@ -411,10 +411,16 @@ fn buffer_row(b: &BufView, num: Span<'static>, inner_w: usize) -> Vec<Span<'stat
 }
 
 fn line_ctx<'a>(app: &'a App, parent: Option<(&'a str, &'a str)>, error: bool, no_quote: bool) -> LineCtx<'a> {
+    let today_ms = app.today_ms.unwrap_or_else(|| format::day_start_ms(crate::app::now_ms(), app.tz_offset_secs));
+    // Dates only once the buffer goes back before today (lines are oldest first), so a
+    // day's chat keeps the narrow column.
+    let old = app.current().lines.first().is_some_and(|e| e.line.ts_ms < today_ms);
     LineCtx {
         show_ids: app.show_ids,
         tz_offset_secs: app.tz_offset_secs,
         time_fmt: &app.cfg.timestamp,
+        old_fmt: old.then_some(app.cfg.timestamp_old.as_str()),
+        today_ms,
         nick_w: app.cfg.nick_width,
         parent,
         error,
@@ -468,7 +474,7 @@ fn seam_rows(e: &Entry, app: &App, width: usize) -> Vec<Line<'static>> {
 /// What a folded run of weather lines says: `3 changes: tahlequah joined #general · topic: …`.
 fn fold_row(run: &[&Entry], app: &App, width: usize) -> Line<'static> {
     let ctx = line_ctx(app, None, false, true);
-    let time = format::fmt_time(run.last().map(|e| e.line.ts_ms).unwrap_or(0), app.tz_offset_secs, &app.cfg.timestamp);
+    let time = ctx.stamp(run.last().map(|e| e.line.ts_ms).unwrap_or(0));
     let parts: Vec<String> = run.iter().map(|e| format::clean(&e.line.text).replace('\n', " ")).collect();
     let text = format!("{} changes: {} · Alt-W shows them", run.len(), parts.join(" · "));
     let dim = Style::default().fg(theme::muted());
@@ -707,7 +713,13 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, hit: &mut HitMap) {
         let mut rows = Vec::new();
         for l in &s.results {
             let title = app.title_of(&l.buffer);
-            let ctx = LineCtx { tag: Some(&title), no_quote: true, ..line_ctx(app, None, false, true) };
+            // Results come from any day: always with their date when not today's.
+            let ctx = LineCtx {
+                tag: Some(&title),
+                no_quote: true,
+                old_fmt: Some(&app.cfg.timestamp_old),
+                ..line_ctx(app, None, false, true)
+            };
             let h = RowHit { id: l.id, nick: None, buffer: Some(l.buffer.clone()), thread_root: None, file_cols: None };
             rows.extend(format::format_line(l, &ctx, width).into_iter().map(|x| (x, h.clone())));
         }
@@ -1135,6 +1147,8 @@ mod tests {
     async fn setup() -> (App, Terminal<TestBackend>, tokio::sync::broadcast::Receiver<rainshadow_core::Event>, FakeBackend) {
         let (mut app, term, rx, fake) = setup_with(FakeBackend::new(T0, false), Store::new(None)).await;
         app.catchup = None;
+        // The sample chat is from T0's day: that is today here.
+        app.today_ms = Some(format::day_start_ms(T0, app.tz_offset_secs));
         (app, term, rx, fake)
     }
 
@@ -1947,6 +1961,29 @@ mod tests {
         app.submit("/rename #den").await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "#offshore~n7edv4 is secret (not listed)"), "{}", s.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn earlier_days_show_their_date() {
+        let (mut app, mut term, _rx, _f) = setup().await;
+        app.switch_to(pos(&app, "#general"));
+        let s = render(&mut app, &mut term).await;
+        assert!(!s.join("\n").contains("Dec 06"), "today: times only");
+        // The next day, the same chat is yesterday's.
+        app.today_ms = Some(format::day_start_ms(T0, app.tz_offset_secs) + 86_400_000);
+        let s = render(&mut app, &mut term).await;
+        assert!(s.iter().any(|l| l.contains("Dec 06 ") && l.contains("blackberry")), "{}", s.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn avatar_command() {
+        let (mut app, mut term, _rx, _f) = setup().await;
+        app.submit("/avatar /no/such/picture.png").await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "/no/such/picture.png:"), "{}", s.join("\n"));
+        app.submit("/avatar clear").await;
+        let s = render(&mut app, &mut term).await;
+        assert!(find(&s, "avatar cleared on every network"), "{}", s.join("\n"));
     }
 
     #[tokio::test]

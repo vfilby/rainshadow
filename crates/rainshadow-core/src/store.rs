@@ -426,6 +426,14 @@ pub struct LinkRequest {
     pub at_ms: u64,
 }
 
+/// A member's picture (SPEC §8.14): its ID (`files/avatar-<id>.bin`), or `None` once
+/// cleared, and when they set it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvatarRec {
+    pub id: Option<String>,
+    pub set_ms: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NetworkRec {
     pub id: NetworkIdS,
@@ -511,6 +519,13 @@ pub struct NetworkRec {
     /// I announced `Bot` here (bots only; reset when someone joins).
     #[serde(default)]
     pub bot_announced: bool,
+    /// Members' pictures (SPEC §8.14), the newest `set_ms` each.
+    #[serde(default)]
+    pub avatars: Vec<(MemberId, AvatarRec)>,
+    /// I said my picture here since the last newcomer (reset when someone joins or links a
+    /// device, or when it changes).
+    #[serde(default)]
+    pub avatar_announced: bool,
     /// My KeyPackage stores hold only KeyPackages that can join a channel with the
     /// invite-only lock (SPEC §8.1a). False in state from before the lock: those stores are
     /// emptied and refilled once.
@@ -777,6 +792,9 @@ pub struct ServerRec {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
+    /// My picture on every network (SPEC §8.14); `id: None` once cleared.
+    #[serde(default)]
+    pub my_avatar: Option<AvatarRec>,
     pub servers: Vec<ServerRec>,
     pub networks: Vec<NetworkRec>,
     pub pending_joins: Vec<PendingJoin>,

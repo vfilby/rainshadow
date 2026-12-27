@@ -1098,7 +1098,10 @@ impl Engine {
     /// Resolve a nick (display form, case-insensitive) to a current network member.
     fn member_by_nick(&self, net: NetworkId, nick: &str) -> Result<MemberId> {
         let n = self.net(net)?;
-        let members = self.network_members(net)?;
+        // One entry per person, not per device (SPEC §3.2).
+        let mut members = self.network_members(net)?;
+        members.sort();
+        members.dedup();
         let hits: Vec<MemberId> = members
             .iter()
             .filter(|m| Self::display_nick_in(n, m).eq_ignore_ascii_case(nick))
@@ -2561,6 +2564,8 @@ impl Engine {
             (_, AppBody::EpochSeen(claims)) => self.hear_epochs(g, sender.member, claims),
             // Never stored or shown as a line (SPEC §8.13).
             (_, AppBody::Activity { text, thread }) => self.apply_activity(g, sender.member, msg.ts_ms, text, thread),
+            (GroupRef::Network(_), AppBody::Avatar(a)) => self.apply_avatar(net, sender.member, a),
+            (_, AppBody::Avatar(_)) => {}
             (_, body) => {
                 let id = kdf::msg_id(gid, &sender.member, bytes);
                 // From another of my devices: mine too (SPEC §3.2).
@@ -2765,11 +2770,12 @@ impl Engine {
                     // this client knows about several devices (SPEC §3.2), on the next pass,
                     // so the joiner can link a device of its own.
                     if let Ok(n) = self.net_mut(net)
-                        && (n.md_announced || n.rc_announced || n.bot_announced)
+                        && (n.md_announced || n.rc_announced || n.bot_announced || n.avatar_announced)
                     {
                         n.md_announced = false;
                         n.rc_announced = false;
                         n.bot_announced = false;
+                        n.avatar_announced = false;
                         self.dirty = true;
                     }
                 } else if had && old != new {
@@ -3342,6 +3348,7 @@ impl Engine {
             self.announce_multi_device(net).await?;
         }
         self.announce_bot(net).await?;
+        self.announce_avatar(net).await?;
         self.recovery_pass(net).await?;
         self.migrate_kp_stores(net)?;
         let n = self.net(net)?;
@@ -3715,6 +3722,8 @@ impl Engine {
             md_announced: false,
             bots: vec![],
             bot_announced: false,
+            avatars: vec![],
+            avatar_announced: false,
             kps_lock_capable: true,
             device_names: vec![],
             linked_device: j.device.is_some(),
@@ -4258,6 +4267,8 @@ impl Engine {
             md_announced: false,
             bots: vec![],
             bot_announced: false,
+            avatars: vec![],
+            avatar_announced: false,
             kps_lock_capable: true,
             device_names: vec![],
             linked_device: false,
@@ -5509,7 +5520,8 @@ impl Engine {
             self.compared_state(net, &id, &fingerprint, &self.claimed_nick(net, &id))
         };
         let bot = n.bots.iter().find(|(m, _)| *m == id).map(|(_, a)| a.clone());
-        Some(Member { id, op: n.ops.contains(&id), nick, fingerprint, devices, is_me, compared, bot })
+        let avatar = self.avatar_of(net, &id);
+        Some(Member { id, op: n.ops.contains(&id), nick, fingerprint, devices, is_me, compared, bot, avatar })
     }
 
     /// SPEC §8.13: a bot says so on each network, and again after each newcomer joins (it
@@ -5701,6 +5713,8 @@ mod joinheal;
 mod hooks;
 #[path = "gossip.rs"]
 mod gossip;
+#[path = "avatar.rs"]
+pub(crate) mod avatar;
 #[path = "activity.rs"]
 pub(crate) mod activity;
 

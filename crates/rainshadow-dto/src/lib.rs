@@ -328,6 +328,9 @@ pub struct MemberDto {
     /// They said they are a bot (SPEC §8.13), with this description (may be empty);
     /// `null` for people. Whoever runs a bot can read every channel it is in.
     pub bot: Option<String>,
+    /// Their picture's ID (SPEC §8.14), for `avatar_image`; `null` for the default one.
+    /// Changes with the picture, so it can key a cache.
+    pub avatar: Option<String>,
 }
 
 impl From<&Member> for MemberDto {
@@ -340,6 +343,7 @@ impl From<&Member> for MemberDto {
             is_me: m.is_me,
             compared: m.compared.into(),
             bot: m.bot.as_deref().map(clean),
+            avatar: m.avatar.clone(),
         }
     }
 }

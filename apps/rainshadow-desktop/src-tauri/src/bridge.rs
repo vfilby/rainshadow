@@ -1086,6 +1086,38 @@ pub async fn send_file(state: State<'_, AppState>, request: tauri::ipc::Request<
     Ok(id.to_hex())
 }
 
+// ----- avatars (SPEC §8.14) -----
+
+/// Set my picture on every network. The webview sends the picked file's bytes as the raw
+/// body (as for `send_file`); the core shrinks them to a small square.
+#[tauri::command]
+pub async fn set_avatar(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> R<()> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(ErrorDto::invalid("set_avatar wants the picture as a raw body"));
+    };
+    state.client().await?.set_avatar(Some(bytes.clone())).await?;
+    Ok(())
+}
+
+/// Back to the default picture, on every network.
+#[tauri::command]
+pub async fn clear_avatar(state: State<'_, AppState>) -> R<()> {
+    state.client().await?.set_avatar(None).await?;
+    Ok(())
+}
+
+/// My picture's ID, if I set one.
+#[tauri::command]
+pub async fn my_avatar(state: State<'_, AppState>) -> R<Option<String>> {
+    Ok(state.client().await?.my_avatar().await)
+}
+
+/// A picture's bytes by its ID (`MemberDto::avatar`): PNG, JPEG or WebP, checked on arrival.
+#[tauri::command]
+pub async fn avatar_image(state: State<'_, AppState>, id: String) -> R<tauri::ipc::Response> {
+    Ok(tauri::ipc::Response::new(state.client().await?.avatar_image(&id).await?))
+}
+
 /// The bytes of an image on a line, for showing it inline: only if they really are a
 /// PNG/JPEG/GIF/WebP (sniffed, whatever the sender claimed) of at most `PREVIEW_MAX`.
 /// Downloads it (and keeps it locally) if needed. Errors with kind `not_image` otherwise.
@@ -1600,6 +1632,10 @@ macro_rules! bridge_handlers {
             $crate::bridge::send,
             $crate::bridge::send_action,
             $crate::bridge::send_file,
+            $crate::bridge::set_avatar,
+            $crate::bridge::clear_avatar,
+            $crate::bridge::my_avatar,
+            $crate::bridge::avatar_image,
             $crate::bridge::file_preview,
             $crate::bridge::save_file,
             $crate::bridge::reveal_file,

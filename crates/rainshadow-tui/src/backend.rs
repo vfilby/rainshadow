@@ -34,6 +34,8 @@ pub trait Backend: Send + Sync {
     async fn join_network(&self, link: &str, nick: &str) -> Result<()>;
     async fn networks(&self) -> Vec<NetworkInfo>;
     async fn set_nick(&self, network: NetworkId, nick: &str) -> Result<()>;
+    /// My picture on every network (SPEC §8.14): a picture file's bytes, or `None`.
+    async fn set_avatar(&self, image: Option<Vec<u8>>) -> Result<()>;
     async fn set_op(&self, network: NetworkId, nick: &str, grant: bool) -> Result<()>;
 
     async fn list_channels(&self, network: NetworkId) -> Result<Vec<ChannelInfo>>;
@@ -239,6 +241,9 @@ impl Backend for Client {
     }
     async fn set_nick(&self, network: NetworkId, nick: &str) -> Result<()> {
         Client::set_nick(self, network, nick).await
+    }
+    async fn set_avatar(&self, image: Option<Vec<u8>>) -> Result<()> {
+        Client::set_avatar(self, image).await
     }
     async fn set_op(&self, network: NetworkId, nick: &str, grant: bool) -> Result<()> {
         Client::set_op(self, network, nick, grant).await

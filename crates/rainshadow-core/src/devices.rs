@@ -131,6 +131,10 @@ impl Engine {
             };
             self.notice(&b, "--", text);
             changed.push(l.member);
+            // Everyone's picture, mine included, is news to the new device (SPEC §8.14).
+            if let Ok(n) = self.net_mut(net) {
+                n.avatar_announced = false;
+            }
             // The new device can't read what was said before its Welcome: say again, on the
             // next pass, that this client handles several devices and recovery (SPEC §3.2,
             // §3.3), so it can link, offer and bind without waiting for someone to join.

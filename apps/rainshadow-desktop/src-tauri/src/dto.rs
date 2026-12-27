@@ -844,6 +844,7 @@ mod tests {
             is_me: false,
             compared: Compared::Never,
             bot: None,
+            avatar: None,
         };
         let json = |m: &Member| serde_json::to_value(MemberDto::from(m).compared).unwrap();
         assert_eq!(json(&m), serde_json::json!({ "state": "never" }));

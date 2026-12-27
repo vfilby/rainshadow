@@ -17,6 +17,7 @@
 
 pub mod api;
 pub mod app;
+pub mod avatar;
 pub mod b64;
 pub mod chantag;
 pub mod epoch;

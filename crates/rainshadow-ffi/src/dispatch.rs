@@ -369,6 +369,21 @@ pub async fn call(st: &State, method: &str, args: &[u8], mut body: Zeroizing<Vec
             st.client().await?.set_nick(net(&a.network)?, a.nick.trim()).await?;
             ok(())
         }
+        // ----- avatars (SPEC §8.14): the picture travels as the call's body -----
+        "set_avatar" => {
+            no_args(args)?;
+            st.client().await?.set_avatar(Some(std::mem::take(&mut *body))).await?;
+            ok(())
+        }
+        "clear_avatar" => {
+            st.client().await?.set_avatar(None).await?;
+            ok(())
+        }
+        "my_avatar" => ok(st.client().await?.my_avatar().await),
+        "avatar_image" => {
+            let a = args!(args, { id: String });
+            Ok(Out::Bytes(st.client().await?.avatar_image(&a.id).await?))
+        }
         "set_op" => {
             let a = args!(args, { network: String, nick: String, grant: bool });
             st.client().await?.set_op(net(&a.network)?, &a.nick, a.grant).await?;

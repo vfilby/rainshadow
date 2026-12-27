@@ -207,6 +207,13 @@ pub enum AppBody {
     /// anyone; receivers ignore it from members who haven't said they are bots, and once
     /// it is old. Older clients skip it.
     Activity { text: Option<String>, thread: Option<MsgId> },
+
+    // ---- avatars (SPEC §8.14) ----
+    /// Network group: the sender's picture, shown beside their nick, or `image: None` once
+    /// cleared. The newest `set_ms` per member wins. Said when set, at bootstrap, and again
+    /// after each newcomer joins (or a member links a device: neither can read what was said
+    /// before its Welcome). Older clients skip it.
+    Avatar(crate::avatar::Avatar),
 }
 
 /// Longest [`AppBody::Bot`] `about`, in bytes.
@@ -511,8 +518,12 @@ mod tests {
         assert_eq!(AppMessage::decode(&b).unwrap(), bot);
         let act = AppMessage::new(AppBody::Activity { text: Some("searching email".into()), thread: Some(MsgId::random()) });
         let b = act.encode();
-        assert_eq!(b[idx_at], 39, "appended last");
+        assert_eq!(b[idx_at], 39);
         assert_eq!(AppMessage::decode(&b).unwrap(), act);
+        let av = AppMessage::new(AppBody::Avatar(crate::avatar::Avatar { image: Some(vec![1, 2, 3]), set_ms: 7 }));
+        let b = av.encode();
+        assert_eq!(b[idx_at], 40, "appended last");
+        assert_eq!(AppMessage::decode(&b).unwrap(), av);
     }
 
     /// A client from before `Activity` can't decode it and skips the message (the engine

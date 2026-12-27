@@ -98,6 +98,10 @@ enum Cmd {
         /// message, until it answers.
         #[arg(long, env = "RAINSHADOW_BOT_FORWARD_STATUS", value_parser = clap::builder::FalseyValueParser::new())]
         forward_status: bool,
+        /// The bot's picture, shown beside its nick (PNG, JPEG, GIF or WebP; shrunk to a
+        /// small square). Said on each network when it changes, not on every start.
+        #[arg(long, env = "RAINSHADOW_BOT_AVATAR", value_name = "FILE")]
+        avatar: Option<PathBuf>,
     },
     /// Check that the bot API at --listen answers, for container health checks. Exits 0 if
     /// `/healthz` says ok. Doesn't open the data dir.
@@ -232,8 +236,19 @@ async fn join(client: &Client, link: &str, nick: &str, timeout: u64) -> anyhow::
 }
 
 async fn run(args: &Args, client: Arc<Client>) -> anyhow::Result<()> {
-    let Cmd::Run { listen, token, token_file, channels, no_queries, read_only, join, forward, forward_secret, forward_status } =
-        &args.cmd
+    let Cmd::Run {
+        listen,
+        token,
+        token_file,
+        channels,
+        no_queries,
+        read_only,
+        join,
+        forward,
+        forward_secret,
+        forward_status,
+        avatar,
+    } = &args.cmd
     else {
         unreachable!()
     };
@@ -256,6 +271,11 @@ async fn run(args: &Args, client: Arc<Client>) -> anyhow::Result<()> {
         no_queries: *no_queries,
         read_only: *read_only,
     };
+    // Compose passes unset variables as empty strings: empty means none given.
+    if let Some(path) = avatar.as_ref().filter(|p| !p.as_os_str().is_empty()) {
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        client.set_avatar(Some(bytes)).await.with_context(|| format!("setting the avatar from {}", path.display()))?;
+    }
     let gw = Gateway::new(client.clone(), scope).await;
     gw.spawn_pump();
     client.start();

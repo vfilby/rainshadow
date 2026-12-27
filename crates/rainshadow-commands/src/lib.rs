@@ -49,6 +49,9 @@ pub enum Command {
     /// `/network kick <nick> [reason]`: remove someone from the whole network (ops).
     NetworkKick { nick: String, reason: Option<String> },
     Nick(String),
+    /// `/avatar <path>`: my picture on every network (SPEC §8.14); `/avatar clear` (`None`):
+    /// back to the default. The path is quoted or escaped as for `/attach`.
+    Avatar(Option<String>),
     /// `/join #chan [secret]` (`+s` is an alias for `secret`, `open` the default; `closed` and
     /// `+i` are still accepted, the kind's old names). The field keeps the old name: wire and
     /// storage say `closed`.
@@ -227,6 +230,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("recovery", "/recovery setup | status | gating on|off [--key <key>] | link <nick> | rotate [--key <old key>] | forget | skip   (a key shown once that takes your identity back if every device is lost or one is stolen)"),
     ("network", "/network create [<creation link>] <name> [nick] | invite [note] | join [<link>] <nick> | recover [<link>] <nick> [--key <recovery key>] | kick <nick> [reason] | list | leave [--key <key>] | pending | cancel <id> | invites | revoke <id>"),
     ("nick", "/nick <nick>"),
+    ("avatar", "/avatar <path> | clear   (your picture beside your nick, on every network: PNG, JPEG, GIF or WebP, shrunk to a small square)"),
     ("join", "/join #chan [secret]   (secret: not listed; members invite others; shown as #chan~tag; +s works too)"),
     ("invite", "/invite <nick> [#chan]"),
     ("part", "/part [reason]"),
@@ -472,6 +476,11 @@ pub fn parse(input: &str) -> Result<Command, String> {
         },
         "nick" => match word(args) {
             (n, "") if !n.is_empty() => Command::Nick(n.into()),
+            _ => return bad(),
+        },
+        "avatar" => match (args.trim(), path_word(args)) {
+            ("clear" | "none", _) => Command::Avatar(None),
+            (_, Some((path, ""))) => Command::Avatar(Some(path)),
             _ => return bad(),
         },
         "join" | "j" => match word(args) {
@@ -904,6 +913,10 @@ mod tests {
         let e = parse("/frobnicate").unwrap_err();
         assert!(e.contains("unknown command"), "{e}");
         assert!(parse("/nick").unwrap_err().starts_with("usage: /nick"));
+        assert_eq!(parse("/avatar ~/me.png").unwrap(), Command::Avatar(Some("~/me.png".into())));
+        assert_eq!(parse("/avatar \"my orca.jpg\"").unwrap(), Command::Avatar(Some("my orca.jpg".into())));
+        assert_eq!(parse("/avatar clear").unwrap(), Command::Avatar(None));
+        assert!(parse("/avatar").unwrap_err().starts_with("usage: /avatar"));
     }
 
     #[test]

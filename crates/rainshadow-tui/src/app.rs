@@ -207,6 +207,8 @@ pub struct App {
     pub nicklist: Vec<Member>,
     pub nets: Vec<NetworkInfo>,
     pub tz_offset_secs: i32,
+    /// "Today" for the time column, pinned (tests); `None`: the clock's.
+    pub today_ms: Option<u64>,
     pub quit: bool,
     /// Last rendered chat height (for paging).
     pub chat_height: usize,
@@ -668,6 +670,7 @@ impl App {
             nicklist: vec![],
             nets: vec![],
             tz_offset_secs,
+            today_ms: None,
             quit: false,
             chat_height: 20,
             cfg,
@@ -3506,6 +3509,23 @@ impl App {
                 let net = self.need_net()?;
                 be.set_nick(net, &nick).await?;
                 self.nets = be.networks().await;
+            }
+            Command::Avatar(path) => {
+                // The terminal can't show it; everyone else's apps do.
+                let image = match path {
+                    Some(p) => {
+                        let path = expand_home(&p);
+                        Some(std::fs::read(&path).map_err(|e| ClientError::Invalid(format!("{}: {e}", path.display())))?)
+                    }
+                    None => None,
+                };
+                let set = image.is_some();
+                be.set_avatar(image).await?;
+                self.info(if set {
+                    "avatar set on every network: others see it beside your nick in the apps"
+                } else {
+                    "avatar cleared on every network: others see the default one"
+                });
             }
             Command::Join { channel, closed } => {
                 let net = self.need_net()?;

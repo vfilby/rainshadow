@@ -72,6 +72,8 @@ impl Bell {
 pub struct TuiConfig {
     /// strftime format for the time column (`%H:%M`, `%H:%M:%S`, `%I:%M%p`, …).
     pub timestamp: String,
+    /// strftime format for lines from before today: the date as well as the time.
+    pub timestamp_old: String,
     /// Width of the right-aligned nick column.
     pub nick_width: usize,
     /// Mouse: click buffers/nicks/msgids, wheel scrolls. Off restores terminal selection.
@@ -99,6 +101,7 @@ impl Default for TuiConfig {
     fn default() -> Self {
         TuiConfig {
             timestamp: "%H:%M".into(),
+            timestamp_old: crate::format::OLD_TIME_FMT.into(),
             nick_width: 12,
             mouse: true,
             bell: Bell::Both,
@@ -117,6 +120,7 @@ impl Default for TuiConfig {
 /// `(key, description)` for `/set` listings and help.
 pub const KEYS: &[(&str, &str)] = &[
     ("timestamp", "time column format, strftime (e.g. %H:%M:%S)"),
+    ("timestamp_old", "time column format for lines from before today, strftime (e.g. %d/%m %H:%M)"),
     ("nick_width", "nick column width, 6..=32"),
     ("mouse", "on | off (off restores normal terminal text selection)"),
     ("bell", "both | audible | visual | off, on mentions"),
@@ -159,6 +163,12 @@ impl TuiConfig {
                 }
                 self.timestamp = v.to_string();
             }
+            "timestamp_old" | "date" => {
+                if !valid_time_format(v) {
+                    return Err(bad());
+                }
+                self.timestamp_old = v.to_string();
+            }
             "nick_width" | "nickwidth" => match v.parse::<usize>() {
                 Ok(n) if (6..=32).contains(&n) => self.nick_width = n,
                 _ => return Err(bad()),
@@ -191,6 +201,7 @@ impl TuiConfig {
         let onoff = |b: bool| if b { "on" } else { "off" }.to_string();
         Some(match key {
             "timestamp" | "time" => self.timestamp.clone(),
+            "timestamp_old" | "date" => self.timestamp_old.clone(),
             "nick_width" | "nickwidth" => self.nick_width.to_string(),
             "mouse" => onoff(self.mouse),
             "bell" => self.bell.as_str().into(),

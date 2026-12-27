@@ -16,6 +16,8 @@ mod treecheck;
 pub mod update;
 
 pub use api::*;
+/// Shrink a picture as `Client::set_avatar` does (SPEC §8.14), to check it or preview it.
+pub use engine::avatar::normalize as avatar_normalize;
 pub use rainshadow_proto::api::KeyStatus;
 pub use rainshadow_proto::ids::{Fingerprint, MemberId, MsgId};
 /// For UIs: drop control and invisible formatting characters (bidi overrides,

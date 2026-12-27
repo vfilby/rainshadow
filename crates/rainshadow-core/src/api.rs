@@ -257,6 +257,9 @@ pub struct Member {
     /// SPEC §8.13: they said they are a bot, with this description (may be empty). Whoever
     /// runs a bot's gateway can read every channel it is in. `None`: no such claim.
     pub bot: Option<String>,
+    /// SPEC §8.14: the ID of their picture ([`Client::avatar_image`]); `None` for the
+    /// default one.
+    pub avatar: Option<String>,
 }
 
 /// One of my devices on a network (SPEC §3.2).
@@ -1401,6 +1404,31 @@ impl Client {
     /// `/nick <nick>` in a network.
     pub async fn set_nick(&self, network: NetworkId, nick: &str) -> Result<()> {
         with_engine_net!(self, |e| e.set_nick(network, nick).await)
+    }
+
+    /// SPEC §8.14: my picture on every network, from a PNG, JPEG, GIF or WebP file's bytes
+    /// (shrunk here to a small square), or `None` to go back to the default one.
+    pub async fn set_avatar(&self, image: Option<Vec<u8>>) -> Result<()> {
+        let image = match image {
+            Some(b) => Some(
+                tokio::task::spawn_blocking(move || crate::engine::avatar::normalize(&b))
+                    .await
+                    .map_err(|e| ClientError::Invalid(e.to_string()))??,
+            ),
+            None => None,
+        };
+        with_engine_net!(self, |e| e.set_avatar(image).await)
+    }
+
+    /// The ID of my picture, if I set one (for [`Client::avatar_image`]).
+    pub async fn my_avatar(&self) -> Option<String> {
+        self.inner.engine.lock().await.my_avatar()
+    }
+
+    /// A picture's bytes by its ID (`Member::avatar`, [`Client::my_avatar`]): PNG, JPEG or
+    /// WebP of at most 512 px on a side, checked when it arrived.
+    pub async fn avatar_image(&self, id: &str) -> Result<Vec<u8>> {
+        self.inner.engine.lock().await.avatar_image(id)
     }
 
     /// `/op <nick>` / `/deop <nick>`. Ops only.

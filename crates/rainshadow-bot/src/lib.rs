@@ -510,6 +510,10 @@ pub fn router(gw: Arc<Gateway>, token: String) -> Router {
         .route("/v1/join", post(join))
         .route("/v1/part", post(part))
         .route("/v1/query", post(query))
+        .route(
+            "/v1/avatar",
+            axum::routing::put(set_avatar).delete(clear_avatar).layer(axum::extract::DefaultBodyLimit::max(AVATAR_UPLOAD_MAX)),
+        )
         .layer(middleware::from_fn(move |req: Request, next: Next| {
             let token = token.clone();
             async move { auth(&token, req, next).await }
@@ -793,6 +797,26 @@ async fn topic(State(gw): State<Arc<Gateway>>, Json(r): Json<TopicReq>) -> ApiRe
     gw.writable()?;
     let b = gw.buffer(&r.buffer).await?;
     gw.client.set_topic(&b, &r.topic).await?;
+    Ok(Json(serde_json::json!({})))
+}
+
+/// Largest picture `PUT /v1/avatar` takes; it is shrunk to a small square before it's sent.
+pub const AVATAR_UPLOAD_MAX: usize = 16 * 1024 * 1024;
+
+/// The bot's picture on every network (SPEC §8.14), from a PNG, JPEG, GIF or WebP body.
+async fn set_avatar(State(gw): State<Arc<Gateway>>, body: axum::body::Bytes) -> ApiResult<serde_json::Value> {
+    gw.writable()?;
+    if body.is_empty() {
+        return Err(ApiError::invalid("send the picture as the request body"));
+    }
+    gw.client.set_avatar(Some(body.to_vec())).await?;
+    Ok(Json(serde_json::json!({ "avatar": gw.client.my_avatar().await })))
+}
+
+/// Back to the default picture.
+async fn clear_avatar(State(gw): State<Arc<Gateway>>) -> ApiResult<serde_json::Value> {
+    gw.writable()?;
+    gw.client.set_avatar(None).await?;
     Ok(Json(serde_json::json!({})))
 }
 

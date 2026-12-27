@@ -258,6 +258,7 @@ fn member(seed: u64, nick: &str, op: bool, me: bool) -> Member {
         is_me: me,
         compared: Default::default(),
         bot: None,
+        avatar: None,
     }
 }
 
@@ -1527,6 +1528,13 @@ impl Backend for FakeBackend {
         self.lock().nets.iter().map(|n| n.info.clone()).collect()
     }
 
+    async fn set_avatar(&self, image: Option<Vec<u8>>) -> Result<()> {
+        // Same checks as the real client, so `--fake` refuses what it would.
+        if let Some(b) = image {
+            rainshadow_core::avatar_normalize(&b)?;
+        }
+        Ok(())
+    }
     async fn set_nick(&self, network: NetworkId, nick: &str) -> Result<()> {
         self.need_server("/nick")?;
         let note = {

@@ -21,6 +21,17 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 pub const NICK_W: usize = 12;
 /// Default time format (`/set timestamp`).
 pub const TIME_FMT: &str = "%H:%M";
+/// Default format for lines from before today (`/set timestamp_old`).
+pub const OLD_TIME_FMT: &str = "%b %d %H:%M";
+
+const DAY_MS: i64 = 86_400_000;
+
+/// The start of the local day `now_ms` falls in, in a timezone `offset_secs` east of UTC.
+pub fn day_start_ms(now_ms: u64, offset_secs: i32) -> u64 {
+    let off = offset_secs as i64 * 1000;
+    let local = now_ms as i64 + off;
+    (local.div_euclid(DAY_MS) * DAY_MS - off).max(0) as u64
+}
 /// Hex chars of the msgid shown for `/reply` etc.
 pub const ID_CHARS: usize = 6;
 /// The clickable button in the right-hand gutter that opens a message's thread.
@@ -138,6 +149,11 @@ pub struct LineCtx<'a> {
     pub tz_offset_secs: i32,
     /// strftime format for the time column.
     pub time_fmt: &'a str,
+    /// Format for lines from before `today_ms` (date and time), when the pane shows any;
+    /// `None`: every line uses `time_fmt` and the column stays narrow.
+    pub old_fmt: Option<&'a str>,
+    /// Start of today, local time (ms).
+    pub today_ms: u64,
     /// Nick column width.
     pub nick_w: usize,
     /// Parent `(nick, text)` if this line is a reply and the parent is known.
@@ -180,6 +196,8 @@ impl Default for LineCtx<'_> {
             show_ids: false,
             tz_offset_secs: 0,
             time_fmt: TIME_FMT,
+            old_fmt: None,
+            today_ms: 0,
             nick_w: NICK_W,
             parent: None,
             error: false,
@@ -199,7 +217,19 @@ impl Default for LineCtx<'_> {
 impl LineCtx<'_> {
     /// Width of the time column (including its trailing space).
     pub fn time_w(&self) -> usize {
-        fmt_time(0, 0, self.time_fmt).width() + 1
+        let w = |f| fmt_time(0, 0, f).width();
+        w(self.time_fmt).max(self.old_fmt.map_or(0, w)) + 1
+    }
+    /// A line's time cell, without the trailing space: the time today, date and time before
+    /// (with `old_fmt`), right-aligned to the column.
+    pub fn stamp(&self, ts_ms: u64) -> String {
+        let fmt = match self.old_fmt {
+            Some(f) if ts_ms < self.today_ms => f,
+            _ => self.time_fmt,
+        };
+        let s = fmt_time(ts_ms, self.tz_offset_secs, fmt);
+        let pad = (self.time_w() - 1).saturating_sub(s.width());
+        format!("{}{s}", " ".repeat(pad))
     }
     /// Columns before the text: time + nick column + ` │ `.
     pub fn prefix_w(&self) -> usize {
@@ -228,7 +258,7 @@ pub fn format_line(l: &ChatLine, ctx: &LineCtx<'_>, width: usize) -> Vec<Line<'s
     let can_reply = l.id.is_some() && l.kind != LineKind::Notice && !ctx.pending && ctx.failed.is_none();
     let dim = Style::default().fg(theme::muted());
     let sep = Span::styled(" │ ", dim);
-    let time = Span::styled(format!("{} ", fmt_time(l.ts_ms, ctx.tz_offset_secs, ctx.time_fmt)), dim);
+    let time = Span::styled(format!("{} ", ctx.stamp(l.ts_ms)), dim);
     let mut out = Vec::new();
 
     // ↳ quote of the parent, above the reply.
@@ -679,6 +709,23 @@ mod tests {
         assert_eq!(fmt_time(0, 0, "%J nope"), "00:00");
         assert_eq!(truncate("hello world", 6), "hello…");
         assert_eq!(nick_color("Alice"), nick_color("alice"));
+    }
+
+    #[test]
+    fn today_shows_the_time_and_earlier_days_the_date() {
+        // 2026-12-27 14:02 UTC; in UTC−8 that's 06:02 the same day.
+        let now = 1_798_380_120_000;
+        assert_eq!(day_start_ms(now, 0), 1_798_329_600_000);
+        assert_eq!(day_start_ms(now, -8 * 3600), 1_798_358_400_000);
+        let today = day_start_ms(now, 0);
+        let ctx = LineCtx { old_fmt: Some(OLD_TIME_FMT), today_ms: today, ..Default::default() };
+        assert_eq!(ctx.time_w(), "Dec 27 14:02 ".len());
+        assert_eq!(ctx.stamp(now), "       14:02", "today: the time, right-aligned");
+        assert_eq!(ctx.stamp(now - 86_400_000), "Dec 26 14:02");
+        // A day's chat alone keeps the narrow column.
+        let narrow = LineCtx { today_ms: today, ..Default::default() };
+        assert_eq!(narrow.time_w(), 6);
+        assert_eq!(narrow.stamp(now), "14:02");
     }
 
     #[test]
