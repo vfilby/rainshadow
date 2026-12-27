@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActivityDto, BufferRef } from "./api";
-import { activityLabel, activityLines, applyActivity, dropBuffer, type ActivityMap } from "./activity";
+import { activityLabel, applyActivity, dropBuffer, placeActivity, threadActivity, type ActivityMap } from "./activity";
 
 const GEN: BufferRef = { kind: "channel", network: "n", id: "g" };
 const OTHER: BufferRef = { kind: "channel", network: "n", id: "o" };
@@ -19,25 +19,50 @@ describe("bot activity", () => {
     expect(activityLabel(act({ text: "  " }))).toBe("orcabot is thinking…");
   });
 
-  it("keeps the latest per bot and buffer, drops it on a clear", () => {
+  it("keeps one line per bot per buffer, sorted by nick, and a clear drops it", () => {
     const m: ActivityMap = {};
     applyActivity(m, act());
     applyActivity(m, act({ text: "reading" }));
     applyActivity(m, act({ member: "m-kelp", nick: "kelpbot" }));
     applyActivity(m, act({ buffer: OTHER, text: "elsewhere" }));
-    expect(activityLines(m, GEN)).toEqual(["kelpbot is thinking…", "orcabot: reading…"]);
+    const none = new Set<string>();
+    expect(placeActivity(m, GEN, none).bottom).toEqual([{ text: "kelpbot is thinking… · orcabot: reading…", thread: null }]);
     applyActivity(m, act({ text: null }));
-    expect(activityLines(m, GEN)).toEqual(["kelpbot is thinking…"]);
+    expect(placeActivity(m, GEN, none).bottom).toEqual([{ text: "kelpbot is thinking…", thread: null }]);
     dropBuffer(m, GEN);
-    expect(activityLines(m, GEN)).toEqual([]);
-    expect(activityLines(m, OTHER)).toEqual(["orcabot: elsewhere…"]);
+    expect(placeActivity(m, GEN, none)).toEqual({ inline: new Map(), bottom: [] });
+    expect(placeActivity(m, OTHER, none).bottom).toEqual([{ text: "orcabot: elsewhere…", thread: null }]);
   });
 
-  it("shows a thread's line in that thread, and marks it in the channel", () => {
+  it("puts a line under the message it answers when that message is shown", () => {
     const m: ActivityMap = {};
     applyActivity(m, act({ text: "looking it up", thread: ROOT }));
-    expect(activityLines(m, GEN)).toEqual(["orcabot: looking it up… (in a thread)"]);
-    expect(activityLines(m, GEN, ROOT)).toEqual(["orcabot: looking it up…"]);
-    expect(activityLines(m, GEN, "cd".repeat(32))).toEqual([]);
+    applyActivity(m, act({ member: "m-kelp", nick: "kelpbot", thread: ROOT }));
+    applyActivity(m, act({ member: "m-sea", nick: "seabot" }));
+    const p = placeActivity(m, GEN, new Set([ROOT, "ef".repeat(32)]));
+    expect([...p.inline]).toEqual([[ROOT, "kelpbot is thinking… · orcabot: looking it up…"]]);
+    expect(p.bottom).toEqual([{ text: "seabot is thinking…", thread: null }]);
+  });
+
+  it("falls back to the bottom, marked and openable, when that message isn't loaded", () => {
+    const m: ActivityMap = {};
+    applyActivity(m, act({ text: "looking it up", thread: ROOT }));
+    applyActivity(m, act({ member: "m-sea", nick: "seabot" }));
+    const p = placeActivity(m, GEN, new Set(["ef".repeat(32)]));
+    expect(p.inline.size).toBe(0);
+    expect(p.bottom).toEqual([
+      { text: "seabot is thinking…", thread: null },
+      { text: "orcabot: looking it up… (in a thread)", thread: ROOT },
+    ]);
+  });
+
+  it("shows a thread only its own lines, unmarked", () => {
+    const m: ActivityMap = {};
+    applyActivity(m, act({ text: "looking it up", thread: ROOT }));
+    applyActivity(m, act({ member: "m-sea", nick: "seabot" }));
+    applyActivity(m, act({ member: "m-kelp", nick: "kelpbot", thread: "cd".repeat(32) }));
+    expect(threadActivity(m, GEN, ROOT)).toEqual(["orcabot: looking it up…"]);
+    expect(threadActivity(m, GEN, "ef".repeat(32))).toEqual([]);
+    expect(threadActivity(m, OTHER, ROOT)).toEqual([]);
   });
 });

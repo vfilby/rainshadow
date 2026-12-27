@@ -19,7 +19,7 @@ import type {
   HistoryTransferDto,
 } from "../api";
 import { bufferKey, DEFAULT_SETTINGS, sameBuffer } from "../api";
-import { activityLines, applyActivity, dropBuffer, type ActivityMap } from "../activity";
+import { applyActivity, dropBuffer, placeActivity, threadActivity, type ActivityMap, type ActivityPlacement } from "../activity";
 import { isNewer } from "../version";
 import { applySettings, zoomStep } from "./settings";
 import { CATCHUP, ShellState } from "./shell.svelte";
@@ -1249,11 +1249,17 @@ export class AppState {
     else if (e.type === "resync") this.activity = {};
   }
 
-  /** What the composer in `buffer` (or its thread `root`) shows of bots at work; nothing
-   *  with "Show bot activity" off. */
-  activityFor(buffer: BufferRef, root: string | null = null): string[] {
+  /** Where the message list of `buffer`, showing the messages `shown`, puts its bots at work;
+   *  nothing with "Show bot activity" off. */
+  activityIn(buffer: BufferRef, shown: ReadonlySet<string>): ActivityPlacement {
+    if (this.settings.show_bot_activity === false) return { inline: new Map(), bottom: [] };
+    return placeActivity(this.activity, buffer, shown);
+  }
+
+  /** What the bottom of thread `root` shows of bots at work in it; nothing with the setting off. */
+  activityInThread(buffer: BufferRef, root: string): string[] {
     if (this.settings.show_bot_activity === false) return [];
-    return activityLines(this.activity, buffer, root);
+    return threadActivity(this.activity, buffer, root);
   }
 
   /** A buffer's thread summaries (the message list loads them when it opens). */

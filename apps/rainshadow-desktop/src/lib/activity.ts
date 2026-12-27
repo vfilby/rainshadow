@@ -1,5 +1,6 @@
 // Bots' activity lines (SPEC §8.13): "orcabot is thinking…" / "orcabot: searching email…",
-// shown dimmed in the composer's hints row. Memory only; the core sends a clear for each
+// shown dimmed with the message being answered: under it in the message list, at the bottom
+// of its thread, at the bottom of the list when there's none. Memory only; the core sends a clear for each
 // line when it lapses, so nothing here keeps time.
 
 import type { ActivityDto, BufferRef } from "./api";
@@ -31,14 +32,42 @@ export function activityLabel(a: Pick<ActivityDto, "nick" | "text">): string {
   return t ? `${a.nick}: ${t}…` : `${a.nick} is thinking…`;
 }
 
-/** What a composer in `buffer` shows: in a thread (`root`), that thread's lines; in the
- *  channel, all of them, the ones working in a thread marked so. Sorted by nick. */
-export function activityLines(map: ActivityMap, buffer: BufferRef, root: string | null = null): string[] {
+function inBuffer(map: ActivityMap, buffer: BufferRef): ActivityDto[] {
   const prefix = `${bufferKey(buffer)}|`;
   return Object.entries(map)
     .filter(([k]) => k.startsWith(prefix))
     .map(([, a]) => a)
-    .filter((a) => root === null || a.thread === root)
-    .sort((x, y) => x.nick.localeCompare(y.nick))
-    .map((a) => (root === null && a.thread ? `${activityLabel(a)} (in a thread)` : activityLabel(a)));
+    .sort((x, y) => x.nick.localeCompare(y.nick));
+}
+
+/** What the bottom of thread `root` shows: the bots working in it. Sorted by nick. */
+export function threadActivity(map: ActivityMap, buffer: BufferRef, root: string): string[] {
+  return inBuffer(map, buffer)
+    .filter((a) => a.thread === root)
+    .map(activityLabel);
+}
+
+/** Where the message list shows its bots at work. */
+export type ActivityPlacement = {
+  /** Under the message being answered, by its id ("a · b" when several). */
+  inline: Map<string, string>;
+  /** At the bottom of the list: the ones answering no message (`thread: null`), then one row
+   *  per thread whose message isn't shown, marked so; clicking one opens that thread. */
+  bottom: { text: string; thread: string | null }[];
+};
+
+/** Place `buffer`'s lines in a message list showing the messages `shown` (by id). */
+export function placeActivity(map: ActivityMap, buffer: BufferRef, shown: ReadonlySet<string>): ActivityPlacement {
+  const inline = new Map<string, string[]>();
+  const loose: string[] = [];
+  const missing = new Map<string, string[]>();
+  for (const a of inBuffer(map, buffer)) {
+    const into = a.thread === null ? null : shown.has(a.thread) ? inline : missing;
+    if (into === null) loose.push(activityLabel(a));
+    else into.set(a.thread!, [...(into.get(a.thread!) ?? []), activityLabel(a)]);
+  }
+  const bottom: ActivityPlacement["bottom"] = [];
+  if (loose.length) bottom.push({ text: loose.join(" · "), thread: null });
+  for (const [thread, labels] of missing) bottom.push({ text: `${labels.join(" · ")} (in a thread)`, thread });
+  return { inline: new Map([...inline].map(([id, labels]) => [id, labels.join(" · ")])), bottom };
 }
