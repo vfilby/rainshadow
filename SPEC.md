@@ -2015,7 +2015,10 @@ see "*orcabot* is thinking…" or "*orcabot*: searching email…" in place of si
 in a channel or query by `Client::set_activity`, which refuses unless the client is a bot
 (`ClientConfig::bot`). `text: None` clears it, `Some("")` is a plain "thinking…", otherwise
 at most `MAX_ACTIVITY_LEN` (64) bytes, stripped of control and format characters; `thread` is
-the thread root it is working in, if any (UIs show it in that thread's panel). It is one
+the thread root it is working in, if any: for a top-level message, the message it answers.
+UIs show it with that message: under it in the message list (opening its thread), at the
+bottom of that thread's panel, and at the bottom of the list when `thread` is `None` or the
+message isn't loaded. It is one
 sealed app message per update, sent at once or dropped: it never goes through the outbox, is
 not echoed, stored, searched, synced to my other devices or counted as sent, and never
 triggers wakes (§8.9: wakes are for `Privmsg`, `Action` and `File` only).
