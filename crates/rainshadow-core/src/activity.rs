@@ -83,12 +83,22 @@ impl Engine {
         }
         let net = g.net();
         let Ok(n) = self.net(net) else { return };
-        if sender == n.my_member || !n.bots.iter().any(|(m, _)| *m == sender) {
+        if sender == n.my_member {
             return;
         }
+        let known = n.bots.iter().any(|(m, _)| *m == sender);
         let now = now_ms();
         if now.abs_diff(ts_ms) > ACTIVITY_SKEW_MS {
             return;
+        }
+        if text.as_ref().is_some_and(|t| t.len() > names::MAX_ACTIVITY_LEN) {
+            return;
+        }
+        // Only bots send these: a fresh one from a member I don't know as a bot means I
+        // missed its announcement (offline past the TTL, an older client then), and the
+        // line itself is the claim (SPEC §8.13). No extra traffic, unlike re-announcing.
+        if !known {
+            self.learn_bot(net, sender, None);
         }
         let b = g.buffer();
         let Some(text) = text else {

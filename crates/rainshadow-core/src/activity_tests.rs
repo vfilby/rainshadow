@@ -108,9 +108,7 @@ async fn people_cannot_send_it_and_stale_or_spoofed_ones_are_ignored() {
     assert!(orca.set_activity(&BufferId::Network(n.net), Some(""), None).await.is_err());
     assert!(orca.set_activity(&at_orca, Some(&"x".repeat(65)), None).await.is_err());
 
-    // A modified client that sends one anyway: carol hasn't said she is a bot.
     let act = |t: &str| AppBody::Activity { text: Some(t.into()), thread: None };
-    raw(&n.carol, &at_carol, now_ms(), act("typing")).await;
     // The bot, from a clock a minute off (or catching up on an old one).
     raw(&orca, &at_orca, now_ms() - 60_000, act("old")).await;
     raw(&orca, &at_orca, now_ms() + 60_000, act("future")).await;
@@ -121,6 +119,61 @@ async fn people_cannot_send_it_and_stale_or_spoofed_ones_are_ignored() {
     assert!(poll_activity(&n.bob, &[&orca, &n.carol]).await.is_empty());
     assert!(n.bob.activity(&general).await.is_empty());
     assert!(n.bob.activity(&BufferId::Network(n.net)).await.is_empty());
+    let _ = at_carol;
+}
+
+async fn bots_of(c: &crate::Client, n: &Net) -> Vec<MemberId> {
+    c.inner.engine.lock().await.net(n.net).unwrap().bots.iter().map(|(m, _)| *m).collect()
+}
+
+async fn network_notices(c: &crate::Client, n: &Net, needle: &str) -> usize {
+    let lines = c.history(&BufferId::Network(n.net), 500).await.unwrap();
+    lines.iter().filter(|l| l.text.contains(needle)).count()
+}
+
+/// A member who missed a bot's announcement (offline past the TTL, or on a client that
+/// didn't know it yet) learns from its first activity line: no re-announcing needed.
+#[tokio::test]
+async fn a_missed_announcement_is_learned_from_an_activity_line() {
+    let (n, orca, general, at_orca) = with_bot().await;
+    let orca_id = n.alice.inner.engine.lock().await.t_member(n.net, "orcabot");
+    // bob never heard it.
+    n.bob.inner.engine.lock().await.net_mut(n.net).unwrap().bots.retain(|(m, _)| *m != orca_id);
+    let before = network_notices(&n.bob, &n, "orcabot is a bot").await;
+
+    orca.set_activity(&at_orca, Some("thinking"), None).await.unwrap();
+    let seen = poll_activity(&n.bob, &[&orca]).await;
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(bots_of(&n.bob, &n).await.contains(&orca_id));
+    assert_eq!(n.bob.activity(&general).await.len(), 1);
+    assert_eq!(network_notices(&n.bob, &n, "orcabot is a bot").await, before + 1, "told once");
+
+    // Later lines don't say it again, and its real announcement keeps the mark.
+    orca.set_activity(&at_orca, Some("still"), None).await.unwrap();
+    poll_activity(&n.bob, &[&orca]).await;
+    assert_eq!(network_notices(&n.bob, &n, "orcabot is a bot").await, before + 1);
+}
+
+/// A modified client that sends a line anyway claims to be a bot by doing so: it shows,
+/// and everyone is told, as for any bot (the mark is a self-claim, SPEC §12).
+#[tokio::test]
+async fn a_person_sending_one_is_marked_a_bot_for_all_to_see() {
+    let (n, _orca, general, _at_orca) = with_bot().await;
+    let at_carol = chan(&n.carol, n.net, "#general").await;
+    let carol_id = n.alice.inner.engine.lock().await.t_member(n.net, "carolnick");
+    let act = |t: &str| AppBody::Activity { text: Some(t.into()), thread: None };
+    // A stale or oversized one marks no one.
+    raw(&n.carol, &at_carol, now_ms() - 60_000, act("old")).await;
+    raw(&n.carol, &at_carol, now_ms(), act(&"y".repeat(65))).await;
+    assert!(poll_activity(&n.bob, &[&n.carol]).await.is_empty());
+    assert!(!bots_of(&n.bob, &n).await.contains(&carol_id));
+    // A fresh one does, and shows.
+    raw(&n.carol, &at_carol, now_ms(), act("typing")).await;
+    let seen = poll_activity(&n.bob, &[&n.carol]).await;
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(bots_of(&n.bob, &n).await.contains(&carol_id));
+    assert_eq!(network_notices(&n.bob, &n, "carolnick is a bot").await, 1);
+    assert_eq!(n.bob.activity(&general).await.len(), 1);
 }
 
 #[tokio::test]
