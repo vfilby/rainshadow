@@ -4,6 +4,14 @@
 # Rationales checked against the lockfile and the advisory texts on 2026-12-12.
 [advisories]
 ignore = [
+    # zbus 5.19 (2026-12-27): a D-Bus message with an unknown header field can cut the
+    # connection off. Fixed only in zbus 6.9; tauri-plugin-notification, -opener and
+    # -single-instance (latest 2.x) still require zbus 5, so it can't move yet. Linux desktop
+    # only; the sender would be a peer on the user's own session bus (their own processes),
+    # and the worst case is losing notifications, link opening and single-instance until a
+    # restart. The zbus 6 copy (notify-rust) is on the patched 6.9.0. Drop this when the
+    # plugins move to zbus 6.
+    "RUSTSEC-2026-0724",
     # libcrux-kem 0.0.9 panics in `XWingKemDraft06PublicKey::decode` on a public key shorter
     # than 1216 bytes. Pinned (`=0.0.9`) by hpke-rs-libcrux 0.7, which openmls_libcrux_crypto
     # 0.4 (openmls 0.9) requires. Every remote X-Wing public key is length-checked before
