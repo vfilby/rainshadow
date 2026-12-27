@@ -16,6 +16,8 @@ pub const MAX_REASON_LEN: usize = 390;
 pub const MAX_REACTION_LEN: usize = 32;
 /// Distinct reactions kept per message.
 pub const MAX_REACTIONS_PER_LINE: usize = 32;
+/// A bot's activity line (`AppBody::Activity`), in bytes. Longer ones are dropped on receipt.
+pub const MAX_ACTIVITY_LEN: usize = 64;
 
 /// Invisible formatting characters that can reorder or hide text in a terminal (bidi
 /// controls, zero-width characters, BOM, tags). Zero-width joiner (U+200D) is kept: emoji
