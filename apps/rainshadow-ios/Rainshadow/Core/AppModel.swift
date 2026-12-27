@@ -36,6 +36,9 @@ final class AppModel {
     private(set) var directoryVersion: [String: Int] = [:]
     /// Bumped on any thread-relevant line event, so an open thread re-queries.
     private(set) var threadVersion = 0
+    /// Bots' activity lines (SPEC §8.13), latest per member, by buffer id then member.
+    /// Memory only; the core sends a clear when one lapses.
+    private(set) var activity: [String: [String: ActivityDTO]] = [:]
     /// A transient notice ("You were removed from #x", background errors).
     var toast: String?
     /// The buffer on screen, so its lines are marked read as they arrive.
@@ -220,6 +223,7 @@ final class AppModel {
         offline = [:]
         pendingJoins = []
         historyTransfers = []
+        activity = [:]
         toast = nil
         visibleBuffer = nil
         ImageCache.clear()
@@ -564,6 +568,14 @@ final class AppModel {
 
     func line(_ b: BufferRef, id: String) -> ChatLine? { lines[b.id]?.first { $0.id == id } }
 
+    /// The activity lines to show beside a composer: in a thread, that thread's; in the
+    /// buffer itself, all of them, the ones working in a thread marked so.
+    func activityLines(_ b: BufferRef, thread root: String?) -> [String] {
+        let all = (activity[b.id] ?? [:]).values.sorted { ($0.nick, $0.member) < ($1.nick, $1.member) }
+        if let root { return all.filter { $0.thread?.lowercased() == root.lowercased() }.map(\.label) }
+        return all.map { $0.thread == nil ? $0.label : $0.label + " (in a thread)" }
+    }
+
     // ----- events -----
 
     func apply(_ ev: CoreEvent) {
@@ -584,10 +596,12 @@ final class AppModel {
         case .bufferClosed(let b):
             buffers[b.id] = nil
             lines[b.id] = nil
+            activity[b.id] = nil
             if visibleBuffer == b { visibleBuffer = nil }
         case .bufferRenamed(let from, let to):
             buffers[from.id] = nil
             buffers[to.id.id] = to
+            activity[from.id] = nil
         case .topic(let b, let topic, _):
             buffers[b.id]?.topic = topic
         case .membersChanged(let b):
@@ -598,7 +612,7 @@ final class AppModel {
             if case .networkJoined = ev { Task { await refreshPendingJoins() } }
         case .networkLeft(let id):
             networks.removeAll { $0.id == id }
-            for (k, b) in buffers where b.id.network == id { buffers[k] = nil; lines[k] = nil }
+            for (k, b) in buffers where b.id.network == id { buffers[k] = nil; lines[k] = nil; activity[k] = nil }
         case .directoryChanged(let n):
             directoryVersion[n, default: 0] &+= 1
         case .status(let b, let text):
@@ -614,6 +628,13 @@ final class AppModel {
             if let i = servers.firstIndex(where: { $0.url == s.url }) { servers[i] = s } else { servers.append(s) }
         case .threadUpdated:
             threadVersion &+= 1
+        case .activity(let a):
+            if a.text == nil {
+                activity[a.buffer.id]?[a.member] = nil
+                if activity[a.buffer.id]?.isEmpty == true { activity[a.buffer.id] = nil }
+            } else {
+                activity[a.buffer.id, default: [:]][a.member] = a
+            }
         case .comparedKeyChanged(_, let nick):
             toast = "\(nick)'s key changed since you compared fingerprints. Compare again before trusting it."
         case .inviteAdmitted(_, let nick, _, let fingerprint, _):
@@ -634,6 +655,7 @@ final class AppModel {
         case .recoverySuggested:
             recoverySuggested = true
         case .resync:
+            activity = [:]
             Task { await reloadAll() }
         case .other:
             break

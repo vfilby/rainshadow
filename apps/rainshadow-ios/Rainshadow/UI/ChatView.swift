@@ -435,6 +435,11 @@ struct Composer: View {
             if let n = state.notice {
                 Text(n).font(.caption).foregroundStyle(Theme.muted).textSelection(.enabled)
             }
+            // Bots at work (SPEC §8.13): dimmed, one line each, gone when the core clears it.
+            ForEach(model.activityLines(buffer, thread: threadRoot?.id), id: \.self) { t in
+                Text(t).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+                    .accessibilityIdentifier("activity")
+            }
             HStack(alignment: .bottom, spacing: 8) {
                 if threadRoot == nil && state.editing == nil && buffer.isChat {
                     Menu {
