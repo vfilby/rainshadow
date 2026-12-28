@@ -344,9 +344,23 @@ sent_ms: number | null, server_url: string, ttl_secs: number,
  */
 held_until_ms: number, 
 /**
- * The group's other members now, sorted (seams say who joined since).
+ * Who it was sealed for: the members in the epoch it was sealed in, as far as this
+ * device knows.
  */
-members_now: Array<string>, };
+sealed_for: SealedForDto, };
+
+export type SealedForDto = { how: SealedHowDto, 
+/**
+ * Everyone but me, sorted (I was always one of them). Empty for `unknown` and
+ * `not_sealed`.
+ */
+names: Array<string>, 
+/**
+ * `estimated`: how many joins and leaves since were undone to get `names`.
+ */
+changes: number, };
+
+export type SealedHowDto = "recorded" | "estimated" | "unknown" | "not_sealed";
 
 export type UndoKindDto = "local" | "reversible" | "irreversible";
 

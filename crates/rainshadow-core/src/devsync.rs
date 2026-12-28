@@ -672,6 +672,7 @@ impl Engine {
                 file: l.file,
                 change: None,
                 sent_ms: None,
+                roster: None,
             })
             .collect();
         new.extend(
@@ -693,6 +694,7 @@ impl Engine {
                     file: None,
                     change: None,
                     sent_ms: None,
+                    roster: None,
                 }),
         );
         if new.is_empty() {

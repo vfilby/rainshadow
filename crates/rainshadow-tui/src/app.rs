@@ -10,7 +10,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButto
 use ratatui::layout::Rect;
 use rainshadow_core::{
     BufferId, BufferInfo, CatchUp, ChatLine, ClientError, DevMailbox, DevNetworkInfo, Event, ForYouReason, LineKind,
-    LineState, Member, MsgId, NetworkId, NetworkInfo, NotifyLevel, ThreadSummary,
+    LineState, Member, MsgId, NetworkId, NetworkInfo, NotifyLevel, SealedFor, ThreadSummary,
 };
 
 use crate::backend::Backend;
@@ -2830,7 +2830,12 @@ impl App {
         let fmt = |ms: u64| crate::format::fmt_time(ms, self.tz_offset_secs, "%d %b %H:%M");
         let sealed = p.sent_ms.map(fmt);
         let until = fmt(p.held_until_ms);
-        let readers: Vec<String> = p.members_now.iter().map(|n| one_line(n)).collect();
+        let clean = |v: &[String]| v.iter().map(|n| one_line(n)).collect::<Vec<_>>();
+        let sealed_for = match &p.sealed_for {
+            SealedFor::Recorded(v) => SealedFor::Recorded(clean(v)),
+            SealedFor::Estimated { names, changes } => SealedFor::Estimated { names: clean(names), changes: *changes },
+            other => other.clone(),
+        };
         self.push_local(None, "==", &format!("why {}", &id.to_hex()[..crate::format::ID_CHARS]), false);
         let state = match &p.state {
             LineState::Pending => Some("  queued: it waits here until the server is back, then goes out".to_string()),
@@ -2840,7 +2845,7 @@ impl App {
         if let Some(st) = state {
             self.info(&st);
         }
-        let lines = crate::trust::why(p.mine, &readers, &host_of(&p.server_url), p.ttl_secs / 86_400, sealed.as_deref(), &until);
+        let lines = crate::trust::why(p.mine, &sealed_for, &host_of(&p.server_url), p.ttl_secs / 86_400, sealed.as_deref(), &until);
         for l in lines {
             self.info(&l);
         }

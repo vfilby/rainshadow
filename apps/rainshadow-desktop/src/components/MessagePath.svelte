@@ -1,15 +1,17 @@
 <!--
   About a message (trust P3, core C21): where it is and who can know what. Opens from the ⓘ
   on a line (hover, focus or selection), `i` in select mode, or ⋯ → About this message.
-  Mine: Sealed for {names} → Sent to {server}, kept N days → Read? "rainshadow can't know".
-  Others': Written by {nick}, sealed for {names} → Kept on {server} until … → Read? nobody is
-  told. Uses `message_path` when the backend has it, else what the UI already knows.
+  Mine: Sealed for the people in {where} at the time → Sent to {server}, kept N days → Read?
+  "rainshadow can't know". Others': Written by {nick}, sealed for the people in {where} at the
+  time → Kept on {server} until … → Read? nobody is told. "Who was that?" opens who they were,
+  from `message_path`: recorded on this device, else a guess said to be one, else unknown.
+  Never today's members: someone added since can't open it.
 
   Positioned in window coordinates from the element that opened it (`anchor`): above it when
   there's room, else below, always inside the window; it closes on scroll or resize.
 -->
 <script lang="ts">
-  import { here } from "../lib/platform";
+  import { here, Here } from "../lib/platform";
   import type { BufferRef, MessagePathDto } from "../lib/api";
   import { andList } from "../lib/conversation";
   import type { UiLine } from "../lib/state/app.svelte";
@@ -21,30 +23,59 @@
   const app = useApp();
 
   let fetched = $state<MessagePathDto | null>(null);
+  let fetchFailed = $state(false);
+  let whoOpen = $state(false);
 
   /** What the UI knows while `message_path` (C21) answers, or if it can't. */
   const p = $derived.by(() => {
     const net = buffer.kind === "status" ? undefined : app.net(buffer.network);
     const url = fetched?.server_url ?? net?.server_url ?? "";
-    const members = app.members[bufferKey(buffer)] ?? [];
-    let names = fetched?.members_now ?? members.filter((m) => !m.is_me).map((m) => m.nick);
-    if (buffer.kind === "query" && names.length === 0) names = [app.view(bufferKey(buffer))?.dto.title ?? "them"];
     const held = fetched?.ttl_secs ?? app.servers.find((s) => s.url === url)?.ttl_secs ?? 14 * 86400;
+    const title = app.view(bufferKey(buffer))?.dto.title;
     return {
       sealed_ms: fetched ? fetched.sent_ms : line.mine && line.state === "sent" ? line.ts_ms : null,
-      // everyone who can read it besides me (for others' lines: without the writer, named apart)
-      others: line.mine ? names : names.filter((n) => n !== line.nick),
+      where: buffer.kind === "channel" && title ? title : buffer.kind === "query" ? "this conversation" : "here",
       server: url.replace(/^\w+:\/\//, "") || "the server",
       held_secs: held,
       held_until_ms: fetched?.held_until_ms ?? line.ts_ms + held * 1000,
     };
   });
 
+  /** Who it was sealed for, in words that say how sure they are. Null while asking. */
+  const who = $derived.by((): { names: string | null; how: string } | null => {
+    const s = fetched?.sealed_for;
+    if (!s) return fetchFailed ? { names: null, how: `${Here()} couldn't look it up.` } : null;
+    const list = andList([...s.names, "you"]);
+    switch (s.how) {
+      case "recorded":
+        return { names: list, how: `Recorded on ${here()} at the time.` };
+      case "estimated": {
+        const since =
+          s.changes === 0
+            ? "today's members, as this history shows nobody joining or leaving since"
+            : s.changes === 1
+              ? "today's members with the one join or leave since undone"
+              : `today's members with the ${s.changes} joins and leaves since undone`;
+        return {
+          names: `Probably ${list}.`,
+          how: `Not recorded on ${here()}: that's ${since}, so it's wrong if this history is missing any.`,
+        };
+      }
+      case "unknown":
+        return {
+          names: null,
+          how: `Not recorded on ${here()}, and its history can't account for every join and leave since, so it can't say.`,
+        };
+      case "not_sealed":
+        return { names: null, how: "Not sealed yet." };
+    }
+  });
+
   $effect(() => {
     if (!line.id) return;
     app.backend.messagePath(buffer, line.id).then(
       (r) => (fetched = r),
-      () => {},
+      () => (fetchFailed = true),
     );
   });
 
@@ -80,6 +111,7 @@
 
   $effect(() => {
     void fetched; // re-place when the content grows
+    void whoOpen;
     queueMicrotask(place);
   });
 
@@ -129,11 +161,17 @@
         <span class="dot" aria-hidden="true"></span>
         <span><b>Queued on {here()}.</b> It's sealed and sent when {p.server} is back.</span>
       </li>
+    {:else if line.mine && line.state === "failed"}
+      <li class="step wait">
+        <span class="dot" aria-hidden="true"></span>
+        <span><b>Not sent.</b> {fetched?.failure ?? line.failure ?? "It failed."} Retry or discard it.</span>
+      </li>
     {:else if line.mine}
       <li class="step done">
         <span class="dot" aria-hidden="true"></span>
-        <span><b>Sealed</b> for {p.others.length ? andList([...p.others, "you"]) : "you"}</span>
+        <span><b>Sealed</b> for the people in {p.where} at the time {@render whoToggle()}</span>
         {#if p.sealed_ms}<time class="mono">{hms(p.sealed_ms)}</time>{/if}
+        {@render whoPanel()}
       </li>
       <li class="step done">
         <span class="dot" aria-hidden="true"></span>
@@ -145,8 +183,9 @@
     {:else}
       <li class="step done">
         <span class="dot" aria-hidden="true"></span>
-        <span><b>Written by {line.nick}</b>, sealed for {andList([...p.others, "you"])}</span>
+        <span><b>Written by {line.nick}</b>, sealed for the people in {p.where} at the time {@render whoToggle()}</span>
         <time class="mono">{hms(line.ts_ms)}</time>
+        {@render whoPanel()}
       </li>
       <li class="step done">
         <span class="dot" aria-hidden="true"></span>
@@ -155,6 +194,7 @@
         >
       </li>
     {/if}
+    {#if !(line.mine && line.state === "failed")}
     <li class="step unknown">
       <span class="dot" aria-hidden="true"></span>
       {#if line.mine}
@@ -163,8 +203,33 @@
         <span><b>Read receipts:</b> none. Nobody is told you read it, not {line.nick}, not the server.</span>
       {/if}
     </li>
+    {/if}
   </ol>
 </div>
+
+{#snippet whoToggle()}
+  <button
+    type="button"
+    class="who-toggle"
+    aria-expanded={whoOpen}
+    aria-controls="sealed-who"
+    data-testid="sealed-who-toggle"
+    onclick={() => (whoOpen = !whoOpen)}>{whoOpen ? "Hide who" : "Who was that?"}</button
+  >
+{/snippet}
+
+{#snippet whoPanel()}
+  {#if whoOpen}
+    <div class="who" id="sealed-who" data-testid="sealed-who">
+      {#if who === null}
+        Looking it up…
+      {:else}
+        {#if who.names}<span class="who-names">{who.names}</span>{/if}
+        <span class="who-how">{who.how}</span>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
 
 <style>
   .path {
@@ -224,6 +289,28 @@
   }
   time {
     font-size: var(--text-xs, 11px);
+    color: var(--fg-muted);
+  }
+  .who-toggle {
+    border: none;
+    background: none;
+    padding: 0;
+    font: inherit;
+    color: var(--rain);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+  .who {
+    grid-column: 2 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .who-names {
+    color: var(--fg);
+  }
+  .who-how {
     color: var(--fg-muted);
   }
 </style>

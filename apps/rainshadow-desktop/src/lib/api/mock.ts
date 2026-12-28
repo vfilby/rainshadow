@@ -2330,7 +2330,11 @@ export class MockBackend implements Backend {
       server_url: n.dto.server_url,
       ttl_secs: ttl,
       held_until_ms: l.ts_ms + ttl * 1000,
-      members_now: members.filter((m) => !m.is_me).map((m) => m.nick).sort(),
+      // The mock keeps no seams: everyone there now, as if recorded when it was sealed.
+      sealed_for:
+        l.state === "sent"
+          ? { how: "recorded", names: members.filter((m) => !m.is_me).map((m) => m.nick).sort(), changes: 0 }
+          : { how: "not_sealed", names: [], changes: 0 },
     };
   }
 }

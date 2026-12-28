@@ -12,7 +12,7 @@ use rainshadow_core::atrest::{self, KdfParams};
 use rainshadow_core::transport::{AppendOutcome, FetchPage, MemTransport, Transport, TransportError, WriteAuth};
 use rainshadow_core::{
     BufferId, BufferInfo, ChatLine, Client, ClientConfig, Compared, Event, ForYouReason, LineState,
-    MemberChangeKind, MemberId, NetworkId, NotifyLevel,
+    MemberChangeKind, MemberId, MsgId, NetworkId, NotifyLevel, SealedFor,
 };
 use rainshadow_proto::api::{KeyStatus, ServerInfo};
 use rainshadow_proto::ids::{MailboxId, Secret32, ServerNetId};
@@ -616,18 +616,18 @@ async fn message_path_says_where_a_line_went() {
     assert_eq!(p.server_url, "http://mem.test:7878");
     assert!(p.ttl_secs > 0);
     assert_eq!(p.held_until_ms, sent + p.ttl_secs * 1000);
-    assert_eq!(p.members_now, vec!["bob".to_string(), "carol".to_string()]);
+    assert_eq!(p.sealed_for, SealedFor::Recorded(vec!["bob".into(), "carol".into()]));
     poll(&[a, b]).await;
     let theirs = b.message_path(g, id).await.unwrap();
     assert!(!theirs.mine && theirs.sent_ms.is_none());
-    assert_eq!(theirs.members_now, vec!["alice".to_string(), "carol".to_string()]);
+    assert_eq!(theirs.sealed_for, SealedFor::Recorded(vec!["alice".into(), "carol".into()]));
 
     // Queued while the server is out of reach: no sent time until it goes out.
     n.flaky.down.store(true, Ordering::SeqCst);
     a.poll_once().await.unwrap();
     let q = a.send(g, "queued", None).await.unwrap();
     let p = a.message_path(g, q).await.unwrap();
-    assert_eq!((p.state, p.sent_ms), (LineState::Pending, None));
+    assert_eq!((p.state, p.sent_ms, p.sealed_for), (LineState::Pending, None, SealedFor::NotSealed));
     n.flaky.down.store(false, Ordering::SeqCst);
     a.retry_now().await;
     a.poll_once().await.unwrap();
@@ -635,6 +635,7 @@ async fn message_path_says_where_a_line_went() {
     let p = a.message_path(g, q).await.unwrap();
     assert_eq!(p.state, LineState::Sent);
     assert!(p.sent_ms.is_some(), "recorded when the outbox flushed");
+    assert_eq!(p.sealed_for, SealedFor::Recorded(vec!["bob".into(), "carol".into()]), "sealed as it flushed");
     // The sent time persists.
     let Net { flaky, dirs, alice, .. } = n;
     alice.shutdown().await.unwrap();
@@ -642,4 +643,52 @@ async fn message_path_says_where_a_line_went() {
     let alice = client(flaky.clone(), dirs[0].path()).await;
     let general = alice.buffers().await.into_iter().find(|b| matches!(b.id, BufferId::Channel { .. })).unwrap().id;
     assert!(alice.message_path(&general, q).await.unwrap().sent_ms.is_some());
+}
+
+/// Who a message was sealed for is who was there then, not who is there now: recorded on
+/// each device as it sealed or opened it; without the record, worked out from the seams
+/// since and said to be a guess.
+#[tokio::test]
+async fn sealed_for_is_who_was_there_then() {
+    let n = setup().await;
+    let (a, b, c) = (&n.alice, &n.bob, &n.carol);
+    let offshore = a.create_channel(n.net, "#offshore", true).await.unwrap();
+    a.invite(&offshore, "bob").await.unwrap();
+    poll(&[a, b, c]).await;
+    let bo = b.resolve_channel(n.net, "#offshore").await.unwrap();
+    let mine = a.send(&offshore, "before carol", None).await.unwrap();
+    poll(&[a, b, c]).await;
+    let theirs = b.send(&bo, "also before carol", None).await.unwrap();
+    poll(&[a, b, c]).await;
+    a.invite(&offshore, "carol").await.unwrap();
+    poll(&[a, b, c]).await;
+    assert_eq!(a.names(&offshore).await.unwrap().len(), 3);
+    let after = a.send(&offshore, "with carol", None).await.unwrap();
+    poll(&[a, b, c]).await;
+
+    let at = |cl: &Client, b: BufferId, id: MsgId| {
+        let cl = cl.clone();
+        async move { cl.message_path(&b, id).await.unwrap().sealed_for }
+    };
+    assert_eq!(at(a, offshore.clone(), mine).await, SealedFor::Recorded(vec!["bob".into()]));
+    assert_eq!(at(a, offshore.clone(), theirs).await, SealedFor::Recorded(vec!["bob".into()]));
+    assert_eq!(at(b, bo.clone(), mine).await, SealedFor::Recorded(vec!["alice".into()]));
+    assert_eq!(at(a, offshore.clone(), after).await, SealedFor::Recorded(vec!["bob".into(), "carol".into()]));
+    let co = c.resolve_channel(n.net, "#offshore").await.unwrap();
+    assert_eq!(at(c, co, after).await, SealedFor::Recorded(vec!["alice".into(), "bob".into()]));
+
+    // Without the record (local.json lost): worked out from the seam since, and marked so.
+    let Net { flaky, dirs, alice, .. } = n;
+    alice.shutdown().await.unwrap();
+    drop(alice);
+    std::fs::remove_file(dirs[0].path().join("local.json")).unwrap();
+    let alice = client(flaky.clone(), dirs[0].path()).await;
+    assert_eq!(
+        at(&alice, offshore.clone(), mine).await,
+        SealedFor::Estimated { names: vec!["bob".into()], changes: 1 }
+    );
+    assert_eq!(
+        at(&alice, offshore.clone(), after).await,
+        SealedFor::Estimated { names: vec!["bob".into(), "carol".into()], changes: 0 }
+    );
 }

@@ -913,6 +913,12 @@ pub struct StoredLine {
     /// C21: my lines: when the server accepted it (ms, local).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_ms: Option<u64>,
+    /// C21: who it was sealed for, recorded on this device as it was sealed or opened: a key
+    /// into `local::LocalState::rosters`. Absent when this device didn't see the epoch's
+    /// members (older history, lines synced from another device, a message from a past
+    /// epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roster: Option<String>,
 }
 
 /// C16: see [`crate::api::MemberChange`].

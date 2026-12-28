@@ -16,7 +16,7 @@
 use rainshadow_core::{
     BufferCatchUp, BufferId, BufferInfo, CatchUp, ChannelId, ChannelInfo, ChatLine, ClientError, Compared,
     ComparedMark, DevGroup, DevInvite, DevMailbox, DevMember, DevNetworkInfo, Event, ForYouItem, ForYouReason,
-    HistoryPage, HookInfo, InviteInfo, KeyStatus, LineKind, LineState, Member, MemberChange, MemberChangeKind, MessagePath,
+    HistoryPage, HookInfo, InviteInfo, KeyStatus, LineKind, LineState, Member, MemberChange, MemberChangeKind, MessagePath, SealedFor,
     NetworkId, NetworkInfo, NotifyLevel, PendingInfo, PendingJoinInfo, Reaction, ReadPosition, ServerConnectivity,
     ServerEntry, ThreadSummary,
 };
@@ -793,8 +793,48 @@ pub struct MessagePathDto {
     pub ttl_secs: u64,
     /// When the server drops it (ms).
     pub held_until_ms: u64,
-    /// The group's other members now, sorted (seams say who joined since).
-    pub members_now: Vec<String>,
+    /// Who it was sealed for: the members in the epoch it was sealed in, as far as this
+    /// device knows.
+    pub sealed_for: SealedForDto,
+}
+
+/// Who a message was sealed for (`MessagePathDto::sealed_for`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SealedForDto {
+    pub how: SealedHowDto,
+    /// Everyone but me, sorted (I was always one of them). Empty for `unknown` and
+    /// `not_sealed`.
+    pub names: Vec<String>,
+    /// `estimated`: how many joins and leaves since were undone to get `names`.
+    pub changes: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SealedHowDto {
+    /// Recorded on this device as it sealed or opened the message: exact.
+    Recorded,
+    /// Not recorded here: worked out from today's members and the joins and leaves this
+    /// device's history shows since. A guess, to be shown as one.
+    Estimated,
+    /// Not recorded, and the history here can't account for every change since.
+    Unknown,
+    /// Queued or failed: not sealed yet.
+    NotSealed,
+}
+
+impl From<&SealedFor> for SealedForDto {
+    fn from(s: &SealedFor) -> Self {
+        let names = |v: &[String]| v.iter().map(|n| clean(n)).collect();
+        match s {
+            SealedFor::Recorded(v) => SealedForDto { how: SealedHowDto::Recorded, names: names(v), changes: 0 },
+            SealedFor::Estimated { names: v, changes } => {
+                SealedForDto { how: SealedHowDto::Estimated, names: names(v), changes: *changes as u32 }
+            }
+            SealedFor::Unknown => SealedForDto { how: SealedHowDto::Unknown, names: vec![], changes: 0 },
+            SealedFor::NotSealed => SealedForDto { how: SealedHowDto::NotSealed, names: vec![], changes: 0 },
+        }
+    }
 }
 
 impl From<&MessagePath> for MessagePathDto {
@@ -811,7 +851,7 @@ impl From<&MessagePath> for MessagePathDto {
             server_url: p.server_url.clone(),
             ttl_secs: p.ttl_secs,
             held_until_ms: p.held_until_ms,
-            members_now: p.members_now.iter().map(|n| clean(n)).collect(),
+            sealed_for: (&p.sealed_for).into(),
         }
     }
 }

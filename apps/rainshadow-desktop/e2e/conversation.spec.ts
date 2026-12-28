@@ -315,7 +315,12 @@ test.describe("conversation", () => {
     await expect(mine.getByTestId("path-word")).toHaveAccessibleName("About this message");
     await mine.getByTestId("path-word").click();
     const path = page.getByTestId("message-path");
-    await expect(path).toContainText("Sealed for");
+    await expect(path).toContainText("Sealed for the people in #general at the time");
+    // who they were is behind a toggle, never today's members in the headline
+    await expect(path).not.toContainText("blackberry");
+    await path.getByTestId("sealed-who-toggle").click();
+    await expect(path.getByTestId("sealed-who")).toContainText("Recorded on");
+    await expect(path.getByTestId("sealed-who")).toContainText("blackberry");
     await expect(path).toContainText("Sent to 127.0.0.1:7878, which keeps the sealed copy 14 days");
     await expect(path).toContainText("Read? rainshadow can't know. The server is never told who fetched it.");
     await expect(path).not.toContainText("drop");
@@ -336,7 +341,7 @@ test.describe("conversation", () => {
     await first.hover();
     await first.getByTestId("path-word").click();
     const path = page.getByTestId("message-path");
-    await expect(path).toContainText("Written by blackberry");
+    await expect(path).toContainText("Written by blackberry, sealed for the people in #general at the time");
     await expect(path).toContainText("Nobody is told you read it");
     const box = (await path.boundingBox())!;
     const vp = page.viewportSize()!;

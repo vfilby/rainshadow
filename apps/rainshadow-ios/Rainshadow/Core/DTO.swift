@@ -279,7 +279,38 @@ struct MessagePathDTO: Codable, Hashable {
     let serverUrl: String
     let ttlSecs: Int
     let heldUntilMs: Int
-    let membersNow: [String]
+    let sealedFor: SealedForDTO
+}
+
+/// Who a message was sealed for: recorded on this device, a guess said to be one, or unknown.
+/// Never today's members: someone added since can't open it.
+struct SealedForDTO: Codable, Hashable {
+    /// recorded | estimated | unknown | not_sealed
+    let how: String
+    /// Everyone but me, sorted.
+    let names: [String]
+    let changes: Int
+
+    /// The names (nil when not known) and how sure they are, in words.
+    var who: (names: String?, how: String) {
+        let all = names + ["you"]
+        let list = all.count <= 1 ? all.joined() : all.dropLast().joined(separator: ", ") + " and " + all.last!
+        switch how {
+        case "recorded":
+            return (list, "Recorded on this device at the time.")
+        case "estimated":
+            let since = changes == 0
+                ? "today's members, as this history shows nobody joining or leaving since"
+                : changes == 1
+                    ? "today's members with the one join or leave since undone"
+                    : "today's members with the \(changes) joins and leaves since undone"
+            return ("Probably \(list).", "Not recorded on this device: that's \(since), so it's wrong if this history is missing any.")
+        case "not_sealed":
+            return (nil, "Not sealed yet.")
+        default:
+            return (nil, "Not recorded on this device, and its history can't account for every join and leave since, so it can't say.")
+        }
+    }
 }
 
 struct HistoryPage: Codable { let lines: [ChatLine]; let before: Int? }

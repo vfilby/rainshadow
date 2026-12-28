@@ -69,6 +69,19 @@ There's no automatic recovery yet.
 To see who a message was sealed for and where and how long the server holds it, select the
 message and press <kbd>i</kbd>, or enter `/why <msgid>`.
 
+A message is sealed for the people in the channel when it's sent. Someone who joins later
+can't read it, even though they're a member now. To see who those people were, select **Who
+was that?**. The answer is one of the following:
+
+- **A list of names.** Your device recorded the members when it sent or received the
+  message.
+- **Probably, followed by names.** Your device didn't record the members, so it works them
+  out from today's members and the joins and leaves in its history since. This is an
+  estimate, and it's wrong if that history is missing any. Messages from before this
+  feature, and messages copied from your other devices, show an estimate.
+- **It can't say.** The history on your device doesn't account for every join and leave
+  since.
+
 ## Related pages
 
 - [Messages, threads, and files](Messages-threads-and-files)

@@ -954,6 +954,7 @@ impl Engine {
                 file: None,
                 change: None,
                 sent_ms: None,
+                roster: None,
             },
         );
         Outcome::Normal

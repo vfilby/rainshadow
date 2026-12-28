@@ -14,7 +14,7 @@ use rainshadow_core::{
     ComparedMark, DevGroup, DevInvite, DevMailbox, DevMember, DevNetworkInfo, Event, Fingerprint, ForYouItem,
     ForYouReason, HistoryPage, InviteInfo, KeyStatus, LineKind, LineState, Member, MemberChange,
     MemberChangeKind, MemberId, MessagePath, MsgId, NetworkId, NetworkInfo, NotifyLevel, PendingInfo,
-    PendingJoinInfo, Reaction, ReadPosition, Result, ServerConnectivity, ServerEntry, ThreadSummary,
+    PendingJoinInfo, Reaction, ReadPosition, Result, SealedFor, ServerConnectivity, ServerEntry, ThreadSummary,
 };
 use tokio::sync::broadcast;
 
@@ -2471,9 +2471,11 @@ impl Backend for FakeBackend {
             BufferId::Query { peer, .. } => vec![*peer],
             _ => n.members.iter().map(|m| m.id).collect(),
         };
-        let mut members_now: Vec<String> =
+        // The fake keeps no seams: everyone there now, as if recorded when it was sealed.
+        let mut names: Vec<String> =
             n.members.iter().filter(|m| !m.is_me && ids.contains(&m.id)).map(|m| m.nick.clone()).collect();
-        members_now.sort();
+        names.sort();
+        let sealed_for = if l.state == LineState::Sent { SealedFor::Recorded(names) } else { SealedFor::NotSealed };
         Ok(MessagePath {
             id,
             buffer: buffer.clone(),
@@ -2484,7 +2486,7 @@ impl Backend for FakeBackend {
             server_url: n.info.server_url.clone(),
             ttl_secs,
             held_until_ms: sent_ms.unwrap_or(l.ts_ms) + ttl_secs * 1000,
-            members_now,
+            sealed_for,
         })
     }
 

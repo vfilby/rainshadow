@@ -786,9 +786,25 @@ pub struct MessagePath {
     pub ttl_secs: u64,
     /// When the server drops it: `sent_ms` (else `written_ms`, approximately) + TTL.
     pub held_until_ms: u64,
-    /// Nicks of the group's other members **now** (who can decrypt it if they were members
-    /// when it was sent; seams in the buffer say who joined since). Sorted.
-    pub members_now: Vec<String>,
+    /// Who it was sealed for: the group's members in the epoch it was sealed in, as far as
+    /// this device knows.
+    pub sealed_for: SealedFor,
+}
+
+/// C21: who a message was sealed for ([`MessagePath::sealed_for`]). Names are display nicks
+/// of everyone but me, sorted; I was always one of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SealedFor {
+    /// Recorded on this device as it sealed or opened the message: exact.
+    Recorded(Vec<String>),
+    /// Not recorded here (older history, a line synced from another device, a message from
+    /// a past epoch): worked out backwards from today's members through the `changes` joins
+    /// and leaves this device's history shows since. A guess, not a record.
+    Estimated { names: Vec<String>, changes: usize },
+    /// Not recorded, and this history can't account for every change since.
+    Unknown,
+    /// Not sealed yet: queued or failed.
+    NotSealed,
 }
 
 // ---------------------------------------------------------------------------------------

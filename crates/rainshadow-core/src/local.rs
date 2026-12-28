@@ -10,12 +10,13 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::*;
 use crate::api::{
     BufferCatchUp, CatchUp, Compared, ComparedMark, ForYouItem, ForYouReason, MemberChange,
-    MemberChangeKind, MessagePath, NotifyLevel, ReadPosition, ThreadSummary,
+    MemberChangeKind, MessagePath, NotifyLevel, SealedFor, ReadPosition, ThreadSummary,
 };
 use crate::store::{ChangeKind, NetworkIdS, StoredChange, buffer_key, hex, secret_handle};
 
@@ -53,6 +54,11 @@ pub(crate) struct LocalState {
     /// C20: by "<network hex>:<invite id>".
     #[serde(default)]
     pub invite_notes: BTreeMap<String, String>,
+    /// C21: the member sets messages were sealed for, by `roster_key` (see
+    /// `StoredLine::roster`). One entry per distinct set, so it grows only as membership
+    /// changes.
+    #[serde(default)]
+    pub rosters: BTreeMap<String, Vec<MemberId>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -773,6 +779,7 @@ impl Engine {
                 file: None,
                 change: Some(change),
                 sent_ms: None,
+                roster: None,
             },
         );
     }
@@ -1080,9 +1087,10 @@ impl Engine {
     // C21: message path
     // ===================================================================================
 
-    /// Note when the server accepted my message `id` (sent now): on its line if it already
-    /// exists (outbox flush), else for the line about to be pushed.
-    pub(crate) fn note_sent(&mut self, g: &GroupRef, id: MsgId) {
+    /// Note when the server accepted my message `id` (sent now) and the roster key it was
+    /// sealed for: on its line if it already exists (outbox flush), else for the line about
+    /// to be pushed.
+    pub(crate) fn note_sent(&mut self, g: &GroupRef, id: MsgId, roster: String) {
         let now = now_ms();
         let b = g.buffer();
         if let Some(h) = self.hist.get_mut(&b)
@@ -1092,9 +1100,57 @@ impl Engine {
                 l.sent_ms = Some(now);
                 h.dirty = true;
             }
+            if l.roster.is_none() {
+                l.roster = Some(roster);
+                h.dirty = true;
+            }
             return;
         }
-        self.sent_pending.insert(id, now);
+        self.sent_pending.insert(id, (now, roster));
+    }
+
+    /// Keep a group's members (one entry per person, devices folded) in the roster table and
+    /// return its key: the first 8 bytes of SHA-256 over the sorted IDs, hex.
+    pub(crate) fn keep_roster(&mut self, mut members: Vec<MemberId>) -> String {
+        members.sort();
+        members.dedup();
+        let mut d = Sha256::new();
+        for m in &members {
+            d.update(m.as_bytes());
+        }
+        let key = hex(&d.finalize()[..8]);
+        if !self.local.rosters.contains_key(&key) {
+            self.local.rosters.insert(key.clone(), members);
+            self.local_dirty = true;
+        }
+        key
+    }
+
+    /// Who line `i` of `b` was sealed for. What this device recorded as it sealed or opened
+    /// it, else worked out backwards from today's members through the membership seams after
+    /// it, else unknown: a seam that names no member, contradicts the members worked out at
+    /// that point, or counts a different number of readers means this history doesn't hold
+    /// every change.
+    fn sealed_for(&self, b: &BufferId, net: NetworkId, i: usize) -> SealedFor {
+        let me = self.net(net).ok().map(|n| n.my_member);
+        let h = &self.hist[b];
+        let names = |set: &[MemberId]| {
+            let mut v: Vec<String> =
+                set.iter().filter(|m| Some(**m) != me).map(|m| self.display_nick(net, m)).collect();
+            v.sort_by_key(|n| n.to_lowercase());
+            v
+        };
+        if let Some(set) = h.lines[i].roster.as_ref().and_then(|k| self.local.rosters.get(k)) {
+            return SealedFor::Recorded(names(set));
+        }
+        let Ok(group) = GroupRef::from_buffer(b).and_then(|g| self.load_gref(&g)) else {
+            return SealedFor::Unknown;
+        };
+        let seams = h.lines[i + 1..].iter().filter_map(|l| l.change.as_ref());
+        match estimate_members(member_ids(&group), seams) {
+            Some((set, changes)) => SealedFor::Estimated { names: names(&set), changes },
+            None => SealedFor::Unknown,
+        }
     }
 
     pub fn message_path(&mut self, b: &BufferId, id: MsgId) -> Result<MessagePath> {
@@ -1118,11 +1174,11 @@ impl Engine {
             .map(|s| s.ttl_secs)
             .unwrap_or(14 * 86_400);
         let sent_ms = if l.mine { l.sent_ms } else { None };
-        let mut members_now: Vec<String> = self
-            .names(b)
-            .map(|v| v.into_iter().filter(|m| !m.is_me).map(|m| m.nick).collect())
-            .unwrap_or_default();
-        members_now.sort_by_key(|n| n.to_lowercase());
+        // Not sealed yet: queued or failed.
+        let sealed_for = match l.state {
+            StoredState::Sent => self.sealed_for(b, net, i),
+            _ => SealedFor::NotSealed,
+        };
         Ok(MessagePath {
             id,
             buffer: b.clone(),
@@ -1133,7 +1189,83 @@ impl Engine {
             server_url: n.server_url.clone(),
             ttl_secs,
             held_until_ms: sent_ms.unwrap_or(line.ts_ms) + ttl_secs * 1000,
-            members_now,
+            sealed_for,
         })
+    }
+}
+
+/// C21: the members before `seams` (oldest first), worked out backwards from `now`, and how
+/// many changes that undid. `None` when the seams can't account for it: one names no member,
+/// says someone joined who isn't there at that point or left who is, or counts a different
+/// number of readers than the members worked out.
+pub(crate) fn estimate_members<'a>(
+    now: Vec<MemberId>,
+    seams: impl DoubleEndedIterator<Item = &'a StoredChange>,
+) -> Option<(Vec<MemberId>, usize)> {
+    let mut set = now;
+    set.sort();
+    set.dedup();
+    let mut changes = 0;
+    for c in seams.rev() {
+        // In progress: it settles in place when the change lands.
+        if matches!(c.kind, ChangeKind::Leaving | ChangeKind::Removing) {
+            continue;
+        }
+        let m = c.member?;
+        if c.can_read.is_some_and(|n| n != set.len()) {
+            return None;
+        }
+        let joined = matches!(c.kind, ChangeKind::Created | ChangeKind::Joined | ChangeKind::Added);
+        if set.contains(&m) != joined {
+            return None;
+        }
+        if joined {
+            set.retain(|x| *x != m);
+        } else {
+            set.push(m);
+        }
+        changes += 1;
+    }
+    Some((set, changes))
+}
+
+#[cfg(test)]
+mod estimate_tests {
+    use super::*;
+
+    fn m(b: u8) -> MemberId {
+        MemberId::from_slice(&[b; 16]).unwrap()
+    }
+
+    fn seam(kind: ChangeKind, who: u8, can_read: Option<usize>) -> StoredChange {
+        change(kind, Some(m(who)), "x", None, None, can_read)
+    }
+
+    #[test]
+    fn undoes_joins_and_leaves_newest_first() {
+        // then: 1, 2, 3; 4 added (4 readers), 3 left (3), 5 joined (4).
+        let seams = [
+            seam(ChangeKind::Added, 4, Some(4)),
+            seam(ChangeKind::Left, 3, Some(3)),
+            seam(ChangeKind::Leaving, 9, None),
+            seam(ChangeKind::Joined, 5, Some(4)),
+        ];
+        let (mut set, n) = estimate_members(vec![m(1), m(2), m(4), m(5), m(2)], seams.iter()).unwrap();
+        set.sort();
+        assert_eq!((set, n), (vec![m(1), m(2), m(3)], 3));
+        assert_eq!(estimate_members(vec![m(1)], std::iter::empty()), Some((vec![m(1)], 0)));
+    }
+
+    #[test]
+    fn a_gap_in_the_history_is_unknown_not_a_guess() {
+        // A join of someone who isn't here now: a leave this history doesn't show.
+        assert_eq!(estimate_members(vec![m(1)], [seam(ChangeKind::Joined, 2, None)].iter()), None);
+        // A leave of someone who is: a rejoin it doesn't show.
+        assert_eq!(estimate_members(vec![m(1), m(2)], [seam(ChangeKind::Left, 2, None)].iter()), None);
+        // The count of readers doesn't match.
+        assert_eq!(estimate_members(vec![m(1), m(2)], [seam(ChangeKind::Joined, 2, Some(3))].iter()), None);
+        // A seam that names no one.
+        let blank = change(ChangeKind::Left, None, "x", None, None, None);
+        assert_eq!(estimate_members(vec![m(1)], [blank].iter()), None);
     }
 }

@@ -365,7 +365,8 @@ impl Engine {
                 self.grec_mut(g)?.cur.my_seqs.insert(seq);
                 self.dirty = true;
                 if track {
-                    self.note_sent(g, id);
+                    let roster = self.keep_roster(member_ids(&group));
+                    self.note_sent(g, id, roster);
                     self.fan_out_wakes(g, &msg.body);
                 }
                 Ok(id)

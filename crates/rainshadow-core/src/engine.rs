@@ -554,9 +554,12 @@ pub(crate) struct Engine {
     /// Phase R local-only state (`local.json`, see `local.rs`).
     pub(crate) local: local::LocalState,
     pub(crate) local_dirty: bool,
-    /// C21: when the server accepted my messages whose line isn't pushed yet (cleared with
-    /// every batch of events).
-    pub(crate) sent_pending: HashMap<MsgId, u64>,
+    /// C21: when the server accepted my messages whose line isn't pushed yet, and the roster
+    /// key they were sealed for (cleared with every batch of events).
+    pub(crate) sent_pending: HashMap<MsgId, (u64, String)>,
+    /// C21: the roster key of the application message being applied, while it is: set only
+    /// when it was sealed in the group's current epoch, whose members are then known exactly.
+    pub(crate) arriving_roster: Option<String>,
     /// C16: my own kick reasons, by kicked member, for the seam of the commit being made.
     pub(crate) kick_reasons: HashMap<MemberId, String>,
     /// Where wakes go (SPEC §8.9): `cfg.wake_sink` or HTTP.
@@ -705,6 +708,7 @@ impl Engine {
             local,
             local_dirty: local_bad,
             sent_pending: HashMap::new(),
+            arriving_roster: None,
             kick_reasons: HashMap::new(),
             sweep_seen: HashMap::new(),
             pending_parts: Vec::new(),
@@ -1307,9 +1311,14 @@ impl Engine {
         let reply_to = line.reply_to;
         let id = line.id;
         if line.mine
-            && let Some(t) = id.and_then(|i| self.sent_pending.remove(&i))
+            && let Some((t, roster)) = id.and_then(|i| self.sent_pending.remove(&i))
         {
             line.sent_ms = Some(t);
+            line.roster = Some(roster);
+        }
+        // C21: a message line opened just now in the group's current epoch.
+        if line.roster.is_none() && line.id.is_some() && line.kind != Kind::Notice {
+            line.roster = self.arriving_roster.clone();
         }
         let own_message = line.mine && line.kind != Kind::Notice;
         let idx = {
@@ -1392,6 +1401,7 @@ impl Engine {
                 file: None,
                 change: None,
                 sent_ms: None,
+                roster: None,
             },
         );
     }
@@ -2173,6 +2183,7 @@ impl Engine {
             Err(err) => return Ok(Outcome::Invalid(format!("{err:?}"))),
         };
         let sender = processed.sender().clone();
+        let at_current = processed.epoch() == group.epoch();
         // The leaf at the sender's index *now*, which is only the signer if the index still
         // holds the same member: an application message from a past epoch
         // (`max_past_epochs`) was verified by OpenMLS against the leaf of that epoch, and the
@@ -2195,7 +2206,11 @@ impl Engine {
                     ));
                 }
                 let bytes = am.into_bytes();
+                // C21: sealed in the epoch the group is in, so its members are the ones it
+                // was sealed for. From a past epoch they aren't known here: left unrecorded.
+                self.arriving_roster = at_current.then(|| self.keep_roster(member_ids(&group)));
                 self.apply_app(g, &s, &gid, &bytes);
+                self.arriving_roster = None;
                 Ok(Outcome::Normal)
             }
             ProcessedMessageContent::ProposalMessage(qp) => {
@@ -2625,6 +2640,7 @@ impl Engine {
                         file: None,
                         change: None,
                         sent_ms: None,
+                        roster: None,
                     },
                 );
             }

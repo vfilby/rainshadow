@@ -2500,7 +2500,7 @@ mod tests {
         let s = render(&mut app, &mut term).await;
         let all = s.join("\n");
         assert!(find(&s, &format!("== │ why {short}")), "{all}");
-        assert!(find(&s, "sealed by its sender for everyone in here at the time"), "{all}");
+        assert!(find(&s, "sealed by its sender for the people in here at the time"), "{all}");
         assert!(find(&s, "sent to 127.0.0.1:7878, which keeps the sealed copy 14 days"), "{all}");
         assert!(find(&s, "can't know who read it"), "{all}");
         // my own line: e puts it in the input to edit; /why says who it was sealed for
@@ -2516,7 +2516,7 @@ mod tests {
         app.submit(&format!("/why {}", &mine.to_hex()[..6])).await;
         let s = render(&mut app, &mut term).await;
         assert!(find(&s, "sealed at "), "{}", s.join("\n"));
-        assert!(find(&s, "for blackberry, granny, ruffles, scarlet and"), "{}", s.join("\n"));
+        assert!(find(&s, "who: blackberry, granny, ruffles, scarlet and"), "{}", s.join("\n"));
         // t opens its thread with the input staying in the channel; r puts it on the thread
         app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
         app.on_key(key('t'));

@@ -3,6 +3,8 @@
 //! a protocol bump fails a test here until someone re-reads it. Plain words, never a symbol
 //! alone (yes / partly / no).
 
+use rainshadow_core::SealedFor;
+
 /// The client protocol this text was checked against (`rainshadow_proto::CLIENT_PROTOCOL`).
 pub const CHECKED_AGAINST: u32 = 3;
 
@@ -110,15 +112,43 @@ pub fn this_machine(encrypted: bool, dir: &str) -> Vec<String> {
     ]
 }
 
-/// `/why <msgid>`: where a message went.
-pub fn why(mine: bool, readers: &[String], host: &str, ttl_days: u64, sealed_at: Option<&str>, until: &str) -> Vec<String> {
+/// `/why <msgid>`. `sealed_for` names everyone but me (already made one-line). Sealed for
+/// the people in here at the time, always; who they were is a record, a labelled guess or
+/// unknown, never today's members passed off as then's.
+pub fn why(mine: bool, sealed_for: &SealedFor, host: &str, ttl_days: u64, sealed_at: Option<&str>, until: &str) -> Vec<String> {
     let mut v = vec![];
     if mine {
-        let who = if readers.len() <= 6 { readers.join(", ") } else { format!("{} people", readers.len()) };
         let at = sealed_at.map(|t| format!(" at {t}")).unwrap_or_default();
-        v.push(format!("  sealed{at} for {who} and you: only their devices can open it"));
+        v.push(format!("  sealed{at} for the people in here at the time: only their devices can open it"));
     } else {
-        v.push("  sealed by its sender for everyone in here at the time".into());
+        v.push("  sealed by its sender for the people in here at the time: only their devices can open it".into());
+    }
+    let who = |names: &[String]| {
+        if names.is_empty() {
+            "you".to_string()
+        } else if names.len() <= 6 {
+            format!("{} and you", names.join(", "))
+        } else {
+            format!("{} people and you", names.len())
+        }
+    };
+    match sealed_for {
+        SealedFor::Recorded(names) => v.push(format!("  who: {} (recorded on this device at the time)", who(names))),
+        SealedFor::Estimated { names, changes } => {
+            let how = match changes {
+                0 => "today's members, as this history shows nobody joining or leaving since".to_string(),
+                1 => "today's members with the one join or leave since undone".to_string(),
+                n => format!("today's members with the {n} joins and leaves since undone"),
+            };
+            v.push(format!(
+                "  who, probably: {}. Not recorded on this device; that's {how}, so it's wrong if this history is missing any",
+                who(names)
+            ));
+        }
+        SealedFor::Unknown => v.push(
+            "  who: unknown. Not recorded on this device, and its history can't account for every join and leave since".into(),
+        ),
+        SealedFor::NotSealed => {}
     }
     v.push(format!("  sent to {host}, which keeps the sealed copy {ttl_days} days (until {until}); the server sees a sealed blob, its size and time"));
     v.push("  read? rainshadow can't know who read it, and doesn't try".into());
@@ -166,9 +196,16 @@ mod tests {
         let s = server("mini:7878", 14);
         assert!(s.iter().any(|l| l.contains("who is with whom")));
         assert!(s.iter().any(|l| l.contains("14 days")));
-        let w = why(true, &["blackberry".into(), "ruffles".into()], "mini:7878", 14, None, "23 Dec");
-        assert!(w[0].contains("sealed for blackberry, ruffles and you"));
+        let w = why(true, &SealedFor::Recorded(vec!["blackberry".into(), "ruffles".into()]), "mini:7878", 14, None, "23 Dec");
+        assert!(w[0].contains("sealed for the people in here at the time"));
+        assert!(w[1].contains("who: blackberry, ruffles and you (recorded"));
         assert!(w.iter().any(|l| l.contains("can't know who read it")));
+        let g = why(false, &SealedFor::Estimated { names: vec!["granny".into()], changes: 2 }, "mini:7878", 14, None, "23 Dec");
+        assert!(g[1].starts_with("  who, probably: granny and you."), "{g:?}");
+        assert!(g[1].contains("2 joins and leaves since undone"));
+        let u = why(false, &SealedFor::Unknown, "mini:7878", 14, None, "23 Dec");
+        assert!(u[1].contains("who: unknown"));
+        assert!(!u.iter().any(|l| l.contains("granny")));
         assert_eq!(fp_groups("ab12cd34ef"), "ab12\u{a0}cd34\u{a0}ef");
         assert!(invite_steps(1)[1].starts_with("  → 2."));
     }

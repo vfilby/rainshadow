@@ -133,6 +133,7 @@ impl Engine {
                 file: Some(f),
                 change: None,
                 sent_ms: None,
+                roster: None,
             },
         );
     }

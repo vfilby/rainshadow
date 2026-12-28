@@ -299,8 +299,13 @@ struct MessagePathView: View {
                         .font(.footnote)
                     LabeledContent("Server keeps it until", value: date(p.heldUntilMs))
                 } header: { Text("What the server sees") }
-                Section("Who can read it now (\(p.membersNow.count))") {
-                    ForEach(p.membersNow, id: \.self) { n in Text(n).foregroundStyle(Theme.nick(n)) }
+                Section("Sealed for") {
+                    Text("The people in \(line.buffer.isChannel ? "this channel" : line.buffer.isQuery ? "this conversation" : "here") at the time.")
+                    DisclosureGroup("Who was that?") {
+                        let who = p.sealedFor.who
+                        if let n = who.names { Text(n) }
+                        Text(who.how).font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 Section("ID") {
                     Text(p.id).font(.caption.monospaced()).textSelection(.enabled)

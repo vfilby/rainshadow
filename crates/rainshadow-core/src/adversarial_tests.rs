@@ -1081,6 +1081,7 @@ async fn line_before_nick_is_refreshed_when_nick_arrives() {
             file: None,
             change: None,
             sent_ms: None,
+            roster: None,
         },
     );
     e.push_line(
@@ -1100,6 +1101,7 @@ async fn line_before_nick_is_refreshed_when_nick_arrives() {
             file: None,
             change: None,
             sent_ms: None,
+            roster: None,
         },
     );
     let early = e.take_events();

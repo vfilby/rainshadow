@@ -224,6 +224,8 @@ pub fn bindings() -> String {
         ThreadSummaryDto::decl(&cfg),
         ActivityDto::decl(&cfg),
         MessagePathDto::decl(&cfg),
+        SealedForDto::decl(&cfg),
+        SealedHowDto::decl(&cfg),
         UndoKindDto::decl(&cfg),
         EffectRowDto::decl(&cfg),
         CommandEffectDto::decl(&cfg),
@@ -301,7 +303,7 @@ mod tests {
         BufferCatchUp, BufferId, BufferInfo, CatchUp, ChannelId, ChatLine, ClientError, Compared,
         ComparedMark, DevGroup, DevInvite, DevMailbox, DevMember, DevNetworkInfo, Event, ForYouItem, ForYouReason,
         HistoryPage, InviteInfo, KeyStatus, LineKind, LineState, Member, MemberChange, MemberChangeKind,
-        MessagePath, NetworkId, NetworkInfo, NotifyLevel, PendingInfo, PendingJoinInfo, Reaction, ReadPosition,
+        MessagePath, NetworkId, NetworkInfo, NotifyLevel, PendingInfo, PendingJoinInfo, Reaction, ReadPosition, SealedFor,
         ServerConnectivity, ThreadSummary,
     };
     use rainshadow_proto::ids::{MemberId, MsgId};
@@ -947,16 +949,23 @@ mod tests {
             server_url: "http://jpod:7878".into(),
             ttl_secs: 14 * 86_400,
             held_until_ms: 2 + 14 * 86_400_000,
-            members_now: vec!["ruffles".into(), "black\u{202e}berry".into()],
+            sealed_for: SealedFor::Recorded(vec!["ruffles".into(), "black\u{202e}berry".into()]),
         };
         let d = MessagePathDto::from(&p);
         assert_eq!((d.state, d.failure.as_deref(), d.sent_ms), (LineStateDto::Sent, None, Some(2)));
-        assert_eq!(d.members_now, vec!["ruffles".to_string(), "blackberry".to_string()]);
+        assert_eq!(d.sealed_for.how, SealedHowDto::Recorded);
+        assert_eq!(d.sealed_for.names, vec!["ruffles".to_string(), "blackberry".to_string()]);
         assert_eq!((d.ttl_secs, d.held_until_ms), (14 * 86_400, 2 + 14 * 86_400_000));
         p.state = LineState::Failed("refused".into());
         p.sent_ms = None;
         let d = MessagePathDto::from(&p);
         assert_eq!((d.state, d.failure.as_deref(), d.sent_ms), (LineStateDto::Failed, Some("refused"), None));
+        p.sealed_for = SealedFor::Estimated { names: vec!["granny".into()], changes: 2 };
+        let e = MessagePathDto::from(&p).sealed_for;
+        assert_eq!((e.how, e.names, e.changes), (SealedHowDto::Estimated, vec!["granny".to_string()], 2));
+        p.sealed_for = SealedFor::Unknown;
+        let u = MessagePathDto::from(&p).sealed_for;
+        assert_eq!((u.how, u.names.len()), (SealedHowDto::Unknown, 0));
     }
 
     #[test]

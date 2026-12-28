@@ -178,8 +178,39 @@ data class MessagePathDTO(
     val serverUrl: String = "",
     val ttlSecs: Long = 0,
     val heldUntilMs: Long = 0,
-    val membersNow: List<String> = emptyList(),
+    val sealedFor: SealedForDTO = SealedForDTO(),
 )
+
+/** Who a message was sealed for: recorded on this device, a guess said to be one, or unknown.
+ *  Never today's members: someone added since can't open it. */
+@Serializable
+data class SealedForDTO(
+    /** recorded | estimated | unknown | not_sealed */
+    val how: String = "unknown",
+    /** Everyone but me, sorted. */
+    val names: List<String> = emptyList(),
+    val changes: Int = 0,
+) {
+    /** The names (null when not known) and how sure they are, in words. */
+    val who: Pair<String?, String>
+        get() {
+            val all = names + "you"
+            val list = if (all.size <= 1) all.joinToString("") else all.dropLast(1).joinToString(", ") + " and " + all.last()
+            return when (how) {
+                "recorded" -> list to "Recorded on this device at the time."
+                "estimated" -> {
+                    val since = when (changes) {
+                        0 -> "today's members, as this history shows nobody joining or leaving since"
+                        1 -> "today's members with the one join or leave since undone"
+                        else -> "today's members with the $changes joins and leaves since undone"
+                    }
+                    "Probably $list." to "Not recorded on this device: that's $since, so it's wrong if this history is missing any."
+                }
+                "not_sealed" -> null to "Not sealed yet."
+                else -> null to "Not recorded on this device, and its history can't account for every join and leave since, so it can't say."
+            }
+        }
+}
 
 @Serializable
 data class HistoryPage(val lines: List<ChatLine>, val before: Long? = null)

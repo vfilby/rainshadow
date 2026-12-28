@@ -287,7 +287,8 @@ describe("mock C14–C21", () => {
     const p = await be.messagePath(app.current!.dto.id, id);
     expect(p.mine).toBe(true);
     expect(p.sent_ms).not.toBeNull();
-    expect(p.members_now).toContain("blackberry");
+    expect(p.sealed_for.how).toBe("recorded");
+    expect(p.sealed_for.names).toContain("blackberry");
     expect(p.held_until_ms - p.written_ms).toBe(14 * 86400 * 1000);
   });
 

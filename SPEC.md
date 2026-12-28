@@ -2131,7 +2131,8 @@ rainshadow/
                       # "layout": 1 (channels keyed by group ID; see below)
   history/<buffer>.jsonl   # chat lines (buffer key = stable hash of BufferId; channels by group ID)
   local.json          # local-only state, never sent: read positions, notify levels, highlight
-                      # words, followed threads, compared marks, invite notes (missing = empty)
+                      # words, followed threads, compared marks, invite notes, and the member
+                      # sets messages were sealed for, by key from each history line (missing = empty)
   files/<hex>.bin     # shared files I sent or opened (§8.8)
   files/avatar-<id>.bin  # members' pictures (§8.14)
   tui-state           # TUI: last open buffer

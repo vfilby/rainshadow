@@ -169,8 +169,16 @@ fun MessagePathSheet(line: ChatLine) {
                 )
                 LabeledValue("Server keeps it until", Fmt.dateTime(p.heldUntilMs))
             }
-            FormSection("Who can read it now (${p.membersNow.size})") {
-                for (n in p.membersNow) Text(n, color = nickColor(n))
+            FormSection("Sealed for") {
+                val where = if (line.buffer.isChannel) "this channel" else if (line.buffer.isQuery) "this conversation" else "here"
+                Text("The people in $where at the time.", color = T.fg, fontSize = 14.sp)
+                var open by remember { mutableStateOf(false) }
+                TextButton(onClick = { open = !open }) { Text(if (open) "Hide who" else "Who was that?") }
+                if (open) {
+                    val (names, how) = p.sealedFor.who
+                    names?.let { Text(it, color = T.fg, fontSize = 14.sp) }
+                    Text(how, color = T.muted, fontSize = 13.sp)
+                }
             }
             FormSection("ID") { Text(p.id, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = T.fg) }
         }
