@@ -28,7 +28,7 @@ clap = { version = "4", features = ["derive"] }
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 unicode-width = "0.2"
 # Passcode prompt for encrypted data dirs: reads /dev/tty without echo.
-rpassword = "7"
+rpassword = "8"
 zeroize = "1"
 
 [dev-dependencies]
