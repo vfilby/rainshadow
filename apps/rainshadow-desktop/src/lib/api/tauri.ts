@@ -116,6 +116,11 @@ export class TauriBackend implements Backend {
   invites = (network: string) => invoke<InviteDto[]>("invites", { network });
   revokeInvite = (network: string, id: string) => invoke<void>("revoke_invite", { network, id });
   setNick = (network: string, nick: string) => invoke<void>("set_nick", { network, nick });
+  // The picture travels as the raw IPC body (bridge.rs `set_avatar`), like `send_file`.
+  setAvatar = (bytes: Uint8Array) => invoke<void>("set_avatar", bytes);
+  clearAvatar = () => invoke<void>("clear_avatar");
+  myAvatar = () => invoke<string | null>("my_avatar");
+  avatarImage = (id: string) => invoke<ArrayBuffer>("avatar_image", { id });
   setOp = (network: string, nick: string, grant: boolean) =>
     invoke<void>("set_op", { network, nick, grant });
   kickFromNetwork = (network: string, nick: string, reason: string | null) =>

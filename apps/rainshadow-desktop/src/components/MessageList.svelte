@@ -24,7 +24,7 @@
     type LineCommand,
     type Row,
   } from "../lib/conversation";
-  import { dayLabel, hhmm } from "../lib/format";
+  import { dayLabel, hhmm, lineTime, timeColumn } from "../lib/format";
   import { firstLink, mdPlain } from "../lib/markdown";
   import { threadRoot, type BufView, type UiLine } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
@@ -51,6 +51,8 @@
   /** Panel mode (default): replies live in the thread panel, not the channel. */
   const lines = $derived(app.settings.threads_inline ? view.lines : view.lines.filter((l) => !l.reply_to));
   const density = $derived(app.densityOf(bkey));
+  /** Log: a wider time column once lines from before today (stamped with their date) are loaded. */
+  const tsCol = $derived(density === "log" ? (timeColumn(lines.map((l) => lineTime(l.ts_ms))) ?? undefined) : undefined);
   const kind = $derived(view.dto.id.kind);
   const myNick = $derived(kind === "status" ? null : app.myNick(view.dto.id.kind === "status" ? null : view.dto.id.network));
   const netName = $derived(view.dto.id.kind === "status" ? "" : (app.net(view.dto.id.network)?.name ?? ""));
@@ -419,7 +421,7 @@
 </script>
 
 <div class="sr-only" aria-live="polite" aria-atomic="true" data-testid="announce">{announce}</div>
-<div class="pane-wrap">
+<div class="pane-wrap" style:--ts-col={tsCol}>
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
   class="pane scroll {density}"
@@ -498,17 +500,17 @@
             }}>
               <span class="w-dot" aria-hidden="true"></span>
               <span class="w-text">{weatherSentence(row.lines)}</span>
-              <time class="mono">{hhmm(last.ts_ms)}</time>
+              <time class="mono">{lineTime(last.ts_ms)}</time>
             </button>
           {:else}
             <span class="w-dot" aria-hidden="true"></span>
             <span class="w-text">{weatherSentence(row.lines)}</span>
-            <time class="mono">{hhmm(last.ts_ms)}</time>
+            <time class="mono">{lineTime(last.ts_ms)}</time>
           {/if}
           {#if many && open.has(row.key)}
             <ul class="w-list" data-testid="weather-expanded">
               {#each row.lines as w (w._k)}
-                <li><time class="mono">{hhmm(w.ts_ms)}</time> {w.text}</li>
+                <li><time class="mono">{lineTime(w.ts_ms)}</time> {w.text}</li>
               {/each}
             </ul>
           {/if}
@@ -527,7 +529,7 @@
           </div>
         {:else}
           <div class="seam" class:out={row.seam.action === "left" || row.seam.action === "removed" || row.seam.action === "removing"} class:settling={row.seam.action === "removing"} data-testid="seam" data-action={row.seam.action}>
-            <time class="mono">{hhmm(row.line.ts_ms)}</time>
+            <time class="mono" title={new Date(row.line.ts_ms).toLocaleString()}>{hhmm(row.line.ts_ms)}</time>
             <div>
               <p class="s-head"><span class="mark mono">{t.mark}</span> {t.head}</p>
               <p class="s-after">{t.after}</p>
@@ -626,7 +628,7 @@
     min-height: 0;
   }
   /* The grip sits on the 10px gap between the nick column and the text: the Log line's
-     16px padding, its 3.4em time column, the 10px gap, and the nick column, in the pane's
+     16px padding, its time column (--ts-col, 3.4em unless older lines carry a date), the 10px gap, and the nick column (plus 1.6em for the avatar), in the pane's
      own font and size so `ch` and `em` resolve as they do in MessageLine's grid. */
   .nick-grip {
     position: absolute;
@@ -634,7 +636,7 @@
     bottom: 0;
     width: 12px;
     font-size: var(--msg-size, 13px);
-    left: calc(16px + 3.4em + 10px + var(--nick-col, 10ch) - 1px);
+    left: calc(16px + var(--ts-col, 3.4em) + 10px + var(--nick-col, 10ch) + 1.6em - 1px);
     cursor: col-resize;
     touch-action: none;
     z-index: 1;
@@ -928,7 +930,7 @@
     text-align: right;
   }
   .log .seam {
-    grid-template-columns: calc(3.4em + 16px) 1fr;
+    grid-template-columns: calc(var(--ts-col, 3.4em) + 16px) 1fr;
     padding-left: 16px;
   }
   .seam p {

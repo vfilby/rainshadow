@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -88,6 +89,7 @@ fun ImageSheet(line: ChatLine) {
 fun ThreadSheet(buffer: BufferRef, root: ChatLine) {
     var lines by remember { mutableStateOf(listOf(root)) }
     val composer = remember { ComposerState() }
+    LaunchedEffect(buffer.key) { AppModel.loadMembersIfNeeded(buffer) }
     LaunchedEffect(AppModel.threadVersion) {
         val id = root.id ?: return@LaunchedEffect
         lines = runCatching { Core.call<List<ChatLine>>("thread", args("buffer" to buffer, "root" to id)) }.getOrNull()?.ifEmpty { null } ?: listOf(root)
@@ -289,7 +291,30 @@ fun SettingsSheet(activity: FragmentActivity) {
     var error by remember { mutableStateOf<String?>(null) }
     var biometricBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    var pictureBusy by remember { mutableStateOf(false) }
+    var pictureError by remember { mutableStateOf<String?>(null) }
+    val pickPicture = rememberAvatarPicker(onBusy = { pictureBusy = it }, onError = { pictureError = it })
+    LaunchedEffect(Unit) { AppModel.loadMyAvatar() }
     SheetScaffold("Settings") {
+        FormSection("Your picture", "Shown beside your nick on every network.") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Avatar(AppModel.networks.firstOrNull()?.myMember, AppModel.myAvatar, 56.dp)
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    ActionRow("Change picture", tag = "change-picture") { if (!pictureBusy) { pictureError = null; pickPicture() } }
+                    if (AppModel.myAvatar != null) ActionRow("Remove picture", color = T.danger) {
+                        if (!pictureBusy) scope.launch {
+                            pictureBusy = true
+                            pictureError = null
+                            try { AppModel.clearAvatar() } catch (e: Exception) { pictureError = e.message }
+                            pictureBusy = false
+                        }
+                    }
+                }
+                if (pictureBusy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            }
+            pictureError?.let { Text(it, color = T.danger, fontSize = 12.sp) }
+        }
         if (!AppModel.encrypted) FormSection(
             "Security",
             "No passcode: your messages and keys on this device are protected by your phone's screen lock only, and rainshadow stays open when you leave it. A passcode encrypts them, with fingerprint or face unlock as the shortcut.",

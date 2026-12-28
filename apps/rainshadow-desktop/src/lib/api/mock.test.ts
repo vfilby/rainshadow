@@ -2,6 +2,38 @@ import { describe, expect, it } from "vitest";
 import { bufferKey, MOCK_PASSCODE, MockBackend, parseMock } from "./index";
 import type { EventDto } from "./bindings";
 
+describe("MockBackend avatars", () => {
+  it("seeds two pictures and sets, shows and clears mine on every network", async () => {
+    const be = new MockBackend({ botDelayMs: 0 });
+    const [jpod, lpod] = await be.networks();
+    const names = await be.names({ kind: "network", network: jpod!.id });
+    const granny = names.find((m) => m.nick === "granny")!;
+    expect(granny.avatar).toMatch(/^[0-9a-f]{32}$/);
+    expect(new Uint8Array(await be.avatarImage(granny.avatar!)).slice(0, 4)).toEqual(Uint8Array.from([0x89, 0x50, 0x4e, 0x47]));
+    expect(names.find((m) => m.nick === "ruffles")!.avatar).toBeNull();
+    expect(await be.myAvatar()).toBeNull();
+
+    const seen: EventDto[] = [];
+    await be.onEvent((e) => seen.push(e));
+    await be.setAvatar(new Uint8Array(await be.avatarImage(granny.avatar!)));
+    const mine = await be.myAvatar();
+    expect(mine).toMatch(/^[0-9a-f]{32}$/);
+    for (const n of [jpod!, lpod!]) {
+      expect((await be.names({ kind: "network", network: n.id })).find((m) => m.is_me)!.avatar).toBe(mine);
+      expect(seen.some((e) => e.type === "members_changed" && e.buffer.kind === "network" && e.buffer.network === n.id)).toBe(true);
+    }
+    await expect(be.setAvatar(new TextEncoder().encode("not a picture"))).rejects.toMatchObject({ kind: "invalid" });
+    await be.clearAvatar();
+    expect(await be.myAvatar()).toBeNull();
+  });
+
+  it("parses /avatar like rainshadow-commands", () => {
+    expect(parseMock("/avatar ~/me.png")).toEqual({ kind: "avatar", args: "~/me.png" });
+    expect(parseMock("/avatar clear")).toEqual({ kind: "avatar", args: null });
+    expect(() => parseMock("/avatar")).toThrow();
+  });
+});
+
 describe("MockBackend", () => {
   it("seeds the canned world", async () => {
     const be = new MockBackend({ botDelayMs: 0 });

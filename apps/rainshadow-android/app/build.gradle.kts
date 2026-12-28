@@ -136,4 +136,5 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.androidx.exifinterface)
     implementation(libs.unifiedpush.connector)
+    testImplementation(libs.junit)
 }

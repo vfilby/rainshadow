@@ -1447,7 +1447,8 @@ appended after the network removal it follows, so every validator has seen that 
   the sender gets entries for a hook it doesn't have (appended after `HookRemove`).
 * `Bot{about}`: network group; the sender is a bot (§8.13).
 * `Activity{text, thread}`: channels and queries, from bots only; what the bot is doing
-  right now, never stored (§8.13). Appended last.
+  right now, never stored (§8.13).
+* `Avatar(Avatar{image, set_ms})`: network group; the sender's picture (§8.14). Appended last.
 * Network-only: `Nick`, `ChannelAnnounce`, `ChannelRetire`, `Op`, `StateSnapshot`,
   `ChannelUpdate`, `ChannelMetaSnapshot` (§8.1a), `FormerMembersSnapshot` (§7.3; appended
   after v3), and for recovery (§3.3) `RecoveryCapable`, `RecoveryBinding`, `RecoveryAuth`,
@@ -1980,6 +1981,8 @@ of at least 32 characters (`--token-file`, `RAINSHADOW_BOT_TOKEN`), on `--listen
 | `POST /v1/status` | `{buffer, text: string\|null, thread?}` | the bot's activity line (below): `{}`; 429 `rate_limited` |
 | `POST /v1/edit`, `/v1/react`, `/v1/topic` | | as the commands |
 | `POST /v1/join` | `{network?, name}` | join a listed channel |
+| `PUT /v1/avatar` | the picture's bytes | the bot's picture (§8.14): `{avatar}`, its ID |
+| `DELETE /v1/avatar` | | back to the default picture |
 | `POST /v1/part`, `/v1/query` | | leave; open a direct message |
 | `GET /healthz` | | `ok`, no token |
 
@@ -2056,11 +2059,64 @@ through at once and drops a held-back line, and so does the bot's own message (`
 or a forwarded answer), so a line never sticks because of the limit or comes back after
 the answer.
 
+**Picture.** `rainshadow-bot run --avatar <file>` (`RAINSHADOW_BOT_AVATAR`) gives the bot a
+picture (§8.14), said on each network only when it differs from the one the bot last set,
+never just because the gateway started; `PUT /v1/avatar` sets one from the request body
+(at most 16 MB before shrinking) and `DELETE /v1/avatar` clears it, under the token and
+`--read-only` like the other writes.
+
 **Where it runs.** The gateway's host, and whoever controls it, can read every message in
 the bot's channels and holds their history on disk. Running it on the same host as
 `rainshadow-server` puts that plaintext beside the one component that is designed never to
 see it (§13), so a compromise of that host exposes those channels' content and not only
 metadata. Run it where the members would keep their own messages.
+
+### 8.14 Avatars (`engine/avatar.rs`, `rainshadow_proto::avatar`)
+
+A member's picture, shown beside their nick. It is a claim about themselves, like the nick,
+and like the nick it is per network on the wire, while clients keep **one picture per
+account**: `Client::set_avatar` says it in every network group I'm in, and in networks I
+join later.
+
+* **Message:** `AppBody::Avatar(Avatar{image: Option<bytes>, set_ms})`, appended to
+  `AppBody` (older clients skip it), network group only (ignored elsewhere). `image: None`
+  clears it. `set_ms` is when the member set or cleared it, by their clock.
+* **The picture** travels inline, so it needs no chunks, no server change and nothing that
+  outlives the network's keys. Receivers drop the message unless the image sniffs as PNG,
+  JPEG or WebP by magic bytes (never GIF, which may move, or SVG), is at most
+  `MAX_AVATAR_BYTES` (48 KiB), and its header declares at most `MAX_AVATAR_SIDE` (512) px on
+  a side (`avatar::check`). Received pictures are never decoded by the core; the apps draw
+  them with the platform's image decoder, as they do inline images (§8.8).
+* **Sending:** the client takes any PNG, JPEG, GIF or WebP of at most 8192 px on a side,
+  applies its EXIF orientation, crops the centre square and shrinks it to `AVATAR_SIDE`
+  (256) px; a picture with transparency stays PNG if that fits, anything else becomes JPEG
+  on white at the best quality (then size) that fits (`avatar::normalize`, deterministic,
+  so setting the same file again sends nothing). The phone apps convert HEIC and similar
+  to JPEG first.
+* **Newest wins:** receivers keep, per member, the picture with the greatest `set_ms` and
+  ignore one that is older or equal, so a device that is behind, or one that says an old
+  picture again, never brings it back. A member can only move their own picture, so
+  trusting their clock costs no one else anything.
+* **Newcomers:** a member who joins (or a device someone links) can't read what was said
+  before its Welcome. After a newcomer's `Nick`, and after a new device's leaf appears, every
+  member with a picture says it again on the next pass (as bots do their mark, §8.13);
+  receivers that have it ignore the repeat (same `set_ms`). Never on a timer.
+* **My other devices:** an `Avatar` from my own member ID set on another device, newer than
+  mine, becomes mine (`State::my_avatar`), and this device says it on any network where I'm
+  still shown with an older one. A clear is said too (a few bytes) wherever I'm shown with a
+  picture.
+* **Storage:** pictures are private files `files/avatar-<id>.bin` (encrypted at rest with the
+  rest, §9.1), `<id>` = hex of `SHA-256("rainshadow/v1/avatar\0" ‖ bytes)[..16]`, so two
+  members with the same picture share a file; a file no member and no setting of mine shows
+  any more is deleted. `Member::avatar` carries the ID (`MemberDto.avatar`), the apps fetch
+  the bytes with `avatar_image(id)` and cache by ID; a change emits `MembersChanged` for
+  every buffer of the network.
+* **Default:** without a picture the apps draw an orca (`assets/avatar-orca.svg`) on a disc
+  whose colour is FNV-1a-32 of the member ID's base64url text, mod 8, into a fixed palette,
+  the same on every app. The terminal client shows no pictures; `/avatar <path>|clear` sets
+  or clears mine.
+
+What a network member outside the network learns: nothing. What the server learns: §13.
 
 ## 9. Client local storage
 
@@ -2077,6 +2133,7 @@ rainshadow/
   local.json          # local-only state, never sent: read positions, notify levels, highlight
                       # words, followed threads, compared marks, invite notes (missing = empty)
   files/<hex>.bin     # shared files I sent or opened (§8.8)
+  files/avatar-<id>.bin  # members' pictures (§8.14)
   tui-state           # TUI: last open buffer
   tui.conf            # TUI display settings (never private; stays plaintext)
   vault.json          # only when encrypted (§9.1)
@@ -2361,6 +2418,7 @@ opened and unlocked. Nothing is fetched in the background.
 | The push relay trusts DNS once per Web Push (a rebinding window of one request to a private host) | Pin the resolved address for the connection; or require `--webpush-hosts` |
 | Webhooks (§8.12): a channel with a hook needs every member on a release that knows them (older clients count hook entries toward the join cap and heal the epoch); a pointer stale across several epochs loses entries; only the hook's maker can reclaim or show the link | A `HooksCapable` announce gating `/hook add` like `MultiDevice`; keeping the last few epochs' hook keys; a root held by every op |
 | Bots (§8.13): the bot mark is the bot's own claim (and with it, who may send activity lines); the gateway's scope limits its API, not what it decrypts; one token gives the whole API | A bot role in the credential, granted by an op and checked like op status; channels that refuse bots; per-route tokens |
+| Avatars (§8.14): every member with a picture says it again after each join (up to 48 KiB each, in the 64 KiB bucket), and each of their devices does; one picture per account; no per-channel or per-network picture | The adder hands the joiner the pictures (chunked, like history bundles); one device answers per member; a per-network override |
 
 ## 13. What the server learns (POC)
 
@@ -2432,6 +2490,11 @@ opened and unlocked. Nothing is fetched in the background.
   retention like any other (clients keep nothing), and it never wakes anyone, so the push
   relay sees nothing of it.
   Members of the group see when the bot is working: that is what it is for.
+* **Avatars** (§8.14): a picture is a network-group app message, sealed to the 64 KiB bucket
+  where other network-group messages are a few KB, so the server sees that a member of that
+  network (it can't tell which) set or changed a picture, and, in the burst of appends that
+  follows a join, roughly how many members have one. It never sees the picture or whose it
+  is.
 * It **never** sees member IDs, nicks, group IDs, epochs (beyond a hooked channel's commit
   count), network or channel names, topics, member lists or message content.
 

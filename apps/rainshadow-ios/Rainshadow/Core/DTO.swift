@@ -144,6 +144,9 @@ struct MemberDTO: Codable, Hashable, Identifiable {
     var fingerprint: String
     var isMe: Bool
     var compared: Compared
+    /// Their picture's ID (SPEC §8.14), for `avatar_image`; nil for the default orca.
+    /// Changes with the picture, so it keys the cache.
+    var avatar: String?
 }
 
 enum LineKind: String, Codable { case privmsg, action, notice }

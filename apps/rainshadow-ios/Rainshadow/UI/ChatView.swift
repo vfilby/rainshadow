@@ -62,6 +62,8 @@ struct ChatView: View {
             await model.loadIfNeeded(buffer)
             model.markRead(buffer)
         }
+        // Senders' pictures (SPEC §8.14), by member ID; kept current on members_changed.
+        .task(id: buffer.network) { if let n = buffer.network { await model.ensureMembers(n) } }
         .sheet(item: $chatSheet) { s in
             NavigationStack {
                 switch s {
@@ -243,14 +245,29 @@ struct MessageRow: View {
             .padding(.vertical, 4)
     }
 
+    /// The avatar column: the sender's picture on a run's first row, room for it on the rest.
+    static let avatarSize: CGFloat = 32
+
     private var message: some View {
         HStack(alignment: .top, spacing: 0) {
             Rectangle().fill(line.mentionsMe ? Theme.accent : .clear).frame(width: 3)
+            Group {
+                if continued {
+                    Color.clear.frame(width: Self.avatarSize, height: 1)
+                } else {
+                    AvatarView(memberId: line.from, avatar: model.avatar(network: line.buffer.network, member: line.from),
+                               size: Self.avatarSize, fallbackKey: line.nick)
+                        .padding(.top, 6)
+                }
+            }
+            .padding(.leading, 9)
             VStack(alignment: .leading, spacing: 3) {
                 if !continued {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(line.nick).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.nick(line.nick))
-                        Text(Fmt.time(line.date)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.muted)
+                            .lineLimit(1).truncationMode(.tail)
+                        Text(Fmt.lineTime(line.date)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.muted)
+                            .lineLimit(1).fixedSize()
                     }
                     .padding(.top, 6)
                 }
@@ -283,7 +300,7 @@ struct MessageRow: View {
                 }
                 stateView
             }
-            .padding(.leading, 13)
+            .padding(.leading, 9)
             .padding(.trailing, 16)
             .padding(.vertical, 2)
             Spacer(minLength: 0)
@@ -432,6 +449,9 @@ struct Composer: View {
     @State private var photo: PhotosPickerItem?
     @State private var showPhotos = false
     @State private var showFiles = false
+    /// `/avatar <path>`: paths mean nothing here, so the photo picker opens instead.
+    @State private var avatarPhoto: PhotosPickerItem?
+    @State private var showAvatarPhotos = false
     @FocusState private var focused: Bool
 
     private var myNick: String { model.network(buffer.network)?.myNick ?? "" }
@@ -499,6 +519,7 @@ struct Composer: View {
         .padding(.vertical, 8)
         .background(Theme.bg)
         .photosPicker(isPresented: $showPhotos, selection: $photo, matching: .images)
+        .background { Color.clear.photosPicker(isPresented: $showAvatarPhotos, selection: $avatarPhoto, matching: .images) }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item]) { r in
             if case .success(let url) = r { Task { await sendFile(url: url) } }
         }
@@ -506,6 +527,11 @@ struct Composer: View {
             guard let item else { return }
             photo = nil
             Task { await sendPhoto(item) }
+        }
+        .onChange(of: avatarPhoto) { _, item in
+            guard let item else { return }
+            avatarPhoto = nil
+            Task { await setAvatar(item) }
         }
     }
 
@@ -563,6 +589,15 @@ struct Composer: View {
         case "say": try await model.send(buffer, text: a?.string ?? "", replyTo: threadRoot?.id)
         case "me": try await model.send(buffer, text: a?.string ?? "", replyTo: threadRoot?.id, action: true)
         case "nick": try await Core.shared.run("set_nick", ["network": net, "nick": .s(a?.string ?? "")])
+        case "avatar":
+            // SPEC §8.14: one picture for every network. `/avatar clear` has no args.
+            if a?.string == nil {
+                try await model.clearAvatar()
+                state.notice = "Your picture is back to the default on every network."
+            } else {
+                state.notice = "Pick a photo for your picture. It also lives in Settings."
+                showAvatarPhotos = true
+            }
         case "topic":
             if let t = a?.string { try await Core.shared.run("set_topic", ["channel": buffer.json, "topic": .s(t)]) }
             else { chatSheet = .info }
@@ -703,6 +738,21 @@ struct Composer: View {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH.mm.ss"
         await upload(name: "Photo \(f.string(from: Date())).jpg", data: jpeg)
+    }
+
+    private func setAvatar(_ item: PhotosPickerItem) async {
+        guard let data = try? await item.loadTransferable(type: Data.self) else {
+            state.error = "Couldn't read that photo."
+            return
+        }
+        state.sending = "Setting your picture…"
+        defer { state.sending = nil }
+        do {
+            try await model.setAvatar(photo: data)
+            state.notice = "Your picture is set. It shows beside your nick on every network."
+        } catch {
+            state.error = error.localizedDescription
+        }
     }
 
     private func sendFile(url: URL) async {

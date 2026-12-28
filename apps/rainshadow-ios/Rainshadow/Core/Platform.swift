@@ -77,6 +77,35 @@ enum Fmt {
         d.formatted(date: .omitted, time: .shortened)
     }
 
+    /// A message's stamp: the time for today's (local calendar), else a short date and the
+    /// time ("26 Dec, 14:02" / "Dec 26, 2:02 PM" by locale), with the year only when it
+    /// isn't this year's.
+    static func lineTime(_ d: Date, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> String {
+        let time = formatter("jmm", locale, calendar).string(from: d)
+        if calendar.isDate(d, inSameDayAs: now) { return time }
+        let sameYear = calendar.component(.year, from: d) == calendar.component(.year, from: now)
+        // Templates, not a style: the locale's own compact order, joined without "at".
+        return formatter(sameYear ? "dMMM" : "dMMMy", locale, calendar).string(from: d) + ", " + time
+    }
+
+    private static func formatter(_ template: String, _ locale: Locale, _ calendar: Calendar) -> DateFormatter {
+        let key = "\(template)|\(locale.identifier)|\(calendar.identifier)|\(calendar.timeZone.identifier)"
+        lineTimeLock.lock()
+        defer { lineTimeLock.unlock() }
+        if let f = lineTimeFormatters[key] { return f }
+        let f = DateFormatter()
+        f.locale = locale
+        f.calendar = calendar
+        f.timeZone = calendar.timeZone
+        f.setLocalizedDateFormatFromTemplate(template)
+        if lineTimeFormatters.count > 32 { lineTimeFormatters.removeAll() }
+        lineTimeFormatters[key] = f
+        return f
+    }
+
+    private static let lineTimeLock = NSLock()
+    nonisolated(unsafe) private static var lineTimeFormatters: [String: DateFormatter] = [:]
+
     static func day(_ d: Date) -> String {
         let cal = Calendar.current
         if cal.isDateInToday(d) { return "Today" }

@@ -10,6 +10,8 @@ import {
   inviteServer,
   isCreationLink,
   lineMentionsMe,
+  lineTime,
+  timeColumn,
   linkParts,
   mentions,
   nickColorIndex,
@@ -112,5 +114,34 @@ describe("misc", () => {
       { text: "https://example.com/x", url: true },
       { text: " and more", url: false },
     ]);
+  });
+});
+
+describe("lineTime", () => {
+  const now = new Date(2026, 11, 27, 16, 30).getTime();
+
+  it("is just the time for today", () => {
+    expect(lineTime(new Date(2026, 11, 27, 14, 2).getTime(), now)).toBe("14:02");
+    expect(lineTime(new Date(2026, 11, 27, 0, 5).getTime(), now)).toBe("00:05");
+  });
+
+  it("adds the date for earlier days, without this year", () => {
+    const t = lineTime(new Date(2026, 11, 26, 14, 2).getTime(), now);
+    expect(t).toContain("14:02");
+    expect(t).toContain("26");
+    expect(t).not.toContain("2026");
+    expect(t).toBe(new Date(2026, 11, 26, 14, 2).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }));
+  });
+
+  it("widens Log's time column only for dated stamps", () => {
+    expect(timeColumn(["14:02", "09:15"])).toBeNull();
+    expect(timeColumn(["14:02", "Dec 26, 14:02"])).toBe("max(3.4em, calc(13 * 0.62 * var(--text-xs, 11px)))");
+    expect(timeColumn(["12月26日 14:02"])).toContain("calc(14 *");
+  });
+
+  it("adds the year for other years, in 24-hour time", () => {
+    const t = lineTime(new Date(2025, 0, 3, 19, 5).getTime(), now);
+    expect(t).toContain("2025");
+    expect(t).toContain("19:05");
   });
 });

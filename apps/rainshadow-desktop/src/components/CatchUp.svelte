@@ -12,7 +12,7 @@
   import { bufferKey, type ChatLineDto } from "../lib/api";
   import { splitMention } from "../lib/conversation";
   import { submit } from "../lib/dispatch";
-  import { hhmm, nickColorVar } from "../lib/format";
+  import { lineTime, nickColorVar } from "../lib/format";
   import { useApp } from "../lib/state/context";
   import type { BufView } from "../lib/state/app.svelte";
   import { reasonText, whenText, type ForYouItem } from "../lib/state/shell";
@@ -139,7 +139,7 @@
 
 {#snippet line(l: ChatLineDto, net: string, hl: boolean)}
   <div class="ln" class:hl>
-    <span class="t">{hhmm(l.ts_ms)}</span>
+    <span class="t" title={new Date(l.ts_ms).toLocaleString()}>{lineTime(l.ts_ms)}</span>
     <span class="n" style:color={nickColorVar(l.nick)}>{l.nick}</span>
     <span class="x">
       {#each splitMention(lineText(l), myNick(net)) as part, i (i)}{#if part.hit}<b class="me">{part.text}</b>{:else}{part.text}{/if}{/each}
@@ -442,7 +442,7 @@
   }
   .ln {
     display: grid;
-    grid-template-columns: 44px auto 1fr;
+    grid-template-columns: minmax(44px, max-content) auto 1fr;
     gap: 10px;
     padding: 2px 4px;
     border-radius: var(--radius-sm);
@@ -455,6 +455,7 @@
     font-size: var(--text-xs);
     color: var(--fg-muted);
     padding-top: 2px;
+    white-space: nowrap;
   }
   .n {
     font-weight: 600;

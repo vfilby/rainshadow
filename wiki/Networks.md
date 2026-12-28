@@ -113,6 +113,27 @@ Your nick is your name on one network. To change it, enter `/nick <nick>`, for e
 If two members choose the same nick, the one who chose it first keeps it. Others see the
 later member as `nick~abcd`, where `abcd` comes from that member's ID.
 
+## Set your picture
+
+Your picture is shown beside your nick in the desktop app, iOS, and Android. Until you set
+one, apps show an orca on a coloured disc; the colour comes from your member ID, so it
+stays the same on every app.
+
+- Desktop: open **Settings**, or click your own nick, and choose **Change picture…**.
+- iOS: open **Settings**, and in **Picture** tap **Change picture**.
+- Android: open **Settings**, and in **Your picture** tap **Change picture**.
+- To go back to the orca, choose **Remove picture** in the same place.
+- In the terminal client, enter `/avatar <path>`, for example `/avatar ~/Pictures/me.jpg`.
+  To remove it, enter `/avatar clear`.
+
+You have one picture for all your networks and devices: setting it on one device sets it on
+the others. Apps take a PNG, JPEG, GIF, or WebP (phones also take their camera formats),
+crop it to the centre square, and shrink it to 256 × 256 pixels before sending it.
+
+Like your nick, your picture is something you say about yourself: anyone can pick any
+picture. To check that someone is who they say, compare fingerprints. See
+[Verify identities](Verify-identities).
+
 ## Manage ops
 
 Ops can invite people, remove members from the network, and grant or remove op status. The

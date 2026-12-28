@@ -11,6 +11,7 @@
   import { errText } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
   import { whenText } from "../lib/state/shell";
+  import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
 
   let { buffer }: { buffer: BufferRef } = $props();
@@ -107,6 +108,7 @@
         >
           <span class="l1">
             <span class="op" title={m.op ? "op" : undefined}>{m.op ? "@" : ""}</span>
+            <span class="face"><Avatar id={m.id} avatar={m.avatar} size={20} /></span>
             <span class="nick" class:me={m.is_me} style:color={nickColorVar(m.nick)}>{m.nick}</span>
             {#if m.bot !== null}<span class="bot" title="whoever runs this bot can read every channel it is in" data-testid="nick-bot">bot</span>{/if}
             {#if app.settings.dev_mode}<span class="dfp" title={m.fingerprint} data-testid="nick-fp">{m.fingerprint.replace(/\s+/g, "").slice(0, 8)}</span>{/if}
@@ -221,6 +223,11 @@
     font-family: var(--font-mono);
     color: var(--accent);
   }
+  .face {
+    align-self: center;
+    margin-right: 6px;
+    line-height: 0;
+  }
   .nick {
     font-weight: 600;
   }
@@ -257,7 +264,7 @@
     font-weight: 600;
   }
   .l2 {
-    padding-left: 16px;
+    padding-left: 48px;
     font-size: var(--text-sm);
     color: var(--fg-muted);
   }

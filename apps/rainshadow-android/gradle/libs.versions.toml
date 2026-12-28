@@ -13,6 +13,7 @@ camerax = "1.6.2"
 zxing = "3.5.4"
 exifinterface = "1.4.1"
 unifiedpush = "3.3.6"
+junit = "4.13.2"
 
 [libraries]
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
@@ -45,6 +46,8 @@ androidx-exifinterface = { module = "androidx.exifinterface:exifinterface", vers
 # connector decrypts the messages (RFC 8291) and keeps the registration. Still no Google
 # Play services: FCM would be a second, optional path (see docs/design/proposals/notify-android).
 unifiedpush-connector = { module = "org.unifiedpush.android:connector", version.ref = "unifiedpush" }
+# JVM unit tests of the pure helpers (src/test).
+junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

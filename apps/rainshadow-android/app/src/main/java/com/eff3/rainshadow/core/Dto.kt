@@ -101,6 +101,10 @@ data class MemberDTO(
     val fingerprint: String = "",
     val isMe: Boolean = false,
     val compared: Compared = Compared(),
+    /** They said they are a bot (SPEC §8.13), with this description; null for people. */
+    val bot: String? = null,
+    /** Their picture's ID (SPEC §8.14) for `avatar_image`, null for the default orca. Changes with the picture. */
+    val avatar: String? = null,
 )
 
 @Serializable

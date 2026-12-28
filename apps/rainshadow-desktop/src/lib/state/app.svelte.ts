@@ -267,6 +267,8 @@ export class AppState {
   private previews = new Map<string, Promise<string>>();
   /** Files saved this session: msgid → the path written (the card's Open and Show in Finder). */
   savedFiles = $state<Record<string, string>>({});
+  /** My picture's content ID (SPEC §8.14), one for every network; null = the default orca. */
+  myAvatar = $state<string | null>(null);
 
   private pendingSwitch: string | null = null;
   private offs: Array<() => void> = [];
@@ -496,6 +498,7 @@ export class AppState {
       return this.newView(dto);
     });
     await this.refreshPending();
+    void this.refreshMyAvatar();
     if (this.currentKey !== "status" && this.currentKey !== CATCHUP && !this.view(this.currentKey)) this.currentKey = "status";
   }
 
@@ -791,6 +794,8 @@ export class AppState {
 
   private async onMembersChanged(buffer: BufferRef) {
     const k = bufferKey(buffer);
+    // My picture may have changed on another device of mine (core says so per buffer).
+    if (buffer.kind === "network") void this.refreshMyAvatar();
     if (this.members[k] || k === this.currentKey) await this.refreshMembers(buffer);
     // a network-level change (nick, op) affects every buffer of that network
     if (buffer.kind === "network") {
@@ -1361,6 +1366,28 @@ export class AppState {
 
   requestComposer(req: { text?: string; edit?: { id: string; text: string }; pick?: boolean }): void {
     this.composerRequest = { ...req, n: (this.composerRequest?.n ?? 0) + 1 };
+  }
+
+  // ----- avatars (SPEC §8.14) -----
+
+  async refreshMyAvatar(): Promise<void> {
+    try {
+      this.myAvatar = await this.backend.myAvatar();
+    } catch {
+      // no core yet (startup failed, locked): keep what we had
+    }
+  }
+
+  /** Set my picture on every network from a picked file's bytes. Rejects with the core's error. */
+  async setAvatar(bytes: Uint8Array): Promise<void> {
+    await this.backend.setAvatar(bytes);
+    await this.refreshMyAvatar();
+  }
+
+  /** Back to the default picture on every network. Rejects with the core's error. */
+  async clearAvatar(): Promise<void> {
+    await this.backend.clearAvatar();
+    await this.refreshMyAvatar();
   }
 
   // ----- files -----

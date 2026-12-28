@@ -44,6 +44,47 @@ test.describe("conversation", () => {
     await expect(msgs(page)).toHaveAttribute("data-density", "letter");
   });
 
+  test("avatars: beside run heads and Log nicks, in Settings; /avatar opens the picker @webkit", async ({ page }) => {
+    await open(page);
+    const first = lines(page).filter({ hasText: "morning, pod" });
+    const second = lines(page).filter({ hasText: "if anything in your outbox" });
+    // blackberry has a picture in the mock; continuation lines have none of their own
+    await expect(first.getByTestId("avatar")).toHaveAttribute("data-avatar", "picture");
+    await expect(second.getByTestId("avatar")).toHaveCount(0);
+    await expect(first.locator(".run-head .ts")).toHaveText(/^\d\d:\d\d$/);
+    await page.keyboard.press("ControlOrMeta+Shift+KeyD");
+    await expect(second.getByTestId("avatar")).toHaveCount(1);
+    await page.keyboard.press("ControlOrMeta+Shift+KeyD");
+
+    // mine is the default orca until I pick one in Settings
+    await send(page, "orca check");
+    const mine = lines(page).filter({ hasText: "orca check" });
+    await expect(mine.getByTestId("avatar")).toHaveAttribute("data-avatar", "default");
+    await page.getByTestId("open-settings").click();
+    const settings = page.getByTestId("avatar-settings");
+    await expect(settings).toContainText("Shown beside your nick on every network.");
+    await expect(settings.getByTestId("avatar-remove")).toHaveCount(0);
+    const png = await page.evaluate(async () => {
+      const c = document.createElement("canvas");
+      c.width = c.height = 8;
+      c.getContext("2d")!.fillRect(0, 0, 8, 8);
+      return c.toDataURL("image/png").split(",")[1]!;
+    });
+    const chooser = page.waitForEvent("filechooser");
+    await settings.getByTestId("avatar-change").click();
+    await (await chooser).setFiles({ name: "me.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+    await expect(settings.getByTestId("avatar-remove")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(mine.getByTestId("avatar")).toHaveAttribute("data-avatar", "picture");
+
+    // /avatar clear goes back to the orca; /avatar <path> opens the picker
+    await send(page, "/avatar clear");
+    await expect(mine.getByTestId("avatar")).toHaveAttribute("data-avatar", "default");
+    const again = page.waitForEvent("filechooser");
+    await send(page, "/avatar ~/me.png");
+    await again;
+  });
+
   test("weather line, start of history, unread line, mention, thread hint", async ({ page }) => {
     await open(page);
     await expect(msgs(page).getByTestId("start-of-history")).toContainText("The beginning of #general · open channel on jpod");

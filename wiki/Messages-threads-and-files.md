@@ -14,6 +14,10 @@ Text that starts with `/` is a command. To send an action line, like IRC's `/me`
 
 Messages can be up to 4096 bytes long.
 
+Each message shows when it was sent: the time for today's messages, and the date and time
+for older ones. The time is the sender's clock, so a sender with a wrong clock shows a wrong
+time.
+
 ## Format messages
 
 Messages use Markdown in every client:

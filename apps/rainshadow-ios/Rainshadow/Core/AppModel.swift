@@ -39,6 +39,12 @@ final class AppModel {
     /// Bots' activity lines (SPEC §8.13), latest per member, by buffer id then member.
     /// Memory only; the core sends a clear when one lapses.
     private(set) var activity: [String: [String: ActivityDTO]] = [:]
+    /// Members' picture IDs (SPEC §8.14) per network, by member ID (base64url, as a line's
+    /// `from`); members with the default orca are absent. Loaded when a chat opens, then
+    /// kept current on `members_changed`.
+    private(set) var memberAvatars: [String: [String: String]] = [:]
+    /// My picture's ID (one for every network), nil for the default.
+    private(set) var myAvatar: String?
     /// A transient notice ("You were removed from #x", background errors).
     var toast: String?
     /// The buffer on screen, so its lines are marked read as they arrive.
@@ -224,9 +230,14 @@ final class AppModel {
         pendingJoins = []
         historyTransfers = []
         activity = [:]
+        memberAvatars = [:]
+        memberLoads = []
+        memberReloads = []
+        myAvatar = nil
         toast = nil
         visibleBuffer = nil
         ImageCache.clear()
+        AvatarCache.clear()
         Platform.cleanExports()
     }
 
@@ -506,6 +517,8 @@ final class AppModel {
             offline[s.url] = (s.queued, Date(timeIntervalSince1970: Double(s.sinceMs) / 1000))
         }
         pendingJoins = joins ?? []
+        myAvatar = try? await core.call("my_avatar", as: String?.self)
+        for n in Array(memberAvatars.keys) { Task { await loadMembers(n) } }
         // Loaded buffers: reload their newest page.
         for key in Array(lines.keys) {
             if let b = buffers[key]?.id { await loadNewest(b) } else { lines[key] = nil }
@@ -641,7 +654,11 @@ final class AppModel {
             buffers[b.id]?.topic = topic
         case .membersChanged(let b):
             membersVersion[b.id, default: 0] &+= 1
-            if let n = b.network { membersVersion["net:\(n)", default: 0] &+= 1 }
+            if let n = b.network {
+                membersVersion["net:\(n)", default: 0] &+= 1
+                // An avatar change says this for every buffer of the network: one reload covers them.
+                if memberAvatars[n] != nil { Task { await loadMembers(n) } }
+            }
         case .networkJoined(let n), .networkUpdated(let n):
             if let i = networks.firstIndex(where: { $0.id == n.id }) { networks[i] = n } else { networks.append(n) }
             if case .networkJoined = ev { Task { await refreshPendingJoins() } }
@@ -723,6 +740,61 @@ final class AppModel {
             return
         }
         lines[l.buffer.id] = arr
+    }
+
+    // ----- avatars (SPEC §8.14) -----
+
+    private var memberLoads: Set<String> = []
+    private var memberReloads: Set<String> = []
+
+    /// The picture ID of `member` on `network`; nil for the default (or someone who left).
+    func avatar(network: String?, member: String?) -> String? {
+        guard let network, let member else { return nil }
+        return memberAvatars[network]?[member]
+    }
+
+    /// Load a network's members' pictures once; `members_changed` keeps them current.
+    func ensureMembers(_ net: String) async {
+        if memberAvatars[net] == nil { await loadMembers(net) }
+    }
+
+    /// Re-read a network's members. A burst of `members_changed` (one per buffer) while a
+    /// load runs ends in one more load, not one per event.
+    func loadMembers(_ net: String) async {
+        if memberLoads.contains(net) { memberReloads.insert(net); return }
+        memberLoads.insert(net)
+        defer { memberLoads.remove(net) }
+        repeat {
+            memberReloads.remove(net)
+            let gen = lockGen
+            guard let ms: [MemberDTO] = try? await core.call("names", ["buffer": BufferRef.network(network: net).json]),
+                  live, gen == lockGen else { return }
+            memberAvatars[net] = Dictionary(ms.compactMap { m in m.avatar.map { (m.id, $0) } }, uniquingKeysWith: { a, _ in a })
+            if let me = ms.first(where: \.isMe) { myAvatar = me.avatar }
+        } while memberReloads.contains(net)
+    }
+
+    func refreshMyAvatar() async {
+        let gen = lockGen
+        do {
+            let a = try await core.call("my_avatar", as: String?.self)
+            if live, gen == lockGen { myAvatar = a }
+        } catch {}
+    }
+
+    /// Set my picture on every network from a picked photo's bytes (any format UIImage reads,
+    /// HEIC included).
+    func setAvatar(photo data: Data) async throws {
+        guard let body = await Task.detached(priority: .userInitiated, operation: { AvatarPicture.prepare(data) }).value else {
+            throw CoreError(kind: "invalid", message: "That picture couldn't be read.")
+        }
+        _ = try await core.raw("set_avatar", [:], body: body)
+        await refreshMyAvatar()
+    }
+
+    func clearAvatar() async throws {
+        try await core.run("clear_avatar")
+        await refreshMyAvatar()
     }
 
     // ----- actions (thin wrappers; views call core directly for one-offs) -----

@@ -8,9 +8,10 @@
   import { tick, untrack } from "svelte";
   import { bufferKey } from "../lib/api";
   import { andList, buildRows } from "../lib/conversation";
-  import { hhmm, nickColorVar } from "../lib/format";
+  import { lineTime, nickColorVar } from "../lib/format";
   import type { ThreadView, UiLine } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
+  import Avatar from "./Avatar.svelte";
   import Composer from "./Composer.svelte";
   import FileCard from "./FileCard.svelte";
   import Icon from "./Icon.svelte";
@@ -27,6 +28,14 @@
   const myNick = $derived(thread.buffer.kind === "status" ? null : app.myNick(thread.buffer.network));
   const following = $derived(app.isFollowing(thread.buffer, thread.root));
   const mentionRoot = $derived(!!root && !root.mine && root.mentions_me);
+  /** The root's sender, for their avatar (SPEC §8.14); gone → the default. */
+  const rootAvatar = $derived.by(() => {
+    const r = root;
+    if (!r || thread.buffer.kind === "status") return null;
+    const match = (m: { id: string; nick: string }) => (r.from ? m.id === r.from : m.nick === r.nick);
+    const ms = [...(app.members[bufferKey(thread.buffer)] ?? []), ...(app.members[bufferKey({ kind: "network", network: thread.buffer.network })] ?? [])];
+    return ms.find(match)?.avatar ?? null;
+  });
 
   /** Replies present when the thread finished loading; anything after is new. */
   let seen = $state<number | null>(null);
@@ -90,8 +99,9 @@
       {#if root}
         <div class="root" class:mention={mentionRoot} data-testid="thread-root" data-msgid={root.id}>
           <div class="root-head">
+            <Avatar id={root.from ?? root.nick} avatar={rootAvatar} size={24} />
             <span class="nick" style:color={nickColorVar(root.nick)}>{root.nick}</span>
-            <time class="mono" title={new Date(root.ts_ms).toLocaleString()}>{hhmm(root.ts_ms)}</time>
+            <time class="mono" title={new Date(root.ts_ms).toLocaleString()}>{lineTime(root.ts_ms)}</time>
           </div>
           {#if !root.file || root.text}
             <div class="root-text"><Markdown text={root.text} highlight={mentionRoot ? myNick : null} /></div>
@@ -135,7 +145,9 @@
     min-height: 0;
     border-left: 1px solid var(--border);
     background: var(--bg-chat);
-    --gutter: 0px;
+    /* Replies run like the main column's Letter runs, avatars in a narrow gutter. */
+    --gutter: 38px;
+    --avatar-size: 28px;
     --measure: 100%;
     --read-size: calc(var(--msg-size, 13px) + 1px);
   }
@@ -199,7 +211,7 @@
   }
   .root-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 8px;
     margin-bottom: 4px;
   }
@@ -219,9 +231,6 @@
     color: var(--fg-strong, var(--fg));
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-  }
-  .replies :global(.line.letter) {
-    padding-left: 0;
   }
   .replies :global(.line .gutter) {
     display: none;

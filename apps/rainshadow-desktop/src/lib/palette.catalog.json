@@ -102,6 +102,12 @@
     "args": "required"
   },
   {
+    "name": "avatar",
+    "usage": "/avatar <path> | clear",
+    "what": "your picture beside your nick",
+    "args": "required"
+  },
+  {
     "name": "reply",
     "usage": "/reply <msgid> <text>",
     "what": "reply in a thread",

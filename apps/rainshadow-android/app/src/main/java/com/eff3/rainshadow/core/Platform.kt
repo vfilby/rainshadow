@@ -113,6 +113,18 @@ object Fmt {
 
     fun time(i: Instant): String = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withZone(zone).format(i)
 
+    private val bestPatterns = HashMap<String, String>()
+
+    /** A message row's stamp: the time for today, "Dec 26, 14:02" before, the year if not this one. */
+    fun lineTime(i: Instant, now: Instant = Instant.now()): String {
+        val locale = java.util.Locale.getDefault()
+        return LineTime.format(i, now, zone, locale) { skeleton ->
+            synchronized(bestPatterns) {
+                bestPatterns.getOrPut("$locale $skeleton") { android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton) }
+            }
+        }
+    }
+
     fun dateTime(ms: Long): String =
         DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).withZone(zone).format(Instant.ofEpochMilli(ms))
 

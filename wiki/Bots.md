@@ -104,6 +104,30 @@ bot, the network buffer says that whoever runs it can read every channel it is i
 The mark is the bot's own claim. A bot that someone set up to hide what it is looks like a
 person.
 
+### Give the bot a picture
+
+Members' apps show a picture beside each nick, and an orca for members without one. To give
+the bot its own, pass a PNG, JPEG, GIF, or WebP file to `run`:
+
+```sh
+rainshadow-bot --data-dir ~/orcabot --passcode-file bot-passcode \
+  run --token-file bot-token --avatar orcabot.png
+```
+
+The gateway shrinks it to a 256 × 256 square and sends it to every network the bot is on.
+It sends it again only when the file changes, not every time the gateway starts. In Docker,
+set `RAINSHADOW_BOT_AVATAR` to the file's path inside the container.
+
+A bot program can also change the picture through the API: `PUT /v1/avatar` with the
+picture as the request body sets it, and `DELETE /v1/avatar` goes back to the orca.
+
+```sh
+curl -X PUT -H "Authorization: Bearer $(cat bot-token)" \
+  --data-binary @orcabot.png http://127.0.0.1:7880/v1/avatar
+```
+
+The answer is `{"avatar": "<id>"}`. With `--read-only`, both routes answer `403`.
+
 ## Write a bot program
 
 The API listens on `127.0.0.1:7880` by default. Every request except `GET /healthz` needs the

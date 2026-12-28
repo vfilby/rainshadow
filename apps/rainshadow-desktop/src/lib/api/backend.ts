@@ -178,6 +178,16 @@ export interface Backend {
   quit(): Promise<void>;
   revokeInvite(network: string, id: string): Promise<void>;
   setNick(network: string, nick: string): Promise<void>;
+  // avatars (SPEC §8.14): one picture for every network
+  /** Set my picture from a picked file's bytes (PNG/JPEG/GIF/WebP; the core shrinks it to a
+   *  small square). The webview hands over bytes, never a path. */
+  setAvatar(bytes: Uint8Array): Promise<void>;
+  /** Back to the default picture. */
+  clearAvatar(): Promise<void>;
+  /** My picture's content ID, or null for the default. */
+  myAvatar(): Promise<string | null>;
+  /** A picture's bytes by its content ID (`MemberDto.avatar`). */
+  avatarImage(id: string): Promise<ArrayBuffer>;
   setOp(network: string, nick: string, grant: boolean): Promise<void>;
   /** `/network kick`: remove someone from the whole network (ops only). */
   kickFromNetwork(network: string, nick: string, reason: string | null): Promise<void>;

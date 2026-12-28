@@ -116,6 +116,7 @@ aren't encrypted. To show all settings, enter `/set`. To change one, enter
 | Key | Values | Description |
 |---|---|---|
 | `timestamp` | strftime format, for example `%H:%M:%S` | Format of the time column |
+| `timestamp_old` | strftime format, for example `%d/%m %H:%M` | Format of the time column for messages from before today. The default, `%b %d %H:%M`, shows `Dec 26 14:02`. The column widens only when the buffer shows such a message. |
 | `nick_width` | 6 to 32 | Width of the nick column |
 | `mouse` | `on`, `off` | Mouse support. `off` restores normal terminal text selection. |
 | `bell` | `both`, `audible`, `visual`, `off` | What happens on mentions |

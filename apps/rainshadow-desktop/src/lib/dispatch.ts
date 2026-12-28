@@ -6,6 +6,7 @@
 
 import type { BufferRef } from "./api";
 import { bufferKey, type Command } from "./api";
+import { changeMyAvatar } from "./avatar";
 import { chanName, cleanLink, hasInviteLink, isCreationLink } from "./format";
 import { keys } from "./platform";
 import { type AppState, errKind, errText, threadRoot } from "./state/app.svelte";
@@ -305,6 +306,17 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
     case "nick":
       await be.setNick(needNet(t), cmd.args);
       await app.refreshNetworks();
+      return;
+    case "avatar":
+      // One picture for every network (SPEC §8.14). The app never reads files by path (no fs
+      // access from the webview), so `/avatar <path>` opens the picture picker instead.
+      if (cmd.args === null) {
+        await app.clearAvatar();
+        app.info("picture removed: the default orca shows beside your nick on every network");
+      } else {
+        app.info("pick the picture in the file picker; it shows beside your nick on every network");
+        void changeMyAvatar(app);
+      }
       return;
     case "join": {
       const net = needNet(t);

@@ -952,6 +952,7 @@ struct MemberRow: View {
 
     var body: some View {
         HStack {
+            AvatarView(memberId: member.id, avatar: member.avatar, size: 28)
             Text(member.op ? "@" : " ").font(.body.monospaced()).foregroundStyle(Theme.accent)
             Text(member.nick).foregroundStyle(Theme.nick(member.nick)).fontWeight(member.isMe ? .semibold : .regular)
             if member.isMe { Text("you").font(.caption).foregroundStyle(Theme.muted) }
@@ -1002,6 +1003,7 @@ struct NetworkView: View {
                 }
                 Section {
                     HStack {
+                        AvatarView(memberId: n.myMember, avatar: model.myAvatar, size: 28)
                         TextField("Nick", text: $nick).textInputAutocapitalization(.never).autocorrectionDisabled()
                         if nick != n.myNick && !nick.isEmpty {
                             Button("Save") {
@@ -1115,7 +1117,8 @@ struct MemberView: View {
         Form {
             if let m = member {
                 Section {
-                    HStack {
+                    HStack(spacing: 12) {
+                        AvatarView(memberId: m.id, avatar: m.avatar, size: 56)
                         Text(m.nick).font(.title2.weight(.semibold)).foregroundStyle(Theme.nick(m.nick))
                         if m.op { Text("op").font(.caption).padding(4).background(Capsule().fill(Theme.raised)) }
                     }
@@ -1166,7 +1169,7 @@ struct MemberView: View {
         }
         .navigationTitle(nick)
         .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
+        .task(id: model.membersVersion["net:\(networkId)"]) { await load() }
         .alert("Remove \(nick) from the network?", isPresented: $confirmKick) {
             TextField("Reason (optional)", text: $reason)
             Button("Remove", role: .destructive) {
@@ -1217,10 +1220,10 @@ struct ForYouView: View {
                 Button { select(item.line.buffer) } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text(model.buffers[item.line.buffer.id]?.title ?? "").font(.caption.weight(.semibold))
+                            Text(model.buffers[item.line.buffer.id]?.title ?? "").font(.caption.weight(.semibold)).lineLimit(1)
                             Text(item.reason.label).font(.caption).foregroundStyle(Theme.accent)
                             Spacer()
-                            Text(Fmt.time(item.line.date)).font(.caption2).foregroundStyle(Theme.muted)
+                            Text(Fmt.lineTime(item.line.date)).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1).fixedSize()
                         }
                         (Text(item.line.nick).foregroundStyle(Theme.nick(item.line.nick)) + Text("  ") + Text(item.line.text).foregroundStyle(Theme.fg))
                             .font(.subheadline).lineLimit(3)

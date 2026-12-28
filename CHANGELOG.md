@@ -8,6 +8,34 @@ release lists its commits.
 
 ## Unreleased
 
+### Pictures beside nicks
+
+Members can set a picture that the desktop app, iOS, and Android show beside their nick:
+on their messages, in the member list, and on their card. Members without one get an orca
+on a disc coloured from their member ID, the same colour on every app. Set yours in the
+apps (**Change picture**) or with `/avatar <path>` in the terminal client; `/avatar clear`
+goes back to the orca. You have one picture for every network and device. Apps crop it to
+the centre square and shrink it to 256 × 256 before sending.
+
+Bots get theirs with `rainshadow-bot run --avatar <file>` (`RAINSHADOW_BOT_AVATAR`), or from
+the bot program with `PUT /v1/avatar` and `DELETE /v1/avatar`.
+
+The picture is a network message like a nick, sent again for each newcomer, so no server
+change is needed. Clients from before this release show no pictures. The server can tell
+that someone on a network set a picture (a 64 KiB message) but not who or what.
+
+### Dates on older messages
+
+Messages from today show the time; older ones show the date and time, in every client. In
+the terminal client the time column widens only while a buffer shows an older message;
+`/set timestamp_old` changes its format.
+
+### `/whois` finds people with two devices
+
+Commands that name a member (`/whois`, `/query`, `/kick`, `/op`, `/invite` and the rest)
+said "no such nick" for anyone using rainshadow on more than one device. They find them
+now.
+
 ### Bots
 
 `rainshadow-bot` runs a bot: a member with its own identity that a program of yours drives

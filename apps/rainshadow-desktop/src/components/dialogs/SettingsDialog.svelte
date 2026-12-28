@@ -9,6 +9,7 @@
   import Dialog from "../Dialog.svelte";
   import Icon from "../Icon.svelte";
   import Mountains from "../Mountains.svelte";
+  import AvatarSettings from "./AvatarSettings.svelte";
   import EncryptionSettings from "./EncryptionSettings.svelte";
   import RecoverySettings from "./RecoverySettings.svelte";
 
@@ -100,6 +101,10 @@
 </script>
 
 <Dialog title="Settings" onclose={() => app.close()} testid="settings-dialog" width={520}>
+  {#if app.networks.length > 0}
+    <AvatarSettings />
+  {/if}
+
   <section>
     <h3>appearance</h3>
     <div class="seg" role="radiogroup" aria-label="Theme">

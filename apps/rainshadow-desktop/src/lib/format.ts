@@ -29,6 +29,43 @@ export function hhmm(tsMs: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+/**
+ * The time shown on a message: `HH:MM` for today (local), and the date too for earlier days,
+ * e.g. "Dec 26, 14:02" (locale order), with the year only when it isn't this year. 24-hour,
+ * like `hhmm`.
+ */
+export function lineTime(tsMs: number, now: number = Date.now()): string {
+  if (dayKey(tsMs) === dayKey(now)) return hhmm(tsMs);
+  const d = new Date(tsMs);
+  const fmt = d.getFullYear() !== new Date(now).getFullYear() ? withYear() : thisYear();
+  return fmt.format(d);
+}
+
+const DATE_TIME: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+let thisYearFmt: Intl.DateTimeFormat | null = null;
+let withYearFmt: Intl.DateTimeFormat | null = null;
+const thisYear = () => (thisYearFmt ??= new Intl.DateTimeFormat(undefined, DATE_TIME));
+const withYear = () => (withYearFmt ??= new Intl.DateTimeFormat(undefined, { ...DATE_TIME, year: "numeric" }));
+
+/** East Asian wide characters, about two monospace cells each. */
+const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/u;
+
+/**
+ * Log layout's time column for lines stamped with `lineTime`: null while every stamp is a
+ * plain `HH:MM` (the stylesheet's 3.4em fits it), else a CSS width that fits the longest one
+ * (stamps are monospace at --text-xs, about 0.62 of the font size a cell).
+ */
+export function timeColumn(stamps: Iterable<string>): string | null {
+  let cells = 0;
+  for (const s of stamps) {
+    if (s.length <= 5) continue;
+    let n = 0;
+    for (const ch of s) n += WIDE.test(ch) ? 2 : 1;
+    cells = Math.max(cells, n);
+  }
+  return cells ? `max(3.4em, calc(${cells} * 0.62 * var(--text-xs, 11px)))` : null;
+}
+
 /** Local calendar day key, for day separators. */
 export function dayKey(tsMs: number): string {
   const d = new Date(tsMs);

@@ -127,6 +127,7 @@ fun ChatScreen(buffer: BufferRef, showBack: Boolean) {
     LaunchedEffect(buffer.key) {
         AppModel.loadIfNeeded(buffer)
         AppModel.markRead(buffer)
+        AppModel.loadMembersIfNeeded(buffer)
     }
     // A network buffer's details are the network's.
     val details = if (buffer.isNetwork && buffer.network != null) Sheet.Network(buffer.network) else Sheet.BufferInfo(buffer)
@@ -226,6 +227,9 @@ private fun DaySeparator(l: ChatLine) {
     }
 }
 
+/** The avatar beside a message's nick. */
+private val AVATAR_ROW = 34.dp
+
 /** The reactions offered first (the desktop's picker). */
 val quickEmoji = listOf("👍", "🌊", "😂", "👀", "❤️")
 
@@ -248,12 +252,19 @@ fun MessageRow(line: ChatLine, continued: Boolean, inThread: Boolean, composer: 
                 .alpha(if (line.state == "pending") 0.6f else 1f),
         ) {
             Box(Modifier.width(3.dp).heightIn(min = 24.dp).background(if (line.mentionsMe) T.accent else Color.Transparent))
-            Column(Modifier.padding(start = 13.dp, end = 16.dp, top = 2.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            // The sender's picture on the head row; continuation rows keep the text aligned.
+            Spacer(Modifier.width(9.dp))
+            if (continued) Spacer(Modifier.width(AVATAR_ROW))
+            else Avatar(line.from ?: line.nick, AppModel.sender(line)?.avatar, AVATAR_ROW, Modifier.padding(top = 8.dp))
+            Column(Modifier.weight(1f).padding(start = 10.dp, end = 16.dp, top = 2.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 if (!continued) {
                     Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.Bottom) {
-                        Text(line.nick, color = nickColor(line.nick), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(
+                            line.nick, color = nickColor(line.nick), fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                        )
                         Spacer(Modifier.width(8.dp))
-                        Text(Fmt.time(line.instant), color = T.muted, fontSize = 11.sp)
+                        Text(Fmt.lineTime(line.instant), color = T.muted, fontSize = 11.sp, maxLines = 1, softWrap = false)
                     }
                 }
                 if (!inThread && line.replyTo != null) ReplyQuote(line.buffer, line.replyTo)
@@ -401,6 +412,10 @@ fun Composer(buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch { sendFile(context, uri, buffer, state, threadRoot) }
     }
+    val pickAvatar = rememberAvatarPicker(
+        onBusy = { state.sending = if (it) "Setting your picture…" else null },
+        onError = { e -> if (e != null) state.error = e else state.notice = "Your picture is set, on every network." },
+    )
     val trimmed = state.text.trim()
     // A pasted invite or device link is never sent to a conversation by accident.
     val isLink = trimmed.startsWith("rainshadow://") && !trimmed.contains(" ")
@@ -469,7 +484,7 @@ fun Composer(buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
                 modifier = Modifier.weight(1f).testTag("composer"),
             )
             IconButton(
-                onClick = { scope.launch { submit(buffer, state, threadRoot) } }, enabled = canSend,
+                onClick = { scope.launch { submit(buffer, state, threadRoot, pickAvatar) } }, enabled = canSend,
                 modifier = Modifier.testTag("send"),
             ) {
                 Icon(
@@ -482,7 +497,7 @@ fun Composer(buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
     }
 }
 
-private suspend fun submit(buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
+private suspend fun submit(buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?, pickAvatar: () -> Unit) {
     val text = state.text.trim()
     if (text.isEmpty()) return
     state.error = null
@@ -493,7 +508,7 @@ private suspend fun submit(buffer: BufferRef, state: ComposerState, threadRoot: 
             Core.run("edit", args("buffer" to buffer, "target" to e.id, "text" to text))
             state.editing = null
         } else if (text.startsWith("/") && !text.startsWith("//")) {
-            runCommand(text, buffer, state, threadRoot)
+            runCommand(text, buffer, state, threadRoot, pickAvatar)
         } else {
             if (!buffer.isChat) throw chatOnly()
             // `//text` sends a literal leading slash, like IRC clients.
@@ -515,7 +530,7 @@ private val NEEDS_CHAT = setOf(
 private fun chatOnly() = CoreError("usage", "This is the network buffer: it takes /commands. Pick a channel or a conversation to write to people.")
 
 /** Slash commands, parsed by the shared Rust parser (as in the iOS app). */
-private suspend fun runCommand(text: String, buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
+private suspend fun runCommand(text: String, buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?, pickAvatar: () -> Unit) {
     val c: ParsedCommand = Core.call("parse_command", args("input" to text))
     val net = buffer.network
     // What acts on "this channel" or "this message" has nothing to act on in the network
@@ -627,11 +642,18 @@ private suspend fun runCommand(text: String, buffer: BufferRef, state: ComposerS
         "done" -> Core.run("mark_all_read", args("network" to net))
         "poll" -> Core.run("poll_now")
         "dev" -> AppModel.changeDevMode(c.bool ?: !AppModel.devMode)
+        // My picture (SPEC §8.14), on every network. A path means nothing on a phone: pick one.
+        "avatar" -> if (c.string == null) {
+            AppModel.clearAvatar()
+            state.notice = "Your picture is the default orca again, on every network."
+        } else {
+            pickAvatar()
+        }
         "reply", "edit", "react", "thread", "why" ->
             throw CoreError("usage", "Long-press a message to reply, edit, react or see its info.")
         "help" -> throw CoreError(
             "usage",
-            "Commands work as in the terminal and desktop clients: /me /join /part /topic /nick /query /msg /invite /kick /op /rename /mode /group /notify /list /names /done /device /dev …",
+            "Commands work as in the terminal and desktop clients: /me /join /part /topic /nick /query /msg /invite /kick /op /rename /mode /group /notify /list /names /avatar /done /device /dev …",
         )
         else -> throw CoreError("usage", "/${c.kind.replace('_', ' ')} isn't available on Android yet.")
     }

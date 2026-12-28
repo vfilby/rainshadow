@@ -530,6 +530,42 @@
     "input": "/nick"
   },
   {
+    "input": "/avatar ~/me.png",
+    "ok": {
+      "args": "~/me.png",
+      "kind": "avatar"
+    }
+  },
+  {
+    "input": "/avatar \"my orca.jpg\"",
+    "ok": {
+      "args": "my orca.jpg",
+      "kind": "avatar"
+    }
+  },
+  {
+    "input": "/avatar clear",
+    "ok": {
+      "args": null,
+      "kind": "avatar"
+    }
+  },
+  {
+    "input": "/avatar none",
+    "ok": {
+      "args": null,
+      "kind": "avatar"
+    }
+  },
+  {
+    "error": "usage",
+    "input": "/avatar"
+  },
+  {
+    "error": "usage",
+    "input": "/avatar a.png b.png"
+  },
+  {
     "input": "/join #general",
     "ok": {
       "args": {

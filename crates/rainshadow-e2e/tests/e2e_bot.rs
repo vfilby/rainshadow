@@ -489,3 +489,40 @@ async fn forward_status_thinks_while_the_program_works() {
     wait_activity(&s.alice, |a| a.text.is_none()).await;
     s.bot.shutdown().await.unwrap();
 }
+
+/// SPEC §8.13, §8.14: `PUT /v1/avatar` gives the bot a picture members see, `DELETE` takes it
+/// back, and a read-only gateway refuses both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_bot_api_sets_and_clears_its_picture() {
+    let s = setup().await;
+    let png = {
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(400, 300, image::Rgb([20, 40, 60])));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let http = reqwest::Client::new();
+    let ro = serve(Gateway::new(s.bot.clone(), Scope { read_only: true, ..Default::default() }).await).await;
+    let r = http.put(format!("{ro}/v1/avatar")).bearer_auth(TOKEN).body(png.clone()).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 403);
+
+    let url = serve(Gateway::new(s.bot.clone(), Scope::default()).await).await;
+    let r = http.put(format!("{url}/v1/avatar")).body(png.clone()).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 401, "needs the token");
+    let r = http.put(format!("{url}/v1/avatar")).bearer_auth(TOKEN).body(b"not a picture".to_vec()).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 400);
+    let r = http.put(format!("{url}/v1/avatar")).bearer_auth(TOKEN).body(png).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let id = r.json::<Value>().await.unwrap()["avatar"].as_str().unwrap().to_string();
+    poll(&[&s.bot, &s.alice]).await;
+    let m = s.alice.whois(s.net, "orcabot").await.unwrap();
+    assert_eq!(m.avatar.as_deref(), Some(id.as_str()));
+    let bytes = s.alice.avatar_image(&id).await.unwrap();
+    assert_eq!(rainshadow_proto::files::image_dimensions(&bytes), Some((256, 256)));
+
+    let r = http.delete(format!("{url}/v1/avatar")).bearer_auth(TOKEN).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    poll(&[&s.bot, &s.alice]).await;
+    assert!(s.alice.whois(s.net, "orcabot").await.unwrap().avatar.is_none());
+    s.bot.shutdown().await.unwrap();
+}

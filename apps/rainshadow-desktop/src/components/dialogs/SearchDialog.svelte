@@ -4,7 +4,7 @@
   import { here } from "../../lib/platform";
   import { onMount } from "svelte";
   import { bufferKey, type BufferRef, type ChatLineDto } from "../../lib/api";
-  import { hhmm, nickColorVar, snippet } from "../../lib/format";
+  import { lineTime, nickColorVar, snippet } from "../../lib/format";
   import { mdPlain } from "../../lib/markdown";
   import { errText, threadRoot } from "../../lib/state/app.svelte";
   import { useApp } from "../../lib/state/context";
@@ -87,7 +87,7 @@
 {#snippet row(l: ChatLineDto)}
   <li>
     <button onclick={() => open(l)}>
-      <span class="where muted">{titleOf(l.buffer)} · {new Date(l.ts_ms).toLocaleDateString()} {hhmm(l.ts_ms)}</span>
+      <span class="where muted">{titleOf(l.buffer)} · {lineTime(l.ts_ms)}</span>
       <span><b style:color={nickColorVar(l.nick)}>{l.nick}</b> {snippet(mdPlain(l.text), 140)}</span>
     </button>
   </li>

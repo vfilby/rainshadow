@@ -74,3 +74,74 @@ export const KELP_SURVEY_PDF = (): Uint8Array =>
     { title: "Sightings", lines: ["J pod, north past Lime Kiln at dawn.", "K pod, foraging off the west side.", "L pod, not seen this week."] },
     { title: "Next steps", lines: ["1. Count the north bed again at low tide.", "2. Log the herring spawn.", "3. Send the hydrophone clips to the pod."] },
   ]);
+
+/** CRC-32 (PNG chunks). */
+function crc32(b: Uint8Array): number {
+  let c = 0xffffffff;
+  for (const x of b) {
+    c ^= x;
+    for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1;
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * A small RGB PNG drawn by `px(x, y)`, stored without compression (one zlib "stored" block,
+ * so `size` up to about 140). For sample avatars.
+ */
+export function drawnPng(size: number, px: (x: number, y: number) => [number, number, number]): Uint8Array {
+  const raw = new Uint8Array(size * (1 + size * 3));
+  let o = 0;
+  for (let y = 0; y < size; y++) {
+    raw[o++] = 0; // filter: none
+    for (let x = 0; x < size; x++) for (const v of px(x, y)) raw[o++] = Math.max(0, Math.min(255, Math.round(v)));
+  }
+  let a = 1;
+  let b = 0;
+  for (const x of raw) {
+    a = (a + x) % 65521;
+    b = (b + a) % 65521;
+  }
+  const z = new Uint8Array(2 + 5 + raw.length + 4);
+  const zv = new DataView(z.buffer);
+  z.set([0x78, 0x01, 0x01], 0); // zlib header, then one final stored block
+  zv.setUint16(3, raw.length, true);
+  zv.setUint16(5, ~raw.length & 0xffff, true);
+  z.set(raw, 7);
+  zv.setUint32(7 + raw.length, ((b << 16) | a) >>> 0);
+  const chunk = (type: string, data: Uint8Array) => {
+    const c = new Uint8Array(12 + data.length);
+    const v = new DataView(c.buffer);
+    v.setUint32(0, data.length);
+    c.set([...type].map((ch) => ch.charCodeAt(0)), 4);
+    c.set(data, 8);
+    v.setUint32(8 + data.length, crc32(c.subarray(4, 8 + data.length)));
+    return c;
+  };
+  const ihdr = new Uint8Array(13);
+  const iv = new DataView(ihdr.buffer);
+  iv.setUint32(0, size);
+  iv.setUint32(4, size);
+  ihdr.set([8, 2, 0, 0, 0], 8); // 8-bit RGB
+  const parts = [
+    new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", z),
+    chunk("IEND", new Uint8Array()),
+  ];
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+/** Sample avatar: a pale moon over the night sea. */
+export const MOON_PNG = (): Uint8Array =>
+  drawnPng(48, (x, y) => (Math.hypot(x - 31, y - 17) < 9 ? [236, 232, 214] : [20 + y * 2, 38 + y * 3, 66 + y * 3]));
+
+/** Sample avatar: a dorsal fin against a sunset. */
+export const FIN_PNG = (): Uint8Array =>
+  drawnPng(48, (x, y) => (y > 18 && x > 16 + (y - 18) * 0.15 && x < 22 + (y - 18) * 0.9 ? [18, 18, 24] : [232 - y * 2, 142 - y, 92 + y]));

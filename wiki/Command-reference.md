@@ -95,6 +95,7 @@ To see help for one command in the client, enter `/help <command>`.
 | `/kick <nick> [#channel] [reason]` | Ops, or the creator of a listed channel. Remove someone from a channel. Alias: `/k`. |
 | `/network kick <nick> [reason]` | Ops only. Remove someone from the whole network, including every channel and direct message. |
 | `/nick <nick>` | Change your nick on the current network. |
+| `/avatar <path>` | Set your picture, shown beside your nick in the apps, on every network you're on. Takes a PNG, JPEG, GIF, or WebP file and shrinks it to a small square. `/avatar clear` goes back to the default orca. The terminal client doesn't show pictures. |
 | `/network pending` | List joins that are waiting for an inviter. |
 | `/network cancel <id>` | Stop waiting for a join. |
 | `/network invites` | List invite links you made. |

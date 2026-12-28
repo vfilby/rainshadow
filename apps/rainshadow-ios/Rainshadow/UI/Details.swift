@@ -1,3 +1,4 @@
+import PhotosUI
 import ImageIO
 import SwiftUI
 import UIKit
@@ -9,13 +10,13 @@ import UIKit
 /// (the core's cap) costs at most a 2048² bitmap, not 256 MB; `UIImage(data:)` would decode
 /// it whole when first drawn. Always from the image itself, never an embedded thumbnail
 /// (which could show something else).
-nonisolated func decodePreview(_ data: Data) -> UIImage? {
+nonisolated func decodePreview(_ data: Data, maxPixels: Int = 2048) -> UIImage? {
     let source: [CFString: Any] = [kCGImageSourceShouldCache: false]
     guard let src = CGImageSourceCreateWithData(data as CFData, source as CFDictionary) else { return nil }
     let thumbnail: [CFString: Any] = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceCreateThumbnailWithTransform: true,
-        kCGImageSourceThumbnailMaxPixelSize: 2048,
+        kCGImageSourceThumbnailMaxPixelSize: maxPixels,
         kCGImageSourceShouldCacheImmediately: true,
     ]
     guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbnail as CFDictionary) else { return nil }
@@ -448,6 +449,7 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var model = model
         Form {
+            PictureSection(error: $error)
             Section {
                 if model.biometricOffered {
                     Toggle("Unlock with Face ID", isOn: Binding(
@@ -502,6 +504,64 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $changing) { NavigationStack { ChangePasscodeView() }.environment(model) }
         .sheet(isPresented: $erasing) { NavigationStack { EraseView() }.environment(model) }
+    }
+}
+
+/// My picture (SPEC §8.14): one for every network.
+private struct PictureSection: View {
+    @Environment(AppModel.self) private var model
+    @Binding var error: String?
+    @State private var item: PhotosPickerItem?
+    @State private var working = false
+
+    var body: some View {
+        Section {
+            HStack(spacing: 14) {
+                AvatarView(memberId: myId, avatar: model.myAvatar, size: 56)
+                VStack(alignment: .leading, spacing: 8) {
+                    PhotosPicker(selection: $item, matching: .images) {
+                        Text("Change picture")
+                    }
+                    .disabled(working)
+                    if model.myAvatar != nil {
+                        Button("Remove picture", role: .destructive) { Task { await remove() } }
+                            .disabled(working)
+                    }
+                }
+                .buttonStyle(.borderless)
+                Spacer()
+                if working { ProgressView() }
+            }
+        } header: { Text("Picture") } footer: {
+            Text("Shown beside your nick on every network.")
+        }
+        .task { await model.refreshMyAvatar() }
+        .onChange(of: item) { _, i in
+            guard let i else { return }
+            item = nil
+            Task { await set(i) }
+        }
+    }
+
+    /// The disc's tint follows my member ID on the first network (each network has its own).
+    private var myId: String? { model.networks.first?.myMember }
+
+    private func set(_ i: PhotosPickerItem) async {
+        working = true
+        defer { working = false }
+        error = nil
+        guard let data = try? await i.loadTransferable(type: Data.self) else {
+            error = "Couldn't read that photo."
+            return
+        }
+        do { try await model.setAvatar(photo: data) } catch { self.error = error.localizedDescription }
+    }
+
+    private func remove() async {
+        working = true
+        defer { working = false }
+        error = nil
+        do { try await model.clearAvatar() } catch { self.error = error.localizedDescription }
     }
 }
 

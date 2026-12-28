@@ -35,7 +35,7 @@ import { bufferKey, MAX_FILE_SIZE } from "./backend";
 import * as chantag from "../chantag";
 import { commandEffect } from "../effects";
 import { mediaKind, mimeFor, openableName, sniffAudio, sniffImage, sniffPdf } from "../files";
-import { KELP_SURVEY_PDF, toneWav } from "./fixtures";
+import { FIN_PNG, KELP_SURVEY_PDF, MOON_PNG, toneWav } from "./fixtures";
 import type {
   AppEventDto,
   AppInfoDto,
@@ -281,6 +281,9 @@ export class MockBackend implements Backend {
   private nets = new Map<string, Net>();
   private bufs = new Map<string, BufferDto>();
   private lines = new Map<string, ChatLineDto[]>();
+  /** Avatar pictures by content ID (SPEC §8.14); my own ID is `myAvatar_`. */
+  private avatars = new Map<string, Uint8Array>();
+  private myAvatar_: string | null = null;
   private pending: PendingJoinDto[] = [];
   private usedLinks = new Map<string, string>();
   /** Creation tickets already spent (single-use, like the server's). */
@@ -435,7 +438,17 @@ export class MockBackend implements Backend {
   // ----- world building -----
 
   private member(nick: string, op: boolean, isMe: boolean): MemberDto {
-    return { id: `m-${nick}-${hex(6)}`, nick, op, fingerprint: fp(), is_me: isMe, compared: { state: "never" }, bot: null };
+    return { id: `m-${nick}-${hex(6)}`, nick, op, fingerprint: fp(), is_me: isMe, compared: { state: "never" }, bot: null, avatar: isMe ? this.myAvatar_ : null };
+  }
+
+  /** Keep a picture and return its content ID (the core hashes the shrunk picture; any
+   *  stable 32 hex will do here). */
+  private storeAvatar(bytes: Uint8Array): string {
+    let h = 0x811c9dc5;
+    for (const b of bytes) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+    const id = (h.toString(16).padStart(8, "0") + bytes.length.toString(16).padStart(8, "0")).repeat(2);
+    this.avatars.set(id, bytes.slice());
+    return id;
   }
 
   private addNet(name: string, nick: string, op: boolean, others: MemberDto[]): Net {
@@ -594,6 +607,8 @@ export class MockBackend implements Backend {
     const ruffles = this.member("ruffles", false, false);
     const granny = this.member("granny", false, false);
     const scarlet = this.member("scarlet", false, false);
+    granny.avatar = this.storeAvatar(MOON_PNG());
+    berry.avatar = this.storeAvatar(FIN_PNG());
     const jpod = this.addNet("jpod", "tahlequah", true, [berry, ruffles, granny, scarlet]);
     const nid = jpod.dto.id;
     jpod.channels = [
@@ -1374,6 +1389,38 @@ export class MockBackend implements Backend {
     this.notice({ kind: "network", network }, "--", `${old} is now known as ${nick}`);
     this.emit({ type: "members_changed", buffer: { kind: "network", network } });
     this.networkUpdated(n);
+  }
+
+  async setAvatar(bytes: Uint8Array) {
+    this.needOnline("changing your picture");
+    if (!sniffImage(bytes)) throw err("invalid", "invalid input: not a PNG, JPEG, GIF or WebP picture");
+    this.putMyAvatar(this.storeAvatar(bytes));
+  }
+
+  async clearAvatar() {
+    this.needOnline("removing your picture");
+    this.putMyAvatar(null);
+  }
+
+  async myAvatar() {
+    return this.myAvatar_;
+  }
+
+  async avatarImage(id: string) {
+    const b = this.avatars.get(id);
+    if (!b) throw err("invalid", "invalid input: no such picture");
+    return b.slice().buffer as ArrayBuffer;
+  }
+
+  /** My picture on every network; every buffer there hears `members_changed` (as in core). */
+  private putMyAvatar(id: string | null) {
+    this.myAvatar_ = id;
+    for (const n of this.nets.values()) {
+      this.me(n).avatar = id;
+      for (const b of this.bufs.values()) {
+        if (b.id.kind !== "status" && b.id.network === n.dto.id) this.emit({ type: "members_changed", buffer: b.id });
+      }
+    }
   }
 
   async setOp(network: string, nick: string, grant: boolean) {
@@ -2295,6 +2342,7 @@ const MOCK_HELP: Array<[string, string]> = [
   ["network", "/network create [<creation link>] <name> [nick] | invite [note] | join [<link>] <nick> | recover [<link>] <nick> [--key <recovery key>] | kick <nick> [reason] | list | leave [--key <key>] | pending | cancel <id> | invites | revoke <id>"],
   ["recovery", "/recovery setup | status | gating on|off [--key <key>] | link <nick> | rotate [--key <old key>] | forget   (a key shown once that takes your identity back if every device is lost or one is stolen)"],
   ["nick", "/nick <nick>"],
+  ["avatar", "/avatar <path> | clear   (your picture beside your nick, on every network: PNG, JPEG, GIF or WebP, shrunk to a small square)"],
   ["join", "/join #chan [secret]   (secret: not listed; members invite others; shown as #chan~tag; +s works too)"],
   ["invite", "/invite <nick> [#chan]"],
   ["kick", "/kick <nick> [#chan] [reason]"],
@@ -2412,6 +2460,12 @@ export function parseMock(input: string): Command {
       return { kind: "ungroup" };
     case "nick":
       return { kind: "nick", args: one() };
+    case "avatar": {
+      if (args === "clear" || args === "none") return { kind: "avatar", args: null };
+      const p = pathWord(args);
+      if (!p || p[1]) throw usage();
+      return { kind: "avatar", args: p[0] };
+    }
     case "query":
       return { kind: "query", args: one() };
     case "whois":

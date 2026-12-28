@@ -705,9 +705,14 @@ fun DirectorySheet(network: String) {
 @Composable
 fun MemberRow(m: MemberDTO) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Avatar(m.id, m.avatar, 28.dp)
+        Spacer(Modifier.width(8.dp))
         Text(if (m.op) "@" else " ", fontFamily = FontFamily.Monospace, color = T.accent)
         Spacer(Modifier.width(4.dp))
-        Text(m.nick, color = nickColor(m.nick), fontWeight = if (m.isMe) FontWeight.SemiBold else FontWeight.Normal)
+        Text(
+            m.nick, color = nickColor(m.nick), fontWeight = if (m.isMe) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+        )
         if (m.isMe) { Spacer(Modifier.width(6.dp)); Text("you", color = T.muted, fontSize = 12.sp) }
         Spacer(Modifier.weight(1f))
         when (m.compared.state) {
@@ -849,11 +854,14 @@ fun MemberSheet(network: String, nick: String) {
             else { Core.run("unmark_compared", args("network" to network, "nick" to nick)); load() }
         } catch (e: Exception) { error = e.message }
     }
-    LaunchedEffect(Unit) { load() }
+    // Again when the network's members change (a new picture, too).
+    LaunchedEffect(AppModel.membersVersion["net:$network"]) { load() }
     SheetScaffold(nick) {
         member?.let { m ->
             FormSection {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(m.id, m.avatar, 56.dp)
+                    Spacer(Modifier.width(12.dp))
                     Text(m.nick, color = nickColor(m.nick), fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                     if (m.op) {
                         Spacer(Modifier.width(8.dp))
@@ -934,7 +942,7 @@ fun ForYouSheet() {
                     Text(AppModel.buffers[item.line.buffer.key]?.title ?: "", color = T.fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.width(6.dp))
                     Text(item.reason.label, color = T.accent, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                    Text(Fmt.time(item.line.instant), color = T.muted, fontSize = 11.sp)
+                    Text(Fmt.lineTime(item.line.instant), color = T.muted, fontSize = 11.sp, maxLines = 1)
                 }
                 Row {
                     Text(item.line.nick, color = nickColor(item.line.nick), fontSize = 14.sp)

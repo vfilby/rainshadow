@@ -14,10 +14,11 @@
   import { bufferKey, copyText, shortId, type BufferRef } from "../lib/api";
   import { reactionText, type LineCommand } from "../lib/conversation";
   import { toggleReaction } from "../lib/dispatch";
-  import { hhmm, lineMentionsMe, nickColorVar, snippet } from "../lib/format";
+  import { hhmm, lineMentionsMe, lineTime, nickColorVar, snippet } from "../lib/format";
   import { mdPlain } from "../lib/markdown";
   import { errText, type UiLine } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
+  import Avatar from "./Avatar.svelte";
   import FileCard from "./FileCard.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
@@ -70,9 +71,22 @@
   const mention = $derived(lineMentionsMe(line, myNick));
   const showIds = $derived(app.settings.show_msgids);
   const letter = $derived(density === "letter");
+  /** Continuation lines' hover gutter: the time only (the run head and day line carry the date). */
   const time = $derived(hhmm(line.ts_ms));
+  /** Run heads and Log lines: the date too for lines from before today. */
+  const stamp = $derived(lineTime(line.ts_ms));
   const full = $derived(new Date(line.ts_ms).toLocaleString());
   const highlight = $derived(mention && myNick ? myNick : null);
+  /** Who sent it, for their avatar (SPEC §8.14); gone (they left) → the default. */
+  const sender = $derived.by(() => {
+    if (buffer.kind === "status" || line.kind === "notice") return null;
+    const match = (m: { id: string; nick: string }) => (line.from ? m.id === line.from : m.nick === line.nick);
+    return (
+      (app.members[bufferKey(buffer)] ?? []).find(match) ??
+      (app.members[bufferKey({ kind: "network", network: buffer.network })] ?? []).find(match) ??
+      null
+    );
+  });
 
   let editing = $state(false);
   let draft = $state("");
@@ -271,9 +285,10 @@
 
   {#if letter}
     {#if head && line.kind === "privmsg"}
+      <span class="face"><Avatar id={line.from ?? line.nick} avatar={sender?.avatar ?? null} size="var(--avatar-size, 36px)" /></span>
       <div class="run-head">
         {@render nickName()}
-        <time class="ts mono" datetime={new Date(line.ts_ms).toISOString()} title={full}>{time}</time>
+        <time class="ts mono" datetime={new Date(line.ts_ms).toISOString()} title={full}>{stamp}</time>
       </div>
     {/if}
     <time class="gutter mono" class:always={line.kind === "notice"} datetime={new Date(line.ts_ms).toISOString()} title={full} aria-hidden={head && line.kind === "privmsg"}>{time}</time>
@@ -282,13 +297,15 @@
     </div>
   {:else}
     <div class="main">
-      <time class="ts mono" datetime={new Date(line.ts_ms).toISOString()} title={full}>{time}</time>
+      <time class="ts mono" datetime={new Date(line.ts_ms).toISOString()} title={full}>{stamp}</time>
       {#if line.kind === "notice"}
         <span class="nick marker mono">{line.nick === "--" ? "" : line.nick}</span>
       {:else if line.kind === "action"}
         <span class="nick marker" aria-hidden="true">*</span>
       {:else}
-        <span class="nick" style:color={nickColorVar(line.nick)} title={line.nick}>{line.nick}</span>
+        <span class="nick" style:color={nickColorVar(line.nick)} title={line.nick}
+          ><Avatar id={line.from ?? line.nick} avatar={sender?.avatar ?? null} size="1.2em" /> {line.nick}</span
+        >
       {/if}
       {@render body()}
     </div>
@@ -416,6 +433,14 @@
     padding-top: 4px;
     font-size: calc(var(--read-size, 14.5px) - 2px);
   }
+  /* The sender's avatar in the gutter beside the run head (SPEC §8.14); continuation lines
+     sit under the name, so the run reads as one block (Slack-style). */
+  .face {
+    position: absolute;
+    top: 17px;
+    left: max(0px, calc(var(--gutter, 64px) - var(--avatar-size, 36px) - 12px));
+    line-height: 0;
+  }
   .run-head {
     display: flex;
     align-items: baseline;
@@ -475,7 +500,8 @@
   }
   .main {
     display: grid;
-    grid-template-columns: 3.4em var(--nick-col) 1fr auto;
+    /* --ts-col: MessageList widens the time column when older lines carry a date. */
+    grid-template-columns: var(--ts-col, 3.4em) calc(var(--nick-col) + 1.6em) 1fr auto;
     column-gap: 10px;
     align-items: baseline;
   }
@@ -483,6 +509,11 @@
     font-size: var(--text-xs, 11px);
     color: var(--fg-muted);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .log .nick :global(.avatar) {
+    margin-right: 0.15em;
+    vertical-align: -0.25em;
   }
   .has-file .main {
     align-items: start;
@@ -571,7 +602,7 @@
     text-overflow: ellipsis;
   }
   .log .quote {
-    margin-left: calc(3.4em + var(--nick-col) + 20px);
+    margin-left: calc(var(--ts-col, 3.4em) + var(--nick-col) + 1.6em + 20px);
   }
   .quote:hover {
     color: var(--fg);
@@ -658,7 +689,7 @@
     font-size: 12px;
   }
   .log .below {
-    margin-left: calc(3.4em + var(--nick-col) + 20px);
+    margin-left: calc(var(--ts-col, 3.4em) + var(--nick-col) + 1.6em + 20px);
   }
   .chip {
     display: inline-flex;

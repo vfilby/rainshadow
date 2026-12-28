@@ -36,7 +36,7 @@ describe("trust copy is keyed to the protocol", () => {
 
   it("was reviewed against this text of SPEC §13", () => {
     const h = hex(sha256(new TextEncoder().encode(section13()))).slice(0, 16);
-    expect(h, "SPEC §13 changed: review src/lib/copy/trust.ts, then update this hash").toBe("221c349902596cc1");
+    expect(h, "SPEC §13 changed: review src/lib/copy/trust.ts, then update this hash").toBe("84b9b124caf99a8c");
   });
 });
 
@@ -58,6 +58,7 @@ describe("trust copy wording", () => {
     const can = trust.serverCanSee("jpod").map((c) => c.lead + c.rest).join(" ");
     expect(can).toMatch(/who shares a group with whom/);
     expect(can).toMatch(/who uploaded, who downloaded/);
+    expect(can).toMatch(/changed their picture/);
     const infer = trust.networkInfers("jpod").map((c) => c.lead + c.rest).join(" ");
     expect(infer).toMatch(/invitation/);
   });

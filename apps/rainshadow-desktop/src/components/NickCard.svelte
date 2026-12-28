@@ -13,6 +13,8 @@
   import { errText } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
   import { whenText } from "../lib/state/shell";
+  import { changeMyAvatar, removeMyAvatar } from "../lib/avatar";
+  import Avatar from "./Avatar.svelte";
 
   const app = useApp();
   const shell = app.shell;
@@ -22,6 +24,16 @@
   const net = $derived(app.net(card.network));
   const cmp = $derived(shell.comparedOf(card.network, m));
   let comparing = $state(false);
+  /** Their picture now (the card's member is a snapshot; `members_changed` refreshes lists). */
+  const avatar = $derived.by(() => {
+    if (m.is_me) return app.myAvatar;
+    for (const [k, ms] of Object.entries(app.members)) {
+      if (k !== `net:${card.network}` && !k.startsWith(`chan:${card.network}:`) && !k.startsWith(`query:${card.network}:`)) continue;
+      const x = ms.find((y) => y.id === m.id);
+      if (x) return x.avatar;
+    }
+    return m.avatar;
+  });
   let el: HTMLDivElement | undefined = $state();
 
   const pos = (() => {
@@ -91,8 +103,11 @@
 
 <div class="card" role="dialog" aria-label="{m.nick} on {net?.name}" style:top="{pos.top}px" style:left="{pos.left}px" bind:this={el} data-testid="nick-card">
   <div class="who">
-    <b style:color={nickColorVar(m.nick)}>{m.nick}</b>
-    <span class="muted">on {net?.name} · {m.is_me ? "you" : m.op ? "op" : "member"}{m.bot !== null ? " · bot" : ""}</span>
+    <Avatar id={m.id} {avatar} size={40} />
+    <div class="names">
+      <b style:color={nickColorVar(m.nick)}>{m.nick}</b>
+      <span class="muted">on {net?.name} · {m.is_me ? "you" : m.op ? "op" : "member"}{m.bot !== null ? " · bot" : ""}</span>
+    </div>
   </div>
   <dl>
     <dt>fingerprint</dt>
@@ -127,7 +142,15 @@
     </div>
   {/if}
   <p class="honest">From {here()}'s history. rainshadow has no presence: nobody, the server included, knows who is online.</p>
-  {#if !m.is_me}
+  {#if m.is_me}
+    <div class="row">
+      <button class="btn" onclick={() => void changeMyAvatar(app)} data-testid="nick-card-avatar-change">Change picture…</button>
+      {#if app.myAvatar}
+        <button class="btn ghost" onclick={() => void removeMyAvatar(app)} data-testid="nick-card-avatar-remove">Remove picture</button>
+      {/if}
+    </div>
+    <p class="hint muted">Your picture is shown beside your nick on every network.</p>
+  {:else}
     <div class="row">
       <button class="btn primary" onclick={message}>Message</button>
       <button class="btn" onclick={mention}>Mention</button>
@@ -154,9 +177,18 @@
   }
   .who {
     display: flex;
-    align-items: baseline;
-    gap: 8px;
+    align-items: center;
+    gap: 10px;
+  }
+  .names {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
     font-size: 15px;
+  }
+  .hint {
+    margin: 8px 0 0;
+    font-size: var(--text-sm);
   }
   .who .muted {
     font-size: var(--text-sm);

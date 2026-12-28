@@ -58,6 +58,10 @@ export function serverCanSee(network: string): Claim[] {
       rest: `, and which network a write is for while handling it. It stores the last day ${network} was written to, nothing finer.`,
     },
     {
+      lead: `That someone on ${network} set or changed their picture.`,
+      rest: " Never whose picture it is or what it shows. Pictures are sealed to a larger size bucket than other network messages, so after someone joins it can also guess roughly how many members have one.",
+    },
+    {
       lead: "For a channel with a webhook: which mailbox that channel uses now",
       rest: ", how many times its membership has changed since the hook was made, when entries arrive and how many devices want waking for them. Never the payload: it is sealed to the channel before it reaches the server.",
     },

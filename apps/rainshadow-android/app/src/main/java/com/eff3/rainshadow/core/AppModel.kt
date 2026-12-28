@@ -20,11 +20,17 @@ import com.eff3.rainshadow.push.Notifier
 import com.eff3.rainshadow.push.PushConfig
 import com.eff3.rainshadow.push.Registration
 import org.unifiedpush.android.connector.UnifiedPush
+import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 object AppModel {
     private val scope = MainScope()
@@ -60,6 +66,13 @@ object AppModel {
     /** Bumped on `members_changed` / `directory_changed` so open screens re-query. */
     val membersVersion = mutableStateMapOf<String, Int>()
     val directoryVersion = mutableStateMapOf<String, Int>()
+    /** Each open buffer's members (`names`), for the avatars on its message rows. Reloaded
+     *  on `members_changed`, which also comes for every buffer of a network when someone's
+     *  picture changes (SPEC §8.14). */
+    val members = mutableStateMapOf<String, List<MemberDTO>>()
+    /** My picture's ID (`my_avatar`), null for the default orca; one for every network. */
+    var myAvatar by mutableStateOf<String?>(null)
+        private set
     /** Bumped on any thread-relevant line event, so an open thread re-queries. */
     var threadVersion by mutableIntStateOf(0)
         private set
@@ -309,6 +322,9 @@ object AppModel {
         older.clear()
         offline.clear()
         activities.clear()
+        members.clear()
+        myAvatar = null
+        AvatarCache.clear()
         pendingJoins = emptyList()
         toast = null
         visibleBuffer = null
@@ -652,6 +668,41 @@ object AppModel {
         if (lines[b.key] == null) loadNewest(b)
     }
 
+    /** Load [b]'s members once; [apply] keeps them current. */
+    suspend fun loadMembersIfNeeded(b: BufferRef) {
+        if (members[b.key] == null) loadMembers(b)
+    }
+
+    suspend fun loadMembers(b: BufferRef) {
+        val gen = lockGen
+        val m = runCatching { Core.call<List<MemberDTO>>("names", args("buffer" to b)) }.getOrNull() ?: return
+        if (!live || gen != lockGen) return
+        members[b.key] = m
+    }
+
+    /** The sender of [l] in its buffer's member list; null when not there (they left). */
+    fun sender(l: ChatLine): MemberDTO? {
+        val from = l.from ?: return null
+        return members[l.buffer.key]?.firstOrNull { it.id == from }
+    }
+
+    suspend fun loadMyAvatar() {
+        val gen = lockGen
+        val a = runCatching { Core.call<String?>("my_avatar") }.getOrElse { return }
+        if (live && gen == lockGen) myAvatar = a
+    }
+
+    /** Set my picture (every network) from bytes the core reads: PNG, JPEG, GIF or WebP. */
+    suspend fun setAvatar(image: ByteArray) {
+        Core.raw("set_avatar", body = image)
+        loadMyAvatar()
+    }
+
+    suspend fun clearAvatar() {
+        Core.run("clear_avatar")
+        loadMyAvatar()
+    }
+
     suspend fun loadOlder(b: BufferRef) {
         val cursor = older[b.key] ?: return
         val gen = lockGen
@@ -715,6 +766,7 @@ object AppModel {
             is CoreEvent.BufferClosed -> {
                 buffers.remove(ev.buffer.key)
                 lines.remove(ev.buffer.key)
+                members.remove(ev.buffer.key)
                 dropActivities(ev.buffer.key)
                 if (visibleBuffer == ev.buffer) visibleBuffer = null
             }
@@ -725,6 +777,7 @@ object AppModel {
             }
             is CoreEvent.Topic -> buffers[ev.buffer.key]?.let { buffers[ev.buffer.key] = it.copy(topic = ev.topic) }
             is CoreEvent.MembersChanged -> {
+                if (members[ev.buffer.key] != null) scope.launch { loadMembers(ev.buffer) }
                 membersVersion[ev.buffer.key] = (membersVersion[ev.buffer.key] ?: 0) + 1
                 ev.buffer.network?.let { n -> membersVersion["net:$n"] = (membersVersion["net:$n"] ?: 0) + 1 }
             }
@@ -735,7 +788,7 @@ object AppModel {
             }
             is CoreEvent.NetworkLeft -> {
                 networks = networks.filter { it.id != ev.network }
-                buffers.entries.filter { it.value.id.network == ev.network }.map { it.key }.forEach { buffers.remove(it); lines.remove(it); dropActivities(it) }
+                buffers.entries.filter { it.value.id.network == ev.network }.map { it.key }.forEach { buffers.remove(it); lines.remove(it); members.remove(it); dropActivities(it) }
             }
             is CoreEvent.DirectoryChanged -> directoryVersion[ev.network] = (directoryVersion[ev.network] ?: 0) + 1
             // Into the buffer it's for when that one is loaded (the network buffer, as on the
@@ -883,6 +936,55 @@ object ImageCache {
 
     @Synchronized fun clear() {
         images.clear()
+        generation++
+    }
+}
+
+/**
+ * Members' pictures (SPEC §8.14) by picture ID, decoded, in memory only and dropped on lock.
+ * The ID changes with the picture, so an entry never goes stale. Main thread only. A picture
+ * that can't be read stays the default orca until the next lock (the core has it locally,
+ * so trying again wouldn't help).
+ */
+object AvatarCache {
+    private val scope = MainScope()
+    private val images = android.util.LruCache<String, ImageBitmap>(128)
+    private val failed = HashSet<String>()
+    private val loading = HashMap<String, Deferred<ImageBitmap?>>()
+    private var generation = 0
+
+    fun get(id: String): ImageBitmap? = images.get(id)
+
+    /** The picture, fetched and decoded once however many rows ask; null → the default. */
+    suspend fun load(id: String): ImageBitmap? {
+        images.get(id)?.let { return it }
+        if (id in failed) return null
+        val gen = generation
+        val job = loading.getOrPut(id) {
+            scope.async {
+                val img = try {
+                    val bytes = Core.raw("avatar_image", args("id" to id))
+                    withContext(Dispatchers.Default) {
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    }
+                } catch (e: Exception) {
+                    null
+                }
+                if (gen == generation) {
+                    loading.remove(id)
+                    if (img != null) images.put(id, img) else failed.add(id)
+                }
+                img
+            }
+        }
+        val img = job.await()
+        return if (gen == generation) img else null
+    }
+
+    fun clear() {
+        images.evictAll()
+        failed.clear()
+        loading.clear()
         generation++
     }
 }

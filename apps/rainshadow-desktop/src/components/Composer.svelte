@@ -23,7 +23,7 @@
   import { submit } from "../lib/dispatch";
   import { pastedName } from "../lib/files";
   import { emojiQueryAt, searchEmoji, shortcodeAt, type EmojiHit } from "../lib/emoji";
-  import { cleanLink, hasInviteLink, hhmm, isCreationLink, nickColorVar } from "../lib/format";
+  import { cleanLink, hasInviteLink, isCreationLink, lineTime, nickColorVar } from "../lib/format";
   import { errText } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
   import AudienceLine, { acknowledgeAudience } from "./AudienceLine.svelte";
@@ -665,7 +665,7 @@
         <div class="mode" data-testid="select-mode" aria-hidden="true">
           <span class="badge-select">select</span>
           <b style:color={nickColorVar(sel.nick)}>{sel.nick}</b>
-          <span class="mono t">{hhmm(sel.ts_ms)}</span>
+          <span class="mono t">{lineTime(sel.ts_ms)}</span>
           {#if sel.id}<span class="mono id">{shortId(sel.id)}</span>{/if}
           {#each selectKeys({ mine: sel.mine, id: sel.id, file: sel.file, link: !!firstLink(sel.text) }) as k (k.key)}
             <span class="key" class:off={!k.on}><kbd>{k.key}</kbd> {k.word}</span>
