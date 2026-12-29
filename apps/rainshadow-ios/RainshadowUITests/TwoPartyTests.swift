@@ -118,6 +118,28 @@ final class TwoPartyTests: XCTestCase {
         sleep(2)
         shot("07-conversation")
 
+        // An image pasted into a thread's composer goes up as a file reply.
+        app.staticTexts["hello from blackberry"].press(forDuration: 1)
+        let replyInThread = app.buttons["Reply in thread"]
+        wait(replyInThread)
+        replyInThread.tap()
+        let threadComposer = app.descendants(matching: .any)["composer"].firstMatch
+        wait(threadComposer)
+        UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).image { c in
+            UIColor.systemTeal.setFill()
+            c.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        }
+        threadComposer.tap()
+        sleep(1)
+        shot("07c-thread-keyboard")
+        threadComposer.press(forDuration: 1.2)
+        let paste = app.menuItems["Paste"].exists ? app.menuItems["Paste"] : app.buttons["Paste"]
+        wait(paste, 10)
+        paste.tap()
+        wait(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Image Pasted image'")).firstMatch, 60)
+        shot("07d-pasted-in-thread")
+        app.buttons["Close"].firstMatch.tap()
+
         // The network buffer: blackberry's arrival is a notice there; plain text is refused.
         app.navigationBars.buttons.element(boundBy: 0).tap()
         let netRow = app.cells.containing(NSPredicate(format: "label CONTAINS 'Network'")).firstMatch

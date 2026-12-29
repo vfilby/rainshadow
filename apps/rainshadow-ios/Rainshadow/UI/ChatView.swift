@@ -452,7 +452,6 @@ struct Composer: View {
     /// `/avatar <path>`: paths mean nothing here, so the photo picker opens instead.
     @State private var avatarPhoto: PhotosPickerItem?
     @State private var showAvatarPhotos = false
-    @FocusState private var focused: Bool
 
     private var myNick: String { model.network(buffer.network)?.myNick ?? "" }
 
@@ -481,7 +480,7 @@ struct Composer: View {
                 Text(n).font(.caption).foregroundStyle(Theme.muted).textSelection(.enabled)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                if threadRoot == nil && state.editing == nil && buffer.isChat {
+                if canAttach {
                     Menu {
                         Button { showPhotos = true } label: { Label("Photo", systemImage: "photo") }
                         Button { showFiles = true } label: { Label("File", systemImage: "doc") }
@@ -490,14 +489,10 @@ struct Composer: View {
                     }
                     .accessibilityLabel("Attach")
                 }
-                TextField(placeholder, text: $state.text, axis: .vertical)
-                    .lineLimit(1...6)
-                    .focused($focused)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                ComposerField(text: $state.text, placeholder: placeholder,
+                              onImage: canAttach ? { img in Task { await sendImage(img, kind: "Pasted image") } } : nil)
                     .background(RoundedRectangle(cornerRadius: 18).fill(Theme.raised))
                     .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.border))
-                    .accessibilityIdentifier("composer")
                     .onChange(of: state.text) { _, t in
                         state.error = nil
                         // A pasted invite link is never sent to a channel by accident.
@@ -517,7 +512,9 @@ struct Composer: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(Theme.bg)
+        // Down behind the keyboard too: its top corners are rounded, and the chat colour
+        // would show in them.
+        .background(Theme.bg.ignoresSafeArea(.all, edges: .bottom))
         .photosPicker(isPresented: $showPhotos, selection: $photo, matching: .images)
         .background { Color.clear.photosPicker(isPresented: $showAvatarPhotos, selection: $avatarPhoto, matching: .images) }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item]) { r in
@@ -542,6 +539,9 @@ struct Composer: View {
     }
 
     /// Not a `/command`: the network buffer takes nothing else (as on the desktop).
+    /// Files go to chats and threads alike; not while editing, and not to the network buffer.
+    private var canAttach: Bool { state.editing == nil && buffer.isChat }
+
     private var chatOnly: CoreError {
         CoreError(kind: "usage", message: "This is the network buffer: it takes /commands. Pick a channel or a conversation to write to people.")
     }
@@ -730,14 +730,22 @@ struct Composer: View {
             state.error = "Couldn't read that photo."
             return
         }
-        // Re-encode: drops EXIF/GPS and other metadata the photo carries.
-        guard let img = UIImage(data: data), let jpeg = img.jpegData(compressionQuality: 0.85) else {
+        guard let img = UIImage(data: data) else {
             state.error = "That photo couldn't be prepared."
+            return
+        }
+        await sendImage(img, kind: "Photo")
+    }
+
+    /// A picked or pasted image, re-encoded as JPEG: drops EXIF/GPS and other metadata it carries.
+    private func sendImage(_ img: UIImage, kind: String) async {
+        guard let jpeg = img.jpegData(compressionQuality: 0.85) else {
+            state.error = "That image couldn't be prepared."
             return
         }
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH.mm.ss"
-        await upload(name: "Photo \(f.string(from: Date())).jpg", data: jpeg)
+        await upload(name: "\(kind) \(f.string(from: Date())).jpg", data: jpeg)
     }
 
     private func setAvatar(_ item: PhotosPickerItem) async {

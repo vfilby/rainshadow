@@ -445,7 +445,7 @@ fun Composer(buffer: BufferRef, state: ComposerState, threadRoot: ChatLine?) {
         state.error?.let { Text(it, color = T.danger, fontSize = 12.sp) }
         state.notice?.let { Text(it, color = T.muted, fontSize = 12.sp) }
         Row(verticalAlignment = Alignment.Bottom) {
-            if (threadRoot == null && state.editing == null && buffer.isChat) {
+            if (state.editing == null && buffer.isChat) {
                 Box {
                     IconButton(onClick = { attach = true }) { Icon(Icons.Filled.AttachFile, "Attach", tint = T.dim) }
                     DropdownMenu(attach, onDismissRequest = { attach = false }) {

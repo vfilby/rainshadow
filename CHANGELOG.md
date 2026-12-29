@@ -8,6 +8,13 @@ release lists its commits.
 
 ## Unreleased
 
+### Paste images and attach files in threads on your phone
+
+On iPhone, pasting an image into the message box (from the edit menu, ⌘V, or a keyboard
+sticker) sends it, the same as picking a photo. The paperclip is now in thread replies too,
+on iPhone and Android, so files and photos can go into a thread. Also on iPhone, the area
+behind the keyboard's rounded corners is now the message bar's colour.
+
 ### Pictures beside nicks
 
 Members can set a picture that the desktop app, iOS, and Android show beside their nick:
