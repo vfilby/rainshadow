@@ -146,6 +146,8 @@ to post in the same place. The full list of routes and fields is in
 | `GET /v1/events` | A stream of events (server-sent events). Add `?since=<id>` to replay what you missed. |
 | `GET /v1/buffers` | The channels and direct messages the bot is in. |
 | `POST /v1/send` | Post a message: `{"buffer": …, "text": "…", "reply_to": "<message id>"}`. |
+| `POST /v1/file` | Share a file: `{"buffer": …, "name": "label.png", "data": "<base64>", "caption": "…"}`. See [Share and fetch files](#share-and-fetch-files). |
+| `POST /v1/file/get` | The bytes of a file someone shared: `{"buffer": …, "id": "<message id>"}`. |
 | `POST /v1/status` | Show what the bot is doing: `{"buffer": …, "text": "searching email"}`. See [Show that the bot is working](#show-that-the-bot-is-working). |
 | `POST /v1/history` | Earlier messages in a buffer. |
 | `POST /v1/members` | Who is in a buffer. |
@@ -215,7 +217,9 @@ Each POST carries the same JSON as a stream event, and two headers:
 
 Check the signature, and refuse old timestamps so a captured request can't be replayed. To
 answer a message, respond with `200` and `{"text": "…"}`; add `"thread": true` to reply in
-the message's thread. Any other `2xx` posts nothing. The bot's own messages aren't forwarded.
+the message's thread. To answer with files, add `"files": [{"name": "label.png", "data":
+"<base64>"}]`; the text becomes the first file's caption. Any other `2xx` posts nothing. The
+bot's own messages aren't forwarded.
 
 ```python
 import hashlib, hmac, json, os, time
@@ -249,6 +253,34 @@ HTTPServer(("127.0.0.1", 8090), Bot).serve_forever()
 
 The gateway sends events one at a time, in order, and retries a failed POST three times. A
 `4xx` answer isn't retried.
+
+### Share and fetch files
+
+A bot can share files the same way people do with `/attach`: images show inline in the apps,
+other files can be saved. Send the file base64-encoded:
+
+```sh
+curl -H "Authorization: Bearer $(cat bot-token)" -H "Content-Type: application/json" \
+  -d "{\"buffer\": {\"kind\": \"channel\", \"network\": \"…\", \"id\": \"…\"},
+       \"name\": \"label.png\", \"data\": \"$(base64 < label.png)\", \"caption\": \"Good to print?\"}" \
+  http://127.0.0.1:7880/v1/file
+```
+
+- `buffer`: the same object `/v1/send` takes.
+- `name`: the file's name. Its extension sets the type the apps show it as.
+- `data`: the file's bytes, base64 (standard alphabet). At most 64 MB before encoding.
+- `caption` (optional): text shown with the file.
+- `reply_to` (optional): a message ID. The file goes in that message's thread.
+
+The answer is `{"id": "<message id>"}`. The gateway encrypts and uploads the file before the
+message goes out, so a large file takes a moment.
+
+A message someone shares a file on has a `file` object (`name`, `mime`, `size`) in the event.
+To get its bytes, `POST /v1/file/get` with `{"buffer": …, "id": "<message id>"}`; the answer
+is the file itself, with its type as `Content-Type`. Servers keep files 14 days by default,
+so fetch them while they're there.
+
+To keep a bot from sharing or fetching files, run it with `--no-files`.
 
 ### Show that the bot is working
 
@@ -296,6 +328,7 @@ By default the API covers everything the bot is in. To narrow it, pass these to 
 | `--channel '#ci'` | Only these channels (repeatable). `#name` covers the listed channel and any secret channel of that name; `#name~tag` covers one secret channel. Network and status buffers are left out. |
 | `--no-queries` | Leave direct messages out. |
 | `--read-only` | Refuse every route that posts or changes anything. |
+| `--no-files` | Refuse the file routes (`403 no_files`), and drop files from forward-mode answers. |
 
 These limit the API, not the gateway. The gateway still decrypts and stores everything in
 every channel the bot was added to, so add the bot only where it's needed.

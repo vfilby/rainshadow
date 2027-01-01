@@ -1978,6 +1978,8 @@ of at least 32 characters (`--token-file`, `RAINSHADOW_BOT_TOKEN`), on `--listen
 | `POST /v1/thread` | `{buffer, root}` | the thread's lines |
 | `POST /v1/members` | `{buffer}` | `MemberDto`s |
 | `POST /v1/send` | `{buffer, text, reply_to?, action?}` | `{id}` |
+| `POST /v1/file` | `{buffer, name, data, caption?, reply_to?}` | share a file (§8.8), `data` base64: `{id}` |
+| `POST /v1/file/get` | `{buffer, id}` | the bytes of the file on line `id`, `Content-Type` its `mime` |
 | `POST /v1/status` | `{buffer, text: string\|null, thread?}` | the bot's activity line (below): `{}`; 429 `rate_limited` |
 | `POST /v1/edit`, `/v1/react`, `/v1/topic` | | as the commands |
 | `POST /v1/join` | `{network?, name}` | join a listed channel |
@@ -1997,7 +1999,8 @@ other's "thinking…" would loop).
 **Scope.** `--channel <name>` (repeatable) limits the API to those channels: `#name`
 matches the listed channel and any secret channel of that name, `#name~tag` one channel.
 With a list, network and status buffers are out too. `--no-queries` leaves direct messages
-out; `--read-only` refuses every write route (403 `read_only`). Out-of-scope buffers answer
+out; `--read-only` refuses every write route (403 `read_only`); `--no-files` refuses both file
+routes (403 `no_files`) and drops the files from forward-mode answers. Out-of-scope buffers answer
 403 `out_of_scope`, their events are dropped before numbering, and `join` refuses an
 out-of-scope name before joining. The scope limits what the API hands out, not what the
 gateway decrypts and stores: it is a member of every channel it was added to.
@@ -2006,8 +2009,9 @@ gateway decrypts and stores: it is a member of every channel it was added to.
 (the same JSON) to the URL, in order, except the bot's own lines, with
 `X-Rainshadow-Timestamp: <unix seconds>` and `X-Rainshadow-Signature: sha256=<hex
 HMAC-SHA256(s, "<ts>.<body>")>`. A `2xx` answer to a message whose body is `{"text": …,
-"thread"?: bool, "action"?: bool}` is posted in the same buffer (in the message's thread with
-`thread`). Server errors and timeouts are retried three times; a `4xx` is not. With
+"thread"?: bool, "action"?: bool, "files"?: [{name, data}]}` is posted in the same buffer (in
+the message's thread with `thread`); with `files` each is shared (`data` base64) and `text`
+is the first one's caption, unless `action`, which posts it on its own. Server errors and timeouts are retried three times; a `4xx` is not. With
 `--forward-status`, the gateway sets the bot's activity line to "thinking…" in the message's
 buffer while the URL works on someone else's message (repeated every 15 s), and clears it if
 no answer is posted (an answer clears it by itself).

@@ -10,6 +10,8 @@
 //! * [`router`] is the API, behind one bearer token.
 //! * [`forward`] POSTs each event to a URL instead, signed with HMAC-SHA256, and posts the
 //!   reply it gets back, for bot programs that are a single web handler.
+//! * `POST /v1/file` shares a file and `POST /v1/file/get` fetches one, unless the scope
+//!   says `no_files`.
 //! * `POST /v1/status` sets the bot's activity line ("thinking…"), through a
 //!   [`StatusLimiter`] that coalesces bursts.
 //!
@@ -66,6 +68,9 @@ pub struct Scope {
     pub no_queries: bool,
     /// Nothing is sent: the write routes answer 403.
     pub read_only: bool,
+    /// No files are shared or fetched: the file routes answer 403, and forward mode drops
+    /// the files in an answer.
+    pub no_files: bool,
 }
 
 impl Scope {
@@ -283,6 +288,13 @@ impl Gateway {
             return Err(ApiError::out_of_scope());
         }
         Ok(b)
+    }
+
+    fn files_ok(&self) -> Result<(), ApiError> {
+        if self.scope.no_files {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, "no_files", "this gateway doesn't share or fetch files"));
+        }
+        Ok(())
     }
 
     fn writable(&self) -> Result<(), ApiError> {
@@ -503,6 +515,8 @@ pub fn router(gw: Arc<Gateway>, token: String) -> Router {
         .route("/v1/thread", post(thread))
         .route("/v1/members", post(members))
         .route("/v1/send", post(send))
+        .route("/v1/file", post(send_file).layer(axum::extract::DefaultBodyLimit::max(FILE_UPLOAD_MAX)))
+        .route("/v1/file/get", post(get_file))
         .route("/v1/status", post(status))
         .route("/v1/edit", post(edit))
         .route("/v1/react", post(react))
@@ -547,6 +561,7 @@ struct MeResp {
     /// The channel allowlist, if any.
     channels: Option<Vec<String>>,
     queries: bool,
+    files: bool,
 }
 
 async fn me(State(gw): State<Arc<Gateway>>) -> Json<MeResp> {
@@ -557,6 +572,7 @@ async fn me(State(gw): State<Arc<Gateway>>) -> Json<MeResp> {
         read_only: gw.scope.read_only,
         channels: gw.scope.channels.clone(),
         queries: !gw.scope.no_queries,
+        files: !gw.scope.no_files,
     })
 }
 
@@ -727,6 +743,66 @@ async fn send(State(gw): State<Arc<Gateway>>, Json(r): Json<SendReq>) -> ApiResu
     Ok(Json(IdResp { id: id.to_hex() }))
 }
 
+/// Largest `POST /v1/file` body: the biggest file, in base64, with room for the rest.
+pub const FILE_UPLOAD_MAX: usize = (rainshadow_core::files::MAX_FILE_SIZE as usize).div_ceil(3) * 4 + 64 * 1024;
+
+#[derive(Deserialize)]
+struct FileReq {
+    buffer: BufferRef,
+    /// Shown to members and used when they save it; the type follows its extension.
+    name: String,
+    /// The file's bytes, base64 (standard alphabet, padded).
+    data: String,
+    #[serde(default)]
+    caption: String,
+    /// A message ID (64 hex): share it in that message's thread.
+    reply_to: Option<String>,
+}
+
+/// Share a file in a buffer (SPEC §8.8), as `/attach` does: at most
+/// `rainshadow_core::files::MAX_FILE_SIZE`, uploaded encrypted before the message goes out.
+async fn send_file(State(gw): State<Arc<Gateway>>, Json(r): Json<FileReq>) -> ApiResult<IdResp> {
+    gw.writable()?;
+    gw.files_ok()?;
+    let b = gw.buffer(&r.buffer).await?;
+    let reply_to = r.reply_to.as_deref().map(msgid_from_str).transpose()?;
+    let bytes = decode_file(&r.data)?;
+    let id = gw.client.send_file_bytes(&b, &r.name, bytes, &r.caption, reply_to).await?;
+    gw.status.spoke(&b);
+    Ok(Json(IdResp { id: id.to_hex() }))
+}
+
+fn decode_file(data: &str) -> Result<Vec<u8>, ApiError> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|_| ApiError::invalid("data isn't base64"))?;
+    if bytes.is_empty() {
+        return Err(ApiError::invalid("the file is empty"));
+    }
+    Ok(bytes)
+}
+
+#[derive(Deserialize)]
+struct FileGetReq {
+    buffer: BufferRef,
+    /// The line the file was shared on (64 hex).
+    id: String,
+}
+
+/// The bytes of the file shared on a line; its name and type are in the line's `file`.
+async fn get_file(State(gw): State<Arc<Gateway>>, Json(r): Json<FileGetReq>) -> Result<Response, ApiError> {
+    gw.files_ok()?;
+    let b = gw.buffer(&r.buffer).await?;
+    let id = msgid_from_str(&r.id)?;
+    let info = gw.client.file_info(&b, id).await?;
+    let bytes = gw.client.fetch_file(&b, id).await?;
+    // The type is the sharer's claim; an odd one is sent as plain bytes.
+    let mime = axum::http::HeaderValue::from_str(&info.mime)
+        .unwrap_or(axum::http::HeaderValue::from_static("application/octet-stream"));
+    Ok(([(header::CONTENT_TYPE, mime)], bytes).into_response())
+}
+
 #[derive(Deserialize)]
 struct StatusReq {
     buffer: BufferRef,
@@ -891,6 +967,16 @@ struct ForwardReply {
     thread: bool,
     #[serde(default)]
     action: bool,
+    /// Files to share with the answer; `text`, if any, is the first one's caption.
+    #[serde(default)]
+    files: Vec<ForwardFile>,
+}
+
+#[derive(Deserialize)]
+struct ForwardFile {
+    name: String,
+    /// base64
+    data: String,
 }
 
 /// The signature header's value for `body` sent at `ts`.
@@ -951,23 +1037,10 @@ pub fn forward(gw: Arc<Gateway>, fwd: Forward) -> tokio::task::JoinHandle<()> {
                 }
             };
             let answered = match (&o.reply_to, reply.as_deref().map(serde_json::from_slice::<ForwardReply>)) {
-                (Some((buffer, id)), Some(Ok(r))) if !r.text.is_empty() && !gw.scope.read_only => {
-                    let reply_to = r.thread.then_some(*id);
-                    let sent = if r.action {
-                        gw.client.send_action(buffer, &r.text, reply_to).await
-                    } else {
-                        gw.client.send(buffer, &r.text, reply_to).await
-                    };
-                    match sent {
-                        Ok(_) => {
-                            gw.status.spoke(buffer);
-                            true
-                        }
-                        Err(e) => {
-                            tracing::warn!("couldn't post the bot program's reply: {e}");
-                            false
-                        }
-                    }
+                (Some((buffer, id)), Some(Ok(r)))
+                    if (!r.text.is_empty() || !r.files.is_empty()) && !gw.scope.read_only =>
+                {
+                    post_reply(&gw, buffer, *id, r).await
                 }
                 _ => false,
             };
@@ -980,6 +1053,48 @@ pub fn forward(gw: Arc<Gateway>, fwd: Forward) -> tokio::task::JoinHandle<()> {
             }
         }
     })
+}
+
+/// Post a forwarded message's answer; whether anything went out.
+async fn post_reply(gw: &Gateway, buffer: &BufferId, id: MsgId, r: ForwardReply) -> bool {
+    let reply_to = r.thread.then_some(id);
+    let files = if gw.scope.no_files && !r.files.is_empty() {
+        tracing::warn!("forward: dropped {} file(s) from the answer: this gateway doesn't share files", r.files.len());
+        Vec::new()
+    } else {
+        r.files
+    };
+    let mut caption = r.text;
+    let mut posted = false;
+    if files.is_empty() || r.action {
+        if !caption.is_empty() {
+            let sent = if r.action {
+                gw.client.send_action(buffer, &caption, reply_to).await
+            } else {
+                gw.client.send(buffer, &caption, reply_to).await
+            };
+            match sent {
+                Ok(_) => posted = true,
+                Err(e) => tracing::warn!("couldn't post the bot program's reply: {e}"),
+            }
+        }
+        caption = String::new();
+    }
+    for f in files {
+        let sent = match decode_file(&f.data) {
+            Ok(bytes) => gw.client.send_file_bytes(buffer, &f.name, bytes, &caption, reply_to).await.map_err(|e| e.to_string()),
+            Err(e) => Err(e.body.message),
+        };
+        match sent {
+            Ok(_) => posted = true,
+            Err(e) => tracing::warn!("couldn't share {} from the bot program's reply: {e}", f.name),
+        }
+        caption = String::new();
+    }
+    if posted {
+        gw.status.spoke(buffer);
+    }
+    posted
 }
 
 async fn post_with_retry(http: &reqwest::Client, fwd: &Forward, body: &[u8]) -> Option<Vec<u8>> {

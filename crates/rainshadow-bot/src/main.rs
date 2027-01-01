@@ -85,6 +85,9 @@ enum Cmd {
         /// Never send anything: the API only reads.
         #[arg(long)]
         read_only: bool,
+        /// Don't share or fetch files through the API (or in forward-mode answers).
+        #[arg(long, env = "RAINSHADOW_BOT_NO_FILES", value_parser = clap::builder::FalseyValueParser::new())]
+        no_files: bool,
         /// Join these listed channels on start, if the bot isn't in them. Repeatable.
         #[arg(long = "join", value_name = "NAME")]
         join: Vec<String>,
@@ -243,6 +246,7 @@ async fn run(args: &Args, client: Arc<Client>) -> anyhow::Result<()> {
         channels,
         no_queries,
         read_only,
+        no_files,
         join,
         forward,
         forward_secret,
@@ -270,6 +274,7 @@ async fn run(args: &Args, client: Arc<Client>) -> anyhow::Result<()> {
         channels: (!channels.is_empty()).then(|| channels.clone()),
         no_queries: *no_queries,
         read_only: *read_only,
+        no_files: *no_files,
     };
     // Compose passes unset variables as empty strings: empty means none given.
     if let Some(path) = avatar.as_ref().filter(|p| !p.as_os_str().is_empty()) {

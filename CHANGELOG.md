@@ -8,6 +8,14 @@ release lists its commits.
 
 ## Unreleased
 
+### Bots can share files
+
+The bot gateway can now share and fetch files. A bot program shares one with `POST /v1/file`
+(the file base64, a name and an optional caption) and gets the bytes of a file someone shared
+with `POST /v1/file/get`. In forward mode, an answer can carry `"files"`. Files are on by
+default; run the gateway with `--no-files` (`RAINSHADOW_BOT_NO_FILES=true`) to refuse them.
+See [Bots](https://github.com/vfilby/rainshadow/wiki/Bots#share-and-fetch-files).
+
 ### Paste images and attach files in threads on your phone
 
 On iPhone, pasting an image into the message box (from the edit menu, ⌘V, or a keyboard

@@ -526,3 +526,108 @@ async fn the_bot_api_sets_and_clears_its_picture() {
     assert!(s.alice.whois(s.net, "orcabot").await.unwrap().avatar.is_none());
     s.bot.shutdown().await.unwrap();
 }
+
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bot_program_shares_and_fetches_files() {
+    let s = setup().await;
+    s.bot.join_channel(s.net, "#ci").await.unwrap();
+    poll(&[&s.alice, &s.bot]).await;
+    let gw = Gateway::new(s.bot.clone(), Scope::default()).await;
+    gw.spawn_pump();
+    s.bot.start();
+    let url = serve(gw).await;
+    let http = reqwest::Client::new();
+    let ci = rainshadow_dto::BufferRef::from(&s.ci);
+
+    // The bot shares a picture with a caption; alice gets the same bytes.
+    let png = b"\x89PNG\r\n\x1a\nnot really a picture, but orca-shaped".to_vec();
+    let (code, r) = post(
+        &http,
+        &url,
+        "/v1/file",
+        json!({"buffer": ci, "name": "ski_tuning_preview.png", "data": b64(&png), "caption": "good to print?"}),
+    )
+    .await;
+    assert_eq!(code, 200, "{r}");
+    let line = wait_line(&s.alice, &s.ci, |l| l.file.is_some()).await;
+    assert_eq!(line.id.unwrap().to_hex(), r["id"].as_str().unwrap());
+    assert_eq!(line.text, "good to print?");
+    assert_eq!(line.file.as_ref().unwrap().name, "ski_tuning_preview.png");
+    assert_eq!(s.alice.fetch_file(&s.ci, line.id.unwrap()).await.unwrap(), png);
+
+    // alice shares one; the bot program fetches its bytes.
+    let id = s.alice.send_file_bytes(&s.ci, "pods.txt", b"jpod, lpod".to_vec(), "", None).await.unwrap();
+    for _ in 0..50 {
+        if s.bot.file_info(&s.ci, id).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let r = http
+        .post(format!("{url}/v1/file/get"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"buffer": ci, "id": id.to_hex()}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/plain"));
+    assert_eq!(&r.bytes().await.unwrap()[..], b"jpod, lpod");
+
+    // Bad input is a 400, not a 500.
+    let (code, _) = post(&http, &url, "/v1/file", json!({"buffer": ci, "name": "x", "data": "!!"})).await;
+    assert_eq!(code, 400);
+
+    // With no_files (or read-only) the file routes are refused.
+    let nf = serve(Gateway::new(s.bot.clone(), Scope { no_files: true, ..Default::default() }).await).await;
+    let (code, err) = post(&http, &nf, "/v1/file", json!({"buffer": ci, "name": "a.txt", "data": b64(b"a")})).await;
+    assert_eq!((code, err["kind"].as_str()), (403, Some("no_files")));
+    let (code, err) = post(&http, &nf, "/v1/file/get", json!({"buffer": ci, "id": id.to_hex()})).await;
+    assert_eq!((code, err["kind"].as_str()), (403, Some("no_files")));
+    let me: Value = http.get(format!("{nf}/v1/me")).bearer_auth(TOKEN).send().await.unwrap().json().await.unwrap();
+    assert_eq!(me["files"], false);
+    let ro = serve(Gateway::new(s.bot.clone(), Scope { read_only: true, ..Default::default() }).await).await;
+    let (code, _) = post(&http, &ro, "/v1/file", json!({"buffer": ci, "name": "a.txt", "data": b64(b"a")})).await;
+    assert_eq!(code, 403);
+    s.bot.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forward_mode_answers_with_a_file() {
+    let s = setup().await;
+    s.bot.join_channel(s.net, "#ci").await.unwrap();
+    poll(&[&s.alice, &s.bot]).await;
+    let app = axum::Router::new().route(
+        "/hook",
+        axum::routing::post(move |body: Bytes| async move {
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            if v["event"]["type"] == "line" && v["event"]["line"]["text"] == "!label" {
+                let files = json!([{"name": "label.png", "data": b64(b"label bytes")}]);
+                return (axum::http::StatusCode::OK, json!({"text": "preview", "thread": true, "files": files}).to_string());
+            }
+            (axum::http::StatusCode::NO_CONTENT, String::new())
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook = format!("http://{}/hook", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let gw = Gateway::new(s.bot.clone(), Scope::default()).await;
+    gw.spawn_pump();
+    rainshadow_bot::forward(gw, Forward { url: hook, secret: zeroize::Zeroizing::new(FWD_SECRET.to_vec()), status: false });
+    s.bot.start();
+
+    let ask = s.alice.send(&s.ci, "!label", None).await.unwrap();
+    // One message: the file, with the text as its caption, in the thread.
+    let line = wait_line(&s.alice, &s.ci, |l| l.file.is_some()).await;
+    assert_eq!(line.text, "preview");
+    assert_eq!(line.reply_to, Some(ask));
+    assert_eq!(s.alice.fetch_file(&s.ci, line.id.unwrap()).await.unwrap(), b"label bytes");
+    let lines = s.alice.history(&s.ci, 200).await.unwrap();
+    assert!(!lines.iter().any(|l| l.text == "preview" && l.file.is_none()), "no separate text message");
+    s.bot.shutdown().await.unwrap();
+}
