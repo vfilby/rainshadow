@@ -241,7 +241,7 @@ test.describe("conversation", () => {
     await follow.click();
     await expect(follow).toHaveAttribute("aria-pressed", before === "true" ? "false" : "true");
     await expect(page.getByTestId("thread-composer")).toHaveAttribute("placeholder", "Reply to the thread");
-    await expect(panel).toContainText("replies stay here · #general sees the count");
+    await expect(panel).toContainText("replies stay in the thread · the conversation shows a reply count");
   });
 
   test("composer stays clear: no chip or standing hints; audience line only when it changed", async ({ page }) => {

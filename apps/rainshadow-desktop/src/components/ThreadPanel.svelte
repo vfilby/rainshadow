@@ -110,7 +110,7 @@
         </div>
       {/if}
       {#if replies.length === 0}
-        <p class="empty">No replies yet. Replies stay here; {where || "the channel"} sees only the count.</p>
+        <p class="empty">No replies yet. Replies stay in the thread; the conversation shows a reply count.</p>
       {/if}
       <div class="replies">
         {#each rows as row (row.key)}
@@ -132,7 +132,7 @@
     buffer={thread.buffer}
     threadRoot={thread.root}
     placeholder="Reply to the thread"
-    hint={`replies stay here · ${where || "the channel"} sees the count`}
+    hint="replies stay in the thread · the conversation shows a reply count"
   />
 </aside>
 

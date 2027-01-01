@@ -805,7 +805,7 @@ fn draw_thread(f: &mut Frame, app: &mut App, area: Rect, split: bool, hit: &mut 
     let entries: Vec<Entry> = t.lines.iter().map(|l| Entry::backend(l.clone())).collect();
     let lookup = lookup_of(t.lines.iter());
     let mut rows = render_entries(entries[..1.min(entries.len())].iter(), &lookup, app, width, true, None);
-    rows.push((dim_rule("── replies stay here · the channel sees the count ", width), RowHit::default()));
+    rows.push((dim_rule("── replies stay in the thread ", width), RowHit::default()));
     if entries.len() > 1 {
         rows.extend(render_entries(entries[1..].iter(), &lookup, app, width, true, None));
     } else {
@@ -1647,7 +1647,7 @@ mod tests {
         let all = s.join("\n");
         // wide terminal: the thread sits beside the channel, with the input on it
         assert!(find(&s, "thread · 4 replies · following · typing"), "{all}");
-        assert!(find(&s, "── replies stay here"), "{all}");
+        assert!(find(&s, "── replies stay in the thread"), "{all}");
         assert!(find(&s, "checking now"), "{all}");
         assert!(find(&s, "[tahlequah@jpod → thread] "), "{all}");
         // typing in a thread replies to its root

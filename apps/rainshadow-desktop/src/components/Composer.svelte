@@ -41,7 +41,7 @@
     threadRoot?: string | null;
     main?: boolean;
     placeholder?: string;
-    /** What a send does here (thread: "replies stay here · #general sees the count"). */
+    /** What a send does here (thread: "replies stay in the thread · the conversation shows a reply count"). */
     hint?: string | null;
   } = $props();
 
