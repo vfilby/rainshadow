@@ -2,13 +2,15 @@
   Sidebar (REDESIGN §2.1; nav P2, P3; keys P1; trust P10). Top to bottom: Jump (⌘K), Catch-up
   (⌘0, the GUI's buffer 0), For you (what needs me, with why), then one band per network ("as
   tahlequah @", local colour, rain when its server is out of reach) over a flat numbered list:
-  channels (secret ones with a lock in place of `#`, and their faint tag), groups as a faint
+  channels (secret ones with a lock in place of `#`, and their faint tag), sections as a faint
   inline divider, then DMs in nick colour. Counts only for what's for you; ordinary unread is
   bold + a dot; quiet is dim. The horizon at the foot is the connection indicator.
+  Arranging (SPEC §8.10, private to me, on all my devices): drag channels, section dividers
+  and network bands; right-click a channel or a divider for the same moves from a menu.
 -->
 <script lang="ts">
   import { here, keys } from "../lib/platform";
-  import { bufferKey } from "../lib/api";
+  import { bufferKey, type BufferRef } from "../lib/api";
   import { nickColorVar } from "../lib/format";
   import { errText, type BufView } from "../lib/state/app.svelte";
   import { useApp } from "../lib/state/context";
@@ -33,6 +35,7 @@
 
   function onWindowClick(e: MouseEvent) {
     if (menuFor && !(e.target as HTMLElement).closest(".net-menu, .net-more")) menuFor = null;
+    if (chanMenu && !(e.target as HTMLElement).closest(".chan-menu")) chanMenu = null;
   }
 
   async function cancelJoin(id: string) {
@@ -64,20 +67,127 @@
 
   function menuAct(f: () => void) {
     menuFor = null;
+    chanMenu = null;
     f();
+  }
+
+  // ----- arranging my sidebar (SPEC §8.10) -----
+
+  type Drag =
+    | { kind: "channel"; id: BufferRef & { kind: "channel" } }
+    | { kind: "section"; network: string; name: string }
+    | { kind: "network"; id: string };
+  let drag = $state<Drag | null>(null);
+  /** Where a drop would land: a target key and which side of it. */
+  let dropAt = $state<{ key: string; after: boolean } | null>(null);
+  /** Right-click menu: a channel row (`key`) or a section divider (`network/name`). */
+  let chanMenu = $state<{ kind: "channel"; key: string } | { kind: "section"; key: string } | null>(null);
+
+  function after(e: DragEvent): boolean {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    return e.clientY > r.top + r.height / 2;
+  }
+
+  function startDrag(e: DragEvent, d: Drag) {
+    drag = d;
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", "");
+    }
+  }
+
+  function endDrag() {
+    drag = null;
+    dropAt = null;
+  }
+
+  function over(e: DragEvent, key: string, ok: boolean, side = true) {
+    if (!ok) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    dropAt = { key, after: side && after(e) };
+  }
+
+  /** The channel after `b` in its section (null: it's the last). */
+  function nextInSection(s: (typeof app.sidebar)[number], b: BufView): BufferRef | null {
+    const g = s.groups.find((x) => x.channels.includes(b));
+    const i = g ? g.channels.indexOf(b) : -1;
+    return g?.channels[i + 1]?.dto.id ?? null;
+  }
+
+  function dropOnRow(e: DragEvent, s: (typeof app.sidebar)[number], b: BufView) {
+    const d = drag;
+    const side = after(e);
+    endDrag();
+    if (d?.kind !== "channel" || bufferKey(d.id) === bufferKey(b.dto.id)) return;
+    e.preventDefault();
+    const before = side ? nextInSection(s, b) : b.dto.id;
+    void app.arrange((be) => be.moveChannel(d.id, b.dto.section ?? "", before));
+  }
+
+  function dropOnSection(e: DragEvent, s: (typeof app.sidebar)[number], g: (typeof s.groups)[number]) {
+    const d = drag;
+    const side = after(e);
+    endDrag();
+    e.preventDefault();
+    if (d?.kind === "channel") {
+      // Onto a divider: first in that section.
+      void app.arrange((be) => be.moveChannel(d.id, g.name ?? "", g.channels[0]?.dto.id ?? null));
+    } else if (d?.kind === "section" && g.name !== null && d.name !== g.name) {
+      const named = s.groups.filter((x) => x.name !== null);
+      const before = side ? (named[named.indexOf(g) + 1]?.name ?? null) : g.name;
+      void app.arrange((be) => be.moveSection(s.net.id, d.name, before));
+    }
+  }
+
+  function dropOnNetwork(e: DragEvent, i: number) {
+    const d = drag;
+    const side = after(e);
+    endDrag();
+    if (d?.kind !== "network") return;
+    e.preventDefault();
+    const nets = app.sidebar.map((x) => x.net.id);
+    const before = side ? (nets[i + 1] ?? null) : nets[i]!;
+    if (before === d.id) return;
+    void app.arrange((be) => be.moveNetwork(d.id, before));
+  }
+
+  function sameNet(id: string): boolean {
+    return (drag?.kind === "channel" && drag.id.network === id) || (drag?.kind === "section" && drag.network === id);
+  }
+
+  /** "New section…" / "Rename section…": the composer takes it from here, like Change nick…. */
+  function sectionCommand(b: BufView, text: string) {
+    select(b);
+    app.requestComposer({ text });
   }
 </script>
 
 <svelte:window onclick={onWindowClick} />
 
-{#snippet row(b: BufView)}
+{#snippet row(b: BufView, s?: (typeof app.sidebar)[number])}
   {@const k = bufferKey(b.dto.id)}
   {@const notify = shell.notifyOf(b)}
   {@const mark = sidebarMark(b.dto, notify)}
   {@const isChan = b.dto.id.kind === "channel"}
   {@const t = isChan ? split(b.dto.title) : { name: b.dto.title, tag: null }}
+  {@const id = b.dto.id}
   <button
     class="row"
+    class:drop-before={dropAt?.key === k && !dropAt.after}
+    class:drop-after={dropAt?.key === k && dropAt.after}
+    draggable={isChan}
+    ondragstart={(e) => id.kind === "channel" && startDrag(e, { kind: "channel", id })}
+    ondragend={endDrag}
+    ondragover={(e) => s && over(e, k, drag?.kind === "channel" && sameNet(s.net.id))}
+    ondragleave={() => dropAt?.key === k && (dropAt = null)}
+    ondrop={(e) => s && dropOnRow(e, s, b)}
+    oncontextmenu={(e) => {
+      if (!isChan) return;
+      e.preventDefault();
+      menuFor = null;
+      chanMenu = { kind: "channel", key: k };
+    }}
     class:active={k === app.currentKey}
     class:unread={b.dto.unread > 0 && notify !== "quiet"}
     class:quiet={notify === "quiet"}
@@ -105,6 +215,22 @@
       <span class="word" title="invite-only: listed, but only members can add people" data-testid="invite-only-{b.dto.title}">invite</span>
     {/if}
   </button>
+  {#if s && id.kind === "channel" && chanMenu?.kind === "channel" && chanMenu.key === k}
+    {@const sections = s.groups.map((g) => g.name).filter((n): n is string => n !== null && n !== b.dto.section)}
+    <div class="net-menu chan-menu" role="menu" aria-label="Arrange {b.dto.title}" data-testid="chan-menu-{b.dto.title}">
+      <button role="menuitem" onclick={() => menuAct(() => void app.arrange((be) => be.stepChannel(id, true)))}>Move up</button>
+      <button role="menuitem" onclick={() => menuAct(() => void app.arrange((be) => be.stepChannel(id, false)))}>Move down</button>
+      <hr />
+      <span class="menu-label">move to a section, yours only</span>
+      {#each sections as name (name)}
+        <button role="menuitem" onclick={() => menuAct(() => void app.arrange((be) => be.moveChannel(id, name, null)))}>{name}</button>
+      {/each}
+      {#if b.dto.section}
+        <button role="menuitem" onclick={() => menuAct(() => void app.arrange((be) => be.moveChannel(id, "", null)))}>No section</button>
+      {/if}
+      <button role="menuitem" onclick={() => menuAct(() => sectionCommand(b, "/section "))}>New section…</button>
+    </div>
+  {/if}
 {/snippet}
 
 <nav class="sidebar" data-region="sidebar" aria-label="Networks and buffers">
@@ -163,14 +289,26 @@
       </section>
     {/if}
 
-    {#each app.sidebar as s (s.net.id)}
+    {#each app.sidebar as s, si (s.net.id)}
       {@const status = app.serverStatus[s.net.server_url]}
       {@const serverVersion = app.serverVersion(s.net.server_url)}
       {@const serverUpdate = app.serverUpdate(s.net.server_url)}
       {@const serverHost = s.net.server_url.replace(/^https?:\/\//, "")}
       {@const netActive = !!s.netBuf && bufferKey(s.netBuf.dto.id) === app.currentKey}
       <section class="net" aria-label="Network {s.net.name}" style:--network-color={shell.netColor(s.net.id)}>
-        <div class="band" class:active={netActive}>
+        <div
+          class="band"
+          class:active={netActive}
+          class:drop-before={dropAt?.key === s.net.id && !dropAt.after}
+          class:drop-after={dropAt?.key === s.net.id && dropAt.after}
+          draggable="true"
+          role="group"
+          ondragstart={(e) => startDrag(e, { kind: "network", id: s.net.id })}
+          ondragend={endDrag}
+          ondragover={(e) => over(e, s.net.id, drag?.kind === "network")}
+          ondragleave={() => dropAt?.key === s.net.id && (dropAt = null)}
+          ondrop={(e) => dropOnNetwork(e, si)}
+        >
           <button
             class="band-name"
             data-testid="net-{s.net.name}"
@@ -235,6 +373,20 @@
                   })}>Change nick…</button
               >
               <button role="menuitem" onclick={() => menuAct(() => app.open({ kind: "privacy", network: s.net.id }))}>What the server sees</button>
+              <hr />
+              <span class="menu-label">your sidebar, on all your devices</span>
+              <button role="menuitem" disabled={si === 0} onclick={() => menuAct(() => void app.arrange((be) => be.stepNetwork(s.net.id, true)))}>Move {s.net.name} up</button>
+              <button role="menuitem" disabled={si === app.sidebar.length - 1} onclick={() => menuAct(() => void app.arrange((be) => be.stepNetwork(s.net.id, false)))}>Move {s.net.name} down</button>
+              <button
+                role="menuitem"
+                onclick={() =>
+                  menuAct(() =>
+                    void app.arrange(async (be) => {
+                      await be.resetLayout(s.net.id);
+                      app.toast(`${s.net.name}: back to the shared groups, on all your devices`);
+                    }),
+                  )}>Reset my sections</button
+              >
               <div class="swatches" role="group" aria-label="Colour for {s.net.name} ({here()} only)">
                 <span class="label">colour, {here()} only</span>
                 <span class="sw-row">
@@ -257,27 +409,68 @@
           {/if}
         </div>
 
-        <h3 class="label sub" data-testid="sub-channels-{s.net.name}">
+        <h3
+          class="label sub"
+          class:drop-after={dropAt?.key === `${s.net.id}/` && drag?.kind === "channel"}
+          data-testid="sub-channels-{s.net.name}"
+          ondragover={(e) => over(e, `${s.net.id}/`, drag?.kind === "channel" && sameNet(s.net.id), false)}
+          ondragleave={() => dropAt?.key === `${s.net.id}/` && (dropAt = null)}
+          ondrop={(e) => {
+            const d = drag;
+            endDrag();
+            const first = s.groups[0]?.name === null ? (s.groups[0].channels[0]?.dto.id ?? null) : null;
+            if (d?.kind === "channel") void app.arrange((be) => be.moveChannel(d.id, "", first));
+          }}
+        >
           <span>channels</span>
           <button class="sub-add" aria-label="New channel in {s.net.name}" title="New channel" onclick={() => app.open({ kind: "new_channel", network: s.net.id })}><Icon name="plus" size={11} /></button>
         </h3>
         {#each s.groups as g (g.key ?? "")}
           {@const foldable = g.key !== null && g.channels.length > 5}
           {@const folded = foldable && app.groupCollapsed(g.key)}
-          {#if g.key !== null}
+          {#if g.key !== null && g.name !== null}
             {@const key = g.key}
-            {#if foldable}
-              <button class="divider" aria-expanded={!folded} data-testid="group-{s.net.name}-{g.name}" onclick={() => app.toggleGroup(key)}>
-                <span class="caret" class:folded><Icon name="chevron" size={11} /></span><span>{g.name}</span><span class="line"></span>
-              </button>
-            {:else}
-              <div class="divider" data-testid="group-{s.net.name}-{g.name}"><span>{g.name}</span><span class="line"></span></div>
-            {/if}
+            {@const name = g.name}
+            {@const named = s.groups.filter((x) => x.name !== null)}
+            <div
+              class="section-head"
+              class:drop-before={dropAt?.key === key && !dropAt.after}
+              class:drop-after={dropAt?.key === key && dropAt.after}
+              draggable="true"
+              role="group"
+              ondragstart={(e) => startDrag(e, { kind: "section", network: s.net.id, name })}
+              ondragend={endDrag}
+              ondragover={(e) => over(e, key, sameNet(s.net.id), drag?.kind === "section")}
+              ondragleave={() => dropAt?.key === key && (dropAt = null)}
+              ondrop={(e) => dropOnSection(e, s, g)}
+              oncontextmenu={(e) => {
+                e.preventDefault();
+                menuFor = null;
+                chanMenu = { kind: "section", key };
+              }}
+            >
+              {#if foldable}
+                <button class="divider" aria-expanded={!folded} data-testid="group-{s.net.name}-{g.name}" onclick={() => app.toggleGroup(key)}>
+                  <span class="caret" class:folded><Icon name="chevron" size={11} /></span><span>{g.name}</span><span class="line"></span>
+                </button>
+              {:else}
+                <div class="divider" data-testid="group-{s.net.name}-{g.name}"><span>{g.name}</span><span class="line"></span></div>
+              {/if}
+              {#if chanMenu?.kind === "section" && chanMenu.key === key}
+                {@const first = g.channels[0]!}
+                <div class="net-menu chan-menu" role="menu" aria-label="Arrange section {name}" data-testid="section-menu-{s.net.name}-{name}">
+                  <span class="menu-label">your section, on all your devices</span>
+                  <button role="menuitem" disabled={named[0] === g} onclick={() => menuAct(() => void app.arrange((be) => be.stepSection(s.net.id, name, true)))}>Move section up</button>
+                  <button role="menuitem" disabled={named.at(-1) === g} onclick={() => menuAct(() => void app.arrange((be) => be.stepSection(s.net.id, name, false)))}>Move section down</button>
+                  <button role="menuitem" onclick={() => menuAct(() => sectionCommand(first, "/section rename "))}>Rename section…</button>
+                </div>
+              {/if}
+            </div>
           {/if}
           {#each g.channels as b (bufferKey(b.dto.id))}
-            <!-- a folded group still shows the channel you're in -->
+            <!-- a folded section still shows the channel you're in -->
             {#if !folded || bufferKey(b.dto.id) === app.currentKey}
-              {@render row(b)}
+              <div class="row-wrap">{@render row(b, s)}</div>
             {/if}
           {/each}
         {/each}
@@ -604,6 +797,31 @@
   }
   .net-menu .danger {
     color: var(--danger);
+  }
+  .net-menu > button:disabled {
+    color: var(--fg-faint);
+    background: transparent;
+  }
+  .menu-label {
+    padding: 4px 10px 2px;
+    font-size: var(--text-sm);
+    color: var(--fg-dim);
+  }
+  .row-wrap,
+  .section-head {
+    position: relative;
+  }
+  .chan-menu {
+    top: 26px;
+    left: 22px;
+    right: auto;
+  }
+  /* Where a dragged channel, section or network would land. */
+  .drop-before {
+    box-shadow: inset 0 2px 0 var(--accent);
+  }
+  .drop-after {
+    box-shadow: inset 0 -2px 0 var(--accent);
   }
   .net-menu hr {
     width: 100%;

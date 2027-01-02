@@ -221,6 +221,22 @@ export interface Backend {
   /** Sidebar group every member sees; null or "" = ungrouped. */
   setChannelGroup(channel: BufferRef, group: string | null): Promise<void>;
 
+  // my sidebar layout (SPEC §8.10): private, on all my devices; buffer_updated / network_updated
+  // events bring each new `section` and `sort`
+  /** Into my section `section` ("" = the unnamed one at the top; a new name makes a section),
+   *  before `before` if that's in the same section, else last. */
+  moveChannel(channel: BufferRef, section: string, before: BufferRef | null): Promise<void>;
+  /** One place up or down, into the next section past either end of its own. */
+  stepChannel(channel: BufferRef, up: boolean): Promise<void>;
+  moveSection(network: string, name: string, before: string | null): Promise<void>;
+  stepSection(network: string, name: string, up: boolean): Promise<void>;
+  /** To another section's name (or ""): its channels join that one. */
+  renameSection(network: string, from: string, to: string): Promise<void>;
+  /** Back to the shared groups. */
+  resetLayout(network: string): Promise<void>;
+  moveNetwork(network: string, before: string | null): Promise<void>;
+  stepNetwork(network: string, up: boolean): Promise<void>;
+
   // queries
   openQuery(network: string, nick: string): Promise<BufferRef>;
 

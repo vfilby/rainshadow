@@ -116,9 +116,45 @@ Everyone on the network sees the change.
 | Remove it from its group | `/ungroup` |
 
 A renamed channel keeps its history, unread counts, and queued messages. Groups are
-sections in the sidebar that every member sees, for example `projects`.
+sections in the sidebar that every member sees, for example `projects`. To arrange your own
+sidebar differently, see [Arrange your sidebar](#arrange-your-sidebar).
 
 Secret channels can't be renamed. To use a different name, create a new secret channel.
+
+## Arrange your sidebar
+
+You can put your networks in any order, sort channels into sections of your own, and
+reorder channels and sections. Only you see your arrangement. It follows you to all your
+devices, and nobody on the network, including the server, learns anything about it.
+
+Your sections sit on top of the shared groups:
+
+- A channel you haven't placed shows under its shared group, as before.
+- A new channel whose shared group has the same name as one of your sections goes into
+  that section.
+- A section disappears when you move its last channel out.
+
+In any client, you can use these commands in a channel:
+
+| To | Enter |
+|---|---|
+| Move this channel up or down | `/move up`, `/move down` |
+| Put this channel in a section of yours (a new name makes the section) | `/section <name>` |
+| Move this channel back to the top, out of any section | `/section` |
+| Move this channel's section up or down | `/section up`, `/section down` |
+| Rename this channel's section | `/section rename <name>` |
+| Go back to the shared groups in this network | `/layout reset` |
+
+In a network buffer, `/move up` and `/move down` move the network.
+
+The apps have other ways to do the same:
+
+- **Desktop app**: drag channels, section names, and network names in the sidebar. You
+  can also right-click a channel or a section name, or use the network's menu.
+  <kbd>Option</kbd>+<kbd>Command</kbd>+<kbd>Up arrow</kbd> and
+  <kbd>Option</kbd>+<kbd>Command</kbd>+<kbd>Down arrow</kbd> move the conversation you're in.
+- **Terminal client**: <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Up arrow</kbd> and
+  <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Down arrow</kbd> move the current channel or network.
 
 ## Remove someone from a channel
 

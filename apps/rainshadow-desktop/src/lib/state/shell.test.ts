@@ -58,6 +58,7 @@ describe("keymap", () => {
   it("⌥+letter types while the composer has text; ⌥↑/⌥↓ are not the shell's", () => {
     expect(matchKey(key({ code: "KeyA", key: "å", altKey: true }), true)).toBeNull();
     expect(matchKey(key({ code: "ArrowUp", key: "ArrowUp", altKey: true }), false)).toBeNull();
+    expect(matchKey(key({ code: "ArrowDown", key: "ArrowDown", altKey: true, metaKey: true }), true)).toEqual({ kind: "arrange", up: false });
     expect(matchKey(key({ code: "KeyA", key: "a" }), false)).toBeNull();
   });
 

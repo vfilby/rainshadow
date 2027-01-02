@@ -218,14 +218,52 @@ describe("AppState", () => {
 });
 
 describe("channel management", () => {
-  it("groups channels: ungrouped first, then groups A–Z ignoring case, A–Z inside", () => {
-    const v = (title: string, group: string | null) => ({ dto: { title, group } }) as unknown as BufView;
-    const gs = groupChannels("n", [v("#zed", "beta"), v("#b", null), v("#a", "Alpha"), v("#y", "beta"), v("#c", null), v("#e", "")]);
+  it("groups channels in my layout's order: the core's sort, cut at each section", () => {
+    const v = (title: string, section: string | null, sort: number) => ({ dto: { title, section, sort } }) as unknown as BufView;
+    const gs = groupChannels("n", [v("#zed", "beta", 4), v("#b", null, 0), v("#a", "Alpha", 2), v("#y", "beta", 3), v("#c", null, 1)]);
     expect(gs.map((g) => [g.name, g.key, g.channels.map((b) => b.dto.title)])).toEqual([
-      [null, null, ["#b", "#c", "#e"]],
+      [null, null, ["#b", "#c"]],
       ["Alpha", "n/Alpha", ["#a"]],
       ["beta", "n/beta", ["#y", "#zed"]],
     ]);
+  });
+
+  it("arranges my own sections and networks (SPEC §8.10): moves, steps, renames, reset", async () => {
+    const { be, app } = await boot();
+    const net = app.sidebar[0]!.net.id;
+    const titles = () => app.sidebar[0]!.groups.map((g) => [g.name, g.channels.map((b) => b.dto.title)]);
+    const chan = (t: string) => app.sidebar[0]!.channels.find((b) => b.dto.title === t)!.dto.id;
+    const before = titles();
+    expect(before[0]![0]).toBeNull();
+
+    await be.moveChannel(chan("#general"), "Favourites", null);
+    await tick();
+    expect(titles().find((g) => g[0] === "Favourites")).toEqual(["Favourites", ["#general"]]);
+    await be.moveChannel(chan("#shallows"), "favourites", chan("#general"));
+    await tick();
+    expect(titles().find((g) => g[0] === "Favourites")).toEqual(["Favourites", ["#shallows", "#general"]]);
+    await be.moveSection(net, "Favourites", null);
+    await tick();
+    expect(titles().at(-1)![0]).toBe("Favourites");
+    await be.stepChannel(chan("#general"), true);
+    await tick();
+    expect(titles().find((g) => g[0] === "Favourites")).toEqual(["Favourites", ["#general", "#shallows"]]);
+    await be.renameSection(net, "Favourites", "Top");
+    await tick();
+    expect(titles().find((g) => g[0] === "Top")).toEqual(["Top", ["#general", "#shallows"]]);
+
+    await be.resetLayout(net);
+    await tick();
+    expect(titles()).toEqual(before);
+
+    // Networks: the second one moves to the top.
+    if (app.sidebar.length > 1) {
+      const second = app.sidebar[1]!.net.id;
+      await be.stepNetwork(second, true);
+      await tick();
+      expect(app.sidebar[0]!.net.id).toBe(second);
+      expect(app.order[0]!.dto.id).toEqual({ kind: "network", network: second });
+    }
   });
 
   it("keeps you on a renamed channel (same buffer: a channel is its group) with its lines, members and thread", async () => {

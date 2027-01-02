@@ -1763,6 +1763,23 @@ App messages in my devices group (§3.2), appended to `AppBody` (`rainshadow_pro
   it asked; after 2 minutes without a bundle, once, that none has answered yet; then how many
   messages arrived and from which device, or that nothing it didn't have did, or why the
   bundle couldn't be fetched. Each buffer that got lines also says how many arrived there.
+* **`NetworkOrder{nets, at_ms}`** / **`ChannelLayout{sections, at_ms}`** (`engine/layout.rs`):
+  my own sidebar layout, seen by no one else. `NetworkOrder` is the order of my networks
+  (network group IDs, at most 256; networks not listed follow in the order I joined them),
+  said on every network, since there is no account-wide group. `ChannelLayout` is one
+  network's sections in order, each a name (at most 64 bytes; empty: the unnamed section,
+  always first) and its channels by group ID in order (at most 64 sections and 1024
+  channels; channels I left stay listed, since another device of mine may still be in them).
+  It sits on top of the channels' shared groups (§8.1a): a channel I never placed goes into
+  my section named like its shared group (case-insensitive), else into a section for that
+  group after mine, else into the unnamed one, A to Z among the unplaced. A section exists
+  while it holds a channel. Empty `sections` means back to the shared groups. For each, the
+  newest `at_ms` wins; both are said again, with their original `at_ms`, to a device that
+  joins my devices group. They are kept in `local.json` (§9). `BufferInfo` carries each
+  channel's `section` (`None`: the unnamed one) and `sort` (its place in the network's
+  list), `NetworkInfo` its `sort`, and `networks()` and `buffers()` come out in that order;
+  anything that moves a channel (a regroup, join, part or rename, or a layout change) is
+  followed by `Event::BufferUpdated` for every channel whose place changed.
 
 ### 8.11 Epoch gossip (`engine/gossip.rs`)
 
@@ -2135,8 +2152,9 @@ rainshadow/
                       # "layout": 1 (channels keyed by group ID; see below)
   history/<buffer>.jsonl   # chat lines (buffer key = stable hash of BufferId; channels by group ID)
   local.json          # local-only state, never sent: read positions, notify levels, highlight
-                      # words, followed threads, compared marks, invite notes, and the member
-                      # sets messages were sealed for, by key from each history line (missing = empty)
+                      # words, followed threads, compared marks, invite notes, my sidebar layout
+                      # (§8.10), and the member sets messages were sealed for, by key from each
+                      # history line (missing = empty)
   files/<hex>.bin     # shared files I sent or opened (§8.8)
   files/avatar-<id>.bin  # members' pictures (§8.14)
   tui-state           # TUI: last open buffer

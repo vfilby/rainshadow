@@ -8,6 +8,15 @@ release lists its commits.
 
 ## Unreleased
 
+### Arrange your sidebar
+
+You can put your networks in your own order, sort channels into sections of your own, and
+reorder channels and sections. Only you see it, on all your devices; channels you haven't
+placed stay under their shared group. On the desktop, drag things in the sidebar or
+right-click a channel or section; everywhere, use `/move up|down`, `/section <name>`,
+`/section rename <name>` and `/layout reset`. See
+[Arrange your sidebar](https://github.com/vfilby/rainshadow/wiki/Channels-and-direct-messages#arrange-your-sidebar).
+
 ### Fixed: words pasted after a link no longer end up in it
 
 Pasting a whole line such as `/network create <link> Day2 vince` into a link field glued

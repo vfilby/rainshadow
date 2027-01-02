@@ -245,6 +245,8 @@
         return void shell.previousBuffer();
       case "regions":
         return cycleRegion(a.back);
+      case "arrange":
+        return void app.moveHere(a.up);
       case "who_can_read":
         return menuOnce("toggle_nicklist");
       case "density":

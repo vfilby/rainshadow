@@ -150,6 +150,17 @@ export class TauriBackend implements Backend {
   setChannelGroup = (channel: BufferRef, group: string | null) =>
     invoke<void>("set_channel_group", { channel, group });
 
+  moveChannel = (channel: BufferRef, section: string, before: BufferRef | null) =>
+    invoke<void>("move_channel", { channel, section, before });
+  stepChannel = (channel: BufferRef, up: boolean) => invoke<void>("step_channel", { channel, up });
+  moveSection = (network: string, name: string, before: string | null) =>
+    invoke<void>("move_section", { network, name, before });
+  stepSection = (network: string, name: string, up: boolean) => invoke<void>("step_section", { network, name, up });
+  renameSection = (network: string, from: string, to: string) => invoke<void>("rename_section", { network, from, to });
+  resetLayout = (network: string) => invoke<void>("reset_layout", { network });
+  moveNetwork = (network: string, before: string | null) => invoke<void>("move_network", { network, before });
+  stepNetwork = (network: string, up: boolean) => invoke<void>("step_network", { network, up });
+
   openQuery = (network: string, nick: string) => invoke<BufferRef>("open_query", { network, nick });
 
   send = (buffer: BufferRef, text: string, replyTo: string | null) =>

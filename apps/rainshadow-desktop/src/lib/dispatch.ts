@@ -398,6 +398,32 @@ export async function exec(app: AppState, cmd: Command, t: Target): Promise<void
     case "ungroup":
       await be.setChannelGroup(hereChannel(t, "/ungroup"), null);
       return;
+    // My own sidebar layout (SPEC §8.10): only I see it, on all my devices.
+    case "move": {
+      if (t.buffer.kind === "channel") await be.stepChannel(t.buffer, cmd.args);
+      else if (t.buffer.kind === "network") await be.stepNetwork(t.buffer.network, cmd.args);
+      else fail("/move works in channels and network buffers");
+      return;
+    }
+    case "section": {
+      const ch = hereChannel(t, "/section");
+      await be.moveChannel(ch, cmd.args ?? "", null);
+      const shown = app.view(bufferKey(ch))?.dto.title ?? "this channel";
+      app.info(cmd.args ? `${shown} is in your section ${cmd.args} (only you see it)` : `${shown} is at the top, in no section`);
+      return;
+    }
+    case "section_move":
+    case "section_rename": {
+      const ch = hereChannel(t, "/section");
+      const name = app.view(bufferKey(ch))?.dto.section ?? fail("this channel is in no section; /section <name> files it");
+      if (cmd.kind === "section_move") await be.stepSection(ch.network, name, cmd.args);
+      else await be.renameSection(ch.network, name, cmd.args);
+      return;
+    }
+    case "layout_reset":
+      await be.resetLayout(needNet(t));
+      app.info("back to the shared groups in this network, on all your devices");
+      return;
     case "list":
       app.open({ kind: "directory", network: needNet(t) });
       return;

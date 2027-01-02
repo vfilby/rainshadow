@@ -36,6 +36,11 @@ To see help for one command in the client, enter `/help <command>`.
 | `/mode [invite\|open]` | Show or set who can join a listed channel. Setting it needs the creator or an op. |
 | `/group [name]` | Creator or op. File a listed channel under a sidebar group that everyone sees. |
 | `/ungroup` | Creator or op. Take a listed channel out of its group. |
+| `/move up\|down` | Move the current channel, or in a network buffer the network, in your own sidebar. |
+| `/section [name]` | Put the current channel in a section of your own sidebar; without a name, back to the top. Only you see it. |
+| `/section up\|down` | Move the current channel's section in your sidebar. |
+| `/section rename <name>` | Rename the current channel's section. Renaming it to another section's name merges the two. |
+| `/layout reset` | Go back to the shared groups in this network, on all your devices. |
 | `/names` | Show the member list. |
 | `/whois <nick>` | Show a member's member ID, fingerprint, devices, and op status. |
 

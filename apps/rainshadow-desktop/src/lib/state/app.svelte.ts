@@ -118,28 +118,24 @@ export interface ServerStatus {
   next_retry_ms?: number | null;
 }
 
-/** One sidebar section of a network's channels: `name` null = ungrouped. */
+/** One sidebar section of a network's channels: `name` null = the unnamed one at the top. */
 export interface ChannelGroup {
   name: string | null;
-  /** Key for `settings.collapsed_groups` (`<network>/<group>`); null when ungrouped. */
+  /** Key for `settings.collapsed_groups` (`<network>/<section>`); null when unnamed. */
   key: string | null;
   channels: BufView[];
 }
 
-/** Ungrouped channels first, then named groups A–Z (case-insensitive); channels A–Z inside. */
+/** Channels in my layout's order (the core's `sort`, SPEC §8.10), cut into their sections:
+ *  my own, else each channel's shared group. The core keeps a section's channels together. */
 export function groupChannels(network: string, channels: BufView[]): ChannelGroup[] {
-  const by = new Map<string | null, BufView[]>();
-  for (const b of [...channels].sort((a, c) => a.dto.title.localeCompare(c.dto.title))) {
-    const g = b.dto.group || null;
-    if (!by.has(g)) by.set(g, []);
-    by.get(g)!.push(b);
-  }
-  const named = [...by.keys()]
-    .filter((g): g is string => g !== null)
-    .sort((a, c) => a.toLowerCase().localeCompare(c.toLowerCase()) || a.localeCompare(c));
   const out: ChannelGroup[] = [];
-  if (by.has(null)) out.push({ name: null, key: null, channels: by.get(null)! });
-  for (const g of named) out.push({ name: g, key: `${network}/${g}`, channels: by.get(g)! });
+  for (const b of [...channels].sort((a, c) => a.dto.sort - c.dto.sort || a.dto.title.localeCompare(c.dto.title))) {
+    const name = b.dto.section || null;
+    const last = out[out.length - 1];
+    if (last && last.name === name) last.channels.push(b);
+    else out.push({ name, key: name === null ? null : `${network}/${name}`, channels: [b] });
+  }
   return out;
 }
 
@@ -320,8 +316,8 @@ export class AppState {
     return b.dto.mentions;
   }
 
-  /** Sidebar order: networks in creation order; under each, channels (ungrouped A–Z, then
-   *  each group A–Z) then queries by activity. `channels` is `groups` flattened. */
+  /** Sidebar order: networks in my order; under each, channels in my layout (sections, see
+   *  `groupChannels`) then queries by activity. `channels` is `groups` flattened. */
   get sidebar(): Array<{
     net: NetworkDto;
     netBuf: BufView | undefined;
@@ -329,7 +325,7 @@ export class AppState {
     channels: BufView[];
     queries: BufView[];
   }> {
-    return this.networks.map((net) => {
+    return [...this.networks].sort((a, b) => a.sort - b.sort).map((net) => {
       const mine = this.bufs.filter((b) => b.dto.id.kind !== "status" && b.dto.id.network === net.id);
       const groups = groupChannels(
         net.id,
@@ -345,6 +341,23 @@ export class AppState {
           .sort((a, b) => b.dto.last_activity_ms - a.dto.last_activity_ms || a.dto.title.localeCompare(b.dto.title)),
       };
     });
+  }
+
+  /** Rearrange my sidebar (SPEC §8.10); the core's buffer_updated / network_updated events
+   *  bring the new places. A refusal shows as a toast. */
+  async arrange(f: (be: Backend) => Promise<void>): Promise<void> {
+    try {
+      await f(this.backend);
+    } catch (e) {
+      this.toast(errText(e));
+    }
+  }
+
+  /** ⌥⌘↑ / ⌥⌘↓: the current channel (or network) one place up or down. */
+  async moveHere(up: boolean): Promise<void> {
+    const b = this.current?.dto.id;
+    if (b?.kind === "channel") return this.arrange((be) => be.stepChannel(b, up));
+    if (b?.kind === "network") return this.arrange((be) => be.stepNetwork(b.network, up));
   }
 
   /** Buffers in sidebar order (for ⌘1..9 and ⌘[ / ⌘]). */
@@ -817,6 +830,8 @@ export class AppState {
         closed: false,
         invite_only: false,
         group: null,
+        section: null,
+        sort: 0,
         mentions: 0,
         last_activity_ms: line.ts_ms,
         for_you: 0,

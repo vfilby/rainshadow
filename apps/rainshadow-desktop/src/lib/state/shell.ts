@@ -63,6 +63,7 @@ export type KeyId =
   | "next_for_you"
   | "previous_buffer"
   | "regions"
+  | "arrange"
   | "select_line"
   | "complete"
   | "history"
@@ -98,6 +99,7 @@ export const KEYS: KeyRow[] = [
   { id: "previous_buffer", section: "move around", what: "back to the buffer you were just in", mac: ["⌥⇥"], terminal: ["Alt-<"], command: ["/back"], change: "new" },
   { id: "back", section: "move around", what: "back / forward through where you've been", mac: ["⌘[", "⌘]"], terminal: [], command: [], change: "changed" },
   { id: "regions", section: "move around", what: "move between sidebar, messages and composer", mac: ["F6"], terminal: [], command: [], change: "new" },
+  { id: "arrange", section: "move around", what: "move this channel (or network) up or down in your sidebar; drag to rearrange", mac: ["⌥⌘↑", "⌥⌘↓"], terminal: ["Alt-Shift-↑", "Alt-Shift-↓"], command: ["/move", "/section"], change: "new" },
   { id: "select_line", section: "lines", what: "select a line, then r reply · t thread · + react · e edit · y copy id · u unread · i why", mac: ["⌥↑", "⌥↓"], terminal: ["Alt-↑", "Alt-↓"], command: ["/reply", "/thread", "/react", "/edit", "/why"], change: "changed" },
   { id: "file_line", section: "lines", what: "on a selected file line: s save to Downloads · o open · on a line with a link: o open it in the browser", mac: ["s", "o"], terminal: ["s", "o"], command: ["/save", "/open"], change: "new" },
   { id: "complete", section: "lines", what: "complete a nick, #channel, /command or :emoji", mac: ["⇥"], terminal: ["Tab"], command: [] },
@@ -123,6 +125,7 @@ export type ShortcutAction =
   | { kind: "next_for_you" }
   | { kind: "previous_buffer" }
   | { kind: "regions"; back: boolean }
+  | { kind: "arrange"; up: boolean }
   | { kind: "who_can_read" }
   | { kind: "density" }
   | { kind: "msgids" }
@@ -161,6 +164,7 @@ export function matchKey(e: KeyLike, composing: boolean): ShortcutAction | null 
   if (e.key === "F6" || code === "F6") return { kind: "regions", back: e.shiftKey };
   if (e.altKey && !mod && code === "Tab") return { kind: "previous_buffer" };
   if (e.altKey && !mod && !e.shiftKey && code === "KeyA") return composing ? null : { kind: "next_for_you" };
+  if (mod && e.altKey && !e.shiftKey && (code === "ArrowUp" || code === "ArrowDown")) return { kind: "arrange", up: code === "ArrowUp" };
   if (!mod || e.altKey) return null;
   const digit = /^Digit([0-9])$/.exec(code)?.[1];
   if (digit !== undefined && !e.shiftKey) return digit === "0" ? { kind: "catch_up" } : { kind: "buffer", n: Number(digit) };

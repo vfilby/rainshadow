@@ -84,6 +84,7 @@ When a server is offline, the status bar says so and shows how many messages are
 | <kbd>Up arrow</kbd>, <kbd>Down arrow</kbd> | Step through input history |
 | <kbd>Ctrl</kbd>+<kbd>A</kbd>, <kbd>Ctrl</kbd>+<kbd>E</kbd>, <kbd>Ctrl</kbd>+<kbd>U</kbd>, <kbd>Ctrl</kbd>+<kbd>K</kbd>, <kbd>Ctrl</kbd>+<kbd>W</kbd> | Edit the input line: go to the start or end, delete to the start or end, delete the previous word |
 | <kbd>Alt</kbd>+<kbd>Up arrow</kbd>, <kbd>Alt</kbd>+<kbd>Down arrow</kbd> | Select a message. See [Act on a selected message](Messages-threads-and-files#act-on-a-selected-message). |
+| <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Up arrow</kbd>, <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Down arrow</kbd> | Move the current channel, or network, up or down in your sidebar. See [Arrange your sidebar](Channels-and-direct-messages#arrange-your-sidebar). |
 | <kbd>Alt</kbd>+<kbd>W</kbd> | Expand folded joins and topic changes; press again to fold them |
 | <kbd>F2</kbd> | Show or hide message IDs |
 | <kbd>F3</kbd> | Show or hide the member panel |

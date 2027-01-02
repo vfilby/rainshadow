@@ -33,13 +33,16 @@ From top to bottom, the sidebar shows:
 - One section per network, with your nick on that network and `@` if you're an op. Under
   it are the network's channels and direct messages, numbered for
   <kbd>Command</kbd>+<kbd>1</kbd> through <kbd>Command</kbd>+<kbd>9</kbd>. Secret channels
-  show a lock and their tag. Channels in a group show under the group's name. A rain icon
+  show a lock and their tag. Channels show under their section: yours, or else the group
+  everyone sees. Drag channels, section names, and network names to arrange them, or
+  right-click a channel or a section name (see
+  [Arrange your sidebar](Channels-and-direct-messages#arrange-your-sidebar)). A rain icon
   beside the network name means its server is out of reach; an info icon means the server
   is running an older release than the newest one (see [Updates](#updates)).
 
 Each network has a menu with actions such as **Invite someone to jpod…**,
-**New channel…**, **Browse channels…**, **Change nick…**, **What the server sees**, and
-**Leave network…**.
+**New channel…**, **Browse channels…**, **Change nick…**, **What the server sees**,
+**Move jpod up**, **Reset my sections**, and **Leave network…**.
 
 ### Title bar
 
@@ -93,6 +96,7 @@ Press <kbd>Command</kbd>+<kbd>/</kbd> to show all shortcuts in the app.
 | <kbd>Option</kbd>+<kbd>Tab</kbd> | Go back to the conversation you were in before |
 | <kbd>Command</kbd>+<kbd>[</kbd>, <kbd>Command</kbd>+<kbd>]</kbd> | Go back or forward through where you've been |
 | <kbd>F6</kbd> | Move between the sidebar, the messages, and the composer |
+| <kbd>Option</kbd>+<kbd>Command</kbd>+<kbd>Up arrow</kbd>, <kbd>Option</kbd>+<kbd>Command</kbd>+<kbd>Down arrow</kbd> | Move the current channel, or network, up or down in your sidebar |
 
 In **Jump to or run…**, type a number to open that conversation, `#` to search channels,
 `@` to search people, or `/` to search commands.

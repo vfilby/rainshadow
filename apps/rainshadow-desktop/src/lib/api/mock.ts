@@ -203,6 +203,9 @@ interface Net {
   dto: NetworkDto;
   members: MemberDto[];
   channels: MockChan[];
+  /** My own sections (SPEC §8.10): names in order, each with channel buffer keys in order;
+   *  null = none yet (the shared groups). */
+  layout: Array<{ name: string; channels: string[] }> | null;
   invites: Array<InviteDto & { link: string; note?: string | null }>;
   /** Dev mode (SPEC §10.1): network key generation and the network group's epoch. */
   generation: number;
@@ -380,6 +383,77 @@ export class MockBackend implements Backend {
 
   private emit(e: EventDto) {
     for (const l of this.listeners) l(e);
+    // Like the core: a channel that came, went, was renamed or regrouped can move the others.
+    const net =
+      e.type === "buffer_opened" || e.type === "buffer_renamed"
+        ? (e.type === "buffer_opened" ? e.buffer : e.to).id
+        : e.type === "buffer_closed"
+          ? e.buffer
+          : null;
+    if (net && net.kind === "channel") this.relayout(net.network);
+    else if (e.type === "directory_changed") this.relayout(e.network);
+  }
+
+  // ----- my sidebar layout (SPEC §8.10) -----
+
+  /** A network's channels in my layout: my sections first (unplaced channels join the one
+   *  named like their shared group), then the shared groups; unnamed first, A–Z among the
+   *  unplaced, no empty sections. */
+  private sections(network: string): Array<{ name: string; channels: BufferDto[] }> {
+    const chans = [...this.bufs.values()].filter((b) => b.id.kind === "channel" && b.id.network === network);
+    const out: Array<{ name: string; channels: BufferDto[] }> = [];
+    const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    const placed = new Set<string>();
+    for (const s of this.nets.get(network)?.layout ?? []) {
+      const cs = s.channels.flatMap((k) => {
+        const b = this.bufs.get(k);
+        if (!b || !chans.includes(b) || placed.has(k)) return [];
+        placed.add(k);
+        return [b];
+      });
+      const at = out.find((x) => same(x.name, s.name));
+      if (at) at.channels.push(...cs);
+      else out.push({ name: s.name, channels: cs });
+    }
+    const rest = chans
+      .filter((b) => !placed.has(bufferKey(b.id)))
+      .sort((a, b) => (a.group ?? "").toLowerCase().localeCompare((b.group ?? "").toLowerCase()) || a.title.localeCompare(b.title));
+    for (const b of rest) {
+      const at = out.find((x) => same(x.name, b.group ?? ""));
+      if (at) at.channels.push(b);
+      else out.push({ name: b.group ?? "", channels: [b] });
+    }
+    const kept = out.filter((s) => s.channels.length > 0);
+    const top = kept.findIndex((s) => s.name === "");
+    if (top > 0) kept.unshift(...kept.splice(top, 1));
+    return kept;
+  }
+
+  /** Give each channel its section and place; say each one that moved. */
+  private relayout(network: string) {
+    let i = 0;
+    for (const s of this.sections(network)) {
+      for (const b of s.channels) {
+        const section = s.name || null;
+        if (b.section !== section || b.sort !== i) {
+          b.section = section;
+          b.sort = i;
+          this.bufferUpdated(b);
+        }
+        i++;
+      }
+    }
+  }
+
+  private storeSections(network: string, sections: Array<{ name: string; channels: BufferDto[] }>) {
+    this.net(network).layout = sections.map((s) => ({ name: s.name, channels: s.channels.map((b) => bufferKey(b.id)) }));
+    this.relayout(network);
+  }
+
+  private sectionName(name: string): string {
+    const n = name.trim();
+    if (new TextEncoder().encode(n).length > 64) throw err("invalid", "invalid input: a section name is at most 64 bytes");
+    return n;
   }
 
   /** Test hook: send a native UI event (menu action, notification click). */
@@ -464,9 +538,11 @@ export class MockBackend implements Backend {
         my_fingerprint: me.fingerprint,
         i_am_op: op,
         member_count: others.length + 1,
+        sort: this.nets.size,
       },
       members: [me, ...others],
       channels: [],
+      layout: null,
       invites: [],
       generation: 0,
       epoch: others.length + 1,
@@ -488,6 +564,8 @@ export class MockBackend implements Backend {
         closed: closed,
         invite_only: chan?.invite_only ?? false,
         group: chan?.group ?? null,
+        section: chan?.group ?? null,
+        sort: 0,
         mentions: 0,
         last_activity_ms: 0,
         for_you: 0,
@@ -1079,7 +1157,99 @@ export class MockBackend implements Backend {
   // ----- networks -----
 
   async networks() {
-    return [...this.nets.values()].map((n) => this.netDto(n));
+    return [...this.nets.values()].map((n) => this.netDto(n)).sort((a, b) => a.sort - b.sort);
+  }
+
+  async moveChannel(channel: BufferRef, section: string, before: BufferRef | null): Promise<void> {
+    if (channel.kind !== "channel") throw err("invalid", "invalid input: only channels go in sections");
+    const name = this.sectionName(section);
+    const b = this.buf(channel);
+    const s = this.sections(channel.network).map((x) => ({ ...x, channels: x.channels.filter((c) => c !== b) }));
+    let at = s.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    if (!at) s.push((at = { name, channels: [] }));
+    const i = before ? at.channels.findIndex((c) => bufferKey(c.id) === bufferKey(before)) : -1;
+    at.channels.splice(i >= 0 ? i : at.channels.length, 0, b);
+    this.storeSections(channel.network, s);
+  }
+
+  async stepChannel(channel: BufferRef, up: boolean): Promise<void> {
+    if (channel.kind !== "channel") throw err("invalid", "invalid input: only channels go in sections");
+    const b = this.buf(channel);
+    const s = this.sections(channel.network);
+    const si = s.findIndex((x) => x.channels.includes(b));
+    const cs = s[si]!.channels;
+    const ci = cs.indexOf(b);
+    if (up && ci > 0) [cs[ci - 1], cs[ci]] = [cs[ci]!, cs[ci - 1]!];
+    else if (up && si > 0) s[si - 1]!.channels.push(...cs.splice(ci, 1));
+    else if (!up && ci + 1 < cs.length) [cs[ci + 1], cs[ci]] = [cs[ci]!, cs[ci + 1]!];
+    else if (!up && si + 1 < s.length) s[si + 1]!.channels.unshift(...cs.splice(ci, 1));
+    else return;
+    this.storeSections(channel.network, s);
+  }
+
+  private sectionAt(s: Array<{ name: string }>, name: string): number {
+    const i = s.findIndex((x) => x.name !== "" && x.name.toLowerCase() === name.toLowerCase());
+    if (i < 0) throw err("invalid", `invalid input: no section called ${name}`);
+    return i;
+  }
+
+  async moveSection(network: string, name: string, before: string | null): Promise<void> {
+    const s = this.sections(network);
+    const [sec] = s.splice(this.sectionAt(s, name), 1);
+    const i = before === null ? -1 : s.findIndex((x) => x.name.toLowerCase() === before.toLowerCase());
+    s.splice(i >= 0 ? i : s.length, 0, sec!);
+    this.storeSections(network, s);
+  }
+
+  async stepSection(network: string, name: string, up: boolean): Promise<void> {
+    const s = this.sections(network);
+    const i = this.sectionAt(s, name);
+    const j = up ? i - 1 : i + 1;
+    if (j < 0 || j >= s.length || s[j]!.name === "") return;
+    [s[i], s[j]] = [s[j]!, s[i]!];
+    this.storeSections(network, s);
+  }
+
+  async renameSection(network: string, from: string, to: string): Promise<void> {
+    const name = this.sectionName(to);
+    const s = this.sections(network);
+    const i = this.sectionAt(s, from);
+    const j = s.findIndex((x) => x.name.toLowerCase() === name.toLowerCase());
+    if (j >= 0 && j !== i) s[j]!.channels.push(...s.splice(i, 1)[0]!.channels);
+    else s[i]!.name = name;
+    this.storeSections(network, s);
+  }
+
+  async resetLayout(network: string): Promise<void> {
+    this.net(network).layout = null;
+    this.relayout(network);
+  }
+
+  private storeNetworkOrder(order: string[]) {
+    order.forEach((id, i) => {
+      const n = this.net(id);
+      if (n.dto.sort !== i) {
+        n.dto.sort = i;
+        this.networkUpdated(n);
+      }
+    });
+  }
+
+  async moveNetwork(network: string, before: string | null): Promise<void> {
+    this.net(network);
+    const order = (await this.networks()).map((n) => n.id).filter((id) => id !== network);
+    const i = before === null ? -1 : order.indexOf(before);
+    order.splice(i >= 0 ? i : order.length, 0, network);
+    this.storeNetworkOrder(order);
+  }
+
+  async stepNetwork(network: string, up: boolean): Promise<void> {
+    const order = (await this.networks()).map((n) => n.id);
+    const i = order.indexOf(network);
+    const j = up ? i - 1 : i + 1;
+    if (i < 0 || j < 0 || j >= order.length) return;
+    [order[i], order[j]] = [order[j]!, order[i]!];
+    this.storeNetworkOrder(order);
   }
 
   async createNetwork(link: string, name: string, nick: string): Promise<string> {
@@ -1739,6 +1909,7 @@ export class MockBackend implements Backend {
     if ((c.group ?? "") === g) return;
     c.group = g || null;
     this.buf(channel).group = g || null;
+    this.relayout(n.dto.id);
     this.notice(channel, "--", g ? `${n.dto.my_nick} filed ${name} under ${g}` : `${n.dto.my_nick} took ${name} out of its group`);
     this.emit({ type: "directory_changed", network: n.dto.id });
   }
@@ -2356,6 +2527,9 @@ const MOCK_HELP: Array<[string, string]> = [
   ["mode", "/mode [invite|open]   (invite: listed, but only members can add people)"],
   ["group", "/group [name]   (file this channel under a sidebar group; creator or op)"],
   ["ungroup", "/ungroup"],
+  ["move", "/move up|down   (this channel, or in a network buffer the network, in my sidebar)"],
+  ["section", "/section [name] | up | down | rename <name>   (my own sidebar sections; only I see them)"],
+  ["layout", "/layout reset   (back to the shared groups in this network)"],
   ["list", "/list"],
   ["names", "/names"],
   ["whois", "/whois <nick>"],
@@ -2462,6 +2636,21 @@ export function parseMock(input: string): Command {
       return { kind: "group", args: args || null };
     case "ungroup":
       return { kind: "ungroup" };
+    case "move":
+      if (args === "up" || args === "down") return { kind: "move", args: args === "up" };
+      throw usage();
+    case "section": {
+      if (args === "up" || args === "down") return { kind: "section_move", args: args === "up" };
+      const m = /^rename(?:\s+(.*))?$/.exec(args);
+      if (m) {
+        if (!m[1]?.trim()) throw usage();
+        return { kind: "section_rename", args: m[1].trim() };
+      }
+      return { kind: "section", args: args || null };
+    }
+    case "layout":
+      if (args === "reset") return { kind: "layout_reset" };
+      throw usage();
     case "nick":
       return { kind: "nick", args: one() };
     case "avatar": {
