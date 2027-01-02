@@ -441,6 +441,49 @@ pub async fn call(st: &State, method: &str, args: &[u8], mut body: Zeroizing<Vec
             st.client().await?.set_channel_group(&buf(&a.channel)?, a.group.as_deref()).await?;
             ok(())
         }
+        // My sidebar layout (SPEC §8.10): private, synced to my other devices.
+        "move_channel" => {
+            let a = args!(args, { channel: BufferRef, section: String, before: Option<BufferRef> });
+            let before = a.before.as_ref().map(buf).transpose()?;
+            st.client().await?.move_channel(&buf(&a.channel)?, &a.section, before.as_ref()).await?;
+            ok(())
+        }
+        "step_channel" => {
+            let a = args!(args, { channel: BufferRef, up: bool });
+            st.client().await?.step_channel(&buf(&a.channel)?, a.up).await?;
+            ok(())
+        }
+        "move_section" => {
+            let a = args!(args, { network: String, name: String, before: Option<String> });
+            st.client().await?.move_section(net(&a.network)?, &a.name, a.before.as_deref()).await?;
+            ok(())
+        }
+        "step_section" => {
+            let a = args!(args, { network: String, name: String, up: bool });
+            st.client().await?.step_section(net(&a.network)?, &a.name, a.up).await?;
+            ok(())
+        }
+        "rename_section" => {
+            let a = args!(args, { network: String, from: String, to: String });
+            st.client().await?.rename_section(net(&a.network)?, &a.from, &a.to).await?;
+            ok(())
+        }
+        "reset_layout" => {
+            let a = args!(args, { network: String });
+            st.client().await?.reset_layout(net(&a.network)?).await?;
+            ok(())
+        }
+        "move_network" => {
+            let a = args!(args, { network: String, before: Option<String> });
+            let before = a.before.as_deref().map(net).transpose()?;
+            st.client().await?.move_network(net(&a.network)?, before).await?;
+            ok(())
+        }
+        "step_network" => {
+            let a = args!(args, { network: String, up: bool });
+            st.client().await?.step_network(net(&a.network)?, a.up).await?;
+            ok(())
+        }
         "open_query" => {
             let a = args!(args, { network: String, nick: String });
             ok(BufferRef::from(&st.client().await?.open_query(net(&a.network)?, &a.nick).await?))

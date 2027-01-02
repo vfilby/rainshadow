@@ -388,9 +388,10 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Sort key of a channel's sidebar group: "" (ungrouped) sorts first.
-pub fn group_key(info: &BufferInfo) -> String {
-    info.group.as_deref().map(str::to_lowercase).unwrap_or_default()
+/// A channel's sidebar section (my layout, else its shared group), lowercased: "" is the
+/// unnamed one at the top.
+pub fn section_key(info: &BufferInfo) -> String {
+    info.section.as_deref().map(str::to_lowercase).unwrap_or_default()
 }
 
 fn local_line(buffer: BufferId, marker: &str, text: &str) -> ChatLine {
@@ -792,6 +793,8 @@ impl App {
                 closed: false,
                 invite_only: false,
                 group: None,
+                section: None,
+                sort: 0,
                 mentions: 0,
                 last_activity_ms: 0,
                 for_you: 0,
@@ -991,16 +994,15 @@ impl App {
 
     fn sort_bufs(&mut self) {
         let cur_id = self.bufs.get(self.cur).map(|b| b.info.id.clone());
-        // Within a network: ungrouped channels, then each group's channels, then DMs.
-        let key = |app: &App, b: &BufView| -> (u8, usize, u8, String, String) {
+        // Within a network: channels in my layout's order (the core's `sort`: sections
+        // come out together, in my order), then DMs.
+        let key = |app: &App, b: &BufView| -> (u8, usize, u8, u32, String) {
             match &b.info.id {
-                BufferId::Status => (0, 0, 0, String::new(), String::new()),
-                BufferId::Network(n) => (1, app.net_pos(*n), 0, String::new(), String::new()),
-                BufferId::Channel { network, .. } => {
-                    (1, app.net_pos(*network), 1, group_key(&b.info), b.info.title.clone())
-                }
+                BufferId::Status => (0, 0, 0, 0, String::new()),
+                BufferId::Network(n) => (1, app.net_pos(*n), 0, 0, String::new()),
+                BufferId::Channel { network, .. } => (1, app.net_pos(*network), 1, b.info.sort, b.info.title.clone()),
                 BufferId::Query { network, .. } => {
-                    (1, app.net_pos(*network), 2, String::new(), b.info.title.to_lowercase())
+                    (1, app.net_pos(*network), 2, 0, b.info.title.to_lowercase())
                 }
             }
         };
@@ -1079,6 +1081,8 @@ impl App {
             closed: false,
             invite_only: false,
             group: None,
+            section: None,
+            sort: 0,
             mentions: 0,
             last_activity_ms: 0,
             for_you: 0,
@@ -1514,8 +1518,10 @@ impl App {
                 b.info.topic = info.topic.clone();
                 b.info.closed = info.closed;
                 b.info.invite_only = info.invite_only;
-                let regrouped = b.info.group != info.group;
+                let regrouped = b.info.section != info.section || b.info.sort != info.sort;
                 b.info.group = info.group.clone();
+                b.info.section = info.section.clone();
+                b.info.sort = info.sort;
                 b.info.last_activity_ms = info.last_activity_ms;
                 b.info.notify = info.notify;
                 b.info.read = info.read;
@@ -1535,10 +1541,15 @@ impl App {
             }
             Event::NetworkUpdated(info) => {
                 self.dev_dirty = true;
+                let moved = self.nets.iter().find(|n| n.id == info.id).is_none_or(|n| n.sort != info.sort);
                 if let Some(n) = self.nets.iter_mut().find(|n| n.id == info.id) {
                     *n = info.clone();
                 } else {
                     self.nets.push(info.clone());
+                }
+                if moved {
+                    self.nets.sort_by_key(|n| n.sort);
+                    self.sort_bufs();
                 }
                 if let Some(i) = self.idx_of(&BufferId::Network(info.id)) {
                     self.bufs[i].info.title = info.name.clone();
@@ -2365,6 +2376,9 @@ impl App {
             KeyCode::Char('p') if ctrl => {
                 self.switch_to((self.cur + self.bufs.len() - 1) % self.bufs.len())
             }
+            // Move this channel (or network) in my sidebar.
+            KeyCode::Up if alt && k.modifiers.contains(KeyModifiers::SHIFT) => return Some("/move up".into()),
+            KeyCode::Down if alt && k.modifiers.contains(KeyModifiers::SHIFT) => return Some("/move down".into()),
             KeyCode::Up if alt => self.move_sel(true),
             KeyCode::Down if alt => self.move_sel(false),
             KeyCode::Right if alt => self.switch_to((self.cur + 1) % self.bufs.len()),
@@ -3642,6 +3656,39 @@ impl App {
             Command::Ungroup => {
                 let b = self.need_channel("/ungroup")?;
                 be.set_channel_group(&b, None).await?;
+            }
+            Command::Move(up) => match self.current_id() {
+                b @ BufferId::Channel { .. } => be.step_channel(&b, up).await?,
+                BufferId::Network(n) => be.step_network(n, up).await?,
+                _ => return Err(ClientError::Invalid("/move works in channels and network buffers".into())),
+            },
+            Command::Section(name) => {
+                let b = self.need_channel("/section")?;
+                be.move_channel(&b, name.as_deref().unwrap_or(""), None).await?;
+                let title = self.bufs[self.idx_of(&b).expect("current")].info.title.clone();
+                self.info(&match name {
+                    Some(n) => format!("{title} is in your section {n} (only you see it)"),
+                    None => format!("{title} is at the top, in no section"),
+                });
+            }
+            Command::SectionMove(up) => {
+                let b = self.need_channel("/section")?;
+                let Some(name) = self.bufs[self.idx_of(&b).expect("current")].info.section.clone() else {
+                    return Err(ClientError::Invalid("this channel is in no section; /section <name> files it".into()));
+                };
+                be.step_section(b.network().expect("channel"), &name, up).await?;
+            }
+            Command::SectionRename(to) => {
+                let b = self.need_channel("/section")?;
+                let Some(name) = self.bufs[self.idx_of(&b).expect("current")].info.section.clone() else {
+                    return Err(ClientError::Invalid("this channel is in no section; /section <name> files it".into()));
+                };
+                be.rename_section(b.network().expect("channel"), &name, &to).await?;
+            }
+            Command::LayoutReset => {
+                let net = self.need_net()?;
+                be.reset_layout(net).await?;
+                self.info("back to the shared groups in this network, on all your devices");
             }
             Command::List => {
                 let net = self.need_net()?;

@@ -896,6 +896,8 @@ impl Engine {
                     self.names_owed.push(net);
                 }
             }
+            AppBody::ChannelLayout { sections, at_ms } => self.apply_channel_layout(net, sections, at_ms),
+            AppBody::NetworkOrder { nets, at_ms } => self.apply_network_order(nets, at_ms),
             body @ (AppBody::NetworkOffer { .. } | AppBody::NetworkKeyPackage { .. } | AppBody::NetworkWelcome { .. }) => {
                 self.account_in.push((net, sender_key.to_vec(), body));
             }

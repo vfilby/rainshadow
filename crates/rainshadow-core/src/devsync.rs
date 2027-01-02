@@ -228,7 +228,9 @@ impl Engine {
         for net in std::mem::take(&mut self.names_owed) {
             self.send_device_name(net).await;
             self.send_device_id(net).await;
+            self.resend_layout(net).await;
         }
+        self.layout_upkeep().await;
         self.prune_history_transfers();
         for mut ask in std::mem::take(&mut self.history_asks) {
             let net = ask.net;

@@ -296,9 +296,9 @@ fn draw_buflist(f: &mut Frame, app: &App, area: Rect, hit: &mut HitMap) {
         if first_dm {
             rows.push((Line::styled(format::truncate("     direct messages", inner_w), dim), None));
         }
-        if let (BufferId::Channel { .. }, Some(g)) = (&b.info.id, &b.info.group) {
-            let prev = app.bufs.get(i.wrapping_sub(1)).map(|p| crate::app::group_key(&p.info));
-            if prev.as_deref() != Some(crate::app::group_key(&b.info).as_str()) {
+        if let (BufferId::Channel { .. }, Some(g)) = (&b.info.id, &b.info.section) {
+            let prev = app.bufs.get(i.wrapping_sub(1)).map(|p| crate::app::section_key(&p.info));
+            if prev.as_deref() != Some(crate::app::section_key(&b.info).as_str()) {
                 let text = format!("     {} ", format::clean(g));
                 let pad = inner_w.saturating_sub(text.width());
                 rows.push((Line::styled(format::truncate(&format!("{text}{}", "─".repeat(pad.min(6))), inner_w), dim), None));
@@ -1916,6 +1916,36 @@ mod tests {
         assert_eq!(app.thread.as_ref().map(|t| t.root), Some(mid), "{all}");
         assert!(find(&s, "no replies yet"), "{all}");
         assert!(find(&s, "[tahlequah@jpod → thread] "), "{all}");
+    }
+
+    /// The sidebar follows the core's layout (SPEC §8.10): channels by `sort` under their
+    /// `section`, networks by `sort`.
+    #[tokio::test]
+    async fn the_sidebar_follows_my_layout() {
+        let (mut app, mut term, _rx, _f) = setup().await;
+        let info = |app: &App, t: &str| app.bufs[pos(app, t)].info.clone();
+        let (general, offshore) = (info(&app, "#general"), info(&app, "#offshore~n7edv4"));
+        app.on_event(rainshadow_core::Event::BufferUpdated(rainshadow_core::BufferInfo {
+            section: Some("Mine".into()),
+            sort: 1,
+            ..general
+        }));
+        app.on_event(rainshadow_core::Event::BufferUpdated(rainshadow_core::BufferInfo { sort: 0, ..offshore }));
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        let h = row_of(&s, "     Mine").unwrap_or_else(|| panic!("section header\n{all}"));
+        assert!(s[h as usize + 1].contains("#general"), "{all}");
+        assert!(row_of(&s, "◘offshore~n7edv4").unwrap() < h, "{all}");
+
+        // Networks swap places.
+        let nets = app.nets.clone();
+        for (i, n) in nets.iter().rev().enumerate() {
+            app.on_event(rainshadow_core::Event::NetworkUpdated(rainshadow_core::NetworkInfo { sort: i as u32, ..n.clone() }));
+        }
+        let s = render(&mut app, &mut term).await;
+        let all = s.join("\n");
+        assert!(row_of(&s, "lpod as").unwrap() < row_of(&s, "jpod as").unwrap(), "{all}");
+        assert!(row_of(&s, "#watch").unwrap() < row_of(&s, "#general").unwrap(), "{all}");
     }
 
     #[tokio::test]

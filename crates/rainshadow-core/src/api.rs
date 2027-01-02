@@ -194,6 +194,8 @@ pub struct NetworkInfo {
     pub my_fingerprint: Fingerprint,
     pub i_am_op: bool,
     pub member_count: usize,
+    /// The network's place in my order (SPEC §8.10), from 0.
+    pub sort: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -351,6 +353,12 @@ pub struct BufferInfo {
     pub invite_only: bool,
     /// Sidebar group of a listed channel (set by its creator or an op); `None` = ungrouped.
     pub group: Option<String>,
+    /// The sidebar section I see a channel under (SPEC §8.10): my own layout, else its
+    /// shared `group`. `None`: the unnamed section at the top (and for other buffers).
+    pub section: Option<String>,
+    /// A channel's place in its network's sidebar, from 0: sort a network's channels by it
+    /// (sections come out contiguous, in my order). 0 for other buffers.
+    pub sort: u32,
     /// Unread lines that mention me (see [`ChatLine::mentions_me`]); every unread line in
     /// a query counts. Reset by [`Client::mark_read`].
     pub mentions: usize,
@@ -1998,6 +2006,50 @@ impl Client {
     /// C15: threads I follow, in every buffer, newest reply first.
     pub async fn followed_threads(&self) -> Vec<ThreadSummary> {
         self.inner.engine.lock().await.followed_threads()
+    }
+
+    // ---- my sidebar layout (SPEC §8.10): private, synced to my other devices ----
+
+    /// Put a channel in my section `section` (`""`: the unnamed one at the top; a new name
+    /// makes a new section at the end), before `before` if that is in the same section,
+    /// else last.
+    pub async fn move_channel(&self, channel: &BufferId, section: &str, before: Option<&BufferId>) -> Result<()> {
+        self.inner.engine.lock().await.move_channel(channel, section, before)
+    }
+
+    /// Move a channel one place up or down, into the next section past either end of its own.
+    pub async fn step_channel(&self, channel: &BufferId, up: bool) -> Result<()> {
+        self.inner.engine.lock().await.step_channel(channel, up)
+    }
+
+    /// Move one of my sections before `before` (`None`: to the end).
+    pub async fn move_section(&self, net: NetworkId, name: &str, before: Option<&str>) -> Result<()> {
+        self.inner.engine.lock().await.move_section(net, name, before)
+    }
+
+    /// Move one of my sections one place up or down.
+    pub async fn step_section(&self, net: NetworkId, name: &str, up: bool) -> Result<()> {
+        self.inner.engine.lock().await.step_section(net, name, up)
+    }
+
+    /// Rename one of my sections; to another one's name (or `""`), merge into it.
+    pub async fn rename_section(&self, net: NetworkId, from: &str, to: &str) -> Result<()> {
+        self.inner.engine.lock().await.rename_section(net, from, to)
+    }
+
+    /// Forget my layout for `net`: back to the channels' shared groups.
+    pub async fn reset_layout(&self, net: NetworkId) -> Result<()> {
+        self.inner.engine.lock().await.reset_layout(net)
+    }
+
+    /// Move a network before `before` (`None`: to the end) in my order.
+    pub async fn move_network(&self, net: NetworkId, before: Option<NetworkId>) -> Result<()> {
+        self.inner.engine.lock().await.move_network(net, before)
+    }
+
+    /// Move a network one place up or down in my order.
+    pub async fn step_network(&self, net: NetworkId, up: bool) -> Result<()> {
+        self.inner.engine.lock().await.step_network(net, up)
     }
 
     /// C17 `/notify all|you|quiet`. A quiet buffer also publishes no wake cap (SPEC §8.9),

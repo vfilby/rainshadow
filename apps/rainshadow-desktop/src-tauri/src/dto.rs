@@ -394,6 +394,8 @@ mod tests {
             closed: false,
             invite_only: true,
             group: Some("Pro\u{202e}jects".into()),
+            section: Some("Pro\u{202e}jects".into()),
+            sort: 2,
             mentions: 2,
             last_activity_ms: 1_700_000_000_000,
             for_you: 3,
@@ -641,6 +643,7 @@ mod tests {
             my_fingerprint: rainshadow_core::Fingerprint([0xab; 16]),
             i_am_op: true,
             member_count: 3,
+            sort: 0,
         }
     }
 

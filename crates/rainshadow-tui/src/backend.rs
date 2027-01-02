@@ -52,6 +52,13 @@ pub trait Backend: Send + Sync {
     async fn set_channel_invite_only(&self, channel: &BufferId, invite_only: bool) -> Result<()>;
     /// `None` = no group.
     async fn set_channel_group(&self, channel: &BufferId, group: Option<&str>) -> Result<()>;
+    /// My own sidebar layout (SPEC §8.10): private, synced to my other devices.
+    async fn move_channel(&self, channel: &BufferId, section: &str, before: Option<&BufferId>) -> Result<()>;
+    async fn step_channel(&self, channel: &BufferId, up: bool) -> Result<()>;
+    async fn step_section(&self, net: NetworkId, name: &str, up: bool) -> Result<()>;
+    async fn rename_section(&self, net: NetworkId, from: &str, to: &str) -> Result<()>;
+    async fn reset_layout(&self, net: NetworkId) -> Result<()>;
+    async fn step_network(&self, net: NetworkId, up: bool) -> Result<()>;
     async fn open_query(&self, network: NetworkId, nick: &str) -> Result<BufferId>;
 
     async fn send(&self, buffer: &BufferId, text: &str, reply_to: Option<MsgId>) -> Result<MsgId>;
@@ -282,6 +289,24 @@ impl Backend for Client {
     }
     async fn set_channel_group(&self, channel: &BufferId, group: Option<&str>) -> Result<()> {
         Client::set_channel_group(self, channel, group).await
+    }
+    async fn move_channel(&self, channel: &BufferId, section: &str, before: Option<&BufferId>) -> Result<()> {
+        Client::move_channel(self, channel, section, before).await
+    }
+    async fn step_channel(&self, channel: &BufferId, up: bool) -> Result<()> {
+        Client::step_channel(self, channel, up).await
+    }
+    async fn step_section(&self, net: NetworkId, name: &str, up: bool) -> Result<()> {
+        Client::step_section(self, net, name, up).await
+    }
+    async fn rename_section(&self, net: NetworkId, from: &str, to: &str) -> Result<()> {
+        Client::rename_section(self, net, from, to).await
+    }
+    async fn reset_layout(&self, net: NetworkId) -> Result<()> {
+        Client::reset_layout(self, net).await
+    }
+    async fn step_network(&self, net: NetworkId, up: bool) -> Result<()> {
+        Client::step_network(self, net, up).await
     }
     async fn open_query(&self, network: NetworkId, nick: &str) -> Result<BufferId> {
         Client::open_query(self, network, nick).await

@@ -202,6 +202,8 @@ mod tests {
             closed: false,
             invite_only: false,
             group: None,
+            section: None,
+            sort: 0,
             mentions: 0,
             last_activity_ms: 0,
             for_you,

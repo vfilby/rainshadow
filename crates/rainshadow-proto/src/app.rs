@@ -214,6 +214,28 @@ pub enum AppBody {
     /// after each newcomer joins (or a member links a device: neither can read what was said
     /// before its Welcome). Older clients skip it.
     Avatar(crate::avatar::Avatar),
+
+    // ---- my sidebar layout (SPEC §8.10) ----
+    /// Devices group only: the order I put my networks in (network group IDs; networks not
+    /// listed go after, in the order I joined them). Said on every network, since there is no
+    /// account-wide group. The newest `at_ms` wins. Older clients skip it.
+    NetworkOrder { nets: Vec<[u8; 16]>, at_ms: u64 },
+    /// Devices group only: how I arranged this network's channels: my own sections, in
+    /// order, each with its channels (group IDs) in order. No one else sees it. Empty
+    /// `sections`: back to the channels' shared groups. The newest `at_ms` wins. Older
+    /// clients skip it.
+    ChannelLayout { sections: Vec<LayoutSection>, at_ms: u64 },
+}
+
+/// Most sections in one [`AppBody::ChannelLayout`], and the longest section name (bytes).
+pub const MAX_LAYOUT_SECTIONS: usize = 64;
+pub const MAX_SECTION_NAME: usize = 64;
+
+/// One of my sidebar sections (SPEC §8.10). `name` empty: the unnamed one at the top.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayoutSection {
+    pub name: String,
+    pub channels: Vec<Vec<u8>>,
 }
 
 /// Longest [`AppBody::Bot`] `about`, in bytes.

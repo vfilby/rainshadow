@@ -582,6 +582,12 @@ pub(crate) struct Engine {
     /// it after the pass. `named_to` holds the devices already answered (this run), so two
     /// devices don't answer each other forever.
     pub(crate) names_owed: Vec<NetworkId>,
+    /// Networks whose channel layout changed here, to tell my other devices (SPEC §8.10).
+    pub(crate) layout_out: Vec<NetworkId>,
+    /// My network order changed here: tell my other devices.
+    pub(crate) order_out: bool,
+    /// Each network's channel places (section, sort) as last told to the UI.
+    pub(crate) places_seen: HashMap<NetworkId, Vec<(ChannelId, Option<String>, u32)>>,
     pub(crate) named_to: HashSet<Vec<u8>>,
     /// History bundles to fetch.
     pub(crate) history_gets: Vec<devsync::HistoryGet>,
@@ -715,6 +721,9 @@ impl Engine {
             history_asks: Vec::new(),
             history_out: Vec::new(),
             names_owed: Vec::new(),
+            layout_out: Vec::new(),
+            order_out: false,
+            places_seen: HashMap::new(),
             named_to: HashSet::new(),
             history_gets: Vec::new(),
             history_waits: Vec::new(),
@@ -821,11 +830,24 @@ impl Engine {
             Event::Topic { buffer, .. } => Some(buffer.clone()),
             _ => None,
         };
+        // A channel that came, went, was renamed or regrouped can move the others in the
+        // sidebar (SPEC §8.10): tell the UI about each one that moved.
+        let places = match &e {
+            Event::BufferOpened(i) | Event::BufferUpdated(i) | Event::BufferRenamed { to: i, .. } => {
+                matches!(i.id, BufferId::Channel { .. }).then(|| i.id.network()).flatten()
+            }
+            Event::BufferClosed(BufferId::Channel { network, .. }) => Some(*network),
+            Event::DirectoryChanged(n) => Some(*n),
+            _ => None,
+        };
         self.events.push(e);
         if let Some(b) = follow
             && let Some(info) = self.buffer_info(&b)
         {
             self.events.push(Event::BufferUpdated(info));
+        }
+        if let Some(net) = places {
+            self.refresh_places(net);
         }
     }
 
@@ -2581,6 +2603,8 @@ impl Engine {
             (_, AppBody::Activity { text, thread }) => self.apply_activity(g, sender.member, msg.ts_ms, text, thread),
             (GroupRef::Network(_), AppBody::Avatar(a)) => self.apply_avatar(net, sender.member, a),
             (_, AppBody::Avatar(_)) => {}
+            // Devices group only.
+            (_, AppBody::NetworkOrder { .. } | AppBody::ChannelLayout { .. }) => {}
             (_, body) => {
                 let id = kdf::msg_id(gid, &sender.member, bytes);
                 // From another of my devices: mine too (SPEC §3.2).
@@ -4461,14 +4485,15 @@ impl Engine {
             my_fingerprint: kdf::fingerprint(&n.sig_pub.0),
             i_am_op: n.ops.contains(&n.my_member),
             member_count: count,
+            sort: self.network_sort(net),
         })
     }
 
+    /// My networks, in my order (SPEC §8.10).
     pub fn networks(&self) -> Vec<NetworkInfo> {
-        self.state
-            .networks
-            .iter()
-            .filter_map(|n| self.network_info(n.id.into()).ok())
+        self.network_order()
+            .into_iter()
+            .filter_map(|n| self.network_info(n).ok())
             .collect()
     }
 
@@ -5444,6 +5469,10 @@ impl Engine {
             .map(|h| (h.unread, h.mentions, h.for_you, h.lines.last().map(|l| l.ts_ms).unwrap_or(0)))
             .unwrap_or((0, 0, 0, 0));
         let mut meta = ChannelMeta::default();
+        let (section, sort) = match b {
+            BufferId::Channel { network, id } => self.channel_place(*network, *id),
+            _ => (None, 0),
+        };
         let (title, topic, closed) = match b {
             BufferId::Status => ("status".to_string(), None, false),
             BufferId::Network(n) => (self.net(*n).ok()?.name.clone(), None, false),
@@ -5480,6 +5509,8 @@ impl Engine {
             closed,
             invite_only: meta.invite_only,
             group: Some(meta.group).filter(|g| !g.is_empty()),
+            section,
+            sort,
             mentions,
             last_activity_ms,
             for_you,
@@ -5490,23 +5521,21 @@ impl Engine {
 
     pub fn buffers(&mut self) -> Vec<BufferInfo> {
         let mut ids = vec![BufferId::Status];
-        for n in &self.state.networks {
-            let id: NetworkId = n.id.into();
+        for id in self.network_order() {
+            let Ok(n) = self.net(id) else { continue };
             if n.joined_via_invite && !n.bootstrapped {
                 continue;
             }
             ids.push(BufferId::Network(id));
-            let mut chans: Vec<(String, ChannelId)> = channel_displays(n)
-                .into_iter()
-                .zip(n.channels.iter().map(cid))
-                .collect();
-            chans.sort();
-            for (_, c) in chans {
-                ids.push(BufferId::Channel {
-                    network: id,
-                    id: c,
-                });
+            for (_, cs) in self.channel_sections(id) {
+                for c in cs {
+                    ids.push(BufferId::Channel {
+                        network: id,
+                        id: c,
+                    });
+                }
             }
+            let Ok(n) = self.net(id) else { continue };
             for q in &n.queries {
                 ids.push(BufferId::Query {
                     network: id,
@@ -5798,6 +5827,10 @@ mod account;
 mod recovery;
 #[path = "devsync.rs"]
 pub(crate) mod devsync;
+
+// my sidebar layout (SPEC §8.10)
+#[path = "layout.rs"]
+pub(crate) mod layout;
 
 #[cfg(test)]
 #[path = "adversarial_tests.rs"]

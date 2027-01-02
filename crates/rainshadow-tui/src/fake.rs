@@ -357,7 +357,36 @@ impl State {
         let info = self.buffers.iter_mut().find(|x| &x.id == b)?;
         info.invite_only = io;
         info.group = g;
-        Some(info.clone())
+        self.relayout();
+        self.buffers.iter().find(|x| &x.id == b).cloned()
+    }
+
+    /// No layout of my own in the demo: each network's sections are its shared groups, A
+    /// to Z, and `sort` follows.
+    fn relayout(&mut self) {
+        let key = |b: &BufferInfo| (b.group.as_deref().map(str::to_lowercase), b.title.to_lowercase());
+        let mut chans: Vec<(NetworkId, (Option<String>, String), usize)> = self
+            .buffers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| match &b.id {
+                BufferId::Channel { network, .. } => Some((*network, key(b), i)),
+                _ => None,
+            })
+            .collect();
+        chans.sort();
+        let mut prev = None;
+        let mut n = 0u32;
+        for (net, _, i) in chans {
+            if prev != Some(net) {
+                prev = Some(net);
+                n = 0;
+            }
+            let b = &mut self.buffers[i];
+            b.section = b.group.clone();
+            b.sort = n;
+            n += 1;
+        }
     }
 
     fn open_buffer(&mut self, id: BufferId, topic: Option<String>, closed: bool) -> BufferInfo {
@@ -373,16 +402,19 @@ impl State {
             unread: 0,
             closed,
             invite_only,
+            section: group.clone(),
             group,
+            sort: 0,
             mentions: 0,
             last_activity_ms: 0,
             for_you: 0,
             notify: Default::default(),
             read: Default::default(),
         };
-        self.buffers.push(info.clone());
-        self.lines.entry(id).or_default();
-        info
+        self.buffers.push(info);
+        self.relayout();
+        self.lines.entry(id.clone()).or_default();
+        self.buffers.iter().find(|b| b.id == id).cloned().expect("just pushed")
     }
 
     /// Append, assigning the buffer-local `seq` like the core does.
@@ -806,6 +838,7 @@ impl FakeBackend {
                 my_fingerprint: me.fingerprint,
                 i_am_op: true,
                 member_count: all.len(),
+                sort: 0,
             },
             members: all.clone(),
             chans: vec![
@@ -883,6 +916,7 @@ impl FakeBackend {
                 my_fingerprint: me2.fingerprint,
                 i_am_op: false,
                 member_count: 2,
+                sort: 0,
             },
             members: vec![me2.clone(), sent.clone()],
             chans: vec![
@@ -1254,6 +1288,10 @@ impl FakeBackend {
     }
 }
 
+fn no_layout() -> ClientError {
+    ClientError::Invalid("the demo keeps no sidebar layout".into())
+}
+
 #[async_trait]
 impl Backend for FakeBackend {
     fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -1309,6 +1347,7 @@ impl Backend for FakeBackend {
                     my_fingerprint: me.fingerprint,
                     i_am_op: true,
                     member_count: 1,
+                    sort: 0,
                 },
                 members: vec![me],
                 chans: vec![],
@@ -1514,6 +1553,7 @@ impl Backend for FakeBackend {
                 my_fingerprint: me.fingerprint,
                 i_am_op: false,
                 member_count: 2,
+                sort: 0,
             };
             st.nets.push(Net { info: info.clone(), members: vec![me, op], chans: vec![] });
             let buf = st.open_buffer(BufferId::Network(id), None, false);
@@ -1759,6 +1799,25 @@ impl Backend for FakeBackend {
         Ok(())
     }
 
+    async fn move_channel(&self, _: &BufferId, _: &str, _: Option<&BufferId>) -> Result<()> {
+        Err(no_layout())
+    }
+    async fn step_channel(&self, _: &BufferId, _: bool) -> Result<()> {
+        Err(no_layout())
+    }
+    async fn step_section(&self, _: NetworkId, _: &str, _: bool) -> Result<()> {
+        Err(no_layout())
+    }
+    async fn rename_section(&self, _: NetworkId, _: &str, _: &str) -> Result<()> {
+        Err(no_layout())
+    }
+    async fn reset_layout(&self, _: NetworkId) -> Result<()> {
+        Err(no_layout())
+    }
+    async fn step_network(&self, _: NetworkId, _: bool) -> Result<()> {
+        Err(no_layout())
+    }
+
     async fn set_channel_group(&self, channel: &BufferId, group: Option<&str>) -> Result<()> {
         self.need_server("/group")?;
         let group = group.map(str::trim).filter(|g| !g.is_empty()).map(String::from);
@@ -1774,9 +1833,18 @@ impl Backend for FakeBackend {
                 None => format!("{} took {name} out of its group", me.nick),
             };
             let note = st.notice(channel, "--", &text);
-            (st.sync_buffer_meta(channel), note)
+            st.sync_buffer_meta(channel);
+            // Regrouping one channel can move the others (SPEC §8.10): like the core, say each.
+            let net = channel.network().expect("channel");
+            let infos: Vec<BufferInfo> = st
+                .buffers
+                .iter()
+                .filter(|b| matches!(&b.id, BufferId::Channel { network, .. } if *network == net))
+                .map(|b| st.decorate(b.clone()))
+                .collect();
+            (infos, note)
         };
-        if let Some(i) = info {
+        for i in info {
             self.emit(Event::BufferUpdated(i));
         }
         self.emit(Event::Line(note));

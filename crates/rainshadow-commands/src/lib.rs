@@ -67,6 +67,18 @@ pub enum Command {
     Group(Option<String>),
     /// `/ungroup`: take this channel out of its sidebar group.
     Ungroup,
+    /// `/move up|down` (`true` = up): this channel one place in my sidebar (into the next
+    /// section past either end of its own); in a network buffer, the network.
+    Move(bool),
+    /// `/section [name]`: file this channel under my own sidebar section (only I see it, on
+    /// all my devices); no name: the unnamed one at the top.
+    Section(Option<String>),
+    /// `/section up|down` (`true` = up): move this channel's section.
+    SectionMove(bool),
+    /// `/section rename <name>`: rename this channel's section.
+    SectionRename(String),
+    /// `/layout reset`: forget my sections and order in this network.
+    LayoutReset,
     List,
     Names,
     Whois(String),
@@ -239,6 +251,9 @@ pub const HELP: &[(&str, &str)] = &[
     ("mode", "/mode [invite|open]   (invite: listed, but only members can add people)"),
     ("group", "/group [name]   (file this channel under a sidebar group; creator or op)"),
     ("ungroup", "/ungroup"),
+    ("move", "/move up|down   (this channel, or in a network buffer the network, in my sidebar)"),
+    ("section", "/section [name] | up | down | rename <name>   (my own sidebar sections; only I see them)"),
+    ("layout", "/layout reset   (back to the shared groups in this network)"),
     ("list", "/list"),
     ("names", "/names"),
     ("whois", "/whois <nick>"),
@@ -540,6 +555,22 @@ pub fn parse(input: &str) -> Result<Command, String> {
         },
         "group" => Command::Group(opt(args)),
         "ungroup" => Command::Ungroup,
+        "move" => match args.trim() {
+            "up" => Command::Move(true),
+            "down" => Command::Move(false),
+            _ => return bad(),
+        },
+        "section" => match word(args) {
+            ("up", "") => Command::SectionMove(true),
+            ("down", "") => Command::SectionMove(false),
+            ("rename", to) if !to.trim().is_empty() => Command::SectionRename(to.trim().to_string()),
+            ("rename", _) => return bad(),
+            _ => Command::Section(opt(args)),
+        },
+        "layout" => match args.trim() {
+            "reset" => Command::LayoutReset,
+            _ => return bad(),
+        },
         "list" => Command::List,
         "names" => Command::Names,
         "whois" => match word(args) {
@@ -874,6 +905,16 @@ mod tests {
         assert_eq!(parse("/group"), Ok(Command::Group(None)));
         assert_eq!(parse("/group  Side projects "), Ok(Command::Group(Some("Side projects".into()))));
         assert_eq!(parse("/ungroup"), Ok(Command::Ungroup));
+        assert_eq!(parse("/move up"), Ok(Command::Move(true)));
+        assert_eq!(parse("/move down"), Ok(Command::Move(false)));
+        assert!(parse("/move sideways").is_err());
+        assert_eq!(parse("/section"), Ok(Command::Section(None)));
+        assert_eq!(parse("/section  Resident pods "), Ok(Command::Section(Some("Resident pods".into()))));
+        assert_eq!(parse("/section up"), Ok(Command::SectionMove(true)));
+        assert_eq!(parse("/section rename Orcas"), Ok(Command::SectionRename("Orcas".into())));
+        assert!(parse("/section rename").is_err());
+        assert_eq!(parse("/layout reset"), Ok(Command::LayoutReset));
+        assert!(parse("/layout").is_err());
     }
 
     #[test]

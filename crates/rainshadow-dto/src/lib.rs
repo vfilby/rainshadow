@@ -142,6 +142,14 @@ pub struct BufferDto {
     pub invite_only: bool,
     /// Sidebar group of a listed channel, shared by every member; `None` = ungrouped.
     pub group: Option<String>,
+    /// The sidebar section I see a channel under: my own layout (synced to my devices, seen
+    /// by no one else), else its shared `group`. `None`: the unnamed section at the top.
+    #[serde(default)]
+    pub section: Option<String>,
+    /// A channel's place in its network's sidebar, from 0: sort channels by it (sections
+    /// come out contiguous, in my order). 0 for other buffers.
+    #[serde(default)]
+    pub sort: u32,
     /// Unread lines that mention me; every unread line in a query counts. Reset by `mark_read`.
     pub mentions: usize,
     /// Newest line's timestamp (ms since epoch); 0 if the buffer is empty.
@@ -217,6 +225,8 @@ impl From<&BufferInfo> for BufferDto {
             closed: b.closed,
             invite_only: b.invite_only,
             group: b.group.as_deref().map(clean),
+            section: b.section.as_deref().map(clean),
+            sort: b.sort,
             mentions: b.mentions,
             last_activity_ms: b.last_activity_ms,
             for_you: b.for_you,
@@ -257,6 +267,9 @@ pub struct NetworkDto {
     pub my_fingerprint: String,
     pub i_am_op: bool,
     pub member_count: usize,
+    /// The network's place in my order, from 0: sort networks by it.
+    #[serde(default)]
+    pub sort: u32,
 }
 
 impl From<&NetworkInfo> for NetworkDto {
@@ -270,6 +283,7 @@ impl From<&NetworkInfo> for NetworkDto {
             my_fingerprint: n.my_fingerprint.grouped(),
             i_am_op: n.i_am_op,
             member_count: n.member_count,
+            sort: n.sort,
         }
     }
 }

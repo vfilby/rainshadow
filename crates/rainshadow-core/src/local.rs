@@ -59,6 +59,29 @@ pub(crate) struct LocalState {
     /// changes.
     #[serde(default)]
     pub rosters: BTreeMap<String, Vec<MemberId>>,
+    /// My network order (SPEC §8.10): network IDs (hex). Networks not listed go after.
+    #[serde(default)]
+    pub net_order: Vec<String>,
+    /// When `net_order` was set (here or on another device); 0 = never.
+    #[serde(default)]
+    pub net_order_at: u64,
+    /// My own sections and channel order (SPEC §8.10), by network ID (hex).
+    #[serde(default)]
+    pub layouts: BTreeMap<String, LayoutRec>,
+}
+
+/// One network's sidebar layout: my sections in order, each with its channels (group IDs,
+/// hex) in order. Empty: the channels' shared groups.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct LayoutRec {
+    pub sections: Vec<SectionRec>,
+    pub at_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct SectionRec {
+    pub name: String,
+    pub channels: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]

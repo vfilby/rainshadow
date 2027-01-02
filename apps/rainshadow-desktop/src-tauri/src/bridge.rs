@@ -1026,6 +1026,58 @@ pub async fn set_channel_group(state: State<'_, AppState>, channel: BufferRef, g
     Ok(())
 }
 
+// ----- my sidebar layout (SPEC §8.10): private, synced to my other devices -----
+
+#[tauri::command]
+pub async fn move_channel(state: State<'_, AppState>, channel: BufferRef, section: String, before: Option<BufferRef>) -> R<()> {
+    let before = before.as_ref().map(buf).transpose()?;
+    state.client().await?.move_channel(&buf(&channel)?, &section, before.as_ref()).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn step_channel(state: State<'_, AppState>, channel: BufferRef, up: bool) -> R<()> {
+    state.client().await?.step_channel(&buf(&channel)?, up).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn move_section(state: State<'_, AppState>, network: String, name: String, before: Option<String>) -> R<()> {
+    state.client().await?.move_section(network_from_str(&network)?, &name, before.as_deref()).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn step_section(state: State<'_, AppState>, network: String, name: String, up: bool) -> R<()> {
+    state.client().await?.step_section(network_from_str(&network)?, &name, up).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn rename_section(state: State<'_, AppState>, network: String, from: String, to: String) -> R<()> {
+    state.client().await?.rename_section(network_from_str(&network)?, &from, &to).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reset_layout(state: State<'_, AppState>, network: String) -> R<()> {
+    state.client().await?.reset_layout(network_from_str(&network)?).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn move_network(state: State<'_, AppState>, network: String, before: Option<String>) -> R<()> {
+    let before = before.as_deref().map(network_from_str).transpose()?;
+    state.client().await?.move_network(network_from_str(&network)?, before).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn step_network(state: State<'_, AppState>, network: String, up: bool) -> R<()> {
+    state.client().await?.step_network(network_from_str(&network)?, up).await?;
+    Ok(())
+}
+
 // ----- queries -----
 
 #[tauri::command]
@@ -1624,6 +1676,14 @@ macro_rules! bridge_handlers {
             $crate::bridge::rename_channel,
             $crate::bridge::set_channel_invite_only,
             $crate::bridge::set_channel_group,
+            $crate::bridge::move_channel,
+            $crate::bridge::step_channel,
+            $crate::bridge::move_section,
+            $crate::bridge::step_section,
+            $crate::bridge::rename_section,
+            $crate::bridge::reset_layout,
+            $crate::bridge::move_network,
+            $crate::bridge::step_network,
             $crate::bridge::hook_add,
             $crate::bridge::hooks,
             $crate::bridge::hook_link,
