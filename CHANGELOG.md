@@ -8,6 +8,14 @@ release lists its commits.
 
 ## Unreleased
 
+### Fixed: words pasted after a link no longer end up in it
+
+Pasting a whole line such as `/network create <link> Day2 vince` into a link field glued
+`Day2vince` onto the creation ticket, and the server refused it as unknown. A space after a
+link now ends it; only a line break or a pane border still counts as a wrapped link. In
+`/network join` and `/network recover`, extra words between the link and the nick are now an
+error.
+
 ### Bots can share files
 
 The bot gateway can now share and fetch files. A bot program shares one with `POST /v1/file`

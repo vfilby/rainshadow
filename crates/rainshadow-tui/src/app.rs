@@ -2068,6 +2068,16 @@ impl App {
     /// Bracketed paste: insert at the cursor as one piece. Newlines become spaces so a
     /// multi-line paste (e.g. a wrapped invite link) doesn't submit half a command.
     pub fn on_paste(&mut self, text: &str) {
+        // Rejoin a link wrapped across lines first: flattening line breaks into spaces would
+        // make the wrap look like the end of the link.
+        let text = match text.find("rainshadow://") {
+            Some(i) => {
+                let (link, rest) = command::split_link(&text[i..]);
+                let sep = if rest.is_empty() { "" } else { " " };
+                format!("{}{link}{sep}{rest}", &text[..i])
+            }
+            None => text.to_string(),
+        };
         let text: String = text
             .chars()
             .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })

@@ -303,11 +303,38 @@ fn opt(s: &str) -> Option<String> {
 /// Recover an invite link from pasted text: start at `rainshadow://`, drop whitespace and
 /// box-drawing characters (pane borders picked up when copying a wrapped line).
 pub fn clean_link(s: &str) -> String {
+    split_link(s).0
+}
+
+/// Split pasted text into the link starting at `rainshadow://` and whatever follows it. A gap
+/// with a line break or a box-drawing character is a wrapped line and is dropped; a gap of
+/// plain spaces ends the link, so `<link> Day2 vince` doesn't glue the words onto the link.
+pub fn split_link(s: &str) -> (String, &str) {
+    let is_box = |c: char| ('\u{2500}'..='\u{257F}').contains(&c);
     let start = s.find("rainshadow://").unwrap_or(0);
-    s[start..]
-        .chars()
-        .filter(|c| !c.is_whitespace() && !('\u{2500}'..='\u{257F}').contains(c))
-        .collect()
+    let s = &s[start..];
+    let mut link = String::new();
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if !c.is_whitespace() && !is_box(c) {
+            link.push(c);
+            continue;
+        }
+        let mut wrap = c == '\n' || c == '\r' || is_box(c);
+        let mut end = s.len();
+        while let Some(&(j, d)) = chars.peek() {
+            if !d.is_whitespace() && !is_box(d) {
+                end = j;
+                break;
+            }
+            wrap |= d == '\n' || d == '\r' || is_box(d);
+            chars.next();
+        }
+        if !wrap && end < s.len() {
+            return (link, s[i..].trim_start());
+        }
+    }
+    (link, "")
 }
 
 /// Normalize a channel argument: add a leading `#` if missing, lowercase.
@@ -386,7 +413,10 @@ pub fn parse(input: &str) -> Result<Command, String> {
                 let link = if before.trim().is_empty() {
                     None
                 } else if before.contains("rainshadow://") {
-                    Some(clean_link(before))
+                    match split_link(before) {
+                        (l, "") => Some(l),
+                        _ => return bad(),
+                    }
                 } else {
                     return bad();
                 };
@@ -405,7 +435,10 @@ pub fn parse(input: &str) -> Result<Command, String> {
                 let link = if before.trim().is_empty() {
                     None
                 } else if before.contains("rainshadow://") {
-                    Some(clean_link(before))
+                    match split_link(before) {
+                        (l, "") => Some(l),
+                        _ => return bad(),
+                    }
                 } else {
                     return bad();
                 };
@@ -898,6 +931,22 @@ mod tests {
         assert_eq!(parse("/open A1B2"), Ok(Command::Open(Some("a1b2".into()))));
         assert!(parse("/open xyz").is_err());
         assert!(parse("/open a1b2 extra").is_err());
+    }
+
+    #[test]
+    fn clean_link_stops_at_words_after_the_link() {
+        let link = "rainshadow://h.ts.net/create?v=3&tls=1&t=vMgX7veZfkevRAv0DJKQgyLhA45bMMQZE8YyDoorA74";
+        // A whole `/network create` line pasted into a link field.
+        let pasted = format!("/network create {link} Day2 vince");
+        assert_eq!(clean_link(&pasted), link);
+        assert_eq!(split_link(&pasted), (link.to_string(), "Day2 vince"));
+        assert_eq!(clean_link(&format!("  {link}  \n")), link);
+        // Wrapped lines still join, with or without pane borders.
+        let wrapped = "rainshadow://h.ts.net/create?v=3&tls=1&t=vMgX7veZfkev\n    RAv0DJKQgyLhA45bMMQZE8YyDoorA74";
+        assert_eq!(clean_link(wrapped), link);
+        assert_eq!(split_link(&format!("{wrapped}\tDay2")), (link.to_string(), "Day2"));
+        // Extra words before the nick are an error, not part of the link.
+        assert!(parse(&format!("/network join {link} Day2 vince")).is_err());
     }
 
     #[test]

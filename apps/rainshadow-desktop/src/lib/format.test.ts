@@ -72,6 +72,12 @@ describe("invite links", () => {
     expect(cleanLink(`junk before ${link}`)).toBe(link);
   });
 
+  it("stops at words after the link", () => {
+    expect(cleanLink(`/network create ${link} Day2 vince`)).toBe(link);
+    expect(cleanLink(`  ${link}  \n`)).toBe(link);
+    expect(cleanLink(`${link.slice(0, 50)}\n    ${link.slice(50)} Day2`)).toBe(link);
+  });
+
   it("extracts the inviter fingerprint as grouped hex and the server", () => {
     const fp = inviteFingerprint(link)!;
     expect(fp).toMatch(/^([0-9a-f]{4} ){7}[0-9a-f]{4}$/);

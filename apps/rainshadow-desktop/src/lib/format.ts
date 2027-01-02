@@ -154,12 +154,20 @@ export function b64urlToHex(s: string): string | null {
 }
 
 /**
- * Strip whitespace and box-drawing characters from a pasted invite or creation link (same idea as
- * `rainshadow_commands::clean_link`; the bridge cleans again in Rust).
+ * Strip whitespace and box-drawing characters from a pasted invite or creation link (same rules as
+ * `rainshadow_commands::clean_link`; the bridge cleans again in Rust). A gap with a line break or
+ * a box-drawing character is a wrapped line; a gap of plain spaces ends the link, so
+ * `<link> Day2 vince` doesn't glue the words onto the link.
  */
 export function cleanLink(s: string): string {
   const i = s.indexOf("rainshadow://");
-  return (i >= 0 ? s.slice(i) : s).replace(/[\s─-╿]/g, "");
+  const rest = i >= 0 ? s.slice(i) : s;
+  let link = "";
+  for (const m of rest.matchAll(/([^\s─-╿]+)|([\s─-╿]+)/g)) {
+    if (m[1]) link += m[1];
+    else if (!/[\r\n─-╿]/.test(m[2]!) && m.index! + m[0].length < rest.length) break;
+  }
+  return link;
 }
 
 /** The inviter fingerprint carried in an invite link, grouped hex, or null. */
