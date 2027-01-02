@@ -77,7 +77,13 @@ struct BufferDTO: Codable, Hashable, Identifiable {
     var unread: Int
     var closed: Bool
     var inviteOnly: Bool
+    /// The shared sidebar group ops set; the sidebar shows `section` instead.
     var group: String?
+    /// My own section for a channel (SPEC §8.10), else its shared group; nil: the unnamed
+    /// section at the top.
+    var section: String?
+    /// A channel's place in its network's sidebar (sections come out contiguous, in order).
+    var sort: Int
     var mentions: Int
     var lastActivityMs: Int
     var forYou: Int
@@ -106,6 +112,8 @@ struct NetworkDTO: Codable, Hashable, Identifiable {
     var myFingerprint: String
     var iAmOp: Bool
     var memberCount: Int
+    /// The network's place in my order.
+    var sort: Int
 }
 
 struct ChannelDTO: Codable, Hashable, Identifiable {

@@ -510,7 +510,7 @@ final class AppModel {
         guard live, gen == lockGen else { return }
         historyTransfers = hist ?? []
         servers = srv ?? []
-        networks = nets ?? []
+        networks = Self.inOrder(nets ?? [])
         buffers = Dictionary((bufs ?? []).map { ($0.id.id, $0) }, uniquingKeysWith: { _, x in x })
         offline = [:]
         for s in conn ?? [] where !s.online {
@@ -562,10 +562,16 @@ final class AppModel {
 
     func network(_ id: String?) -> NetworkDTO? { networks.first { $0.id == id } }
 
-    /// Channels of a network, by group then name; queries by last activity.
+    /// Networks in my order.
+    private static func inOrder(_ nets: [NetworkDTO]) -> [NetworkDTO] {
+        nets.sorted { ($0.sort, $0.name.lowercased(), $0.id) < ($1.sort, $1.name.lowercased(), $1.id) }
+    }
+
+    /// Channels of a network in my sidebar order (SPEC §8.10: sections come out contiguous);
+    /// queries by last activity.
     func channels(of net: String) -> [BufferDTO] {
         buffers.values.filter { $0.id.isChannel && $0.id.network == net && !$0.closed }
-            .sorted { ($0.group ?? "", $0.title.lowercased()) < ($1.group ?? "", $1.title.lowercased()) }
+            .sorted { ($0.sort, $0.title.lowercased()) < ($1.sort, $1.title.lowercased()) }
     }
 
     func queries(of net: String) -> [BufferDTO] {
@@ -661,6 +667,7 @@ final class AppModel {
             }
         case .networkJoined(let n), .networkUpdated(let n):
             if let i = networks.firstIndex(where: { $0.id == n.id }) { networks[i] = n } else { networks.append(n) }
+            networks = Self.inOrder(networks)
             if case .networkJoined = ev { Task { await refreshPendingJoins() } }
         case .networkLeft(let id):
             networks.removeAll { $0.id == id }
@@ -740,6 +747,127 @@ final class AppModel {
             return
         }
         lines[l.buffer.id] = arr
+    }
+
+    // ----- my sidebar layout (SPEC §8.10): private, synced to my own devices -----
+
+    /// A row of a network's channel list: a named section's header, or a channel.
+    enum SidebarItem: Identifiable {
+        case section(network: String, name: String)
+        case channel(BufferDTO)
+
+        var id: String {
+            switch self {
+            case .section(let n, let name): return "section:\(n):\(name)"
+            case .channel(let b): return b.id.id
+            }
+        }
+    }
+
+    /// The section a channel shows under; "" for the unnamed one at the top.
+    static func section(of b: BufferDTO) -> String { b.section ?? "" }
+
+    /// A network's channels with a header before each named section. The unnamed section
+    /// comes first and has none.
+    func sidebarItems(of net: String) -> [SidebarItem] {
+        var items: [SidebarItem] = []
+        var current = ""
+        for b in channels(of: net) {
+            let s = Self.section(of: b)
+            if s != current, !s.isEmpty { items.append(.section(network: net, name: s)) }
+            current = s
+            items.append(.channel(b))
+        }
+        return items
+    }
+
+    /// A network's named sections, in order.
+    func sections(of net: String) -> [String] {
+        sidebarItems(of: net).compactMap { if case .section(_, let name) = $0 { return name } else { return nil } }
+    }
+
+    /// A row of `items` dragged from `from` to `to` (List `.onMove`). A channel goes to the
+    /// section whose header is above where it lands, before the channel below it; a header
+    /// goes before the next header, taking its channels along.
+    func arrange(_ net: String, items: [SidebarItem], from: IndexSet, to: Int) async {
+        var moved = items
+        moved.move(fromOffsets: from, toOffset: to)
+        guard let src = from.first, let i = moved.firstIndex(where: { $0.id == items[src].id }) else { return }
+        switch moved[i] {
+        case .channel(let b):
+            var section = ""
+            for item in moved[..<i].reversed() { if case .section(_, let name) = item { section = name; break } }
+            var before: BufferRef?
+            if i + 1 < moved.count, case .channel(let next) = moved[i + 1] { before = next.id }
+            // Shown where it was dropped straight away; the core's updates follow.
+            var sort = 0
+            var current = ""
+            for item in moved {
+                switch item {
+                case .section(_, let name): current = name
+                case .channel(let c):
+                    buffers[c.id.id]?.section = current.isEmpty ? nil : current
+                    buffers[c.id.id]?.sort = sort
+                    sort += 1
+                }
+            }
+            await layout("move_channel", ["channel": b.id.json, "section": .s(section), "before": before.map(\.json) ?? .null])
+        case .section(_, let name):
+            let next = moved[(i + 1)...].first { if case .section = $0 { return true } else { return false } }
+            var before: String?
+            if case .section(_, let n)? = next { before = n }
+            await layout("move_section", ["network": .s(net), "name": .s(name), "before": .opt(before)])
+        }
+    }
+
+    /// `/section`, "Move to section": "" for the unnamed section; a new name starts a section.
+    func moveChannel(_ b: BufferRef, to section: String) async {
+        await layout("move_channel", ["channel": b.json, "section": .s(section), "before": .null])
+    }
+
+    func stepChannel(_ b: BufferRef, up: Bool) async {
+        await layout("step_channel", ["channel": b.json, "up": .b(up)])
+    }
+
+    func stepSection(_ net: String, name: String, up: Bool) async {
+        await layout("step_section", ["network": .s(net), "name": .s(name), "up": .b(up)])
+    }
+
+    /// Renaming to a section that exists (or to "") merges the two.
+    func renameSection(_ net: String, from: String, to: String) async {
+        await layout("rename_section", ["network": .s(net), "from": .s(from), "to": .s(to)])
+    }
+
+    /// Back to the shared groups in this network, on all my devices.
+    func resetLayout(_ net: String) async {
+        await layout("reset_layout", ["network": .s(net)])
+    }
+
+    /// A network dragged from `from` to `to`: it goes before the one below where it lands.
+    func arrangeNetworks(from: IndexSet, to: Int) async {
+        var moved = networks
+        moved.move(fromOffsets: from, toOffset: to)
+        guard let src = from.first, let i = moved.firstIndex(where: { $0.id == networks[src].id }) else { return }
+        let id = moved[i].id
+        let before = i + 1 < moved.count ? moved[i + 1].id : nil
+        for k in moved.indices { moved[k].sort = k }
+        networks = moved
+        await layout("move_network", ["network": .s(id), "before": .opt(before)])
+    }
+
+    func stepNetwork(_ net: String, up: Bool) async {
+        await layout("step_network", ["network": .s(net), "up": .b(up)])
+    }
+
+    /// The core re-reports every buffer and network whose place changed. A failure says so
+    /// and puts back the core's order over anything shown ahead of it.
+    private func layout(_ method: String, _ args: [String: J]) async {
+        do {
+            try await core.run(method, args)
+        } catch {
+            toast = error.localizedDescription
+            await reloadAll()
+        }
     }
 
     // ----- avatars (SPEC §8.14) -----

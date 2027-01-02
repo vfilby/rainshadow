@@ -45,10 +45,12 @@ struct HomeView: View {
     @State private var selection: String?
     @State private var sheet: HomeSheet?
     @State private var columns: NavigationSplitViewVisibility = .all
+    /// Dragging networks, sections and channels into my own order (SPEC §8.10).
+    @State private var arranging = false
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
-            sidebar
+            Group { if arranging { arrangeList } else { sidebar } }
                 .navigationTitle("rainshadow")
                 .toolbar { toolbar }
         } detail: {
@@ -112,7 +114,12 @@ struct HomeView: View {
                     if let b = model.networkBuffer(of: n.id) {
                         BufferRow(buffer: b).tag(b.id.id).accessibilityIdentifier("network-buffer")
                     }
-                    ForEach(model.channels(of: n.id)) { b in BufferRow(buffer: b).tag(b.id.id) }
+                    ForEach(model.sidebarItems(of: n.id)) { item in
+                        switch item {
+                        case .section(let net, let name): SectionHeaderRow(network: net, name: name)
+                        case .channel(let b): ChannelRow(buffer: b).tag(b.id.id)
+                        }
+                    }
                     ForEach(model.queries(of: n.id)) { b in BufferRow(buffer: b).tag(b.id.id) }
                     if model.channels(of: n.id).isEmpty && model.queries(of: n.id).isEmpty {
                         Button { sheet = .newChannel(n.id) } label: {
@@ -129,11 +136,58 @@ struct HomeView: View {
         .refreshable { await model.reloadAll() }
     }
 
+    /// Only what can be moved: networks (when there's more than one), then each network's
+    /// sections and channels. A channel can be dropped into any section of its network.
+    private var arrangeList: some View {
+        List {
+            if model.networks.count > 1 {
+                Section("Networks") {
+                    ForEach(model.networks) { n in Text(n.name) }
+                        .onMove { from, to in Task { await model.arrangeNetworks(from: from, to: to) } }
+                }
+            }
+            ForEach(model.networks) { n in
+                let items = model.sidebarItems(of: n.id)
+                Section {
+                    ForEach(items) { item in
+                        switch item {
+                        case .section(let net, let name): SectionHeaderRow(network: net, name: name)
+                        case .channel(let b): BufferRow(buffer: b)
+                        }
+                    }
+                    .onMove { from, to in Task { await model.arrange(n.id, items: items, from: from, to: to) } }
+                    if items.isEmpty {
+                        Text("No channels").foregroundStyle(Theme.faint)
+                    }
+                } header: {
+                    Text(n.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.fg).textCase(nil)
+                } footer: {
+                    if n.id == model.networks.last?.id {
+                        Text("Only you see this order and these sections, on all your devices. Channels you haven't moved stay in the groups everyone sees.")
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .environment(\.editMode, .constant(.active))
+    }
+
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Button { sheet = .settings } label: { Image(systemName: "gearshape") }
                 .accessibilityLabel("Settings")
+        }
+        if arranging || !model.networks.isEmpty {
+            ToolbarItem(placement: .topBarTrailing) {
+                if arranging {
+                    Button("Done") { arranging = false }.fontWeight(.semibold)
+                } else {
+                    Button { arranging = true } label: { Image(systemName: "arrow.up.arrow.down") }
+                        .accessibilityLabel("Arrange sidebar")
+                        .accessibilityIdentifier("arrange-sidebar")
+                }
+            }
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
@@ -165,18 +219,13 @@ struct BufferRow: View {
     var body: some View {
         HStack(spacing: 10) {
             icon.frame(width: 18).foregroundStyle(Theme.dim)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text(name)
-                        .fontWeight(buffer.unread > 0 ? .semibold : .regular)
-                        .foregroundStyle(buffer.unread > 0 ? Theme.fg : Theme.dim)
-                        .lineLimit(1)
-                    if buffer.inviteOnly { Image(systemName: "envelope").font(.caption2).foregroundStyle(Theme.faint) }
-                    if buffer.notify == .quiet { Image(systemName: "bell.slash").font(.caption2).foregroundStyle(Theme.faint) }
-                }
-                if let g = buffer.group, !g.isEmpty {
-                    Text(g).font(.caption2).foregroundStyle(Theme.faint)
-                }
+            HStack(spacing: 4) {
+                Text(name)
+                    .fontWeight(buffer.unread > 0 ? .semibold : .regular)
+                    .foregroundStyle(buffer.unread > 0 ? Theme.fg : Theme.dim)
+                    .lineLimit(1)
+                if buffer.inviteOnly { Image(systemName: "envelope").font(.caption2).foregroundStyle(Theme.faint) }
+                if buffer.notify == .quiet { Image(systemName: "bell.slash").font(.caption2).foregroundStyle(Theme.faint) }
             }
             Spacer()
             if buffer.mentions > 0 || buffer.forYou > 0 {
@@ -212,10 +261,97 @@ struct BufferRow: View {
     }
 }
 
+/// A channel in the sidebar, with the moves of my own layout (SPEC §8.10) in its context menu.
+private struct ChannelRow: View {
+    @Environment(AppModel.self) private var model
+    let buffer: BufferDTO
+    @State private var naming = false
+    @State private var newName = ""
+
+    private var net: String { buffer.id.network ?? "" }
+    private var current: String { AppModel.section(of: buffer) }
+
+    var body: some View {
+        let channels = model.channels(of: net)
+        BufferRow(buffer: buffer)
+            .contextMenu {
+                Menu {
+                    if !current.isEmpty {
+                        Button("No section") { Task { await model.moveChannel(buffer.id, to: "") } }
+                    }
+                    ForEach(model.sections(of: net).filter { $0 != current }, id: \.self) { s in
+                        Button(s) { Task { await model.moveChannel(buffer.id, to: s) } }
+                    }
+                    Button { newName = ""; naming = true } label: { Label("New section…", systemImage: "plus") }
+                } label: {
+                    Label("Move to section", systemImage: "folder")
+                }
+                Button { Task { await model.stepChannel(buffer.id, up: true) } } label: { Label("Move up", systemImage: "arrow.up") }
+                    .disabled(channels.first?.id == buffer.id)
+                Button { Task { await model.stepChannel(buffer.id, up: false) } } label: { Label("Move down", systemImage: "arrow.down") }
+                    .disabled(channels.last?.id == buffer.id)
+            }
+            .alert("New section", isPresented: $naming) {
+                TextField("Name", text: $newName)
+                Button("Cancel", role: .cancel) {}
+                Button("Move") {
+                    let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !name.isEmpty { Task { await model.moveChannel(buffer.id, to: name) } }
+                }
+            } message: {
+                Text("Only you see your sections, on all your devices.")
+            }
+    }
+}
+
+/// The header of one of my own sidebar sections (SPEC §8.10): rename it or move it.
+private struct SectionHeaderRow: View {
+    @Environment(AppModel.self) private var model
+    let network: String
+    let name: String
+    @State private var renaming = false
+    @State private var newName = ""
+
+    var body: some View {
+        let sections = model.sections(of: network)
+        HStack {
+            Text(name).font(.caption.weight(.semibold)).foregroundStyle(Theme.faint).lineLimit(1)
+            Spacer()
+            Menu {
+                actions(sections)
+            } label: {
+                Image(systemName: "ellipsis").font(.caption).foregroundStyle(Theme.faint)
+            }
+            .accessibilityLabel("\(name) section actions")
+        }
+        .accessibilityAddTraits(.isHeader)
+        .contextMenu { actions(sections) }
+        .alert("Rename section", isPresented: $renaming) {
+            TextField("Name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") {
+                let to = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if to != name { Task { await model.renameSection(network, from: name, to: to) } }
+            }
+        } message: {
+            Text("A name another section has puts the two together. No name moves its channels to the top.")
+        }
+    }
+
+    @ViewBuilder private func actions(_ sections: [String]) -> some View {
+        Button { newName = name; renaming = true } label: { Label("Rename section…", systemImage: "pencil") }
+        Button { Task { await model.stepSection(network, name: name, up: true) } } label: { Label("Move section up", systemImage: "arrow.up") }
+            .disabled(sections.first == name)
+        Button { Task { await model.stepSection(network, name: name, up: false) } } label: { Label("Move section down", systemImage: "arrow.down") }
+            .disabled(sections.last == name)
+    }
+}
+
 private struct NetworkHeader: View {
     @Environment(AppModel.self) private var model
     let network: NetworkDTO
     @Binding var sheet: HomeSheet?
+    @State private var confirmReset = false
 
     var body: some View {
         HStack {
@@ -241,12 +377,26 @@ private struct NetworkHeader: View {
                     Button { sheet = .invite(network.id) } label: { Label("Invite someone", systemImage: "qrcode") }
                 }
                 Button { sheet = .network(network.id) } label: { Label("Network details", systemImage: "info.circle") }
+                Section {
+                    if model.networks.count > 1 {
+                        Button { Task { await model.stepNetwork(network.id, up: true) } } label: { Label("Move up", systemImage: "arrow.up") }
+                            .disabled(model.networks.first?.id == network.id)
+                        Button { Task { await model.stepNetwork(network.id, up: false) } } label: { Label("Move down", systemImage: "arrow.down") }
+                            .disabled(model.networks.last?.id == network.id)
+                    }
+                    Button { confirmReset = true } label: { Label("Reset layout", systemImage: "arrow.uturn.backward") }
+                }
             } label: {
                 Image(systemName: "ellipsis.circle").foregroundStyle(Theme.dim)
             }
             .accessibilityLabel("\(network.name) actions")
         }
         .textCase(nil)
+        .confirmationDialog("Reset your layout in \(network.name)?", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("Reset layout", role: .destructive) { Task { await model.resetLayout(network.id) } }
+        } message: {
+            Text("Your sections and channel order here go back to the shared groups, on all your devices.")
+        }
     }
 }
 

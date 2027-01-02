@@ -583,7 +583,7 @@ struct Composer: View {
         // What acts on "this channel" or "this message" has nothing to act on in the
         // network buffer (the desktop's needChat / hereChannel).
         let needsChat: Set<String> = ["say", "me", "topic", "part", "close", "kick", "rename", "mode", "group", "ungroup",
-                                      "notify", "reply", "edit", "react", "thread", "why"]
+                                      "section", "section_move", "section_rename", "notify", "reply", "edit", "react", "thread", "why"]
         if !buffer.isChat && needsChat.contains(c.kind) { throw chatOnly }
         switch c.kind {
         case "say": try await model.send(buffer, text: a?.string ?? "", replyTo: threadRoot?.id)
@@ -631,6 +631,22 @@ struct Composer: View {
             else { chatSheet = .info }
         case "group": try await Core.shared.run("set_channel_group", ["channel": buffer.json, "group": .opt(a?.string)])
         case "ungroup": try await Core.shared.run("set_channel_group", ["channel": buffer.json, "group": .null])
+        // My own sidebar layout (SPEC §8.10); in the network buffer, /move moves the network.
+        case "move":
+            if buffer.isNetwork { try await Core.shared.run("step_network", ["network": net, "up": .b(a?.bool ?? true)]) }
+            else { try await Core.shared.run("step_channel", ["channel": buffer.json, "up": .b(a?.bool ?? true)]) }
+        case "section": try await Core.shared.run("move_channel", ["channel": buffer.json, "section": .s(a?.string ?? ""), "before": .null])
+        case "section_move", "section_rename":
+            let current = model.buffers[buffer.id].flatMap(\.section) ?? ""
+            if current.isEmpty { throw CoreError(kind: "usage", message: "This channel is in the unnamed section at the top. Put it in one with /section <name>.") }
+            if c.kind == "section_move" {
+                try await Core.shared.run("step_section", ["network": net, "name": .s(current), "up": .b(a?.bool ?? true)])
+            } else {
+                try await Core.shared.run("rename_section", ["network": net, "from": .s(current), "to": .s(a?.string ?? "")])
+            }
+        case "layout_reset":
+            try await Core.shared.run("reset_layout", ["network": net])
+            state.notice = "Your layout in this network is back to the shared groups, on all your devices."
         case "notify":
             let level = ["all": "all", "you": "for_you", "quiet": "quiet"][a?.string ?? ""] ?? "all"
             if a?.string == nil { chatSheet = .info } else {
@@ -717,7 +733,7 @@ struct Composer: View {
             default: chatSheet = .path(l)
             }
         case "help":
-            throw CoreError(kind: "usage", message: "Commands work as in the terminal and desktop clients: /me /join /part /topic /nick /query /msg /invite /kick /op /rename /mode /group /notify /list /names /done /dev …")
+            throw CoreError(kind: "usage", message: "Commands work as in the terminal and desktop clients: /me /join /part /topic /nick /query /msg /invite /kick /op /rename /mode /group /section /move /notify /list /names /done /dev …")
         default:
             throw CoreError(kind: "usage", message: "/\(c.kind.replacingOccurrences(of: "_", with: " ")) isn't available on iPhone yet.")
         }
