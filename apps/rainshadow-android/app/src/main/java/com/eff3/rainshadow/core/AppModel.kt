@@ -635,7 +635,7 @@ object AppModel {
         if (!live || gen != lockGen) return
         servers = srv.orEmpty()
         @Suppress("UNCHECKED_CAST")
-        networks = (nets as List<NetworkDTO>?).orEmpty()
+        networks = sortNetworks((nets as List<NetworkDTO>?).orEmpty())
         historyTransfers = hist.orEmpty()
         buffers.clear()
         @Suppress("UNCHECKED_CAST")
@@ -727,10 +727,9 @@ object AppModel {
 
     fun network(id: String?): NetworkDTO? = networks.firstOrNull { it.id == id }
 
-    /** Channels of a network, by group then name; queries by last activity. */
-    fun channels(net: String): List<BufferDTO> = buffers.values
-        .filter { it.id.isChannel && it.id.network == net && !it.closed }
-        .sortedWith(compareBy({ it.group ?: "" }, { it.title.lowercase() }))
+    /** Channels of a network in my order (sections together); queries by last activity. */
+    fun channels(net: String): List<BufferDTO> = sortChannels(buffers.values
+        .filter { it.id.isChannel && it.id.network == net && !it.closed })
 
     fun queries(net: String): List<BufferDTO> = buffers.values
         .filter { it.id.isQuery && it.id.network == net && !it.closed }
@@ -783,7 +782,8 @@ object AppModel {
             }
             is CoreEvent.NetworkChanged -> {
                 val i = networks.indexOfFirst { it.id == ev.network.id }
-                networks = if (i >= 0) networks.toMutableList().also { it[i] = ev.network } else networks + ev.network
+                // A move sends one of these for every network whose place changed.
+                networks = sortNetworks(if (i >= 0) networks.toMutableList().also { it[i] = ev.network } else networks + ev.network)
                 if (ev.joined) scope.launch { refreshPendingJoins() }
             }
             is CoreEvent.NetworkLeft -> {

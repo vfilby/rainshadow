@@ -4,7 +4,11 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,11 +32,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CellTower
 import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Landscape
 import androidx.compose.material.icons.outlined.Mail
@@ -40,8 +49,10 @@ import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tag
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -83,6 +94,7 @@ import com.eff3.rainshadow.core.NetworkDTO
 import com.eff3.rainshadow.core.PendingJoinDTO
 import com.eff3.rainshadow.core.Sheet
 import com.eff3.rainshadow.core.args
+import com.eff3.rainshadow.core.sidebarSections
 
 /** Wide enough for the list and a conversation side by side (tablets, foldables, landscape). */
 private val TwoPane = 720.dp
@@ -174,13 +186,31 @@ private fun Sidebar() {
                 }
             }
             if (AppModel.networks.isEmpty()) item { WelcomeCard() }
-            for (n in AppModel.networks) {
-                item(key = "header:${n.id}") { NetworkHeader(n) }
+            val nets = AppModel.networks
+            for ((i, n) in nets.withIndex()) {
+                item(key = "header:${n.id}") { NetworkHeader(n, first = i == 0, last = i == nets.lastIndex) }
                 // The network's own buffer first (as on the desktop): notices and commands.
                 val netBuf = AppModel.networkBuffer(n.id)
                 val chans = AppModel.channels(n.id)
                 val queries = AppModel.queries(n.id)
-                items(listOfNotNull(netBuf) + chans + queries, key = { it.id.key }) { b -> BufferRow(b, selected = AppModel.selection == b.id.key) }
+                val sections = sidebarSections(chans)
+                val names = sections.mapNotNull { it.name }
+                netBuf?.let { b -> item(key = b.id.key) { BufferRow(b, selected = AppModel.selection == b.id.key) } }
+                // My sections (SPEC §8.10): the unnamed one on top, without a header.
+                for (sec in sections) {
+                    sec.name?.let { name ->
+                        item(key = "section:${n.id}:$name") { SectionHeader(n.id, name, first = name == names.first(), last = name == names.last()) }
+                    }
+                    items(sec.channels, key = { it.id.key }) { b ->
+                        BufferRow(
+                            b, selected = AppModel.selection == b.id.key,
+                            place = ChannelPlace(b.section?.takeIf { it.isNotEmpty() }, names, first = b == chans.first(), last = b == chans.last()),
+                        )
+                    }
+                }
+                // Under a section header they'd look like part of the last section.
+                if (names.isNotEmpty() && queries.isNotEmpty()) item(key = "dms:${n.id}") { SectionLabel("Direct messages") }
+                items(queries, key = { it.id.key }) { b -> BufferRow(b, selected = AppModel.selection == b.id.key) }
                 if (chans.isEmpty() && queries.isEmpty()) item {
                     Row(
                         Modifier.fillMaxWidth().clickable { AppModel.present(Sheet.NewChannel(n.id)) }
@@ -214,8 +244,14 @@ fun SectionLabel(text: String) {
     )
 }
 
+/** Where a channel sits in my layout, for its long-press menu. */
+private class ChannelPlace(val section: String?, val sections: List<String>, val first: Boolean, val last: Boolean)
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BufferRow(b: BufferDTO, selected: Boolean) {
+private fun BufferRow(b: BufferDTO, selected: Boolean, place: ChannelPlace? = null) {
+    var menu by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf(false) }
     // Secret channels show a lock in place of `#`; DMs a person.
     val secret = b.id.isChannel && b.title.contains("~")
     // The network buffer's title is the network's name, which the header above shows.
@@ -224,46 +260,150 @@ private fun BufferRow(b: BufferDTO, selected: Boolean) {
         b.id.isChannel && b.title.startsWith("#") -> b.title.drop(1)
         else -> b.title
     }
+    Box {
+        Row(
+            Modifier.fillMaxWidth()
+                .background(if (selected) T.raised else Transparent)
+                .combinedClickable(onClick = { AppModel.selection = b.id.key }, onLongClick = if (place != null) ({ menu = true }) else null)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .testTag(if (b.id.isNetwork) "network-buffer" else "buffer:${b.title}"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                when {
+                    b.id.isNetwork -> Icons.Outlined.CellTower
+                    b.id.isQuery -> Icons.Outlined.Person
+                    secret -> Icons.Filled.Lock
+                    else -> Icons.Outlined.Tag
+                },
+                null, tint = T.dim, modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (b.unread > 0) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (b.unread > 0) T.fg else T.dim,
+                    )
+                    if (b.inviteOnly) { Spacer(Modifier.width(4.dp)); Icon(Icons.Outlined.Mail, "invite-only", tint = T.faint, modifier = Modifier.size(12.dp)) }
+                    if (b.notify == "quiet") { Spacer(Modifier.width(4.dp)); Icon(Icons.Outlined.NotificationsOff, "quiet", tint = T.faint, modifier = Modifier.size(12.dp)) }
+                }
+            }
+            when {
+                b.mentions > 0 || b.forYou > 0 -> Badge(maxOf(b.mentions, b.forYou), strong = true)
+                b.unread > 0 -> Badge(b.unread)
+            }
+        }
+        if (place != null) DropdownMenu(menu, onDismissRequest = { menu = false }) {
+            // One place at a time, into the next section at either end (as the TUI's Alt-Shift-arrows).
+            if (!place.first) MenuItem("Move up", Icons.Outlined.ArrowUpward) {
+                menu = false
+                AppModel.launch { Core.run("step_channel", args("channel" to b.id, "up" to true)) }
+            }
+            if (!place.last) MenuItem("Move down", Icons.Outlined.ArrowDownward) {
+                menu = false
+                AppModel.launch { Core.run("step_channel", args("channel" to b.id, "up" to false)) }
+            }
+            MenuItem("Move to section…", Icons.Outlined.Folder) { menu = false; moving = true }
+        }
+    }
+    if (moving && place != null) MoveToSectionDialog(b, place) { moving = false }
+}
+
+/** "Move to section": no section, one of mine, or a new one; the channel goes to its end. */
+@Composable
+private fun MoveToSectionDialog(b: BufferDTO, place: ChannelPlace, onDone: () -> Unit) {
+    var naming by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    val move = { to: String ->
+        onDone()
+        if (to != (place.section ?: "")) AppModel.launch { Core.run("move_channel", args("channel" to b.id, "section" to to, "before" to null)) }
+    }
+    AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text("Move ${b.title} to") },
+        text = {
+            if (naming) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Field(name, { name = it }, "Section name", modifier = Modifier.testTag("new-section-name"))
+                    Text("Only you see your sections, on all your devices.", color = T.dim, fontSize = 13.sp)
+                }
+            } else {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    SectionChoice("No section", place.section == null) { move("") }
+                    for (s in place.sections) SectionChoice(s, place.section == s) { move(s) }
+                    SectionChoice("New section…", false) { naming = true }
+                }
+            }
+        },
+        confirmButton = {
+            if (naming) TextButton(onClick = { move(name.trim()) }, enabled = name.isNotBlank()) { Text("Move") }
+        },
+        dismissButton = { TextButton(onClick = onDone) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun SectionChoice(text: String, current: Boolean, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth()
-            .background(if (selected) T.raised else Transparent)
-            .clickable { AppModel.selection = b.id.key }
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .testTag(if (b.id.isNetwork) "network-buffer" else "buffer:${b.title}"),
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp).testTag("section-choice:$text"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            when {
-                b.id.isNetwork -> Icons.Outlined.CellTower
-                b.id.isQuery -> Icons.Outlined.Person
-                secret -> Icons.Filled.Lock
-                else -> Icons.Outlined.Tag
-            },
-            null, tint = T.dim, modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    fontWeight = if (b.unread > 0) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (b.unread > 0) T.fg else T.dim,
-                )
-                if (b.inviteOnly) { Spacer(Modifier.width(4.dp)); Icon(Icons.Outlined.Mail, "invite-only", tint = T.faint, modifier = Modifier.size(12.dp)) }
-                if (b.notify == "quiet") { Spacer(Modifier.width(4.dp)); Icon(Icons.Outlined.NotificationsOff, "quiet", tint = T.faint, modifier = Modifier.size(12.dp)) }
+        Text(text, color = T.fg, modifier = Modifier.weight(1f))
+        if (current) Icon(Icons.Filled.Check, "current", tint = T.accent, modifier = Modifier.size(18.dp))
+    }
+}
+
+/** A section of mine: tap for rename and move. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SectionHeader(network: String, name: String, first: Boolean, last: Boolean) {
+    var menu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    Box {
+        Box(Modifier.fillMaxWidth().combinedClickable(onClick = { menu = true }, onLongClick = { menu = true }).testTag("section:$name")) {
+            SectionLabel(name)
+        }
+        DropdownMenu(menu, onDismissRequest = { menu = false }) {
+            MenuItem("Rename section…", Icons.Outlined.Edit) { menu = false; renaming = true }
+            if (!first) MenuItem("Move section up", Icons.Outlined.ArrowUpward) {
+                menu = false
+                AppModel.launch { Core.run("step_section", args("network" to network, "name" to name, "up" to true)) }
             }
-            if (!b.group.isNullOrEmpty()) Text(b.group, color = T.faint, fontSize = 11.sp)
+            if (!last) MenuItem("Move section down", Icons.Outlined.ArrowDownward) {
+                menu = false
+                AppModel.launch { Core.run("step_section", args("network" to network, "name" to name, "up" to false)) }
+            }
         }
-        when {
-            b.mentions > 0 || b.forYou > 0 -> Badge(maxOf(b.mentions, b.forYou), strong = true)
-            b.unread > 0 -> Badge(b.unread)
-        }
+    }
+    if (renaming) {
+        var to by remember { mutableStateOf(name) }
+        AlertDialog(
+            onDismissRequest = { renaming = false },
+            title = { Text("Rename section") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Field(to, { to = it }, "Section name", modifier = Modifier.testTag("rename-section-name"))
+                    Text("Use another section's name to merge the two. Leave it empty to move its channels to the top.", color = T.dim, fontSize = 13.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    renaming = false
+                    val t = to.trim()
+                    if (t != name) AppModel.launch { Core.run("rename_section", args("network" to network, "from" to name, "to" to t)) }
+                }) { Text("Rename") }
+            },
+            dismissButton = { TextButton(onClick = { renaming = false }) { Text("Cancel") } },
+        )
     }
 }
 
 @Composable
-private fun NetworkHeader(n: NetworkDTO) {
+private fun NetworkHeader(n: NetworkDTO, first: Boolean, last: Boolean) {
     var menu by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable { AppModel.present(Sheet.Network(n.id)) }, verticalAlignment = Alignment.CenterVertically) {
             Text(n.name, color = T.fg, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
@@ -282,9 +422,31 @@ private fun NetworkHeader(n: NetworkDTO) {
                 MenuItem("Browse channels", Icons.AutoMirrored.Outlined.List) { menu = false; AppModel.present(Sheet.Directory(n.id)) }
                 if (n.iAmOp) MenuItem("Invite someone", Icons.Outlined.QrCode2) { menu = false; AppModel.present(Sheet.Invite(n.id)) }
                 MenuItem("Network details", Icons.Outlined.Info) { menu = false; AppModel.present(Sheet.Network(n.id)) }
+                // My order of networks and channels (SPEC §8.10): synced to my devices only.
+                if (!first) MenuItem("Move up", Icons.Outlined.ArrowUpward) {
+                    menu = false
+                    AppModel.launch { Core.run("step_network", args("network" to n.id, "up" to true)) }
+                }
+                if (!last) MenuItem("Move down", Icons.Outlined.ArrowDownward) {
+                    menu = false
+                    AppModel.launch { Core.run("step_network", args("network" to n.id, "up" to false)) }
+                }
+                MenuItem("Reset layout", Icons.Outlined.Restore) { menu = false; confirmReset = true }
             }
         }
     }
+    if (confirmReset) AlertDialog(
+        onDismissRequest = { confirmReset = false },
+        title = { Text("Reset your layout for ${n.name}?") },
+        text = { Text("Your sections and channel order go. Channels go back to the network's shared groups, on all your devices.") },
+        confirmButton = {
+            TextButton(onClick = {
+                confirmReset = false
+                AppModel.launch { Core.run("reset_layout", args("network" to n.id)) }
+            }) { Text("Reset", color = T.danger) }
+        },
+        dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } },
+    )
 }
 
 @Composable

@@ -52,6 +52,11 @@ data class BufferDTO(
     val closed: Boolean = false,
     val inviteOnly: Boolean = false,
     val group: String? = null,
+    /** The section I see a channel under (my layout, else its shared group); null: the
+     *  unnamed top section, and for every other buffer. */
+    val section: String? = null,
+    /** A channel's place in its network's list (SPEC §8.10); 0 for other buffers. */
+    val sort: Int = 0,
     val mentions: Int = 0,
     val lastActivityMs: Long = 0,
     val forYou: Int = 0,
@@ -70,6 +75,8 @@ data class NetworkDTO(
     val myFingerprint: String,
     val iAmOp: Boolean = false,
     val memberCount: Int = 0,
+    /** The network's place in my order. */
+    val sort: Int = 0,
 )
 
 @Serializable
